@@ -8,6 +8,8 @@
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/ui_control_readout.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_control_layout.hpp"
 #include "mikumikustudio/ui_language.hpp"
@@ -80,6 +82,7 @@ void UpdateReadout(HWND dialog, int percent) {
 void PreviewSelection(HWND dialog, Session& session, int percent) {
     session.selected = percent;
     UpdateReadout(dialog, percent);
+    ui::PaintPendingReadout(GetDlgItem(dialog, kReadout));
     if (!session.previewPosted) {
         session.previewPosted = PostMessageW(dialog, kApplyPreview, 0, 0) != FALSE;
         if (!session.previewPosted) ApplyPercent(session.app, percent);
@@ -130,6 +133,9 @@ INT_PTR CALLBACK ScaleDialogProc(HWND dialog, UINT message, WPARAM wp, LPARAM lp
             EndDialog(dialog, IDCANCEL);
             return TRUE;
         }
+#if !MMD_ORIGINAL_PROFILE
+        ui::GuardTrackbarWheel(GetDlgItem(dialog, kSlider));
+#endif
         // Keep the thumb and the popup in place throughout a preview.
         native_dialog_backdrop::Attach(dialog, session->initial);
         return TRUE;

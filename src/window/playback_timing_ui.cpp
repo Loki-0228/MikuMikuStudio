@@ -1,4 +1,5 @@
 #include "playback_timing_ui.hpp"
+#include "physics_dialog_layout.hpp"
 #include "physics_settings_controls.hpp"
 #include "../physics/physics_engine_settings.hpp"
 #include "../plugins/json.hpp"
@@ -9,6 +10,7 @@
 #include <Windows.h>
 
 #include "mikumikustudio/frame_limits.hpp"
+#include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
@@ -62,9 +64,12 @@ constexpr Text kEngineInvalidNumber{L"物理引擎设置含有无效或超出范
 constexpr Text kEngineApplyFailed{L"物理引擎拒绝了这些设置，之前的设置保持不变。",
     L"The physics engine rejected these settings; the previous settings remain unchanged.",
     L"物理エンジンがこれらの設定を拒否しました。以前の設定を維持します。"};
-constexpr Text kEngineSaveFailed{L"设置已应用到本次会话，但无法写入本地配置文件。",
-    L"The settings were applied but could not be saved to the local configuration file.",
-    L"設定は今回のセッションに適用されましたが、ローカル設定ファイルに保存できませんでした。"};
+constexpr Text kEngineSaveFailed{L"无法写入本地配置文件，已还原之前的设置。",
+    L"The settings could not be saved. The previous settings were restored.",
+    L"設定を保存できなかったため、以前の設定に戻しました。"};
+constexpr Text kEngineRestoreFailed{L"无法应用新设置。物理引擎也拒绝了之前的参数，请检查引擎状态。",
+    L"The settings could not be applied. The engine also rejected the previous values. Check the engine status.",
+    L"設定を適用できませんでした。以前の値も拒否されたため、エンジンの状態を確認してください。"};
 
 bool SettingsAvailable(MMDApp& app) {
     return !app.PlaybackActive() && !app.RecordingWindow();
@@ -107,10 +112,14 @@ struct Dialog {
     physics_settings_controls::Editor controls;
     std::vector<EngineChoice> engines;
     physics_engine_settings::Schema engineSchema;
+    HWND generalGroup = nullptr;
     HWND engineGroup = nullptr;
     std::vector<EngineControl> engineControls;
+    physics_dialog_layout::ScrollState scroll;
     struct ModelEntry {
         int slot = -1;
+        std::uint64_t identity = 0;
+        std::uint64_t solver = physics_backend::kModelSolverFollowGlobal;
         std::wstring label;
     };
     struct HybridChoice {
@@ -124,7 +133,6 @@ struct Dialog {
     HWND hybridSolverCombo = nullptr;
     std::vector<ModelEntry> hybridModels;
     std::vector<HybridChoice> hybridChoices;
-    std::unordered_map<int, std::uint64_t> draftModelSolvers;
 };
 
 void FillEngines(HWND window, Dialog& dialog) {
@@ -154,6 +162,9 @@ HWND Control(HWND dialog, const wchar_t* type, const wchar_t* text, DWORD style,
     const HWND control = CreateWindowExW(exStyle, type, text, WS_CHILD | WS_VISIBLE | style,
         rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, dialog,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+#if !MMD_ORIGINAL_PROFILE
+    if (_wcsicmp(type, WC_COMBOBOXW) == 0) ui::GuardTrackbarSelector(control, true);
+#endif
     SendMessageW(control, WM_SETFONT, SendMessageW(dialog, WM_GETFONT, 0, 0), FALSE);
     return control;
 }
@@ -219,7 +230,7 @@ void ClearEngineControls(Dialog& dialog) {
 
 constexpr int kPhysicsDialogWidth = 312;
 
-void MovePhysicsButtons(HWND window, int y) {
+void MovePhysicsButtons(HWND window, int dialogWidth, int y) {
     const auto move = [&](int id, int x, int w) {
         HWND control = GetDlgItem(window, id);
         if (!control) return;
@@ -230,30 +241,19 @@ void MovePhysicsButtons(HWND window, int y) {
     };
     move(kResetPhysics, 8, 74);
     move(kResetEngineParams, 86, 82);
-    move(IDOK, 196, 51);
-    move(IDCANCEL, 253, 51);
-}
-
-void ResizePhysicsDialog(HWND window, int height) {
-    if (height <= 0) return;
-    RECT client{};
-    GetClientRect(window, &client);
-    RECT target{0, 0, kPhysicsDialogWidth, height};
-    MapDialogRect(window, &target);
-    RECT outer{};
-    GetWindowRect(window, &outer);
-    const int frame = (outer.bottom - outer.top) - client.bottom;
-    SetWindowPos(window, nullptr, 0, 0, outer.right - outer.left, target.bottom + frame,
-        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    move(IDOK, dialogWidth - 116, 51);
+    move(IDCANCEL, dialogWidth - 59, 51);
 }
 
 void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults = false) {
+    physics_dialog_layout::ResetScroll(window, dialog.scroll);
     ClearEngineControls(dialog);
     const int index = static_cast<int>(SendDlgItemMessageW(window, kEngine, CB_GETCURSEL, 0, 0));
-    int rows = 0;
-    constexpr int groupTop = 89;
+    constexpr int groupTop = 65;
     constexpr int rowStart = groupTop + 12;
     constexpr int rowPitch = 18;
+    physics_dialog_layout::GridPlan plan{};
+    plan.dialogWidthDlu = kPhysicsDialogWidth;
     if (index >= 0 && static_cast<std::size_t>(index) < dialog.engines.size()) {
         const auto solver = dialog.engines[static_cast<std::size_t>(index)].solver;
         if (solver) {
@@ -273,16 +273,20 @@ void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults =
                     if (values.object.find(item.id) != values.object.end()) ++visibleCount;
                 }
                 if (visibleCount > 0) {
+                    const int fixedVertical = build_profile::original ? (groupTop + 30) : (groupTop + 62);
+                    plan = physics_dialog_layout::ComputeEngineGrid(
+                        window, kPhysicsDialogWidth, fixedVertical, static_cast<int>(visibleCount),
+                        288, 12, rowPitch);
                     std::wstring groupTitle = Tr(dialog.app,
                         {L"引擎参数", L"Engine settings", L"エンジン設定"});
                     if (!engine.empty()) {
                         groupTitle += L" — ";
                         groupTitle += plugins::Wide(engine);
                     }
-                    const int groupHeight = 12 + static_cast<int>(visibleCount) * rowPitch + 5;
                     dialog.engineGroup = Control(window, L"BUTTON", groupTitle.c_str(),
-                        BS_GROUPBOX, -1, 8, groupTop, kPhysicsDialogWidth - 16, groupHeight);
+                        BS_GROUPBOX, -1, 8, groupTop, plan.dialogWidthDlu - 16, plan.groupHeightDlu);
                 }
+                int visibleIdx = 0;
                 for (std::size_t i = 0; i < dialog.engineSchema.items.size(); ++i) {
                     const auto& item = dialog.engineSchema.items[i];
                     const auto found = values.object.find(item.id);
@@ -291,10 +295,13 @@ void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults =
                     Dialog::EngineControl control;
                     control.item = &item;
                     control.id = kEngineSettingsControlBase + static_cast<int>(i);
-                    const int y = rowStart + rows * rowPitch;
+                    const int col = plan.rowsPerCol > 0 ? (visibleIdx / plan.rowsPerCol) : 0;
+                    const int row = plan.rowsPerCol > 0 ? (visibleIdx % plan.rowsPerCol) : visibleIdx;
+                    const int colX = 16 + col * (plan.colWidthDlu + plan.colGapDlu);
+                    const int y = rowStart + row * rowPitch;
                     const auto label = LabelText(item.label, language);
-                    control.label = Control(window, L"STATIC", label.c_str(), SS_LEFT, -1,
-                        16, y + 2, 112, 12);
+                    control.label = Control(window, L"STATIC", label.c_str(), SS_LEFT | SS_ENDELLIPSIS, -1,
+                        colX, y + 2, 112, 12);
                     std::wstring rangeText;
                     if ((item.kind == physics_engine_settings::Kind::Int ||
                          item.kind == physics_engine_settings::Kind::Float) &&
@@ -307,7 +314,7 @@ void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults =
                     case physics_engine_settings::Kind::Enum: {
                         control.control = Control(window, L"COMBOBOX", L"",
                             WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL,
-                            control.id, 130, y, 166, 110);
+                            control.id, colX + 114, y, 166, 110);
                         int selection = 0;
                         for (std::size_t option = 0; option < item.options.size(); ++option) {
                             const auto optionText = LabelText(item.options[option].label, language);
@@ -325,41 +332,46 @@ void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults =
                     case physics_engine_settings::Kind::Int: {
                         const auto initial = plugins::Wide(value.text);
                         control.control = Control(window, L"EDIT", initial.c_str(),
-                            WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER, control.id, 130, y, 64, 14,
+                            WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER, control.id, colX + 114, y, 64, 14,
                             WS_EX_CLIENTEDGE);
                         SendDlgItemMessageW(window, control.id, EM_SETLIMITTEXT, 16, 0);
                         if (!rangeText.empty()) {
                             control.range = Control(window, L"STATIC", rangeText.c_str(),
-                                SS_LEFT, -1, 198, y + 2, 98, 12);
+                                SS_LEFT, -1, colX + 182, y + 2, 98, 12);
                         }
                         break;
                     }
                     case physics_engine_settings::Kind::Float: {
                         const auto initial = plugins::Wide(value.text);
                         control.control = Control(window, L"EDIT", initial.c_str(),
-                            WS_TABSTOP | ES_AUTOHSCROLL, control.id, 130, y, 64, 14,
+                            WS_TABSTOP | ES_AUTOHSCROLL, control.id, colX + 114, y, 64, 14,
                             WS_EX_CLIENTEDGE);
                         SendDlgItemMessageW(window, control.id, EM_SETLIMITTEXT, 32, 0);
                         if (!rangeText.empty()) {
                             control.range = Control(window, L"STATIC", rangeText.c_str(),
-                                SS_LEFT, -1, 198, y + 2, 98, 12);
+                                SS_LEFT, -1, colX + 182, y + 2, 98, 12);
                         }
                         break;
                     }
                     case physics_engine_settings::Kind::Bool:
                         control.control = Control(window, L"BUTTON", L"",
-                            WS_TABSTOP | BS_AUTOCHECKBOX, control.id, 130, y, 20, 14);
+                            WS_TABSTOP | BS_AUTOCHECKBOX, control.id, colX + 114, y, 20, 14);
                         SendMessageW(control.control, BM_SETCHECK,
                             value.text == "true" ? BST_CHECKED : BST_UNCHECKED, 0);
                         break;
                     }
                     dialog.engineControls.push_back(control);
-                    ++rows;
+                    ++visibleIdx;
                 }
             }
         }
     }
-    const int hybridTop = rows ? (groupTop + 12 + rows * rowPitch + 5 + 6) : 89;
+    if (dialog.generalGroup) {
+        RECT g{8, 6, plan.dialogWidthDlu - 8, 60};
+        MapDialogRect(window, &g);
+        MoveWindow(dialog.generalGroup, g.left, g.top, g.right - g.left, g.bottom - g.top, TRUE);
+    }
+    const int hybridTop = plan.groupHeightDlu > 0 ? (groupTop + plan.groupHeightDlu + 6) : 65;
     int buttons = hybridTop + 2;
     if (!build_profile::original) {
         if (dialog.hybridGroup) { DestroyWindow(dialog.hybridGroup); dialog.hybridGroup = nullptr; }
@@ -367,18 +379,31 @@ void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults =
         if (dialog.hybridModelCombo) { DestroyWindow(dialog.hybridModelCombo); dialog.hybridModelCombo = nullptr; }
         if (dialog.hybridSolverLabel) { DestroyWindow(dialog.hybridSolverLabel); dialog.hybridSolverLabel = nullptr; }
         if (dialog.hybridSolverCombo) { DestroyWindow(dialog.hybridSolverCombo); dialog.hybridSolverCombo = nullptr; }
-        constexpr int hybridHeight = 49;
+        const bool wideHybrid = plan.columns >= 2;
+        const int hybridHeight = wideHybrid ? 31 : 49;
         dialog.hybridGroup = Control(window, L"BUTTON",
             Tr(dialog.app, {L"按模型分配引擎（混合后端）", L"Per-model physics (hybrid)", L"モデル別物理エンジン（ハイブリッド）"}),
-            BS_GROUPBOX, -1, 8, hybridTop, kPhysicsDialogWidth - 16, hybridHeight);
-        dialog.hybridModelLabel = Control(window, L"STATIC",
-            Tr(dialog.app, {L"模型", L"Model", L"モデル"}), SS_LEFT, -1, 16, hybridTop + 14, 112, 12);
-        dialog.hybridModelCombo = Control(window, L"COMBOBOX", L"",
-            WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, kHybridModel, 130, hybridTop + 12, 166, 100);
-        dialog.hybridSolverLabel = Control(window, L"STATIC",
-            Tr(dialog.app, {L"该模型引擎", L"Model engine", L"割当エンジン"}), SS_LEFT, -1, 16, hybridTop + 32, 112, 12);
-        dialog.hybridSolverCombo = Control(window, L"COMBOBOX", L"",
-            WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, kHybridSolver, 130, hybridTop + 30, 166, 100);
+            BS_GROUPBOX, -1, 8, hybridTop, plan.dialogWidthDlu - 16, hybridHeight);
+        if (wideHybrid) {
+            const int col2X = 16 + plan.colWidthDlu + plan.colGapDlu;
+            dialog.hybridModelLabel = Control(window, L"STATIC",
+                Tr(dialog.app, {L"模型", L"Model", L"モデル"}), SS_LEFT, -1, 16, hybridTop + 14, 112, 12);
+            dialog.hybridModelCombo = Control(window, L"COMBOBOX", L"",
+                WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, kHybridModel, 130, hybridTop + 12, 166, 100);
+            dialog.hybridSolverLabel = Control(window, L"STATIC",
+                Tr(dialog.app, {L"该模型引擎", L"Model engine", L"割当エンジン"}), SS_LEFT, -1, col2X, hybridTop + 14, 112, 12);
+            dialog.hybridSolverCombo = Control(window, L"COMBOBOX", L"",
+                WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, kHybridSolver, col2X + 114, hybridTop + 12, 166, 100);
+        } else {
+            dialog.hybridModelLabel = Control(window, L"STATIC",
+                Tr(dialog.app, {L"模型", L"Model", L"モデル"}), SS_LEFT, -1, 16, hybridTop + 14, 112, 12);
+            dialog.hybridModelCombo = Control(window, L"COMBOBOX", L"",
+                WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, kHybridModel, 130, hybridTop + 12, 166, 100);
+            dialog.hybridSolverLabel = Control(window, L"STATIC",
+                Tr(dialog.app, {L"该模型引擎", L"Model engine", L"割当エンジン"}), SS_LEFT, -1, 16, hybridTop + 32, 112, 12);
+            dialog.hybridSolverCombo = Control(window, L"COMBOBOX", L"",
+                WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, kHybridSolver, 130, hybridTop + 30, 166, 100);
+        }
 
         for (const auto& m : dialog.hybridModels)
             SendMessageW(dialog.hybridModelCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(m.label.c_str()));
@@ -393,10 +418,7 @@ void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults =
             EnableWindow(dialog.hybridSolverCombo, FALSE);
         } else {
             SendMessageW(dialog.hybridModelCombo, CB_SETCURSEL, 0, 0);
-            const int slot = dialog.hybridModels[0].slot;
-            const auto it = dialog.draftModelSolvers.find(slot);
-            const std::uint64_t assigned = it != dialog.draftModelSolvers.end()
-                ? it->second : physics_backend::kModelSolverFollowGlobal;
+            const auto assigned = dialog.hybridModels.front().solver;
             int sel = 0;
             for (std::size_t ci = 0; ci < dialog.hybridChoices.size(); ++ci) {
                 if (dialog.hybridChoices[ci].solver == assigned) { sel = static_cast<int>(ci); break; }
@@ -405,11 +427,11 @@ void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults =
         }
         buttons = hybridTop + hybridHeight + 7;
     }
-    MovePhysicsButtons(window, buttons);
+    MovePhysicsButtons(window, plan.dialogWidthDlu, buttons);
     if (HWND resetEngineBtn = GetDlgItem(window, kResetEngineParams)) {
         EnableWindow(resetEngineBtn, dialog.engineControls.empty() ? FALSE : TRUE);
     }
-    ResizePhysicsDialog(window, buttons + 23);
+    physics_dialog_layout::ResizeAndClampDialog(window, plan.dialogWidthDlu, buttons + 23, dialog.scroll);
 }
 
 bool ReadEngineValues(HWND window, Dialog& dialog, std::string& valuesJson,
@@ -524,20 +546,16 @@ bool Apply(HWND window, Dialog& dialog) {
     const auto selected = SendDlgItemMessageW(window,kEngine,CB_GETCURSEL,0,0);
     if (selected < 0 || static_cast<std::size_t>(selected) >= dialog.engines.size()) return false;
     const auto engine = dialog.engines[selected];
+    if (physics_solver::Busy()) return false;
     if (engine.solver) {
-        const auto result = physics_solver::SelectFromHost(engine.solver);
-        if (result == MMS_E_NOT_FOUND) {
+        if (!physics_solver::IsRegistered(engine.solver)) {
             FillEngines(window, dialog);
             MessageBoxW(window, Tr(dialog.app, {L"该物理引擎已卸载，请重新选择。",
                 L"The physics engine was unloaded. Choose another engine.", L"物理エンジンがアンロードされました。選び直してください。"}),
                 Tr(dialog.app, kPhysicsTitle), MB_OK | MB_ICONWARNING);
             SetFocus(GetDlgItem(window, kEngine));
+            return false;
         }
-        if (result != MMS_OK) return false;
-    } else {
-        physics_backend::Select(engine.builtin);
-    }
-    if (engine.solver) {
         std::string valuesJson;
         std::wstring engineError;
         if (!ReadEngineValues(window, dialog, valuesJson, engineError)) {
@@ -546,27 +564,29 @@ bool Apply(HWND window, Dialog& dialog) {
             return false;
         }
         if (physics_solver::HasEngineSettings(engine.solver)) {
+            const auto previous = physics_solver::AppliedEngineSettings(engine.solver);
+            const auto name = physics_solver::EngineNameUtf8(engine.solver);
             const auto applied = physics_solver::ApplyEngineSettings(engine.solver,
                 dialog.engineControls.empty() ? std::string_view{} : std::string_view(valuesJson));
-            if (applied != MMS_OK) {
-                MessageBoxW(window, Tr(dialog.app, kEngineApplyFailed),
-                    Tr(dialog.app, kPhysicsTitle), MB_OK | MB_ICONWARNING);
-                return false;
-            }
-            const auto name = physics_solver::EngineNameUtf8(engine.solver);
-            if (!name.empty() && !physics_engine_settings::SavePersisted(name, valuesJson)) {
-                MessageBoxW(window, Tr(dialog.app, kEngineSaveFailed),
+            if (applied != MMS_OK || (!name.empty() && !physics_engine_settings::SavePersisted(name, valuesJson))) {
+                const auto restored = physics_solver::ApplyEngineSettings(engine.solver, previous);
+                const auto message = restored != MMS_OK ? kEngineRestoreFailed :
+                    (applied != MMS_OK ? kEngineApplyFailed : kEngineSaveFailed);
+                MessageBoxW(window, Tr(dialog.app, message),
                     Tr(dialog.app, kPhysicsTitle), MB_OK | MB_ICONWARNING);
                 return false;
             }
         }
+        // Selection retires the old solver's worlds, so it is the last step.
+        if (physics_solver::SelectFromHost(engine.solver) != MMS_OK) return false;
+    } else {
+        physics_backend::Select(engine.builtin);
     }
     if (!build_profile::original) {
         for (const auto& m : dialog.hybridModels) {
-            const auto it = dialog.draftModelSolvers.find(m.slot);
-            const std::uint64_t assigned = it != dialog.draftModelSolvers.end()
-                ? it->second : physics_backend::kModelSolverFollowGlobal;
-            physics_backend::SetModelSolver(m.slot, assigned);
+            const auto* raw = dialog.app.ModelSlot(m.slot);
+            if (raw && mdl::KeyPoolIdentity(mdl::Mdl(raw)->displayKeys) == m.identity)
+                physics_backend::SetModelSolver(m.identity, m.solver);
         }
     }
     settings = std::move(proposed);
@@ -581,8 +601,8 @@ void Init(HWND window, Dialog& dialog) {
         auto physical = settings.physics;
         physical.baseRateHz = playback_timing::PhysicsRate(settings);
         physical.substeps = physical.rateMultiplier = 1;
-        Control(window, L"BUTTON", Tr(app, {L"基础设置", L"General", L"基本設定"}),
-                BS_GROUPBOX, -1, 8, 6, kPhysicsDialogWidth - 16, 78);
+        dialog.generalGroup = Control(window, L"BUTTON", Tr(app, {L"基础设置", L"General", L"基本設定"}),
+                BS_GROUPBOX, -1, 8, 6, kPhysicsDialogWidth - 16, 54);
         Control(window, L"STATIC", Tr(app, {L"物理引擎", L"Physics engine", L"物理エンジン"}),
                 SS_LEFT, -1, 16, 20, 112, 12);
         Control(window, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
@@ -590,15 +610,16 @@ void Init(HWND window, Dialog& dialog) {
         FillEngines(window, dialog);
         if (!build_profile::original) {
             dialog.hybridModels.clear();
-            dialog.draftModelSolvers.clear();
             for (int slot = 0; slot < kModelSlotCount; ++slot) {
                 if (auto* model = app.ModelSlot(slot)) {
+                    const auto identity = mdl::KeyPoolIdentity(mdl::Mdl(model)->displayKeys);
+                    if (!identity) continue;
                     const wchar_t* jp = mdl::PmxTextBuffer(model, mdl::PmxTextBufferSlot::japaneseName);
                     const wchar_t* en = mdl::PmxTextBuffer(model, mdl::PmxTextBufferSlot::englishName);
                     std::wstring name = (app.EnglishUI() == kUiEnglish && en && *en) ? en : (jp && *jp ? jp : L"");
                     if (name.empty()) name = L"Model " + std::to_wstring(slot + 1);
-                    dialog.hybridModels.push_back({slot, L"[" + std::to_wstring(slot + 1) + L"] " + name});
-                    dialog.draftModelSolvers[slot] = physics_backend::GetModelSolver(slot);
+                    dialog.hybridModels.push_back({slot, identity, physics_backend::GetModelSolver(identity),
+                                                   L"[" + std::to_wstring(slot + 1) + L"] " + name});
                 }
             }
             dialog.hybridChoices.clear();
@@ -616,7 +637,7 @@ void Init(HWND window, Dialog& dialog) {
         Edit(window, kFps, Tr(app, {L"播放帧率（FPS）", L"Playback frame rate (FPS)", L"再生フレームレート（FPS）"}),
              std::to_wstring(settings.playbackFps).c_str(), 10, true);
     }
-    const int buttonY = dialog.physics ? 91 : 33;
+    const int buttonY = dialog.physics ? 67 : 33;
     if (dialog.physics) {
         Control(window, L"BUTTON", Tr(app, {L"恢复默认", L"Restore defaults", L"既定値に戻す"}),
                 WS_TABSTOP | BS_PUSHBUTTON, kResetPhysics, 8, buttonY, 74, 15);
@@ -639,6 +660,8 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     }
     auto* dialog = reinterpret_cast<Dialog*>(GetWindowLongPtrW(window, DWLP_USER));
     if (!dialog) return FALSE;
+    if (dialog->physics && physics_dialog_layout::HandleDialogScroll(window, message, wParam, lParam, dialog->scroll))
+        return TRUE;
     if (dialog->physics && message == WM_DRAWITEM && lParam) {
         const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
         if (item.CtlType == ODT_COMBOBOX) return DrawEngineOption(item) ? TRUE : FALSE;
@@ -656,8 +679,8 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (!dialog->physics || HIWORD(wParam) != BN_CLICKED) return FALSE;
         dialog->controls.Set(bake::Settings{});
         SendDlgItemMessageW(window,kEngine,CB_SETCURSEL,0,0);
-        for (auto& [slot, solver] : dialog->draftModelSolvers)
-            solver = physics_backend::kModelSolverFollowGlobal;
+        for (auto& model : dialog->hybridModels)
+            model.solver = physics_backend::kModelSolverFollowGlobal;
         RebuildEngineControls(window, *dialog, true);
         return TRUE;
     case kResetEngineParams:
@@ -673,10 +696,7 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         if (!dialog->hybridModels.empty() && dialog->hybridModelCombo && dialog->hybridSolverCombo) {
             const int mIdx = static_cast<int>(SendMessageW(dialog->hybridModelCombo, CB_GETCURSEL, 0, 0));
             if (mIdx >= 0 && static_cast<std::size_t>(mIdx) < dialog->hybridModels.size()) {
-                const int slot = dialog->hybridModels[static_cast<std::size_t>(mIdx)].slot;
-                const auto it = dialog->draftModelSolvers.find(slot);
-                const std::uint64_t assigned = it != dialog->draftModelSolvers.end()
-                    ? it->second : physics_backend::kModelSolverFollowGlobal;
+                const auto assigned = dialog->hybridModels[static_cast<std::size_t>(mIdx)].solver;
                 int sel = 0;
                 for (std::size_t ci = 0; ci < dialog->hybridChoices.size(); ++ci) {
                     if (dialog->hybridChoices[ci].solver == assigned) { sel = static_cast<int>(ci); break; }
@@ -692,8 +712,8 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             const int cIdx = static_cast<int>(SendMessageW(dialog->hybridSolverCombo, CB_GETCURSEL, 0, 0));
             if (mIdx >= 0 && static_cast<std::size_t>(mIdx) < dialog->hybridModels.size() &&
                 cIdx >= 0 && static_cast<std::size_t>(cIdx) < dialog->hybridChoices.size()) {
-                const int slot = dialog->hybridModels[static_cast<std::size_t>(mIdx)].slot;
-                dialog->draftModelSolvers[slot] = dialog->hybridChoices[static_cast<std::size_t>(cIdx)].solver;
+                dialog->hybridModels[static_cast<std::size_t>(mIdx)].solver =
+                    dialog->hybridChoices[static_cast<std::size_t>(cIdx)].solver;
             }
         }
         return TRUE;

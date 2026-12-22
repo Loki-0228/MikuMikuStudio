@@ -6,6 +6,10 @@
 #include "mikumikustudio/plugin_menu.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/ui_translation.hpp"
+#include "../plugins/localization_service.hpp"
+#include "mikumikustudio/ui_message.hpp"
+#include "mikumikustudio/local_data_path.hpp"
+#include "../plugins/startup_diagnostic_text.hpp"
 #include "mikumikustudio/native_mesh.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
 #include "mikumikustudio/geometry_workers.hpp"
@@ -46,7 +50,7 @@
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
-#include "mikumikustudio/panel_controls.hpp"
+#include "interpolation_link_state.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/effect_api.hpp"
 
@@ -104,6 +108,31 @@ void ReportWindowFailure(const char* operation, const char* message, const char*
     if (runtime_log::ErrorDialogsEnabled()) LegacyUiMessageBoxA(nullptr, message, caption, MB_OK);
 }
 
+void ReportMmeStartupFailure(MMDApp* app, const plugins::LegacyMmeStartupStatus& status) noexcept {
+    try {
+        // MME must start before the graphics subsystem. On failure only, read
+        // the language from the same positional settings as phase 5 below.
+        int saved = -1;
+        FILE* stream = nullptr;
+        const auto path = local_data::File(L"mmconfig.ini");
+        if (!path.empty() && _wfopen_s(&stream, path.c_str(), L"rt") == 0) {
+            if (fscanf_s(stream, "%*d%*d%*d%*d%*d%*d%*d%*d%d", &saved) != 1) saved = -1;
+            fclose(stream);
+        }
+        app->EnglishUI() = ResolveStartupUiLanguage(saved, GetUserDefaultUILanguage());
+        runtime_log::SetUiLanguage(app->EnglishUI());
+        std::wstring text;
+        if (!status.id.empty()) text = plugins::Wide(status.id) + L"\n";
+        if (!status.packageEntry.empty()) text += status.packageEntry.native() + L"\n";
+        text += plugins::StartupDiagnosticText(app->EnglishUI(), status.error);
+        ShowUiMessageBox(app, nullptr, text.c_str(), UiText3(app,
+            L"MMDFacade：MME の読み込みに失敗しました", L"MMDFacade: Failed to load MME",
+            L"MMDFacade：MME 加载失败"), MB_OK | MB_ICONERROR);
+    } catch (...) {
+        // Bootstrap already recorded the original diagnostic.
+    }
+}
+
 }  // namespace
 
 
@@ -124,7 +153,12 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
     // Set the wait policy before a renderer or optional plugin can load VCOMP.
     // GeometryWorkerCount also covers consumers that run without a window.
     InitializeGeometryWorkers();
-    if (!plugins::BootstrapLegacyMme()) return false;
+    const auto& mme = plugins::LegacyMmeStatus();
+    const bool previousFailure = !mme.error.empty();
+    const bool safeToContinue = plugins::BootstrapLegacyMme();
+    if (!previousFailure && !mme.error.empty() && runtime_log::ErrorDialogsEnabled())
+        ReportMmeStartupFailure(app, mme);
+    if (!safeToContinue) return false;
     InstallEffectPathCompatibility();
     HINSTANCE hInstance = static_cast<HINSTANCE>(hInstanceIn);
     auto& s = *app;
@@ -246,13 +280,17 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
     s.SeparateWindowWidth() = winR - winL;
     s.SeparateWindowHeight() = rect.bottom - winT;
     char checkMenu12D = 1;       // -> CheckMenuItem 0x12D
-    int checkPhysicsFrame = 1;        // -> auto-click dlg item 530
+    int checkPhysicsFrame = 1;        // interpolation preference, mirrored by control 530
     int startMaximized = 0;        // maximized
 
     int X = 0, Y = 0, nWidth = 0, nHeight = 0;
     int tmp = 0;
     const LANGID userLanguage = GetUserDefaultUILanguage();
     s.EnglishUI() = ResolveStartupUiLanguage(-1, userLanguage);
+    RegisterBuiltinUiTranslations();
+    plugins::GlobalLocalizationService().SetCurrentLanguage(
+        plugins::LocalizationService::CodeForLegacyUiByte(s.EnglishUI()), false);
+    runtime_log::SetUiLanguage(s.EnglishUI());
     LoadModelInfoLanguagePreference();
     if (fopen_s(&stream, "Data\\mmconfig.ini", "rt") != 0) {    // 0x47B642
         // no config: full-screen defaults
@@ -277,6 +315,9 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         fscanf_s(stream, "%d\n", &s.SidebarWidth());
         if (fscanf_s(stream, "%d\n", &tmp) == 1) {
             s.EnglishUI() = ResolveStartupUiLanguage(tmp, userLanguage);
+            plugins::GlobalLocalizationService().SetCurrentLanguage(
+                plugins::LocalizationService::CodeForLegacyUiByte(s.EnglishUI()), false);
+            runtime_log::SetUiLanguage(s.EnglishUI());
             if (fscanf_s(stream, "%d\n", &runFlagSubsystem) != -1) {
                 int maximized = 0;
                 fscanf_s(stream, "%d\n", &maximized);
@@ -416,6 +457,7 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
 
     skinning::InitializeAutomatic(app, app->Renderer()->device);
 
+    wchar_t startupProject[0x100]{};
     if (app->EnvFileName()[0] != L'\0') {                       // 0x47BD66
         SetCurrentDirectoryW(app->ExeDir());
         wchar_t destination[1000];  // original stack-local reuse, see
@@ -437,11 +479,10 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         // truncating `destination` in place (docs/ARCHITECTURE.md §8).
         wchar_t dirBuf[1000];
         if (pmm_paths::IsProject(destination)) {
-            // The startup command line is a candidate, not an active project.
+            // A project may contain logical model references. Keep the
+            // candidate private until the file providers have registered.
+            wcscpy_s(startupProject, destination);
             app->EnvFileName()[0] = L'\0';
-            if (LoadSceneFile(destination))
-                wcscpy_s(app->DirUser(), 0x3E8,
-                         ExtractDirFromPath(dirBuf, destination, 1000));
         } else if (wcsstr(destination, L".pmd") || wcsstr(destination, L".PMD") ||
                    wcsstr(destination, L".pmx") || wcsstr(destination, L".PMX")) {
             wcscpy_s(app->DirModel(), 0x3E8,
@@ -480,12 +521,13 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         HMENU menu = GetMenu(static_cast<HWND>(s.Hwnd()));
         CheckMenuItem(menu, 0x12D, MF_CHECKED);
     }
-    if (checkPhysicsFrame == 1) {                                            // 0x47C036
-        HWND item = GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kPhysicsFrameCheckbox);
-        SendMessageA(item, BM_SETCHECK, 1, 0);
-    }
+    curve_host::SetLinkAdjacent(s, checkPhysicsFrame == 1);              // 0x47C036
     legacy_playback_map::Attach(app);
     legacy_mmd_plugin::Start(app);
+    if (*startupProject && LoadSceneFile(startupProject)) {
+        wchar_t directory[1000];
+        wcscpy_s(app->DirUser(), 0x3E8, ExtractDirFromPath(directory, startupProject, 1000));
+    }
     InvalidateRect(static_cast<HWND>(s.Hwnd()), nullptr, FALSE);
     return true;
 }

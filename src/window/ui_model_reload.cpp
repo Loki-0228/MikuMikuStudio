@@ -17,11 +17,13 @@
 
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "interpolation_settings.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_model_outline_ui.hpp"
@@ -297,10 +299,14 @@ static void EnterModelModePanel(MMDApp* app, bool importingModel,
         ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focusOld);
     }
     app->state.optflag[0] = 0;
+#if !MMD_ORIGINAL_PROFILE
+    curve_host::EnterInterpolationMode(*app);
+#else
     HWND combo = MainControl(app, 433);
     SendMessageA(combo, CB_DELETESTRING, 5, 0);
     SendMessageA(combo, CB_DELETESTRING, 4, 0);
     SendMessageA(combo, CB_SETCURSEL, 3, 0);
+#endif
 
     if (importingModel && app->state.coordinateSystem == 2)
         app->state.coordinateSystem = 0;
@@ -350,6 +356,7 @@ static void EnterModelModePanel(MMDApp* app, bool importingModel,
         ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focusNew);
         CarryEyeForFocusChange(app, focusOld, focusNew);
     }
+    plugins::NotifyTimelineSelectionChanged(app);
 }
 
 void RebuildModelModePanel(MMDApp* app) {
@@ -369,6 +376,9 @@ void RebuildCameraModePanel(MMDApp* app) {  // was Sub44D780, 0x44D780
     // Item four is the model-mode "all" entry; the three camera entries are
     // appended in its place.
     app->state.optflag[0] = 1;
+#if !MMD_ORIGINAL_PROFILE
+    curve_host::EnterInterpolationMode(*app);
+#else
     HWND combo = MainControl(app, 433);
     SendMessageA(combo, CB_DELETESTRING, 4, 0);
     if (app->EnglishUI() != 0) {
@@ -384,6 +394,7 @@ void RebuildCameraModePanel(MMDApp* app) {  // was Sub44D780, 0x44D780
                      reinterpret_cast<LPARAM>(L"\x3059\x3079\x3066"));
     }
 
+#endif
     SelectionReeval(app);
     ReloadModels(app);
     RefreshLightPanel(app);
@@ -397,6 +408,7 @@ void RebuildCameraModePanel(MMDApp* app) {  // was Sub44D780, 0x44D780
 
     // The current camera key owns the camera panel's eye and attachment.
     ApplyCurrentCameraView(app);
+    plugins::NotifyTimelineSelectionChanged(app);
 }
 
 void EnterCameraModePanelFromTopology(MMDApp* app) {
@@ -475,6 +487,9 @@ void ApplyModelComboSelection(MMDApp* app) {  // was Sub44D940, 0x44D940
     if (selection < 0) return;
     const int mappedSelection = selection > 0 ? FindModelSlotByComboId(app, selection) : -1;
     if (selection > 0 && mappedSelection < 0) return;
+    // Switching models in place skips both mode rebuilds.
+    const bool switchedModel = selection > 0 && !app->CameraMode() &&
+                               app->SelectedModelSlot() != mappedSelection;
 
     if (selection == 0) {
         // A PMM can start in camera mode before selecting a model row. Keep
@@ -616,6 +631,7 @@ void ApplyModelComboSelection(MMDApp* app) {  // was Sub44D940, 0x44D940
     }
     PostLanguageSweep(app);
     PostLanguageSweep2(app);
+    if (switchedModel) plugins::NotifyTimelineSelectionChanged(app);
 }
 
 }  // namespace mikumikustudio

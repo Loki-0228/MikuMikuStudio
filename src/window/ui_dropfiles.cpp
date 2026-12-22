@@ -9,7 +9,7 @@
 // ===========================================================================
 // WM_DROPFILES handler (original __thiscall on `this` = g_Block).  Counts
 // dropped files with DragQueryFileA(hDrop, -1, 0, 0), then loops
-// DragQueryFileW(hDrop, i, szFile, 0x200) and dispatches on the extension
+// DragQueryFileW once per file and dispatches on the extension
 // via wcsstr with the original case-variant needles, in this order:
 //
 //   .pmm (.pmm/.PMM/.Pmm)  project file:
@@ -67,6 +67,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <shellapi.h>
+#include "../plugins/legacy_file_callbacks.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -154,18 +155,18 @@ void WideToSjisPath(char* dst, const wchar_t* src, rsize_t size) {
 }  // namespace
 
 void HandleDropFiles(HDROP hDrop) {
-    struct DropScope {
-        HDROP handle;
-        ~DropScope() { DragFinish(handle); }
-    } drop{hDrop};
+    legacy_mmd_plugin::files::Drop drop(hDrop);
     MMDApp* app = g_Block;
     if (!app) return;
 
-    const UINT fileCount = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+    // Keep the original A count / W path sequence visible to file callbacks.
+    // One extra wchar distinguishes a full valid path from a truncated one.
+    const UINT fileCount = drop.Count();
     for (UINT iFile = 0; iFile < fileCount; ++iFile) {
-        wchar_t szFile[kPathFieldCapacity]{};
-        const UINT length = DragQueryFileW(hDrop, iFile, nullptr, 0);
-        if (length >= _countof(szFile)) {
+        wchar_t szFile[kPathFieldCapacity + 1]{};
+        const UINT length = drop.Path(iFile, szFile, _countof(szFile));
+        if (drop.Aborted()) break;
+        if (length >= kPathFieldCapacity) {
             const wchar_t* text[] = {
                 L"ファイルのパスが長すぎます。短いパスに移動してからやり直してください。",
                 L"The file path is too long. Move the file to a shorter path and try again.",
@@ -175,7 +176,7 @@ void HandleDropFiles(HDROP hDrop) {
             MessageBoxW(MainHwnd(app), text[language], title[language], MB_OK | MB_ICONERROR);
             continue;
         }
-        if (length == 0 || DragQueryFileW(hDrop, iFile, szFile, _countof(szFile)) != length)
+        if (!length || szFile[length] != L'\0' || std::wmemchr(szFile, L'\0', length))
             continue;
 
 #if !MMD_ORIGINAL_PROFILE
@@ -279,67 +280,72 @@ void HandleDropFiles(HDROP hDrop) {
             continue;
         }
 
-        // ---- .bmp / .jpg - backdrop image ----------------------------------
-        if (wcsstr(szFile, L".bmp") || wcsstr(szFile, L".BMP") ||
-            wcsstr(szFile, L".Bmp")) {
-            if (DirMenuChecked(app)) {
-                wcscpy_s(app->DirBg(), 0x3E8, DirOf(app, szFile));
-            }
-        } else {
-            if (!(wcsstr(szFile, L".jpg") || wcsstr(szFile, L".JPG") ||
-                  wcsstr(szFile, L".Jpg"))) {
-                // ---- .wav - wave audio ----
-                if (media::IsAudioPath(szFile)) {
+        // ---- backdrop image ------------------------------------------------
 #if !MMD_ORIGINAL_PROFILE
-                    if(plugins::TryLoadBoundAudio(app,szFile,DirMenuChecked(app)))continue;
+        // Accept the same image formats as the background picker.
+        const auto* extension = std::wcsrchr(szFile, L'.');
+        const bool picture = extension && (!_wcsicmp(extension, L".bmp") || !_wcsicmp(extension, L".jpg") ||
+            !_wcsicmp(extension, L".jpeg") || !_wcsicmp(extension, L".png") || !_wcsicmp(extension, L".tga") ||
+            !_wcsicmp(extension, L".dds") || !_wcsicmp(extension, L".dib") || !_wcsicmp(extension, L".pfm") ||
+            !_wcsicmp(extension, L".hdr"));
+        const bool remember = picture;
+#else
+        const bool remember = wcsstr(szFile, L".bmp") || wcsstr(szFile, L".BMP") || wcsstr(szFile, L".Bmp");
+        const bool picture = remember || wcsstr(szFile, L".jpg") || wcsstr(szFile, L".JPG") || wcsstr(szFile, L".Jpg");
 #endif
-                    wcscpy_s(app->state.wavPath, 0x100, szFile);  // 0xD0
-                    if (DirMenuChecked(app)) {
-                        wcscpy_s(app->DirWave(), 0x3E8, DirOf(app, szFile));  // 0xA3480
+        if (remember && DirMenuChecked(app)) wcscpy_s(app->DirBg(), 0x3E8, DirOf(app, szFile));
+        if (!picture) {
+            // ---- .wav - wave audio ----
+            if (media::IsAudioPath(szFile)) {
+#if !MMD_ORIGINAL_PROFILE
+                if(plugins::TryLoadBoundAudio(app,szFile,DirMenuChecked(app)))continue;
+#endif
+                wcscpy_s(app->state.wavPath, 0x100, szFile);  // 0xD0
+                if (DirMenuChecked(app)) {
+                    wcscpy_s(app->DirWave(), 0x3E8, DirOf(app, szFile));  // 0xA3480
+                }
+                // original: sub_418500(this) reads the path from app+208;
+                // the stub interface takes the path - pass the same buffer
+                LoadWaveFile(app);                                // 0x418500
+                app->SceneModified() = 1;
+            } else {
+                // ---- .vsq - VOCALOID sequence ----
+                if (wcsstr(szFile, L".vsq") || wcsstr(szFile, L".VSQ") ||
+                    wcsstr(szFile, L".Vsq")) {
+                    if (app->state.optflag[0] != 0) {
+                        if (app->EnglishUI())
+                            LegacyUiMessageBoxA(MainHwnd(app), "Not selected model!",
+                                        "open vsq data", MB_OK);
+                        else
+                            LegacyUiMessageBoxA(MainHwnd(app), kJpVsqText, "vsq",
+                                        MB_OK);
+                    } else {
+                        LoadVsqFile(app, szFile);                   // 0x435FE0
                     }
-                    // original: sub_418500(this) reads the path from app+208;
-                    // the stub interface takes the path - pass the same buffer
-                    LoadWaveFile(app);                                // 0x418500
-                    app->SceneModified() = 1;
                 } else {
-                    // ---- .vsq - VOCALOID sequence ----
-                    if (wcsstr(szFile, L".vsq") || wcsstr(szFile, L".VSQ") ||
-                        wcsstr(szFile, L".Vsq")) {
+                    // ---- .oni - OpenNI/Kinect data ----
+                    if (wcsstr(szFile, L".oni") || wcsstr(szFile, L".ONI") ||
+                        wcsstr(szFile, L".Oni")) {
                         if (app->state.optflag[0] != 0) {
                             if (app->EnglishUI())
-                                LegacyUiMessageBoxA(MainHwnd(app), "Not selected model!",
-                                            "open vsq data", MB_OK);
+                                LegacyUiMessageBoxA(MainHwnd(app), "Please select model!",
+                                            "open oni data", MB_OK);
                             else
-                                LegacyUiMessageBoxA(MainHwnd(app), kJpVsqText, "vsq",
+                                LegacyUiMessageBoxA(MainHwnd(app), kJpOniText, "oni",
                                             MB_OK);
                         } else {
-                            LoadVsqFile(app, szFile);                   // 0x435FE0
-                        }
-                    } else {
-                        // ---- .oni - OpenNI/Kinect data ----
-                        if (wcsstr(szFile, L".oni") || wcsstr(szFile, L".ONI") ||
-                            wcsstr(szFile, L".Oni")) {
-                            if (app->state.optflag[0] != 0) {
-                                if (app->EnglishUI())
-                                    LegacyUiMessageBoxA(MainHwnd(app), "Please select model!",
-                                                "open oni data", MB_OK);
-                                else
-                                    LegacyUiMessageBoxA(MainHwnd(app), kJpOniText, "oni",
-                                                MB_OK);
-                            } else {
-                                if (app->state.depthDeviceEnabled != 0)
-                                    DisableKinect(app);                // 0x42A020
-                                char sjisPath[256];
-                                WideToSjisPath(sjisPath, szFile, 256);  // 0x407910
-                                OpenNiInit(app, sjisPath);             // 0x429CB0
-                            }
+                            if (app->state.depthDeviceEnabled != 0)
+                                DisableKinect(app);                // 0x42A020
+                            char sjisPath[256];
+                            WideToSjisPath(sjisPath, szFile, 256);  // 0x407910
+                            OpenNiInit(app, sjisPath);             // 0x429CB0
                         }
                     }
                 }
-                continue;  // 0x461A65 (LABEL_64)
             }
+            continue;  // 0x461A65 (LABEL_64)
         }
-        // .bmp or .jpg matched: backdrop tail shared at 0x46199F
+        // Picture matched: backdrop tail shared at 0x46199F
 #if MMD_ORIGINAL_PROFILE
         wcscpy_s(app->state.pictureBackgroundPath, 0x100, szFile);
         LoadBackgroundPicture(app);

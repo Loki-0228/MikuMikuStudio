@@ -157,6 +157,7 @@
 
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "parameter_readout.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -168,6 +169,7 @@
 #include "../model/keyframe_common.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_axis.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/native_bone_registration.hpp"
 #include "../plugins/native_key_commands.hpp"
@@ -256,8 +258,7 @@ void SyncMorphRow(MMDApp* app, HWND hwnd, std::size_t lane, int comboId,
     const std::int32_t idx = model->selectedMorphs[lane];
     if (idx < 0 || static_cast<std::uint32_t>(idx) >= model->morphCount) return;
     const float v = model->morphs[idx].value;
-    SendMessageA(GetDlgItem(hwnd, spinId), TBM_SETPOS, 1,
-                 static_cast<LPARAM>(static_cast<std::int32_t>(v * 100.0)));
+    SendMessageA(GetDlgItem(hwnd, spinId), TBM_SETPOS, 1, ui::HundredthTick(v));
     char buf[0x100];
     sprintf_s(buf, 0x100u, "%5.4f", static_cast<double>(v));
     SetWindowTextA(GetDlgItem(hwnd, textId), buf);
@@ -301,6 +302,9 @@ void MorphStep(MMDApp* app, HWND hwnd, std::size_t lane, int comboId,
         if (mdl::Mdl(m)->morphs[idx].panel == static_cast<mdl::MorphPanel>(lane + 1))
             break;
     }
+#if !MMD_ORIGINAL_PROFILE
+    PublishMorphPanelChange(app, static_cast<unsigned>(lane));
+#endif
     SyncMorphRow(app, hwnd, lane, comboId, spinId, textId, next);
 }
 
@@ -838,8 +842,8 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
     case panel::kAdaptiveShadowCheckbox: {
         app->AdaptiveShadowResolution() = SendMessageW(GetDlgItem(hwnd, panel::kAdaptiveShadowCheckbox),
             BM_GETCHECK, 0, 0) == BST_CHECKED;
-        // Only the allocation policy changes. Coverage and its keyframed
-        // fractional value remain shared by both modes.
+        // Discard the previous mode's maps without quantizing the keyed range.
+        shadow_filter::Invalidate(app);
         SaveShadowResolutionPreference(app);
         SyncSelfShadowControls(app);
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -875,6 +879,11 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         locale->hdrTexture = nullptr;
         locale->shadowDepthSurface = nullptr;
         locale->shadowSurface = nullptr;
+#if !MMD_ORIGINAL_PROFILE
+        shadow_filter::Invalidate(app);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        PostViewRefresh(app);
+#endif
         break;
     }
 

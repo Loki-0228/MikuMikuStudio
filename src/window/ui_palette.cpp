@@ -112,7 +112,7 @@ char g_scaleReadoutText[64] = {};
 //   M = bone_scale::Pose(model, bone)   the stored scale matrix
 //   R = Inverse(M) * Linear(matInit)    the bone's rigid basis - exactly the
 //       `bases[i]` the edit path conjugates its world increments through,
-//       computed after ApplyTransforms has installed the corrected matrices
+//       read from the corrected matrix or its pending linear part
 //   d = the coordinate-selector axis direction (view axis / world unit axis /
 //       e_i * BoneLocalAxes * Linear(matInit))
 //   u = d * R^-1                        that direction in the basis M lives in
@@ -136,14 +136,37 @@ bool BoneScaleReadoutAt(MMDApp* app, int boneIdx, float out[3]) {
         return false;
 
     const bone_scale::Matrix scale = bone_scale::Pose(model, boneIdx);
-    if (bone_scale::Identity(scale))
-        return true;                        // the default 1,1,1
+    // A uniform factor is independent of the coordinate selector, even
+    // before the first evaluated frame has supplied a usable rigid basis.
+    const auto& v = scale.v;
+    if (v[0] == v[4] && v[4] == v[8] && !v[1] && !v[2] && !v[3] && !v[5] && !v[6] && !v[7]) {
+        out[0] = out[1] = out[2] = std::fabs(v[0]);
+        return true;
+    }
 
-    // The basis must match the edit path's, which reads the corrected bone
-    // matrices (bone_scale.cpp ApplyScaleIncrement).
-    bone_scale::ApplyTransforms(model);
-    const bone_scale::Matrix current =
-        bone_scale::Linear(bones[boneIdx].matInit);
+    // Match BuildTransformsFromRigid without installing a cache or evaluating
+    // the whole model on selection. Pivots only affect translation. Inherited
+    // scale precedes the rigid basis, with the local scale applied last.
+    auto current = bone_scale::Linear(bones[boneIdx].matInit);
+    if (!bone_scale::TransformsApplied(model)) {
+        std::vector<bone_scale::Matrix> parents;
+        const auto count = mdl::Mdl(model)->boneCount;
+        int parent = bones[boneIdx].parent;
+        for (unsigned depth = 0; parent >= 0 && unsigned(parent) < count && parent != boneIdx; ++depth) {
+            if (depth >= count) return false;
+            const auto ancestor = bone_scale::Pose(model, parent);
+            if (!bone_scale::Identity(ancestor)) parents.push_back(ancestor);
+            if (bones[parent].parent == parent) break;
+            parent = bones[parent].parent;
+        }
+        if (!parents.empty()) {
+            auto inherited = parents.back();
+            for (auto p = parents.rbegin() + 1; p != parents.rend(); ++p)
+                inherited = bone_scale::Multiply(*p, inherited);
+            current = bone_scale::Multiply(inherited, current);
+        }
+        current = bone_scale::Multiply(scale, current);
+    }
     bone_scale::Matrix inverseScale;
     if (!bone_scale::Inverse(scale, inverseScale))
         return true;

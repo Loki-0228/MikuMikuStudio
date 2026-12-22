@@ -10,6 +10,8 @@
 #include "../app/recording_ack_wait.hpp"
 #include "../plugins/native_model_physics.hpp"
 #include "../plugins/native_floor_history.hpp"
+#include "../plugins/localization_service.hpp"
+#include "ui_language_settings.hpp"
 // ===========================================================================
 // CommandDispatch family: View/Edit option-menu cases 251..303 (0x47E8A0)
 // ===========================================================================
@@ -269,6 +271,9 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/ui_control_readout.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
+#include "parameter_readout.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 #include "mikumikustudio/pmm_project_settings.hpp"
 #include "mikumikustudio/view_options.hpp"
@@ -745,32 +750,58 @@ void FinishBoundModelOrder(ModelOrderDialogState& state, INT_PTR response) {
 }
 #endif
 
-// VA 0x00466370 - gravity-setting dialog (266) edit subclass: WM_KEYDOWN +
-// VK_RETURN reads the edit (0x2C5..0x2C9 = 709..713) as a float and applies
-// it through 0x45FD80 with channel 0..4; edits 710..712 additionally park
-// the percent value on their trackbars 637..639 (TBM_SETPOS, dbl 0x52B8E0
-// = 100.0). Common-controls subclassing keeps the original procedure per
-// control without truncating pointers or sharing another dialog's scratch.
-LRESULT CALLBACK GravitySettingEditSubclassProc(  // was Sub466370, VA 0x00466370
+void EchoGravityDirection(HWND dialog, int axis, float value) {
+    const auto edit = GetDlgItem(dialog, panel::kGravityDirXEdit + axis);
+    char text[64]{};
+    sprintf_s(text, sizeof(text), "%3.2f", double(value));
+    // WM_SETTEXT synchronously sends EN_CHANGE back into this dialog.
+    bake::ScopedUiInputGate gate;
+    if (ui::SetReadoutTextIfChangedA(edit, text))
+        ui::PaintPendingReadout(edit);
+}
+
+enum class GravityEdit { Change, Enter, Blur };
+void ApplyGravityEdit(MMDApp* app, HWND edit, GravityEdit event) {
+    const HWND dialog = app->GravitySettingDialog();
+    if (!dialog || !edit || bake::UiLocked()) return;
+    const int id = GetDlgCtrlID(edit);
+    if (id < panel::kGravityAccelEdit || id > panel::kGravityNoiseEdit ||
+        edit != GetDlgItem(dialog, id)) return;
+    char text[256]{};
+    GetWindowTextA(edit, text, sizeof(text));
+    const float value = static_cast<float>(std::atof(text));
+    if (event == GravityEdit::Blur) {
+        if (value != app->GravityY()) EchoGravityDirection(dialog, 1, app->GravityY());
+        return;
+    }
+    const auto previousY = app->GravityY();
+    SetGravityChannel(app, id - panel::kGravityAccelEdit, value);
+    if (id >= panel::kGravityDirXEdit && id <= panel::kGravityDirZEdit) {
+        const int axis = id - panel::kGravityDirXEdit;
+        ui::SetTrackbarPositionIfChanged(GetDlgItem(dialog, panel::kGravityDirXSlider + axis),
+                                         ui::HundredthTick(app->GravityDirection()[axis]));
+    }
+    // A zero vector is corrected to positive Y. Leave an in-progress Y
+    // draft alone so the user can finish typing values such as "0.53".
+    if (id != panel::kGravityDirYEdit && previousY != app->GravityY()) {
+        ui::SetTrackbarPositionIfChanged(GetDlgItem(dialog, panel::kGravityDirYSlider),
+                                         ui::HundredthTick(app->GravityY()));
+        EchoGravityDirection(dialog, 1, app->GravityY());
+    } else if (id == panel::kGravityDirYEdit && event == GravityEdit::Enter && value != app->GravityY()) {
+        EchoGravityDirection(dialog, 1, app->GravityY());
+    }
+}
+
+LRESULT CALLBACK GravitySettingEditSubclassProc(
     HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
     UINT_PTR subclassId, DWORD_PTR refData) {
-    auto* app = reinterpret_cast<MMDApp*>(refData);
     if (msg == WM_KEYDOWN && wParam == VK_RETURN) {
-        const HWND dlg = app->GravitySettingDialog();
-        char buf[0x100];
-        for (int ch = 0; ch < 5; ++ch) {
-            if (hwnd != GetDlgItem(dlg, panel::kGravityAccelEdit + ch))
-                continue;
-            GetWindowTextA(hwnd, buf, 0x100);
-            const float v = static_cast<float>(atof(buf));
-            if (ch >= 1 && ch <= 3)
-                SendMessageA(GetDlgItem(dlg, panel::kGravityDirXSlider + ch - 1),
-                             TBM_SETPOS, 1,
-                             static_cast<int>(v * 100.0));  // dbl 0x52B8E0
-            SetGravityChannel(app, ch, v);                   // 0x45FD80
-            return 0;
-        }
+        ApplyGravityEdit(reinterpret_cast<MMDApp*>(refData), hwnd, GravityEdit::Enter);
+        return 0;
     }
+    if (msg == WM_KILLFOCUS && GetDlgCtrlID(hwnd) == panel::kGravityDirYEdit &&
+        SendMessageW(hwnd, EM_GETMODIFY, 0, 0))
+        ApplyGravityEdit(reinterpret_cast<MMDApp*>(refData), hwnd, GravityEdit::Blur);
     if (msg == WM_NCDESTROY)
         RemoveWindowSubclass(hwnd, GravitySettingEditSubclassProc, subclassId);
     return DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -855,17 +886,7 @@ void ApplyGravitySettingDialog(MMDApp* app) {  // was Sub460080, VA 0x00460080
     if (camera == nullptr || light == nullptr || shadow == nullptr ||
         gravity == nullptr)
         return;
-    for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(camera); i < capacity; ++i) camera[i].selected = 0;
-    for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(light); i < capacity; ++i) light[i].selected = 0;
-    for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(shadow); i < capacity; ++i) shadow[i].selected = 0;
-    for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(gravity); i < capacity; ++i) gravity[i].selected = 0;
-    for (int slot = 0; slot < 255; ++slot) {
-        mdl::AccessoryKey* acc = app->AccessoryKeys(slot);
-        if (acc == nullptr)
-            continue;
-        for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(acc); i < capacity; ++i)
-            acc[i].selected = 0;
-    }
+    ClearGlobalFrameSelection(app);
     RegisterGravityKeyCurrent(app, app->state.currentFrame);  // 0x412B20
     RefreshRequest(-4);                                       // 0x440AC0
     PanelPaint(app);                                          // 0x414610
@@ -1239,7 +1260,8 @@ INT_PTR CALLBACK EdgeThicknessDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                      std::isfinite(fps)?int((std::clamp)(double(fps)*100.0,0.0,200.0)):0);
         LayoutEdgeThicknessScale(hDlg);
 #if !MMD_ORIGINAL_PROFILE
-        plugins::InitializeBoundModelOutline(*app,hDlg);
+        if (!plugins::InitializeBoundModelOutline(*app,hDlg))
+            ui::GuardTrackbarWheel(GetDlgItem(hDlg, panel::kEdgeThicknessSlider));
 #endif
         break;
     }
@@ -1540,7 +1562,7 @@ INT_PTR CALLBACK ModelCalculateOrderDlgProc(HWND dialog, UINT message, WPARAM wp
 // at app+0xA0CCC.  WM_INITDIALOG: top-most gate; subclass edits 709..713
 // with sub_466370 (old proc of 709 saved at app+0xA0C50); sub_423160 init.
 // WM_COMMAND: checkbox 731 mirrors app+0xA0CD4 and enables edit 713;
-// EN_UPDATE on 709..713 -> atof + sub_45FD80(idx, f) (710..712 also sync
+// EN_CHANGE on 709..713 -> atof + sub_45FD80(idx, f) (710..712 also sync
 // their trackbars 637..639); id 1 -> sub_460080; id 2 -> DestroyWindow,
 // app+0xA0CCC = 0, sub_412330, return 1.  WM_HSCROLL on trackbars
 // 637/638/639 -> TBM_GETPOS/100 -> "%3.2f" into 710/711/712 + sub_45FD80.
@@ -1558,6 +1580,10 @@ INT_PTR CALLBACK GravitySettingDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                               0, reinterpret_cast<DWORD_PTR>(app));
         }
         InitGravityDialog(hDlg);  // 0x423160
+#if !MMD_ORIGINAL_PROFILE
+        for (int id = panel::kGravityDirXSlider; id <= panel::kGravityDirZSlider; ++id)
+            ui::GuardTrackbarWheel(GetDlgItem(hDlg, id));
+#endif
         return 0;
     }
     if (msg == WM_COMMAND) {
@@ -1570,33 +1596,8 @@ INT_PTR CALLBACK GravitySettingDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                 app->state.gravityNoiseEnabled = 0;
                 EnableWindow(GetDlgItem(hDlg, panel::kGravityNoiseEdit), FALSE);
             }
-        } else if (HIWORD(wParam) == 768 /*EN_UPDATE*/) {
-            char buf[0x100];
-            if (hCtrl == GetDlgItem(app->GravitySettingDialog(), panel::kGravityAccelEdit)) {
-                GetWindowTextA(hCtrl, buf, 256);
-                SetGravityChannel(app,0, static_cast<float>(atof(buf)));  // 0x45FD80
-            } else if (hCtrl == GetDlgItem(app->GravitySettingDialog(), panel::kGravityDirXEdit)) {
-                GetWindowTextA(hCtrl, buf, 256);
-                const float f = static_cast<float>(atof(buf));
-                SendMessageA(GetDlgItem(app->GravitySettingDialog(), panel::kNumInputPosXEdit),
-                             TBM_SETPOS, 1, (int)(f * 100.0));
-                SetGravityChannel(app,1, f);  // 0x45FD80
-            } else if (hCtrl == GetDlgItem(app->GravitySettingDialog(), panel::kGravityDirYEdit)) {
-                GetWindowTextA(hCtrl, buf, 256);
-                const float f = static_cast<float>(atof(buf));
-                SendMessageA(GetDlgItem(app->GravitySettingDialog(), panel::kNumInputPosYEdit),
-                             TBM_SETPOS, 1, (int)(f * 100.0));
-                SetGravityChannel(app,2, f);  // 0x45FD80
-            } else if (hCtrl == GetDlgItem(app->GravitySettingDialog(), panel::kGravityDirZEdit)) {
-                GetWindowTextA(hCtrl, buf, 256);
-                const float f = static_cast<float>(atof(buf));
-                SendMessageA(GetDlgItem(app->GravitySettingDialog(), panel::kNumInputPosZEdit),
-                             TBM_SETPOS, 1, (int)(f * 100.0));
-                SetGravityChannel(app,3, f);  // 0x45FD80
-            } else if (hCtrl == GetDlgItem(app->GravitySettingDialog(), panel::kGravityNoiseEdit)) {
-                GetWindowTextA(hCtrl, buf, 256);
-                SetGravityChannel(app,4, static_cast<float>(atof(buf)));  // 0x45FD80
-            }
+        } else if (HIWORD(wParam) == EN_CHANGE) {
+            ApplyGravityEdit(app, hCtrl, GravityEdit::Change);
         } else if (id == 1) {
             ApplyGravitySettingDialog(app);  // 0x460080
         } else if (id == 2) {
@@ -1610,33 +1611,21 @@ INT_PTR CALLBACK GravitySettingDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     if (msg != WM_HSCROLL) {
         return 0;
     }
-    if (hCtrl == GetDlgItem(hDlg, panel::kNumInputPosXEdit)) {
-        const double v =
-            static_cast<double>(
-                SendMessageA(hCtrl, TBM_GETPOS, 0, 0)) /
-            100.0;
-        char buf[0x100];
-        sprintf_s(buf, 0x100, "%3.2f", v);
-        SetWindowTextA(GetDlgItem(hDlg, panel::kGravityDirXEdit), buf);
-        SetGravityChannel(app,1, static_cast<float>(v));  // 0x45FD80
-    } else if (hCtrl == GetDlgItem(hDlg, panel::kNumInputPosYEdit)) {
-        const double v =
-            static_cast<double>(
-                SendMessageA(hCtrl, TBM_GETPOS, 0, 0)) /
-            100.0;
-        char buf[0x100];
-        sprintf_s(buf, 0x100, "%3.2f", v);
-        SetWindowTextA(GetDlgItem(hDlg, panel::kGravityDirYEdit), buf);
-        SetGravityChannel(app,2, static_cast<float>(v));  // 0x45FD80
-    } else if (hCtrl == GetDlgItem(hDlg, panel::kNumInputPosZEdit)) {
-        const double v =
-            static_cast<double>(
-                SendMessageA(hCtrl, TBM_GETPOS, 0, 0)) /
-            100.0;
-        char buf[0x100];
-        sprintf_s(buf, 0x100, "%3.2f", v);
-        SetWindowTextA(GetDlgItem(hDlg, panel::kGravityDirZEdit), buf);
-        SetGravityChannel(app,3, static_cast<float>(v));  // 0x45FD80
+    if (!hCtrl || bake::UiLocked()) return 0;
+    const int id = GetDlgCtrlID(hCtrl);
+    if (id < panel::kGravityDirXSlider || id > panel::kGravityDirZSlider ||
+        hCtrl != GetDlgItem(hDlg, id)) return 0;
+    const int axis = id - panel::kGravityDirXSlider;
+    const auto tick = SendMessageW(hCtrl, TBM_GETPOS, 0, 0);
+    const auto value = static_cast<float>(double(tick) / 100.);
+    const auto previousY = app->GravityY();
+    SetGravityChannel(app, axis + 1, value);
+    EchoGravityDirection(hDlg, axis, app->GravityDirection()[axis]);
+    // The channel setter corrects an all-zero vector to (0, 0.1, 0).
+    if ((axis == 1 ? value : previousY) != app->GravityY()) {
+        ui::SetTrackbarPositionIfChanged(GetDlgItem(hDlg, panel::kGravityDirYSlider),
+                                         ui::HundredthTick(app->GravityY()));
+        if (axis != 1) EchoGravityDirection(hDlg, 1, app->GravityY());
     }
     return 1;
 }
@@ -2247,6 +2236,18 @@ static void RunBoundModelMultiply(MMDApp& app, HWND owner, plugins::ModelMultipl
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI model multiply refused: %d", result);
 }
 #endif
+void SwitchUiLanguage(MMDApp* app, const std::string& code) {
+    auto& languages = plugins::GlobalLocalizationService();
+    if (code.empty()) {
+        languages.CycleLanguage(true);
+    } else if (code == languages.CurrentLanguage() || languages.SetCurrentLanguage(code, true) != MMS_OK) {
+        return;
+    }
+    app->EnglishUI() = plugins::LocalizationService::LegacyUiByteForCode(languages.CurrentLanguage());
+    LocalizeUI(app);
+    plugins::PluginNotifyLanguageChanged(app);
+}
+
 void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
                  std::uint16_t notify) {
     (void)notify;  // see header: the default handler's notify gate can never
@@ -2405,18 +2406,11 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     }
 
     // ------------------------------------------------------------------
-    // 260 (0x0048A862): toggle English UI (byte 0xA0B4C), then the
-    // language sweep (0x441AD0 LocalizeUI) and UI refresh (0x40B5A0).
+    // 260 (0x0048A862): advance to the next registered interface language.
     // ------------------------------------------------------------------
-    case 260: {
-        const std::uint8_t cur =
-            app->state.englishUI;
-        // Cycle Japanese(0) -> English(1) -> Chinese(2) -> Japanese(0).
-        app->state.englishUI = static_cast<std::uint8_t>((cur + 1) % 3);
-        LocalizeUI(app);                             // 0x441AD0
-        plugins::PluginNotifyLanguageChanged(app);
+    case 260:
+        SwitchUiLanguage(app);
         return;
-    }
 
     // ------------------------------------------------------------------
     // 261 (0x0048A958): enhance-model dialog (0x2AA EN / 0x2A9 JP,
@@ -2552,7 +2546,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // ------------------------------------------------------------------
     case 265: {
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::TrySetBoundPhysicsMode(app, 1)) return;
+        if (plugins::TrySetBoundPhysicsMode(app, 1)) { app->NotifyPhysicsReset(); return; }
 #endif
         app->PlaybackPhysicsMode() = 1;
         CheckMenuItem(GetMenu(hwnd), 0x10D, MF_UNCHECKED);
@@ -2568,12 +2562,13 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             }
         }
         app->PhysicsResetPending() = 1;
+        app->NotifyPhysicsReset();
         return;
     }
 
     case 269: {
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::TrySetBoundPhysicsMode(app, 2)) return;
+        if (plugins::TrySetBoundPhysicsMode(app, 2)) { app->NotifyPhysicsReset(); return; }
 #endif
         app->PlaybackPhysicsMode() = 2;
         CheckMenuItem(GetMenu(hwnd), 0x10D, MF_CHECKED);
@@ -2587,12 +2582,13 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             }
         }
         app->PhysicsResetPending() = 1;
+        app->NotifyPhysicsReset();
         return;
     }
 
     case 270: {
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::TrySetBoundPhysicsMode(app, 3)) return;
+        if (plugins::TrySetBoundPhysicsMode(app, 3)) { app->NotifyPhysicsReset(); return; }
 #endif
         app->PlaybackPhysicsMode() = 3;
         CheckMenuItem(GetMenu(hwnd), 0x10D, MF_UNCHECKED);
@@ -2606,12 +2602,13 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             }
         }
         app->PhysicsResetPending() = 1;
+        app->NotifyPhysicsReset();
         return;
     }
 
     case 272: {
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::TrySetBoundPhysicsMode(app, 0)) return;
+        if (plugins::TrySetBoundPhysicsMode(app, 0)) { app->NotifyPhysicsReset(); return; }
 #endif
         app->PlaybackPhysicsMode() = 0;
         CheckMenuItem(GetMenu(hwnd), 0x10D, MF_UNCHECKED);
@@ -2624,6 +2621,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
                 ModelBonePhysicsModeApply(model, app->PlaybackPhysicsMode());
             }
         }
+        app->NotifyPhysicsReset();
         return;
     }
 
@@ -2662,6 +2660,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     case 268:
         app->state.dialogFlags[9] = 1;
         app->PhysicsResetPending() = 1;
+        app->NotifyPhysicsReset();
         return;
 
     // ------------------------------------------------------------------
@@ -2753,6 +2752,10 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             }
         }
         PanelPaint(app);  // 0x414610
+#if !MMD_ORIGINAL_PROFILE
+        // Refresh even when a replacement panel has detached the bitmap.
+        SelectionReeval(app);
+#endif
         return;
     }
 

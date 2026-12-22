@@ -69,7 +69,7 @@ void SetReadoutText(MMDApp* app, HWND edit, const char* text) {
     // Deferred common-history refresh can arrive after the user moved focus.
     // Preserve that individual draft while still refreshing every other edit
     // and all of PostViewRefresh's derived pose/projection state.
-    preservePending = preservePending || plugins::BoundNativePoseHistory(app);
+    preservePending = preservePending || plugins::BoneCommandHistory(app);
 #else
     (void)app;
 #endif

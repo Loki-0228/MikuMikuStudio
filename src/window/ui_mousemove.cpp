@@ -1,5 +1,8 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/negative_frames.hpp"
+#include "timeline_press.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
+#include "curve_publication.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
 // ===========================================================================
 // VA 0x00444CC0 - HandleMouseMove  (original: sub_444CC0)
@@ -69,6 +72,7 @@
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "timeline_rows.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -92,11 +96,7 @@ void ApplyAccessoryTrack(MMDApp* a, int idx);     // 0x413120 (accessory_paste.c
 
 namespace {
 
-// --- deferred: the accessory hit grid stays offset-addressed -------
-// (x64 xlate only carries its first 800 element entries)
-
 // --- layout constants -------------------------------------------------------
-constexpr int kRowPitch = 13;     // 0x0D  hover row pitch
 constexpr int kColPitch = 14;     // 0x0E  hover column pitch (bands)
 constexpr int kGridX0 = 94;       // 0x5E  first hover row x
 constexpr int kColY0 = 209;       // 0xD1  first hover column y (display)
@@ -301,12 +301,6 @@ inline unsigned char HoverFlag(MMDApp* app) {
     return static_cast<unsigned char>(!app->CtrlModifierActive());
 }
 
-void SetAccessorySelected(MMDApp* app, int slot, int keyIndex,
-                          std::uint8_t selected) {
-    auto* keys = app->AccessoryKeys(slot);
-    keys[keyIndex].selected = selected;
-}
-
 }  // namespace
 
 // ===========================================================================
@@ -322,6 +316,9 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
         if (app->MouseX() != X || app->MouseY() != Y) {
             app->MouseX() = X;
             app->MouseY() = Y;
+#if !MMD_ORIGINAL_PROFILE
+            if (interpolation_ui::MoveRateDraft(*app, {X, Y})) return;
+#endif
             DragInterpolationControlPoint(app);
         }
         return;
@@ -337,6 +334,40 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
         UpdateSidebarResize(app);
         return;
     }
+#if !MMD_ORIGINAL_PROFILE
+    if (app->timelineNameResizeDragging) {
+        RECT client{};
+        GetClientRect(app->MainWindow(), &client);
+        const auto layout = MainPanelLayout(app, client.bottom);
+        const int maxRight = std::max(kMinTimelineNameColumnRight,
+            std::min(kMaxTimelineNameColumnRight, layout.DesignPixels(app->SidebarWidth()) - 40));
+        const int next = std::clamp(layout.DesignX(X), kMinTimelineNameColumnRight, maxRight);
+        if (app->timelineNameWidthDesign != next) {
+            app->timelineNameWidthDesign = next;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+            if (app->PanelDC() && app->Renderer()) {
+                RefreshRowSelectionUi(app, false);
+                if (app->WaveEnabled() && app->Audio() && app->Audio()->timelineDC)
+                    TimelineDrawTicks(app->TimelineStartFrame(), app->SidebarWidth());
+            }
+#endif
+            RECT damage{layout.Pixels(6), layout.RulerTop(), app->SidebarWidth(), layout.timelineBottom};
+            InvalidateRect(app->MainWindow(), &damage, FALSE);
+        }
+        SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZEWE)));
+        return;
+    }
+    if (!IsSidebarHidden(app) && app->MainWindow()) {
+        RECT client{};
+        GetClientRect(app->MainWindow(), &client);
+        const auto layout = MainPanelLayout(app, client.bottom);
+        const int nameGripX = layout.Pixels(6) + layout.Pixels(layout.nameColumnRight - 6);
+        if (Y >= layout.GridTop() && Y < layout.timelineBottom &&
+            X >= nameGripX - 3 && X <= nameGripX + 3) {
+            SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZEWE)));
+        }
+    }
+#endif
 
     // --- 1. hide-rect gates (0x444CC6) -------------------------------------
     if (app->state.a06B5 != 0) {
@@ -361,7 +392,13 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
     }
 
     // --- 2. position store + cursor switching (0x444D5B) -------------------
-    if (app->MouseY() != Y || app->MouseX() != X) {
+    // Frame polling may already have updated the keyboard state. Compare
+    // with the last applied range, not the previous keyboard poll.
+    const auto& prior = timeline_press::marqueeInput;
+    const bool modifierChange = !build_profile::original && app->SelectionBoxDragging() &&
+        !app->TimelineSelectionChanged() && prior.sampled &&
+        (prior.ctrl != app->CtrlModifierActive() || prior.shift != app->ShiftModifierActive());
+    if (app->MouseY() != Y || app->MouseX() != X || modifierChange) {
         const int previousX = app->MouseX();
         app->MouseX() = X;
         app->MouseY() = Y;
@@ -382,11 +419,12 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
         RECT rc;
         GetClientRect(static_cast<HWND>(app->Hwnd()), &rc);
         const auto layout = MainPanelLayout(app, rc.bottom);
-        if ((app->SidebarWidth() <=
+        const int framePitch = layout.FramePitch();
+        if (!IsSidebarHidden(app) && ((app->SidebarWidth() <=
                  app->MouseX() && app->MouseY() <= layout.bottomTop + 2 &&
              app->MouseX() <=
                  app->SidebarWidth() + 6) &
-            (app->FloatingWindow() == nullptr)) {
+            (app->FloatingWindow() == nullptr))) {
             SetCursor(LoadCursorA(nullptr,
                                   reinterpret_cast<LPCSTR>(
                                       static_cast<INT_PTR>(0x7F84))));  // IDC_SIZEWE
@@ -403,9 +441,9 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
             const int row =
                 (layout.DesignX(app->MouseX()) -
                  app->SelectionBoxAnchorX() - 6) /
-                kRowPitch;  // v15 == v257 (magic /13 = truncating)
+                framePitch;  // v15 == v257 (magic /13 = truncating)
             const int previousRow =
-                (layout.DesignX(previousX) - app->SelectionBoxAnchorX() - 6) / kRowPitch;
+                (layout.DesignX(previousX) - app->SelectionBoxAnchorX() - 6) / framePitch;
             // A click or vertical/sub-cell motion does not move any keys.
             // Avoid rewriting every selected key and re-seeking physics until
             // the frame offset changes; returning to offset zero still applies.
@@ -518,13 +556,14 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
             const int mouseY = layout.DesignY(std::min(app->MouseY(), layout.timelineBottom));
             const int yTop = std::min(anchorY, mouseY);
             const int yBottom = std::max(anchorY, mouseY);
-            int rowStart = (xStart - kGridX0) / kRowPitch;  // 0x4460BC
-            if (xStart - kRowPitch * rowStart - kGridX0 <= 6)
+            const int gridX0 = kGridX0 + layout.NameColumnShift();
+            int rowStart = (xStart - gridX0) / framePitch;  // 0x4460BC
+            if (xStart - framePitch * rowStart - gridX0 <= 6)
                 rowStart -= 1;
             if (rowStart < 0)
                 rowStart = 0;
-            int rowEnd = (xEnd - kGridX0) / kRowPitch;      // 0x4460F8
-            if (xEnd - kRowPitch * rowEnd - kGridX0 > 6)
+            int rowEnd = (xEnd - gridX0) / framePitch;      // 0x4460F8
+            if (xEnd - framePitch * rowEnd - gridX0 > 6)
                 rowEnd += 1;
             const int frameColumns = layout.FrameColumns(app->SidebarWidth());
             rowStart = std::clamp(rowStart, 0, frameColumns);
@@ -541,79 +580,50 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
             colEnd = std::clamp(colEnd, 0, 200);
 
             const unsigned char flag = HoverFlag(app);
-            // A replacement marquee clears hidden and scrolled-out keys too.
-            if (!app->ShiftModifierActive()) ClearTimelineKeySelection(app);
+            const bool global = app->CameraMode() != 0;
+            unsigned bands = 0;
+            if (global) {
+                // A marquee includes both bands at their shared boundary.
+                if (rowStart < rowEnd) {
+                    for (int band = 0; band < int(timeline_rows::FixedRows); ++band) {
+                        const int top = 160 + band * kColPitch;
+                        if (yBottom >= top && yTop <= top + kColPitch) bands |= 1u << band;
+                    }
+                }
+                if (!timeline_rows::FixedRangeCurrent(*app, bands, rowStart, rowEnd) ||
+                    !timeline_rows::AccessoryRangeCurrent(*app, colStart, colEnd, rowStart, rowEnd)) return;
+            }
             const auto trackBound=[](int y,bool end) {
                 int row=(y-kColY0Bone)/kColPitch;
                 if(end ? y-kColPitch*row-kColY0Bone>7 : y-kColPitch*row-kColY0Bone<=7)row+=end?1:-1;
                 return std::clamp(row,0,200);
             };
+            const auto firstTrack = trackBound(yTop, false), endTrack = trackBound(yBottom, true);
+            if (!global && !timeline_rows::ModelRangeCurrent(*app, rowStart, rowEnd, firstTrack, endTrack))
+                return;
+            timeline_press::marqueeInput = {true, app->CtrlModifierActive(), app->ShiftModifierActive()};
+            // A replacement marquee clears hidden and scrolled-out keys too.
+            if (!app->ShiftModifierActive()) ClearTimelineKeySelection(app);
             negative_frames::SelectBox(app,std::int64_t(app->state.timelineStartFrame)+rowStart,
-                std::int64_t(app->state.timelineStartFrame)+rowEnd,trackBound(yTop,false),trackBound(yBottom,true),
+                std::int64_t(app->state.timelineStartFrame)+rowEnd,firstTrack,endTrack,
                 flag!=0,app->ShiftModifierActive());
-            if (app->state.optflag[0] != 0) {
-                // ---- display-mode hover (0x4461B3) ------------------------
-                // hovered-row highlight for the four fixed bands
-                // (0x446342..0x44649F)
-                if (yBottom >= 160 && yTop <= 174 && rowStart < rowEnd) {
-                    auto* keys = app->CameraKeys();
-                    int* m = app->state.rowHitBand0 + rowStart;
-                    int n = rowEnd - rowStart;
-                    do {
-                        if (*m >= 0)
-                            keys[*m].selected = flag;
-                        ++m;
-                    } while (--n);
-                }
-                if (yBottom >= 174 && yTop <= 188 && rowStart < rowEnd) {
-                    auto* keys = app->LightKeys();
-                    int* m = app->state.rowHitBand1 + rowStart;
-                    int n = rowEnd - rowStart;
-                    do {
-                        if (*m >= 0)
-                            keys[*m].selected = flag;
-                        ++m;
-                    } while (--n);
-                }
-                if (yBottom >= 188 && yTop <= 202 && rowStart < rowEnd) {
-                    auto* keys = app->ShadowKeys();
-                    int* m = app->state.rowHitBand2 + rowStart;
-                    int n = rowEnd - rowStart;
-                    do {
-                        if (*m >= 0)
-                            keys[*m].selected = flag;
-                        ++m;
-                    } while (--n);
-                }
-                if (yBottom >= 202 && yTop <= 216 && rowStart < rowEnd) {
-                    auto* keys = app->GravityKeys();
-                    int* m = app->state.rowHitBand3 + rowStart;
-                    int n = rowEnd - rowStart;
-                    do {
-                        if (*m >= 0)
-                            keys[*m].selected = flag;
-                        ++m;
-                    } while (--n);
-                }
-                // accessory grid rows x columns (0x4464A1..0x446534)
-                if (rowStart < rowEnd) {
-                    int* acc = app->state.rowHitAcc +
-                               (colStart + 200 * rowStart);
-                    int rows = rowEnd - rowStart;
-                    do {
-                        if (colStart < colEnd) {
-                            int* slots = app->state.jointLineMap + colStart;
-                            int cols = colEnd - colStart;
-                            do {
-                                if (*acc >= 0 && *slots >= 0)
-                                    SetAccessorySelected(
-                                        app, *slots, *acc, flag);
-                                ++acc;
-                                ++slots;
-                            } while (--cols);
-                        }
-                        acc += 200 - (colEnd - colStart);
-                    } while (--rows);
+            // Compare the actual cells covered by the marquee. Native global
+            // bands include their shared border, unlike the model grid.
+            plugins::TimelineMarqueeCells cells{app->TimelineStartFrame(), rowStart, rowEnd, firstTrack, endTrack,
+                global ? colStart : 0, global ? colEnd : 0, bands, flag != 0, app->ShiftModifierActive()};
+            if (global) {
+                timeline_rows::VisitFixed(*app, bands, [&](auto, auto* keys, const auto& hits) {
+                    for (int column = rowStart; column < rowEnd; ++column)
+                        if (hits[column] >= 0) keys[hits[column]].selected = flag;
+                    return true;
+                });
+                // The entire accessory range was validated before clearing selection.
+                for (int column = rowStart; column < rowEnd; ++column) {
+                    for (int line = colStart; line < colEnd; ++line) {
+                        const int key = app->state.rowHitAcc[timeline_rows::RowCount * column + line];
+                        if (key >= 0)
+                            app->AccessoryKeys(app->state.jointLineMap[line])[key].selected = flag;
+                    }
                 }
             } else {
                 // ---- bone-edit mode hover (0x44653B) ----------------------
@@ -623,55 +633,17 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
                 mdl::DisplayKey* displayKeys = mdl::DisplayKeys(model);
                 mdl::MorphKey* morphKeys = mdl::MorphKeys(model);
                 mdl::BoneKey* boneKeys = mdl::BoneKeys(model);
-                // hovered-row highlight over the morph map grid
-                // (0x446815..0x446A0F)
-                int colStartB = (yTop - kColY0Bone) / kColPitch;
-                if (yTop - kColPitch * colStartB - kColY0Bone <= 7)
-                    colStartB -= 1;
-                if (colStartB < 0)
-                    colStartB = 0;
-                int colEndB = (yBottom - kColY0Bone) / kColPitch;
-                if (yBottom - kColPitch * colEndB - kColY0Bone > 7)
-                    colEndB += 1;
-                colStartB = std::clamp(colStartB, 0, 200);
-                colEndB = std::clamp(colEndB, 0, 200);
-                if (rowStart < rowEnd) {
-                    int* map = app->state.rowHitMorph +
-                               (colStartB + 200 * rowStart);
-                    int rows = rowEnd - rowStart;
-                    do {
-                        if (colStartB < colEndB) {
-                            int cols = colEndB - colStartB;
-                            do {
-                                const int bv = map[40000];  // bone map
-                                if (bv <= 0) {
-                                    if (bv == -10)
-                                        displayKeys[0].allocated = flag;
-                                } else {
-                                    displayKeys[bv].allocated = flag;
-                                }
-                                const int mv = map[0];      // morph map
-                                if (mv <= 0) {
-                                    if (mv == -10)
-                                        morphKeys[0].allocated = flag;
-                                } else {
-                                    morphKeys[mv].allocated = flag;
-                                }
-                                const int iv = map[-40000]; // IK map
-                                if (iv <= 0) {
-                                    if (iv == -10)
-                                        boneKeys[0].allocated = flag;
-                                } else {
-                                    boneKeys[iv].allocated = flag;
-                                }
-                                ++map;
-                            } while (--cols);
-                        }
-                        // The inner loop already advanced by the selected
-                        // track count. Each frame starts exactly 200 entries
-                        // after the preceding frame, regardless of box height.
-                        map += 200 - (colEndB - colStartB);
-                    } while (--rows);
+                const int colStartB = firstTrack, colEndB = endTrack;
+                const auto mark = [flag](auto* keys, int index) {
+                    if (index > 0 || index == -10) keys[index == -10 ? 0 : index].allocated = flag;
+                };
+                for (int column = rowStart; column < rowEnd; ++column) {
+                    for (int line = firstTrack; line < endTrack; ++line) {
+                        const int cell = column * timeline_rows::RowCount + line;
+                        mark(displayKeys, app->state.rowHitIk[cell]);
+                        mark(morphKeys, app->state.rowHitMorph[cell]);
+                        mark(boneKeys, app->state.rowHitBone[cell]);
+                    }
                 }
                 // hover rect (0x446A13..0x446A25)
                 app->TimelineRangeFirstOffset() = rowStart;
@@ -679,10 +651,10 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
                 app->TimelineRangeFirstBase() = colStartB;
                 app->TimelineRangeLastBase() = colEndB;
             }
-            PanelPaint(app);  // 0x446A2D
-            // Keep the range until mouse-up. PanelPaint also resolves keys
-            // in collapsed groups; an unrelated repaint must see this same
-            // range instead of clearing the selection with an empty box.
+            // The input path owns range changes. Ordinary repaint only
+            // replays the current selection, even while capture is held.
+            timeline_press::ApplyRangeAndPaint(app, flag != 0);
+            plugins::InvalidateTimelineSnapshot(app, &cells);
         }
     }
 }

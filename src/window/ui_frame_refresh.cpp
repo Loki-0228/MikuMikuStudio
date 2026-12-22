@@ -25,6 +25,7 @@
 #include <CommCtrl.h>
 #include <d3d9.h>
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,7 @@
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ui_control_readout.hpp"
+#include "parameter_readout.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
 #include "mikumikustudio/bone_combo.hpp"
@@ -78,7 +80,7 @@ inline void WriteLightTrace(MMDApp*, const char*) {}
 
 bool KeepPendingBoundEdit(MMDApp* app, HWND edit) noexcept {
 #if !MMD_ORIGINAL_PROFILE
-    return app && plugins::BoundNativePoseHistory(app) && edit &&
+    return app && plugins::BoneCommandHistory(app) && edit &&
         SendMessageW(edit, EM_GETMODIFY, 0, 0) != 0;
 #else
     (void)app;
@@ -101,13 +103,6 @@ void ReplaceEditText(MMDApp* app, HWND main, int id, const char* text) {
     if (ui::ReadoutTextMatchesA(edit, text))
         SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
 #endif
-}
-
-void FormatLegacyOneDecimal(char* text, std::size_t size, float value) {
-    const double magnitude = std::floor(std::fabs(
-        static_cast<double>(value)) * 10.0 + 0.5) / 10.0;
-    const double rounded = std::signbit(value) ? -magnitude : magnitude;
-    sprintf_s(text, size, "%+3.1f", rounded);
 }
 
 // Compare the actual list as well as the parent row. Model slots and combo
@@ -262,7 +257,9 @@ void TraceSceneLightState(MMDApp* app, const char* stage) {
 void RefreshLightPanel(MMDApp* app) {
     if(app && app->CurrentFrame()<0) {
         const auto frame=app->CurrentFrame();app->CurrentFrame()=0;RefreshLightPanel(app);app->CurrentFrame()=frame;
-        negative_frames::EvaluateGlobals(app,frame);return;
+        negative_frames::EvaluateGlobals(app,frame);
+        SyncLightControls(app);
+        return;
     }
     if (app == nullptr)
         return;
@@ -303,8 +300,6 @@ void RefreshLightPanel(MMDApp* app) {
     std::memcpy(app->LightDirection(), direction, sizeof(direction));
     std::memcpy(app->LightColor(), color, sizeof(color));
     curve_host::Apply(app, curve_host::Kind::Light, frame);
-    std::memcpy(direction, app->LightDirection(), sizeof(direction));
-    std::memcpy(color, app->LightColor(), sizeof(color));
     app->ApplyTimelineLightState();
 
     // Original 0x411201..0x41121F: IDirect3DDevice9::SetLight(0,
@@ -316,36 +311,118 @@ void RefreshLightPanel(MMDApp* app) {
             device->SetLight(0, &app->SceneLight());
     }
     TraceSceneLightState(app, "timeline-light-refresh");
+    SyncLightControls(app);
+}
 
+void SyncLightControls(MMDApp* app) {
+    const auto* color = app->LightColor();
+    const auto* direction = app->LightDirection();
     const HWND main = app->state.hwnd;
     char text[0x34];
     for (int lane = 0; lane < 3; ++lane) {
         ui::SetTrackbarPositionIfChanged(GetDlgItem(main, 455 + lane),
             static_cast<int>(color[lane] * 256.0f));
         ui::SetTrackbarPositionIfChanged(GetDlgItem(main, 458 + lane),
-            static_cast<int>(direction[lane] * 100.0f));
+            ui::HundredthTick(direction[lane]));
 
         sprintf_s(text, sizeof(text), "%3d",
                   static_cast<int>(color[lane] * 256.0f));
         ReplaceEditText(app, main, 461 + lane, text);
-        FormatLegacyOneDecimal(text, sizeof(text), direction[lane]);
+        ui::FormatLightDirection(text, sizeof(text), direction[lane]);
         ReplaceEditText(app, main, 464 + lane, text);
     }
 }
 
+namespace {
+// Only the owning UI thread may reuse an observed match. A write (including
+// a refused write) is never proof that the control now holds the target.
+template<class Value>
+struct PlaybackReadout {
+    HWND window = nullptr;
+    Value value{};
+    unsigned revision = 0;
+    bool valid = false;
+    bool mutating = false;
+
+    void Invalidate() { valid = false; ++revision; }
+    static LRESULT CALLBACK Observe(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
+                                    UINT_PTR id, DWORD_PTR) {
+        auto& self = *reinterpret_cast<PlaybackReadout*>(id);
+        if (message == WM_NCDESTROY) {
+            RemoveWindowSubclass(hwnd, Observe, id);
+            if (self.window == hwnd) { self.Invalidate(); self.window = nullptr; }
+        }
+        if (self.window != hwnd || message == WM_GETTEXT || message == BM_GETCHECK ||
+            message == TBM_GETPOS || message == TBM_GETRANGEMIN || message == TBM_GETRANGEMAX)
+            return DefSubclassProc(hwnd, message, wp, lp);
+
+        // A nested refresh during a mutation must not publish the old value.
+        self.Invalidate();
+        const bool nested = self.mutating;
+        self.mutating = true;
+        const LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
+        self.mutating = nested;
+        return result;
+    }
+
+    template<class Sync>
+    void Refresh(HWND hwnd, bool playing, const Value& target, Sync synchronize) {
+        if (!hwnd) return;
+        if (!playing || mutating) {
+            if (window == hwnd) Invalidate();
+            synchronize();
+            return;
+        }
+        if (window != hwnd) {
+            const auto id = reinterpret_cast<UINT_PTR>(this);
+            if (GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId() ||
+                !SetWindowSubclass(hwnd, Observe, id, 0)) {
+                synchronize();
+                return;
+            }
+            if (window) RemoveWindowSubclass(window, Observe, id);
+            window = hwnd;
+            Invalidate();
+        }
+        if (valid && value == target) return;
+        valid = false;
+        const auto before = revision;
+        if (synchronize() && before == revision) {
+            value = target;
+            valid = true;
+        }
+    }
+};
+
+using ReadoutText = std::array<char, 32>;
+void SyncNumber(MMDApp* app, HWND edit, const ReadoutText& text, PlaybackReadout<ReadoutText>& cache) {
+    cache.Refresh(edit, app->PlaybackActive(), text, [&] {
+        ReadoutText previous{};
+        GetWindowTextA(edit, previous.data(), static_cast<int>(previous.size()));
+        if (std::strcmp(previous.data(), text.data()) == 0) return true;
+        if (!KeepPendingBoundEdit(app, edit)) SetWindowTextA(edit, text.data());
+        return false;
+    });
+}
+
+}
+
 // Echo the evaluated angle without writing the rounded slider value back.
 void SyncCameraFovControls(MMDApp* app) {
-    if(app==nullptr||!std::isfinite(app->CameraFov()))return;
-    const HWND main=app->MainWindow();
-    char text[32],previous[32]{};
-    sprintf_s(text,"%.6g",static_cast<double>(app->CameraFov()));
-    const HWND edit=GetDlgItem(main,panel::kFovEdit);
-    GetWindowTextA(edit,previous,sizeof(previous));
-    if(!KeepPendingBoundEdit(app,edit)&&std::strcmp(text,previous)!=0)SetWindowTextA(edit,text);
-    const HWND slider=GetDlgItem(main,panel::kFovSlider);
-    const int position=static_cast<int>(std::lround(std::clamp(app->CameraFov(),1.f,125.f)));
-    if(SendMessageA(slider,TBM_GETPOS,0,0)!=position)
-        SendMessageA(slider,TBM_SETPOS,TRUE,position);
+    if (!app || !std::isfinite(app->CameraFov())) return;
+    static thread_local PlaybackReadout<ReadoutText> number;
+    static thread_local PlaybackReadout<int> thumb;
+    const HWND main = app->MainWindow();
+    ReadoutText text{};
+    sprintf_s(text.data(), text.size(), "%.6g", static_cast<double>(app->CameraFov()));
+    SyncNumber(app, GetDlgItem(main, panel::kFovEdit), text, number);
+    const HWND slider = GetDlgItem(main, panel::kFovSlider);
+    const int position = static_cast<int>(std::lround(std::clamp(app->CameraFov(), 1.f, 125.f)));
+    thumb.Refresh(slider, app->PlaybackActive(), position, [&] {
+        if (SendMessageA(slider, TBM_GETPOS, 0, 0) == position) return true;
+        SendMessageA(slider, TBM_SETPOS, TRUE, position);
+        return false;
+    });
 }
 
 // was Sub411B90, VA 0x00411B90
@@ -377,33 +454,33 @@ void RefreshSelfShadowPanel(MMDApp* app) {
 }
 
 void SyncSelfShadowControls(MMDApp* app) {
-    if(app==nullptr)return;
-
+    if (!app) return;
+    static thread_local PlaybackReadout<ReadoutText> number;
+    static thread_local PlaybackReadout<int> thumb, modes[3];
     const int range = ShadowSliderPosition(app);
-
-    const HWND main = app->state.hwnd;
-    const HWND slider=GetDlgItem(main,panel::kSelfShadowRangeSlider);
-    if(SendMessageA(slider,TBM_GETPOS,0,0)!=range) {
-        // Redraw also updates comctl32's thumb rectangle. FALSE leaves the
-        // cached paint/hit-test position behind when only the value changes.
-        SendMessageA(slider,TBM_SETPOS,TRUE,range);
-        // Timeline seeking can keep the render/message pump busy. Repaint the
-        // whole track immediately, including the old thumb's background.
-        RedrawWindow(slider,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_UPDATENOW);
-    }
-    char text[0x34];
-    sprintf_s(text, sizeof(text), "%d", range);
-    const HWND edit=GetDlgItem(main,panel::kSelfShadowRangeEdit);
-    char previous[sizeof(text)]{};GetWindowTextA(edit,previous,sizeof(previous));
-    if(!KeepPendingBoundEdit(app,edit)&&std::strcmp(text,previous)!=0)SetWindowTextA(edit,text);
+    const HWND main = app->MainWindow();
+    const HWND slider = GetDlgItem(main, panel::kSelfShadowRangeSlider);
+    thumb.Refresh(slider, app->PlaybackActive(), range, [&] {
+        if (!ui::SetTrackbarPositionIfChanged(slider, range)) return true;
+        // Repaint the whole track during a seek, including the old thumb.
+        RedrawWindow(slider, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+        return false;
+    });
+    ReadoutText text{};
+    sprintf_s(text.data(), text.size(), "%d", range);
+    SyncNumber(app, GetDlgItem(main, panel::kSelfShadowRangeEdit), text, number);
 
     const int mode = app->SelfShadowMode();
-    const int ids[]={panel::kEditOffCheckbox,panel::kEditMode1Checkbox,panel::kEditMode2Checkbox};
-    for(int index=0;index<3;++index){
-        const bool checked=index==0?mode==0:index==1?mode==1:mode!=0&&mode!=1;
-        const HWND button=GetDlgItem(main,ids[index]);
-        const WPARAM state=checked?BST_CHECKED:BST_UNCHECKED;
-        if(SendMessageA(button,BM_GETCHECK,0,0)!=state)SendMessageA(button,BM_SETCHECK,state,0);
+    const int ids[] = {panel::kEditOffCheckbox, panel::kEditMode1Checkbox, panel::kEditMode2Checkbox};
+    for (int index = 0; index < 3; ++index) {
+        const bool checked = index == 0 ? mode == 0 : index == 1 ? mode == 1 : mode != 0 && mode != 1;
+        const HWND button = GetDlgItem(main, ids[index]);
+        const int state = checked ? BST_CHECKED : BST_UNCHECKED;
+        modes[index].Refresh(button, app->PlaybackActive(), state, [&] {
+            if (SendMessageA(button, BM_GETCHECK, 0, 0) == state) return true;
+            SendMessageA(button, BM_SETCHECK, state, 0);
+            return false;
+        });
     }
 }
 

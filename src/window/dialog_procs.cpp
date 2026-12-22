@@ -54,6 +54,7 @@ void ResetModelSelection(MMDApp* app);               // was Sub4256C0, VA 0x0042
 void ApplyBoneAttach(MMDApp* app, HWND hDlg);        // was Sub43D610, VA 0x0043D610
 void RebuildTargetBoneList(MMDApp* app, HWND hDlg, int keepSelection);  // was Sub43D2E0, VA 0x0043D2E0
 void CommitTargetBonePick(MMDApp* app, HWND hDlg);   // was Sub43D560, VA 0x0043D560
+void FinishSelectNavDialog(MMDApp* app, HWND hDlg);
 void ApplyFrameRangeScale(HWND hDlg);                // VA 0x0043E970, was Sub43E970
                                                    // (frame_range_apply.cpp)
 
@@ -114,11 +115,19 @@ INT_PTR CALLBACK SelectNavDlgProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
         InitSelectNavDialog(g_Block, hDlg);                   // 0x00466630 list fill
         return 0;
     }
+    if (Msg == WM_CLOSE) {
+        DestroyWindow(hDlg);
+        return 1;
+    }
+    if (Msg == WM_DESTROY) {
+        FinishSelectNavDialog(g_Block, hDlg);
+        return 0;
+    }
     if (Msg != WM_COMMAND)
         return 0;
 
     if (LOWORD(wParam) == 2) {                      // 0x47A40F cancel
-        EndDialog(hDlg, 1);
+        DestroyWindow(hDlg);
         return 0;
     }
     if (LOWORD(wParam) == 671) {                    // 0x47A42A previous
@@ -147,6 +156,13 @@ INT_PTR CALLBACK SelectNavDlgProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
         ApplyBoneAttach(g_Block, hDlg);
         return 0;
     }
+#if !MMD_ORIGINAL_PROFILE
+    if (LOWORD(wParam) == 698) {
+        extern void TransferSelectNavBoneKeys(MMDApp*, HWND);
+        TransferSelectNavBoneKeys(g_Block, hDlg);
+        return 0;
+    }
+#endif
     if (HIWORD(wParam) == 1) {                      // 0x47A516 click
         const HWND ctrl = reinterpret_cast<HWND>(lParam);
         if (ctrl == GetDlgItem(hDlg, panel::kBoneNameCombo)) {

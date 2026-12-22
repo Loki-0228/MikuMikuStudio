@@ -30,6 +30,8 @@ private:
 // creation path calls this automatically. Repeating the call is safe.
 // True means the template is attached. Otherwise the child keeps native paint.
 bool AttachBottomTrackbar(MMDApp&, HWND child);
+bool BlockMainWheel(MMDApp&, HWND main, LPARAM position) noexcept;
+bool BlockFloatingWheel(MMDApp&, HWND floating, LPARAM position) noexcept;
 
 }  // namespace ui
 }  // namespace mikumikustudio

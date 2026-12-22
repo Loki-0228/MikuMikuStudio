@@ -56,6 +56,7 @@
 #include <cstdio>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
@@ -101,9 +102,10 @@ void HandleLButtonDblClk(MMDApp* app) {
 
     // compact-panel geometry gate (asm order: width < sidebar-18, height
     // < 160, height > 144, width > 100, then byte 0x330 clear)
+    const int gridStart = 100 + layout.NameColumnShift();
     if (y >= kTimelineGridTop && y < kTimelineGridTop + 15 &&
         app->MouseX() < app->SidebarWidth() - layout.Pixels(18) &&
-        x > 100 && (x - 100) / 13 < layout.FrameColumns(app->SidebarWidth()) &&
+        x > gridStart && (x - gridStart) / layout.FramePitch() < layout.FrameColumns(app->SidebarWidth()) &&
         app->MouseY() < layout.timelineBottom &&
         app->PlaybackActive() == 0) {
 
@@ -134,7 +136,7 @@ void HandleLButtonDblClk(MMDApp* app) {
 
         // ---- 2. frame number -> edit box (control 0x1A1 = 417) ------------
         // this+0x980 = this+0x97C + (this+4 - 100) / 13
-        const auto nextFrame = std::int64_t(app->state.timelineStartFrame) + (x - 100) / 13;
+        const auto nextFrame = std::int64_t(app->state.timelineStartFrame) + layout.FrameColumn(x);
         if (nextFrame < frame_limits::minimum || nextFrame > frame_limits::maximum) { MessageBeep(MB_ICONWARNING); return; }
         app->state.currentFrame = static_cast<int>(nextFrame);
         const LRESULT textLen = GetWindowTextLengthA(GetDlgItem(hwnd, panel::kCurrentFrameEdit));
@@ -210,9 +212,11 @@ void HandleLButtonDblClk(MMDApp* app) {
 
         // ---- 5. scroll clamp + panel repaint -------------------------------
         const std::int32_t pages =
-            (app->SidebarWidth() - 84) / 26;
+            TimelineHalfPage(app);
         const auto frame=std::int64_t(app->CurrentFrame());
-        app->state.timelineStartFrame=frame<0 ? static_cast<int>((std::max)(std::int64_t(frame_limits::minimum),frame-pages)) : frame<=pages ? 0 : int(frame-pages);
+        timeline_scroll::Set(*app, frame < 0
+            ? static_cast<int>((std::max)(std::int64_t(frame_limits::minimum), frame - pages))
+            : frame <= pages ? 0 : int(frame - pages));
         PanelPaint(app);                                          // 0x414610
 
         // ---- 6. timeline strip redraw + normalized-time seek ---------------

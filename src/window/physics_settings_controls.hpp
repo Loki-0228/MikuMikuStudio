@@ -8,6 +8,8 @@
 #include <Windows.h>
 #include <CommCtrl.h>
 #include "mikumikustudio/physics_bake_settings.hpp"
+#include "mikumikustudio/ui_control_readout.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include <array>
 #include <charconv>
 #include <clocale>
@@ -68,8 +70,8 @@ class Editor {
         else if (id == Erp) position = value*1000/.8;
         else if (value > 0) position = 1 + (std::log10(value)+6)*999/5;
         // A manual value outside the slider range is kept verbatim.
-        SendDlgItemMessageW(window_, id+SliderOffset, TBM_SETPOS, TRUE,
-            static_cast<int>((std::clamp)(position, 0.0, 1000.0)));
+        ui::SetTrackbarPositionIfChanged(GetDlgItem(window_,id+SliderOffset),
+            static_cast<int>(std::lround((std::clamp)(position, 0.0, 1000.0))));
     }
     bool Manual(bake::Settings& settings) const {
         double erp = 0, cfm = 0;
@@ -84,19 +86,13 @@ class Editor {
         return true;
     }
     void Refresh() {
+        if (rateOnly_) return;
         auto values = settings_;
         std::wstring error;
         std::wstring hint=Text(
             L"自动补偿时间步，无需模式开关。ERP/CFM 按标注的基准频率输入；迭代不增加步数。输入框可超出滑块范围。",
             L"Time-step compensation is automatic. ERP/CFM use the labeled reference rate. Iterations do not advance time. Exact input may exceed the sliders.",
             L"時間ステップを自動補正。ERP/CFM は表示した基準周波数の値です。反復は時間を進めません。数値欄は範囲外も入力可能です。");
-        if (rateOnly_) {
-            SetDlgItemTextW(window_,Hint,Text(
-                L"自动按播放或输出帧率分配物理步数，并补偿时间步。提高物理运算帧率会增加计算量，不改变播放速度。视频导出也使用此设置。",
-                L"Steps follow the playback or output frame rate with automatic time-step compensation. Higher physics FPS increases work without changing playback speed. Also applies to video export.",
-                L"再生・出力フレームレートに応じてステップ数と時間刻みを自動調整します。物理 FPS を上げても再生速度は変わりません。動画出力にも適用します。"));
-            return;
-        }
         if (Read(values,error)) {
             const auto tuned=bake::SolverSettings(values,values.baseRateHz);
             hint+=Text(L"\n实际 ERP：",L"\nApplied ERP: ",L"\n実効 ERP: ");
@@ -105,7 +101,7 @@ class Editor {
         SetDlgItemTextW(window_,Hint,hint.c_str());
     }
 public:
-    static constexpr int Height(bool rateOnly) { return rateOnly ? 41 : 109; }
+    static constexpr int Height(bool rateOnly) { return rateOnly ? 18 : 109; }
     void Create(HWND window,int language,int x,int y,int width,const bake::Settings& settings,bool rateOnly=false) {
         window_=window; language_=language; rateOnly_=rateOnly;
         INITCOMMONCONTROLSEX controls{sizeof controls,ICC_BAR_CLASSES}; InitCommonControlsEx(&controls);
@@ -125,10 +121,16 @@ public:
             Add(TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,id+SliderOffset,sliderX,row-1,sliderWidth,16);
             SendDlgItemMessageW(window_,id+SliderOffset,TBM_SETRANGE,TRUE,MAKELPARAM(0,1000));
             SendDlgItemMessageW(window_,id+SliderOffset,TBM_SETPAGESIZE,0,50);
+#if !MMD_ORIGINAL_PROFILE
+            // Playback and bake dialogs can gain a scrollbar after layout.
+            ui::GuardTrackbarWheel(GetDlgItem(window_,id+SliderOffset),true);
+#endif
             Add(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,id,editX,row,editWidth,14,WS_EX_CLIENTEDGE);
             SendDlgItemMessageW(window_,id,EM_SETLIMITTEXT,64,0);
         }
-        Add(L"STATIC",L"",SS_LEFT,Hint,x,y+(rateOnly_?19:79),width,rateOnly_?22:30);
+        if (!rateOnly_) {
+            Add(L"STATIC",L"",SS_LEFT,Hint,x,y+79,width,30);
+        }
         Set(settings);
     }
     void Set(const bake::Settings& settings) {
@@ -146,11 +148,25 @@ public:
     bool Handle(UINT message,WPARAM wp,LPARAM lp) {
         if (!window_ || updating_) return false;
         if (message==WM_HSCROLL && lp) {
-            const int id=GetDlgCtrlID(reinterpret_cast<HWND>(lp))-SliderOffset;
-            if (id<Rate || id>Iterations) return false;
-            const int position=static_cast<int>(SendMessageW(reinterpret_cast<HWND>(lp),TBM_GETPOS,0,0));
+            const auto slider=reinterpret_cast<HWND>(lp);
+            const int id=GetDlgCtrlID(slider)-SliderOffset;
+            if (id<Rate || id>(rateOnly_?Rate:Iterations) || slider!=GetDlgItem(window_,id+SliderOffset)) return false;
+            if (LOWORD(wp)==TB_ENDTRACK) return true;
+            const int position=static_cast<int>(SendMessageW(slider,TBM_GETPOS,0,0));
             const double value=PositionValue(id,position);
-            Write(id,id==Rate||id==Iterations?std::to_wstring(static_cast<int>(value)):Number(static_cast<float>(value)));
+            const auto text=id==Rate||id==Iterations?std::to_wstring(static_cast<int>(value)):Number(static_cast<float>(value));
+            const auto edit=GetDlgItem(window_,id);
+            wchar_t previous[80]{};
+            GetWindowTextW(edit,previous,80);
+            if (text==previous) return true;
+            // Several ticks can display the same integer. Keep the native thumb
+            // where the user placed it during the synchronous EN_CHANGE.
+            updating_=true;
+            SetWindowTextW(edit,text.c_str());
+            updating_=false;
+            ui::PaintPendingReadout(edit);
+            Refresh();
+            if (!rateOnly_) ui::PaintPendingReadout(GetDlgItem(window_,Hint));
             return true;
         }
         if (message!=WM_COMMAND) return false;

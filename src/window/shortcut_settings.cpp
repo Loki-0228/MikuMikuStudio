@@ -3,12 +3,14 @@
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "../app/settings_json.hpp"
+#include "../plugins/shortcut_conflict.hpp"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <algorithm>
 #include <array>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <fstream>
 #include <stdexcept>
 
@@ -26,11 +28,8 @@ constexpr const wchar_t *kEditGroup[3] = {L"編集キー", L"Edit keys", L"编�
 constexpr const wchar_t *kNumpadGroup[3] = {L"テンキー", L"Numpad", L"小键盘"};
 constexpr const wchar_t *kOtherGroup[3] = {L"その他", L"Other", L"其他"};
 
-// Every entry names a real main-window control: Handle() clicks it, so the
-// action behaves exactly like the user pressing that button. Only function
-// keys are offered because the letter, arrow, Delete, Enter and numpad
-// chords are polled by the legacy input pump in src/app/frame_modes.cpp and
-// cannot be suppressed by consuming a WM_KEYDOWN (see FixedShortcuts()).
+// The button actions are dispatched on key down. Surface picking owns a
+// mouse sequence and is dispatched by the two viewport window procedures.
 constexpr EditableAction kActions[] = {
     {"view.front", 402, {L"表示", L"View", L"视图"}, {L"正面", L"Front view", L"正面"}},
     {"view.back", 403, {L"表示", L"View", L"视图"}, {L"背面", L"Back view", L"背面"}},
@@ -62,6 +61,7 @@ constexpr EditableAction kActions[] = {
     {"bone.copy", 496, {L"ボーン", L"Bones", L"骨骼"}, {L"コピー", L"Copy", L"复制骨骼帧"}},
     {"bone.paste", 497, {L"ボーン", L"Bones", L"骨骼"}, {L"ペースト", L"Paste", L"粘贴骨骼帧"}},
     {"bone.reversePaste", 498, {L"ボーン", L"Bones", L"骨骼"}, {L"反転ペースト", L"Reverse paste", L"反转粘贴骨骼帧"}},
+    {"viewport.surfacePick", 0, {L"表示", L"View", L"视图"}, {L"ビューポート表面吸取", L"Viewport surface pick", L"视口表面吸取"}},
 };
 
 // Read-only rows. Each chord is consumed before or outside shortcut_settings:
@@ -116,11 +116,26 @@ constexpr FixedShortcut kFixed[] = {
     {{L"テンキー", L"Numpad", L"小键盘"}, {L"ローアングル", L"Low angle view", L"近地视角"}, {L"テンキー1", L"Numpad 1", L"小键盘1"}},
     {{L"テンキー", L"Numpad", L"小键盘"}, {L"視点リセット", L"Reset view", L"视角重置"}, {L"テンキー0", L"Numpad 0", L"小键盘0"}},
     {{L"その他", L"Other", L"其他"}, {L"フルスクリーン", L"Fullscreen", L"全屏切换"}, {L"Alt+Enter", L"Alt+Enter", L"Alt+Enter"}},
+    {{L"その他", L"Other", L"其他"}, {L"ビューポートモデル吸取（一覧項目から開始・Esc で解除）", L"Viewport model pick (combo item / Esc to cancel)", L"视口模型吸取（下拉菜单选择 / Esc 取消）"}, {L"[ビューポート吸取] / Esc", L"[Viewport Pick] / Esc", L"[视口吸取] / Esc"}},
     {{L"その他", L"Other", L"其他"}, {L"MMV エフェクト有効化（プラグイン）", L"MMV effect toggle (plugin)", L"MMV 效果启用（插件）"}, {L"Ctrl+Shift+E", L"Ctrl+Shift+E", L"Ctrl+Shift+E"}},
     {{L"その他", L"Other", L"其他"}, {L"曲線エディタのショートカット（エディタ内の説明を参照）", L"Curve editor keys (see the editor's own help)", L"曲线编辑器快捷键（见编辑器内说明）"}, {L"—", L"—", L"—"}},
 };
 
 constexpr std::size_t kActionCount = std::size(kActions);
+constexpr std::size_t kSurfacePick = kActionCount - 1;
+static_assert(kActions[kSurfacePick].command == 0);
+constexpr WORD kDefaultPick = MAKEWORD(VK_RBUTTON, HOTKEYF_ALT);
+constexpr const wchar_t *kLeftClick[3] = {L"左クリック", L"Left click", L"左键单击"};
+constexpr const wchar_t *kRightClick[3] = {L"右クリック", L"Right click", L"右键单击"};
+constexpr const wchar_t *kPickHint[3] = {
+    L"ボーンを選択し、キーを押しながら別のモデルの表面をクリックします。右ドラッグは視点操作です。F10 はメニュー用です。",
+    L"Select a bone, hold the key and click another model. Right drag still controls the view. F10 is reserved for menus.",
+    L"选中骨骼，按住组合键并单击另一模型的表面。右键拖动仍控制视图。F10 保留给菜单。"};
+constexpr const wchar_t *kLeftHint[3] = {
+    L"ボーン選択時はこのクリックで表面を吸取します。選択モードの Shift または Ctrl ドラッグは範囲選択のままです。",
+    L"With a bone selected, this click picks a surface instead of selecting a bone. Shift or Ctrl drag still box-selects in selection mode.",
+    L"已选中骨骼时，此组合单击会吸取表面，原来的选骨操作让位给吸取。选择模式下按住 Shift 或 Ctrl 拖动仍可框选。"};
+constexpr const wchar_t *kOccupied[3] = {L"競合する操作　", L"Conflicts with ", L"与以下操作冲突　"};
 constexpr const wchar_t *kShortcutTitle[3] = {L"ショートカット設定", L"Keyboard shortcuts", L"快捷键设置"};
 constexpr const wchar_t *kShortcutCaption[3] = {L"ショートカット", L"Shortcuts", L"快捷键"};
 constexpr const wchar_t *kHintText[3] = {
@@ -149,12 +164,17 @@ const wchar_t *Local(const wchar_t *const texts[3], int language) {
 }
 
 using Bindings = std::vector<WORD>;
+Bindings Defaults() {
+    Bindings result(kActionCount, 0);
+    result[kSurfacePick] = kDefaultPick;
+    return result;
+}
 struct Config {
-    Bindings bindings = Bindings(kActionCount, 0);
+    Bindings bindings = Defaults();
     std::optional<std::string> original;
 };
 std::optional<Bindings> cached;
-Bindings Defaults() { return Bindings(kActionCount, 0); }
+thread_local std::array<bool, VK_F24 - VK_F1 + 1> consumedFunctions{};
 
 void Error(HWND owner, int language, const wchar_t *const texts[3]) {
     MessageBoxW(owner, Local(texts, language), Local(kShortcutCaption, language), MB_OK | MB_ICONWARNING);
@@ -163,15 +183,54 @@ void Error(HWND owner, int language, const wchar_t *const texts[3]) {
 // Letter keys and the numeric keypad are polled independently by the legacy
 // input pump. Its handlers cannot be suppressed by consuming a WM_KEYDOWN,
 // so only function keys (plus Ctrl/Shift) are offered for rebinding.
-bool Supported(unsigned chord) {
+// Mouse bindings store the button in the low byte. The high byte holds
+// either HOTKEYF modifiers or the VK of the function key held on click.
+bool FunctionKey(unsigned key) { return key >= VK_F1 && key <= VK_F24 && key != VK_F10; }
+bool Supported(std::size_t action, unsigned chord) {
     if (!chord)
         return true;
+    if (chord > 0xffff) return false;
     const auto key = LOBYTE(chord);
-    return chord <= 0xffff && !(HIBYTE(chord) & ~(HOTKEYF_SHIFT | HOTKEYF_CONTROL)) && key >= VK_F1 &&
+    const auto mods = HIBYTE(chord);
+    if (action == kSurfacePick) {
+        if (FunctionKey(mods)) return key == VK_LBUTTON;
+        return (key == VK_LBUTTON || key == VK_RBUTTON) && mods &&
+            !(mods & ~(HOTKEYF_SHIFT | HOTKEYF_CONTROL | HOTKEYF_ALT));
+    }
+    return !(mods & ~(HOTKEYF_SHIFT | HOTKEYF_CONTROL)) && key >= VK_F1 &&
            key <= VK_F24 && !(key == VK_F10 && !HIBYTE(chord));
 }
 
-Bindings Decode(const plugins::Json &obj) {
+// F8 fires on key down, before an F8 + left click can be distinguished.
+// Ctrl+F8, for example, remains available because modifiers match exactly.
+WORD Trigger(WORD chord) {
+    return LOBYTE(chord) == VK_LBUTTON && FunctionKey(HIBYTE(chord)) ? HIBYTE(chord) : chord;
+}
+unsigned PluginModifiers(WORD chord) {
+    const auto mods = HIBYTE(chord);
+    if (FunctionKey(mods)) return MMS_UI_KEYMOD_FUNCTION(mods - VK_F1 + 1);
+    return ((mods & HOTKEYF_CONTROL) ? MMS_UI_KEYMOD_CTRL : 0u) |
+           ((mods & HOTKEYF_SHIFT) ? MMS_UI_KEYMOD_SHIFT : 0u) |
+           ((mods & HOTKEYF_ALT) ? MMS_UI_KEYMOD_ALT : 0u);
+}
+std::string PluginConflict(std::size_t action, WORD chord) {
+    return plugins::ShortcutConflict(LOBYTE(chord), PluginModifiers(chord), action == kSurfacePick);
+}
+std::wstring Conflict(const Bindings &bindings, std::size_t action, WORD chord, int language) {
+    if (!chord) return {};
+    for (std::size_t i = 0; i < bindings.size(); ++i) {
+        if (i != action && Trigger(bindings[i]) == Trigger(chord))
+            return Local(kActions[i].label, language);
+    }
+    const auto plugin = PluginConflict(action, chord);
+    if (plugin.empty()) return {};
+    const int count = MultiByteToWideChar(CP_UTF8, 0, plugin.data(), int(plugin.size()), nullptr, 0);
+    std::wstring result(count, L' ');
+    MultiByteToWideChar(CP_UTF8, 0, plugin.data(), int(plugin.size()), result.data(), count);
+    return result;
+}
+
+Bindings Decode(const plugins::Json &obj, bool importing = false) {
     if (obj.kind != plugins::Json::Object)
         throw std::invalid_argument("bindings");
     Bindings result = Defaults();
@@ -180,14 +239,18 @@ Bindings Decode(const plugins::Json &obj) {
         if (it == obj.object.end())
             continue;
         const auto value = it->second.UInt();
-        if (!Supported(value))
+        if (!Supported(i, value))
             throw std::invalid_argument("key");
         result[i] = static_cast<WORD>(value);
     }
-    for (std::size_t i = 0; i < result.size(); ++i)
-        for (std::size_t j = 0; j < i; ++j)
-            if (result[i] && result[i] == result[j])
-                throw std::invalid_argument("duplicate");
+    std::set<WORD> triggers;
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const auto chord = result[i];
+        if (chord && !triggers.insert(Trigger(chord)).second)
+            throw std::invalid_argument("duplicate");
+        if (importing && chord && !PluginConflict(i, chord).empty())
+            throw std::invalid_argument("plugin shortcut");
+    }
     return result;
 }
 Config Read() {
@@ -217,8 +280,7 @@ void Save(const Config &config, const plugins::Json *imported = nullptr) {
         throw std::runtime_error("write");
     cached = config.bindings;
 }
-// Bindings shown outside the editor. A broken settings file must not keep the
-// list from opening; the rows simply show "not set".
+// Use the same defaults in the catalog and the viewport if a file is unreadable.
 const Bindings &DisplayBindings() {
     if (!cached) {
         try {
@@ -239,7 +301,22 @@ std::wstring RowText(const wchar_t *const group[3], const wchar_t *const label[3
     return text;
 }
 std::wstring BindingText(unsigned chord, int language) {
-    return chord ? ChordText(chord) : Local(kUnset, language);
+    if (!chord) return Local(kUnset, language);
+    const auto mods = HIBYTE(chord);
+    const auto key = LOBYTE(chord);
+    std::wstring text;
+    if (FunctionKey(mods)) text = L"F" + std::to_wstring(mods - VK_F1 + 1) + L"+";
+    else {
+        if (mods & HOTKEYF_CONTROL) text += L"Ctrl+";
+        if (mods & HOTKEYF_SHIFT) text += L"Shift+";
+        if (mods & HOTKEYF_ALT) text += L"Alt+";
+    }
+    if (key == VK_LBUTTON || key == VK_RBUTTON)
+        text += Local(key == VK_LBUTTON ? kLeftClick : kRightClick, language);
+    else if (key >= VK_F1 && key <= VK_F24)
+        text += L"F" + std::to_wstring(key - VK_F1 + 1);
+    else text += static_cast<wchar_t>(key);
+    return text;
 }
 void FillList(HWND list, int language, const Bindings &bindings) {
     for (std::size_t i = 0; i < kActionCount; ++i)
@@ -262,7 +339,48 @@ struct Editor {
     Config config;
     int selected = 0;
 };
-constexpr int actionsId = 101, bindingId = 102;
+constexpr int actionsId = 101, bindingId = 102, mouseId = 103;
+WORD MouseSelection(HWND dialog) {
+    const auto row = SendDlgItemMessageW(dialog, mouseId, CB_GETCURSEL, 0, 0);
+    return static_cast<WORD>(SendDlgItemMessageW(dialog, mouseId, CB_GETITEMDATA, row, 0));
+}
+void ShowMouseHint(HWND dialog, const Editor &editor, WORD key) {
+    const auto conflict = Conflict(editor.config.bindings, kSurfacePick, key, editor.language);
+    if (!conflict.empty()) {
+        const auto text = std::wstring(Local(kOccupied, editor.language)) + conflict;
+        SetDlgItemTextW(dialog, 112, text.c_str());
+    } else {
+        SetDlgItemTextW(dialog, 112, Local(LOBYTE(key) == VK_LBUTTON ? kLeftHint : kPickHint, editor.language));
+    }
+}
+void ShowBinding(HWND dialog, const Editor& editor) {
+    const bool mouse = editor.selected == kSurfacePick;
+    const auto key = editor.config.bindings[editor.selected];
+    const auto combo = GetDlgItem(dialog, mouseId);
+    ShowWindow(GetDlgItem(dialog, bindingId), mouse ? SW_HIDE : SW_SHOW);
+    ShowWindow(combo, mouse ? SW_SHOW : SW_HIDE);
+    if (!mouse) {
+        SetDlgItemTextW(dialog, 112, Local(kHintText, editor.language));
+        SendDlgItemMessageW(dialog, bindingId, HKM_SETHOTKEY, key, 0);
+        return;
+    }
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    const auto add = [&](WORD chord) {
+        const auto text = BindingText(chord, editor.language);
+        const auto row = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+        SendMessageW(combo, CB_SETITEMDATA, row, chord);
+        if (chord == key) SendMessageW(combo, CB_SETCURSEL, row, 0);
+    };
+    add(0);
+    for (int button : {VK_RBUTTON, VK_LBUTTON})
+        for (int mods : {HOTKEYF_ALT, HOTKEYF_CONTROL, HOTKEYF_SHIFT, HOTKEYF_CONTROL | HOTKEYF_SHIFT,
+                         HOTKEYF_CONTROL | HOTKEYF_ALT, HOTKEYF_SHIFT | HOTKEYF_ALT,
+                         HOTKEYF_CONTROL | HOTKEYF_SHIFT | HOTKEYF_ALT})
+            add(MAKEWORD(button, mods));
+    for (int vk = VK_F1; vk <= VK_F24; ++vk)
+        if (FunctionKey(vk)) add(MAKEWORD(VK_LBUTTON, vk));
+    ShowMouseHint(dialog, editor, key);
+}
 INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     auto *s = reinterpret_cast<Editor *>(GetWindowLongPtrW(w, DWLP_USER));
     if (msg == WM_INITDIALOG) {
@@ -272,7 +390,6 @@ INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowTextW(w, Local(kShortcutTitle, l));
         SetDlgItemTextW(w, 110, Local(kActionLabel, l));
         SetDlgItemTextW(w, 111, Local(kKeyLabel, l));
-        SetDlgItemTextW(w, 112, Local(kHintText, l));
         SetDlgItemTextW(w, IDOK, Local(kSaveText, l));
         SetDlgItemTextW(w, IDCANCEL, Local(kCancelText, l));
         const auto list = GetDlgItem(w, actionsId);
@@ -284,7 +401,7 @@ INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         FillList(list, l, s->config.bindings);
         SendMessageW(list, LB_SETCURSEL, 0, 0);
-        SendMessageW(hotkey, HKM_SETHOTKEY, s->config.bindings[0], 0);
+        ShowBinding(w, *s);
         SetFocus(list);
         return TRUE;
     }
@@ -296,18 +413,25 @@ INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg != WM_COMMAND)
         return FALSE;
+    if (LOWORD(wp) == mouseId && HIWORD(wp) == CBN_SELCHANGE && s->selected == kSurfacePick) {
+        ShowMouseHint(w, *s, MouseSelection(w));
+        return TRUE;
+    }
     const bool switching = LOWORD(wp) == actionsId && HIWORD(wp) == LBN_SELCHANGE;
     if (!switching && LOWORD(wp) != IDOK)
         return FALSE;
-    const auto key = static_cast<WORD>(SendDlgItemMessageW(w, bindingId, HKM_GETHOTKEY, 0, 0));
-    bool valid = Supported(key);
-    for (std::size_t i = 0; i < s->config.bindings.size(); ++i)
-        if (i != static_cast<std::size_t>(s->selected) && key && s->config.bindings[i] == key)
-            valid = false;
-    if (!valid) {
-        Error(w, s->language, kInvalidText);
+    const bool mouse = s->selected == kSurfacePick;
+    const WORD key = mouse ? MouseSelection(w) :
+        static_cast<WORD>(SendDlgItemMessageW(w, bindingId, HKM_GETHOTKEY, 0, 0));
+    const bool valid = Supported(s->selected, key);
+    const auto conflict = valid && key != s->config.bindings[s->selected] ?
+        Conflict(s->config.bindings, s->selected, key, s->language) : std::wstring{};
+    if (!valid || !conflict.empty()) {
+        if (!valid) Error(w, s->language, kInvalidText);
+        else MessageBoxW(w, (std::wstring(Local(kOccupied, s->language)) + conflict).c_str(),
+                         Local(kShortcutCaption, s->language), MB_OK | MB_ICONWARNING);
         SendDlgItemMessageW(w, actionsId, LB_SETCURSEL, s->selected, 0);
-        SetFocus(GetDlgItem(w, bindingId));
+        SetFocus(GetDlgItem(w, mouse ? mouseId : bindingId));
         return TRUE;
     }
     const int previous = s->selected;
@@ -320,7 +444,7 @@ INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         s->selected = static_cast<int>(SendDlgItemMessageW(w, actionsId, LB_GETCURSEL, 0, 0));
         if (s->selected < 0)
             s->selected = previous;
-        SendDlgItemMessageW(w, bindingId, HKM_SETHOTKEY, s->config.bindings[s->selected], 0);
+        ShowBinding(w, *s);
     } else {
         try {
             Save(s->config);
@@ -358,21 +482,27 @@ const std::vector<FixedShortcut> &FixedShortcuts() {
     return table;
 }
 std::wstring ChordText(unsigned chord) {
-    if (!chord)
-        return {};
-    std::wstring text;
-    if (HIBYTE(chord) & HOTKEYF_CONTROL)
-        text += L"Ctrl+";
-    if (HIBYTE(chord) & HOTKEYF_SHIFT)
-        text += L"Shift+";
-    const unsigned key = LOBYTE(chord);
-    if (key >= VK_F1 && key <= VK_F24) {
-        text += L"F";
-        text += std::to_wstring(key - VK_F1 + 1);
-    } else {
-        text += static_cast<wchar_t>(key);
-    }
-    return text;
+    return chord ? BindingText(chord, 1) : std::wstring{};
+}
+WORD SurfacePickChord() { return DisplayBindings()[kSurfacePick]; }
+void ObserveFunctionKey(const MSG &message, bool consumed) {
+    if (message.wParam < VK_F1 || message.wParam > VK_F24) return;
+    if ((message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) &&
+        !(message.lParam & (LPARAM(1) << 30)))
+        consumedFunctions[message.wParam - VK_F1] = consumed;
+}
+bool MatchesSurfacePick(unsigned button, WPARAM mouseFlags) {
+    const WORD chord = SurfacePickChord();
+    if (LOBYTE(chord) != button) return false;
+    const auto held = HIBYTE(chord);
+    const auto mods = ((mouseFlags & MK_CONTROL) ? HOTKEYF_CONTROL : 0) |
+                      ((mouseFlags & MK_SHIFT) ? HOTKEYF_SHIFT : 0) |
+                      ((GetKeyState(VK_MENU) & 0x8000) ? HOTKEYF_ALT : 0);
+    if (FunctionKey(held)) {
+        if (mods || !(GetKeyState(held) & 0x8000) || consumedFunctions[held - VK_F1]) return false;
+    } else if (mods != held) return false;
+    // A plugin may have registered or changed a binding since the editor closed.
+    return PluginConflict(kSurfacePick, chord).empty();
 }
 std::wstring EditableText(std::size_t index, int language) {
     if (index >= kActionCount)
@@ -389,7 +519,7 @@ std::wstring FixedText(std::size_t index, int language) {
 void Reload() { cached.reset(); }
 bool ValidSection(std::string_view json) {
     try {
-        Decode(plugins::Json::Parse(json));
+        Decode(plugins::Json::Parse(json), true);
         return true;
     } catch (...) {
         return false;
@@ -435,7 +565,7 @@ bool TransferFile(const std::filesystem::path &path, bool importing) {
             auto document = plugins::Json::Parse(plugins::ReadFile(path, 65536));
             if (document.At("format").String() != "mms-shortcuts" || document.At("version").UInt() != 1)
                 throw std::invalid_argument("format");
-            current.bindings = Decode(document.At("bindings"));
+            current.bindings = Decode(document.At("bindings"), true);
             Save(current, &document.At("bindings"));
         } else
             ExportFile(path, "{\"format\":\"mms-shortcuts\",\"version\":1,\"bindings\":" + Encode(current) + "}\n");
@@ -470,7 +600,7 @@ bool Handle(MMDApp *app, const MSG &msg) {
         mods |= HOTKEYF_SHIFT;
     const auto chord = MAKEWORD(msg.wParam, mods);
     for (std::size_t i = 0; i < cached->size(); ++i) {
-        if ((*cached)[i] != chord)
+        if (!kActions[i].command || (*cached)[i] != chord)
             continue;
         auto button = GetDlgItem(main, kActions[i].command);
         if (!button || !IsWindowEnabled(button))

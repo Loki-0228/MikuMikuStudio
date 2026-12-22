@@ -1,5 +1,7 @@
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/ui_translation.hpp"
+#include "mikumikustudio/ui_message.hpp"
+#include "../io/mesh_diagnostic_text.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -14,6 +16,7 @@
 #include "mikumikustudio/recording_output_path.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include "mikumikustudio/channel_bake.hpp"
 #include <algorithm>
 #include <cmath>
@@ -69,6 +72,18 @@ void Layout(HWND d,Context& c) {
 }
 LRESULT CALLBACK BodyFocus(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data){
     auto& c=*reinterpret_cast<Context*>(data);
+    if((message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL)&&GetDlgCtrlID(window)==Objects){
+        // Keyboard focus can remain on the list while the pointer is on
+        // the dialog scrollbar. The list may also be clipped by the footer.
+        if(GetCapture())return 0;
+        const HWND d=GetParent(window);
+        RECT viewport{};
+        POINT client{static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
+        if(!GetClientRect(d,&viewport)||!ScreenToClient(d,&client))return 0;
+        viewport.bottom=c.viewportHeight;
+        if(!PtInRect(&viewport,client)||!ui::WheelTargetsPanel(window,lp))
+            return message==WM_MOUSEWHEEL?SendMessageW(d,message,wp,lp):0;
+    }
     if(message==WM_SETFOCUS){
         const HWND d=GetParent(window);RECT client{};GetClientRect(d,&client);
         for(const auto& item:c.body)if(item.window==window){
@@ -113,10 +128,6 @@ bool Integer(HWND d,int id,int& number) {
     wchar_t value[64]{};GetDlgItemTextW(d,id,value,64);wchar_t* end=nullptr;const long parsed=wcstol(value,&end,10);
     if(end==value||*end||parsed<0||parsed>frame_limits::maximum)return false;number=int(parsed);return true;
 }
-std::wstring Wide(const std::string& input) {
-    const int n=MultiByteToWideChar(CP_UTF8,0,input.c_str(),-1,nullptr,0);if(n<=0)return L"";
-    std::wstring out(n,L'\0');MultiByteToWideChar(CP_UTF8,0,input.c_str(),-1,out.data(),n);out.resize(n-1);return out;
-}
 std::wstring EditText(HWND d,int id){const auto w=GetDlgItem(d,id);const int n=GetWindowTextLengthW(w);std::wstring s(size_t(n)+1,L'\0');GetWindowTextW(w,s.data(),n+1);s.resize(n);return s;}
 void StoreRow(HWND d,Context& c){if(c.row<0||size_t(c.row)>=c.rows.size())return;auto& r=c.rows[c.row];r.materials=EditText(d,Materials);r.vertices=EditText(d,Vertices);r.selection.selectedBoneVertices=IsDlgButtonChecked(d,BoneVertices)==BST_CHECKED;}
 void SelectRow(HWND d,Context& c,int row){StoreRow(d,c);c.row=row;if(row<0||size_t(row)>=c.rows.size())return;const auto& r=c.rows[row];SetDlgItemTextW(d,Materials,r.materials.c_str());SetDlgItemTextW(d,Vertices,r.vertices.c_str());CheckDlgButton(d,BoneVertices,r.selection.selectedBoneVertices?BST_CHECKED:BST_UNCHECKED);EnableWindow(GetDlgItem(d,BoneVertices),!r.selection.accessory);}
@@ -131,20 +142,20 @@ bool PickDestination(HWND d,const Context& c,recording_output_path::Selection& s
     if(inspected!=ERROR_SUCCESS){
         const auto message=std::wstring(Text(c,L"无法检查 ABC 输出文件。请选择其他文件后重试。",L"Cannot inspect the ABC output file. Choose another file and try again.",L"ABC 出力ファイルを確認できません。別のファイルを選んで再試行してください。"))+
             L"\n\n"+file+L"\nWin32 "+std::to_wstring(inspected);
-        MessageBoxW(d,message.c_str(),Text(c,L"导出 ABC",L"Export ABC",L"ABC 書き出し"),MB_OK|MB_ICONWARNING);
+        ShowUiMessageBox(c.app, d,message.c_str(),Text(c,L"导出 ABC",L"Export ABC",L"ABC 書き出し"),MB_OK|MB_ICONWARNING);
         return false;
     }
     if(!selected.existing)return true;
     const auto message=std::wstring(Text(c,L"以下 ABC 文件已存在，是否覆盖？",L"This ABC file already exists. Replace it?",L"次の ABC ファイルはすでに存在します。上書きしますか？"))+
         L"\n\n"+selected.path;
-    return MessageBoxW(d,message.c_str(),Text(c,L"确认覆盖",L"Confirm replacement",L"上書きの確認"),
+    return ShowUiMessageBox(c.app, d,message.c_str(),Text(c,L"确认覆盖",L"Confirm replacement",L"上書きの確認"),
         MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES;
 }
 void Run(HWND d,Context& c) {
     Options options;
     if(!Integer(d,First,options.firstFrame)||!Integer(d,Last,options.lastFrame)||options.lastFrame<options.firstFrame||
        !Integer(d,Rate,options.framesPerSecond)||options.framesPerSecond<1||options.framesPerSecond>120) {
-        MessageBoxW(d,Text(c,L"请输入有效帧范围和 1–120 之间的整数帧率。",L"Enter a valid frame range and an integer frame rate from 1 to 120.",L"有効なフレーム範囲と 1～120 の整数フレームレートを入力してください。"),
+        ShowUiMessageBox(c.app, d,Text(c,L"请输入有效帧范围和 1–120 之间的整数帧率。",L"Enter a valid frame range and an integer frame rate from 1 to 120.",L"有効なフレーム範囲と 1～120 の整数フレームレートを入力してください。"),
             Text(c,L"导出 ABC",L"Export ABC",L"ABC 書き出し"),MB_OK|MB_ICONWARNING);return;
     }
     StoreRow(d,c);options.explicitSelection=true;
@@ -201,15 +212,16 @@ void Run(HWND d,Context& c) {
             result.destinationChanged?changed:
             Text(c,L"执行失败。",L"Export failed.",L"書き出しに失敗しました。"));
         auto message=result.destinationChanged?std::wstring(changed):
-            std::wstring(Text(c,L"无法完成网格导出或烘焙。\n\n",L"Could not finish mesh export or baking.\n\n",L"メッシュ出力またはベイクを完了できませんでした。\n\n"))+Wide(result.error);
+            std::wstring(Text(c,L"无法完成网格导出或烘焙。\n\n",L"Could not finish mesh export or baking.\n\n",L"メッシュ出力またはベイクを完了できませんでした。\n\n"))+
+            mesh_diagnostic::Text(c.app->EnglishUI(),result.error);
         if(result.destinationChanged)message+=L"\n\n"+destination.path;
         if(!result.retainedPrevious.empty())message+=std::wstring(L"\n\n")+Text(c,L"先前的 ABC 文件保留在：",L"The previous ABC file was kept at:",L"以前の ABC ファイルの保存先：")+L"\n"+result.retainedPrevious;
-        MessageBoxW(d,message.c_str(),Text(c,L"导出 ABC",L"Export ABC",L"ABC 書き出し"),MB_OK|MB_ICONWARNING);
+        ShowUiMessageBox(c.app,d,message.c_str(),Text(c,L"导出 ABC",L"Export ABC",L"ABC 書き出し"),MB_OK|MB_ICONWARNING);
     }
     if(result.success&&!result.retainedPrevious.empty()){
         const auto message=std::wstring(Text(c,L"导出成功。先前的 ABC 文件保留在：",L"Export succeeded. The previous ABC file was kept at:",L"出力は完了しました。以前の ABC ファイルの保存先："))+
             L"\n\n"+result.retainedPrevious;
-        MessageBoxW(d,message.c_str(),Text(c,L"导出 ABC",L"Export ABC",L"ABC 書き出し"),MB_OK|MB_ICONWARNING);
+        ShowUiMessageBox(c.app, d,message.c_str(),Text(c,L"导出 ABC",L"Export ABC",L"ABC 書き出し"),MB_OK|MB_ICONWARNING);
     }
 }
 INT_PTR CALLBACK Proc(HWND d,UINT message,WPARAM wp,LPARAM lp) {
@@ -267,7 +279,13 @@ INT_PTR CALLBACK Proc(HWND d,UINT message,WPARAM wp,LPARAM lp) {
         const bool horizontal=message==WM_HSCROLL;int& position=horizontal?c->scrollX:c->scrollY;
         RECT client{};GetClientRect(d,&client);
         const int page=horizontal?int(client.right):c->viewportHeight;
-        if(message==WM_MOUSEWHEEL)position-=GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA*48;
+        if(message==WM_MOUSEWHEEL){
+            if(GetCapture()||!ui::WheelTargetsPanel(d,lp))return TRUE;
+            const int next=std::clamp(position-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA*48,
+                                      0,std::max(0,c->bodyHeight-page));
+            if(next==position)return TRUE;
+            position=next;
+        }
         else switch(LOWORD(wp)){
             case SB_LINEUP:position-=24;break;case SB_LINEDOWN:position+=24;break;
             case SB_PAGEUP:position-=page;break;case SB_PAGEDOWN:position+=page;break;

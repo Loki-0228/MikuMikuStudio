@@ -1,4 +1,5 @@
 #include "mikumikustudio/negative_frames.hpp"
+#include "../animation/negative_selection.hpp"
 #include "mikumikustudio/key_pool.hpp"
 // ===========================================================================
 // VA 0x00430510 with helpers 0x00415E90 / 0x00416090
@@ -18,7 +19,9 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "interpolation_link_state.hpp"
 #include "interpolation_curve_handles.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 
 namespace mikumikustudio {
 
@@ -35,6 +38,8 @@ void ClearGlobalFrameSelection(MMDApp* app) {
     clear(app->GravityKeys());
     for (int slot = 0; slot < 255; ++slot)
         clear(app->AccessoryKeys(slot));
+    // Marquee previews clear the marks on every move. Publish at release instead.
+    if (!app->SelectionBoxDragging()) plugins::NotifyTimelineSelectionChanged(app);
 }
 
 // x64 0x7FF7CB482BB0 - the selection re-evaluation body, ported in
@@ -103,7 +108,17 @@ void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x004162
     };
     const int selected = static_cast<int>(SendMessageA(
         GetDlgItem(window, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0));
-    const bool link = IsDlgButtonChecked(window,panel::kPhysicsFrameCheckbox)==BST_CHECKED;
+    const bool link = curve_host::LinkAdjacent(*app);
+#if !MMD_ORIGINAL_PROFILE
+    // A compatibility drag must not switch to a positive-only write after
+    // a callback changes the selection or retires the shared draft.
+    if (negative_frames::HasSelectedInterpolationKey(*app, app->CameraMode() ? nullptr : app->SelectedModel())) {
+        app->PendingTimelineSelectionRow() = TimelineSelectionRow::None;
+        if (GetCapture() == window) ReleaseCapture();
+        CurvePanelRepaint(app);
+        return;
+    }
+#endif
     const auto adjacentIndex = [&](const auto* records,std::size_t capacity,std::size_t index,int mode) -> int {
         const auto next=mode==1?records[index].previous:records[index].next;
         if(next>=capacity||next==index)return -1;

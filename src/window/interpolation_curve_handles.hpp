@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include "curve_coordinates.hpp"
 
 namespace mikumikustudio {
 
@@ -9,7 +10,6 @@ class MMDApp;
 namespace interpolation_ui {
 
 inline constexpr COLORREF kHandleColor = RGB(255, 0, 0);
-inline constexpr int kHandleRadius = 3;
 inline constexpr int kHandleWidth = 2;
 
 inline void DrawHandleCross(HDC dc, POINT center, int radius) {
@@ -51,5 +51,17 @@ void DrawRateControls(MMDApp& app, const RateCurve& curve);
 }  // namespace interpolation_ui
 
 bool BeginInterpolationControlDrag(MMDApp* app, POINT pointer);
+
+#if !MMD_ORIGINAL_PROFILE
+namespace curve_host {
+// A standalone control host keeps its subclass route. The main window
+// offers presses to registered input regions before the native panel.
+void RouteCurvePressThroughMain(MMDApp&) noexcept;
+bool MainRoutesCurvePress(MMDApp&) noexcept;
+bool HandleCurvePress(MMDApp&, UINT, WPARAM, LPARAM);
+bool CancelNativeCurveDrag(MMDApp&);
+bool ValueDragActive(MMDApp&) noexcept;
+}
+#endif
 
 }  // namespace mikumikustudio

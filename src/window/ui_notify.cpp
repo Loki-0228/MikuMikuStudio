@@ -77,6 +77,7 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include "bottom_panel_control_paint.hpp"
 #include "light_slider_paint_buffer.hpp"
 #include "mikumikustudio/bottom_panel_layout.hpp"
@@ -95,10 +96,7 @@ void DrawControlText(MMDApp* app, HWND hwnd, HDC hdc, RECT rc);
 
 namespace {
 
-bool IsNativeTrackbar(HWND window) {
-    wchar_t type[32]{};
-    return GetClassNameW(window, type, std::size(type)) && _wcsicmp(type, TRACKBAR_CLASSW) == 0;
-}
+using ui::IsNativeTrackbar;
 
 // Match each checkbox's panel gradient in HandlePaletteChanged without
 // repainting the parent or triggering a GPU frame. Clear the control before
@@ -389,6 +387,20 @@ bool IsDraggingTrackbarLayout(void* context) noexcept {
 
 template<class Next>
 LRESULT ForwardBottomTrackbar(MMDApp& app, HWND slider, UINT message, WPARAM wp, LPARAM lp, Next next) {
+    // A focused trackbar also receives wheel events after the pointer
+    // leaves it. Only the timeline or viewport under the pointer may scroll.
+    if (message == WM_MOUSEHWHEEL) return 0;
+    if (message == WM_MOUSEWHEEL) {
+        const HWND main = app.MainWindow();
+        POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        RECT bounds{};
+        if (!main || GetCapture() || GetParent(slider) != main ||
+            !GetWindowRect(slider, &bounds) || PtInRect(&bounds, point) ||
+            (!lp && !WheelOriginInClient(main, point)) ||
+            ui::BlockMainWheel(app, main, lp))
+            return 0;
+        return SendMessageW(main, message, wp, lp);
+    }
     // Preserve the native focus and capture contract while hiding the
     // keyboard cue for mouse input only.
     static thread_local HWND mouseFocusTarget = nullptr;
@@ -431,6 +443,31 @@ LRESULT CALLBACK BottomTrackbarSubclass(HWND slider, UINT message, WPARAM wp, LP
 }
 
 }  // namespace
+
+namespace ui {
+static bool BlockViewportWheel(MMDApp& app, HWND owner, LPARAM position, bool detached) noexcept {
+    if (HasTrackbarCapture(owner) || (detached && HasTrackbarCapture(app.MainWindow()))) return true;
+    if (const HWND captured = GetCapture(); captured && SeparateTool(owner, captured)) return true;
+    const POINT screen{static_cast<short>(LOWORD(position)), static_cast<short>(HIWORD(position))};
+    POINT point = screen;
+    RECT client{};
+    if (!ScreenToClient(owner, &point) || !GetClientRect(owner, &client)) return true;
+    // A real hit at screen (0,0) takes precedence over the positionless
+    // compatibility message. Preserve that fallback outside the client.
+    if (!PtInRect(&client, point))
+        return position || OtherWindowOwnsWheel(owner, screen);
+    if (!detached && point.y >= MainPanelLayout(&app, client.bottom).bottomTop) return true;
+    return TrackbarAtPoint(owner, screen, point);
+}
+
+bool BlockMainWheel(MMDApp& app, HWND main, LPARAM position) noexcept {
+    return BlockViewportWheel(app, main, position, false);
+}
+
+bool BlockFloatingWheel(MMDApp& app, HWND floating, LPARAM position) noexcept {
+    return BlockViewportWheel(app, floating, position, true);
+}
+}  // namespace ui
 
 bool ui::AttachBottomTrackbar(MMDApp& app, HWND child) {
     // The child is created inside the host's WM_CREATE, before CreateWindowEx

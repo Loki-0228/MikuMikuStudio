@@ -35,7 +35,7 @@ inline LRESULT CALLBACK TipProc(HWND window,UINT message,WPARAM w,LPARAM l,UINT_
     }
     return DefSubclassProc(window,message,w,l);
 }
-inline bool Target(int id){return id==1007||id==1009||id==1045||id==1047;}
+inline bool Target(int id){return id==1007||id==1009||id==1030||id==1045||id==1047;}
 inline int Gap(HWND hwnd){return GetDlgCtrlID(hwnd)==1047?6:0;}
 inline RECT Cell(HWND hwnd,int index,State& state) {
     RECT r{};GetClientRect(hwnd,&r);
@@ -155,6 +155,12 @@ inline void Paint(HWND hwnd,HDC dc,State& state) {
         wchar_t label[256]{};SendMessageW(hwnd,CB_GETLBTEXT,i,reinterpret_cast<LPARAM>(label));
         if(!Current(hwnd,state))return;
         SIZE extent{};GetTextExtentPoint32W(dc,label,int(wcslen(label)),&extent);
+        if(id==1030){
+            SetTextColor(dc,enabled?text:muted);
+            DrawTextW(dc,label,-1,&r,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
+            if(GetFocus()==hwnd && i==selected){RECT focus=r;InflateRect(&focus,-4,-4);DrawFocusRect(dc,&focus);}
+            continue;
+        }
         const int iconSize=18,gap=3;
         bool showLabel=r.right-r.left>=iconSize+gap+extent.cx+4;
         int content=showLabel?iconSize+gap+extent.cx:iconSize;
@@ -212,10 +218,10 @@ inline LRESULT CALLBACK Proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,
     }catch(...){return 0;}
 }
 inline void Apply(HWND root) {
-    for(int id:{1007,1009,1045,1047}){
+    for(int id:{1007,1009,1030,1045,1047}){
         HWND hwnd=GetDlgItem(root,id);if(!hwnd)continue;
-        DWORD_PTR existing=0;if(GetWindowSubclass(hwnd,Proc,kSubclass,&existing))continue;
         RemoveWindowSubclass(hwnd,curve_editor_theme::ControlProc,0x434f4c52);
+        DWORD_PTR existing=0;if(GetWindowSubclass(hwnd,Proc,kSubclass,&existing))continue;
         auto* state=new State;state->window=hwnd;
         curve_editor_control_lifetime::Pin<State> construction(*state);
         if(!SetWindowSubclass(hwnd,Proc,kSubclass,reinterpret_cast<DWORD_PTR>(state))||!Current(hwnd,*state)){

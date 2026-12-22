@@ -2,6 +2,8 @@
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/frame_limits.hpp"
+#include "../animation/negative_selection.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 #include "mikumikustudio/recording_state.hpp"
 #include "mikumikustudio/key_pool.hpp"
 // ===========================================================================
@@ -135,6 +137,7 @@
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_camera_follow.hpp"
@@ -166,6 +169,8 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "parameter_readout.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include "mikumikustudio/playback_timing.hpp"
 
 #include "dialog_scaffold.hpp"
@@ -650,8 +655,11 @@ static bool TryBoundMorphTool(MMDApp* app,plugins::NativeMorphTool tool) noexcep
             plugins::Boundary([&]()->MmsResult{bake::ScopedUiInputGate gate;plugins::PublishBoundPoseEdit(*app,*history,false);
                 curve_editor::NotifyOwnedChanged(app->MainWindow());return MMS_OK;});}
         if(blink){app->BlinkStartFrame()=session.start;app->BlinkEndFrame()=session.end;
-            plugins::Boundary([&]()->MmsResult{char text[0x100]{};if(app->EnglishUI())sprintf_s(text,"%u blinking is registerd",plan.BlinkCount());else sprintf_s(text,kFmtBlinksAddedJp,int(plan.BlinkCount()));
-                LegacyUiMessageBoxA(MainHwnd(app),text,app->EnglishUI()?"register blinking":kCaptionBlinkCntJp,MB_TOPMOST);return MMS_OK;});
+            plugins::Boundary([&]()->MmsResult{
+                wchar_t text[128]{};
+                swprintf_s(text, UiText3(app, L"%u 個のまばたきを登録しました", L"%u blinking is registerd", L"已登记 %u 次眨眼。"), plan.BlinkCount());
+                MessageBoxW(MainHwnd(app), text, UiText3(app, L"まばたき登録", L"register blinking", L"登记眨眼"), MB_TOPMOST);
+                return MMS_OK;});
         }else app->MorphFrameShift()=session.shift;
         return MMS_OK;
     });
@@ -899,8 +907,11 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                 ext = outputPath + wcslen(outputPath);
 #if MMD_ORIGINAL_PROFILE
             if (codecKind < -1) {
-                MessageBoxW(hDlg, L"This MMD 9.32 profile supports AVI output only.",
-                            L"AVI export", MB_OK | MB_ICONERROR);
+                MessageBoxW(hDlg, UiText3(app,
+                    L"この MMD 9.32 プロファイルは AVI 出力のみ対応しています。",
+                    L"This MMD 9.32 profile supports AVI output only.",
+                    L"当前 MMD 9.32 配置仅支持 AVI 输出。"),
+                    UiText3(app, L"AVI 出力", L"AVI export", L"AVI 导出"), MB_OK | MB_ICONERROR);
                 return TRUE;
             }
             const wchar_t* wantedExtension = L".avi";
@@ -932,7 +943,11 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                 width >= 2 && height >= 2 && width <= 16384 && height <= 16384;
 #if !MMD_ORIGINAL_PROFILE
             if (codecKind == kNativePngMovCodec && stereo) {
-                MessageBoxW(hDlg, L"透明 MOV 输出暂不支持 3D Vision。请关闭该选项。", L"MOV export", MB_OK | MB_ICONWARNING);
+                MessageBoxW(hDlg, UiText3(app,
+                    L"透過 MOV 出力は 3D Vision に対応していません。このオプションをオフにしてください。",
+                    L"Transparent MOV export does not support 3D Vision. Please turn it off.",
+                    L"透明 MOV 输出暂不支持 3D Vision，请关闭该选项。"),
+                    UiText3(app, L"MOV 出力", L"MOV export", L"MOV 导出"), MB_OK | MB_ICONWARNING);
                 return TRUE;
             }
 #endif
@@ -1005,20 +1020,16 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                 else parameters.Apply(*app);
                 EndDialog(hDlg, 1);
             } else if (!dimensionsValid) {
-#if MMD_ORIGINAL_PROFILE
-                MessageBoxW(hDlg, L"Resolution must be between 2 and 16384.",
-                            L"AVI export", MB_OK | MB_ICONWARNING);
-#else
-                MessageBoxW(hDlg,
-                    L"分辨率必须在 2 到 16384 之间。\n"
+                MessageBoxW(hDlg, UiText3(app,
+                    L"解像度は 2 から 16384 の範囲で指定してください。",
                     L"Resolution must be between 2 and 16384.",
-                    L"导出设置 / Export settings", MB_OK | MB_ICONWARNING);
-#endif
+                    L"分辨率必须在 2 到 16384 之间。"),
+                    UiText3(app, L"出力設定", L"Export settings", L"导出设置"), MB_OK | MB_ICONWARNING);
             } else if (app->EnglishUI() != 0) {
                 LegacyUiMessageBoxA(hDlg, "End frame is less than start frame!",
                             "WARNING", 0);
             } else {
-                LegacyUiMessageBoxA(hDlg, kMsgEndLessJp, "WARNING", 0);
+                MessageBoxW(hDlg, L"終了フレームが開始フレームより前にあります！", L"警告", 0);
             }
         } else if (LOWORD(wParam) == 2) {  // IDCANCEL
             EndDialog(hDlg, 2);
@@ -1190,8 +1201,10 @@ INT_PTR __stdcall GroundShadowColorDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_SETRANGEMAX, 0, 200);
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_SETTICFREQ, 0x64, 0);
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_SETPOS, 1,
-                     static_cast<LPARAM>(
-                         static_cast<int>(app->ProjectedShadowAmbientIntensity() * 100.0)));
+                     ui::HundredthTick(app->ProjectedShadowAmbientIntensity()));
+#if !MMD_ORIGINAL_PROFILE
+        ui::GuardTrackbarWheel(GetDlgItem(hDlg, panel::kGroundShadowSlider));
+#endif
         break;
     case WM_COMMAND:
         if (LOWORD(wParam) == 2) {  // IDCANCEL
@@ -1554,7 +1567,11 @@ INT_PTR __stdcall AccessorySettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         GetWindowTextW(GetDlgItem(hDlg, panel::kAccessoryNameEdit), text, 256);
         char encodedName[100]{};
         if (text[0] != 0 && !text_encoding::EncodeDisplay(encodedName, sizeof encodedName, text)) {
-            MessageBoxW(hDlg, L"名称过长，请缩短名称。 / Name is too long.", L"配件 / Accessory", MB_OK);
+            MessageBoxW(hDlg, UiText3(app,
+                L"名前が長すぎます。短くしてください。",
+                L"Name is too long.",
+                L"名称过长，请缩短名称。"),
+                UiText3(app, L"アクセサリ", L"Accessory", L"配件"), MB_OK);
             return 0;
         }
         if (text[0] != 0 && sel < g_accOrderCount && sel >= 0 &&
@@ -1667,6 +1684,7 @@ void ApplyAccessorySettingsDialog(MMDApp* app, int count, HWND hDlg) {  // was S
         SendMessageW(list, LB_GETTEXT, i,
                      reinterpret_cast<LPARAM>(text));
         text_encoding::EncodeDisplay(acc->name, sizeof acc->name, text);
+        plugins::InvalidateSceneBind(acc, MMS_CHANNEL_DRAW_ORDER);
     }
     SyncAccessoryEditPanel(app);                                             // 0x4134E0
     PostLanguageSweep(app);                                     // 0x42F1E0
@@ -1695,7 +1713,11 @@ LRESULT __stdcall GroundShadowColorEditSubclassProc(HWND hWnd, UINT uMsg,
             app->SetProjectedShadowAmbient(value);
             app->state.messageSeen = 1;
             SendDlgItemMessageW(GetParent(hWnd), panel::kGroundShadowSlider,
+#if MMD_ORIGINAL_PROFILE
                                TBM_SETPOS, TRUE, static_cast<LPARAM>(value * 100.f));
+#else
+                               TBM_SETPOS, TRUE, ui::HundredthTick(value));
+#endif
         }
         sprintf_s(text, "%3.2f", app->ProjectedShadowAmbientIntensity());
         SetWindowTextA(hWnd, text);
@@ -1920,9 +1942,9 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (plugins::TryDeleteUnusedBoundKeys(app, boundDeleted, boundResult)) {
             if (boundResult == MMS_OK) {
                 app->state.enterKeyState = 1;
-                char text[0x100];
-                sprintf_s(text, sizeof text, app->EnglishUI() ? "%u point was deleted." : kFmtPointsDeletedJp, boundDeleted);
-                LegacyUiMessageBoxA(MainHwnd(app), text, app->EnglishUI() ? "delete unused frame" : kCaptionDelUnusedJp, MB_TOPMOST);
+                wchar_t text[128]{};
+                swprintf_s(text, UiText3(app, L"%u 個の不要フレームを削除しました。", L"%u point was deleted.", L"已删除 %u 个未使用的关键帧。"), boundDeleted);
+                MessageBoxW(MainHwnd(app), text, UiText3(app, L"不要フレーム削除", L"delete unused frame", L"删除未使用关键帧"), MB_TOPMOST);
             } else if (boundResult != MMS_E_BUSY) {
                 const wchar_t* message[] = {L"不要フレームを削除できませんでした。データは変更されていません。",
                     L"Unused frames could not be deleted. No data was changed.", L"无法删除多余帧，数据未改变。"};
@@ -2148,13 +2170,10 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         // ---- purge marked frames and report --------------------------
         DeleteMarkedKeyframes(app);                              // 0x4316B0
         app->state.enterKeyState = 1;
-        char text[0x100];
-        if (app->EnglishUI() != 0) {
-            sprintf_s(text, 0x100, "%d point was deleted.", deleted);
-            LegacyUiMessageBoxA(MainHwnd(app), text, "delete unused frame", MB_TOPMOST);
-        } else {
-            sprintf_s(text, 0x100, kFmtPointsDeletedJp, deleted);
-            LegacyUiMessageBoxA(MainHwnd(app), text, kCaptionDelUnusedJp, MB_TOPMOST);
+        {
+            wchar_t text[128]{};
+            swprintf_s(text, UiText3(app, L"%d 個の不要フレームを削除しました。", L"%d point was deleted.", L"已删除 %d 个未使用的关键帧。"), deleted);
+            MessageBoxW(MainHwnd(app), text, UiText3(app, L"不要フレーム削除", L"delete unused frame", L"删除未使用关键帧"), MB_TOPMOST);
         }
         app->SceneModified() = 1;
         break;
@@ -2454,13 +2473,10 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             app->state.lastRegisteredFrame = frameCount;
         }
         app->state.enterKeyState = 1;
-        char text[0x100];
-        if (app->EnglishUI() != 0) {
-            sprintf_s(text, 0x100, "%d blinking is registerd", count);
-            LegacyUiMessageBoxA(MainHwnd(app), text, "register blinking", MB_TOPMOST);
-        } else {
-            sprintf_s(text, 0x100, kFmtBlinksAddedJp, count);
-            LegacyUiMessageBoxA(MainHwnd(app), text, kCaptionBlinkCntJp, MB_TOPMOST);
+        {
+            wchar_t text[128]{};
+            swprintf_s(text, UiText3(app, L"%d 個のまばたきを登録しました", L"%d blinking is registerd", L"已登记 %d 次眨眼。"), count);
+            MessageBoxW(MainHwnd(app), text, UiText3(app, L"まばたき登録", L"register blinking", L"登记眨眼"), MB_TOPMOST);
         }
         app->SceneModified() = 1;
         break;
@@ -3118,81 +3134,30 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // it is the first record of the walk (esi counter == 0: the "frame
     // the "0 always selected" quirk).  Defect B2-10.
     // ------------------------------------------------------------------
-    case 237: {  // 0xED: camera frames
-        app->state.dialogFlags[2] = 1;
-        std::int32_t esi = 0;
-        auto* frames = app->CameraKeys();
-        for (std::size_t key = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(frames)); key < poolCapacity; ++key) {
-            frames[key].selected = 0;
-            const bool used = frames[key].frame != 0;
-            if (used || esi == 0) {
-                frames[key].selected = 1;
-            }
-            ++esi;
+    case 237: case 238: case 239: case 240: case 241: {
+        const auto select = [](auto* frames) {
+            if (!frames) return;
+            for (std::size_t i = 0, count = mdl::KeyPoolCapacity(frames); i < count; ++i)
+                frames[i].selected = i == 0 || frames[i].frame != 0;
+        };
+        switch (id) {
+        case 237: app->state.dialogFlags[2] = 1; select(app->CameraKeys()); break;
+        case 238: app->state.dialogFlags[17] = 1; select(app->LightKeys()); break;
+        case 239: app->state.dialogFlags[8] = 1; select(app->ShadowKeys()); break;
+        case 240: app->state.dialogFlags[3] = 1; select(app->GravityKeys()); break;
+        case 241:
+            app->state.dialogFlags[5] = 1;
+            for (int slot = 0; slot < 255; ++slot) select(app->AccessoryKeys(slot));
+            break;
         }
-        PanelPaint(app);      // 0x414610
-        SelectionReeval(app); // 0x430510
-        break;
-    }
-
-    case 238: {  // 0xEE: Selects all records in the light track.
-        app->state.dialogFlags[17] = 1;
-        std::int32_t esi = 0;
-        auto* frames = app->LightKeys();
-        for (std::size_t key = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(frames)); key < poolCapacity; ++key) {
-            frames[key].selected = 0;
-            const bool used = frames[key].frame != 0;
-            if (used || esi == 0) {
-                frames[key].selected = 1;
-            }
-            ++esi;
-        }
+#if !MMD_ORIGINAL_PROFILE
+        constexpr unsigned families[]{MMS_TIMELINE_CAMERA, MMS_TIMELINE_LIGHT, MMS_TIMELINE_SHADOW,
+                                      MMS_TIMELINE_GRAVITY, MMS_TIMELINE_ACCESSORY};
+        negative_frames::SelectTimelineFamily(*app, families[id - 237]);
+#endif
+        plugins::NotifyTimelineSelectionChanged(app);
         PanelPaint(app);
-        break;
-    }
-
-    case 239: {  // 0xEF: selects all records in the self-shadow track
-        app->state.dialogFlags[8] = 1;
-        std::int32_t esi = 0;
-        auto* frames = app->ShadowKeys();
-        for (std::size_t key = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(frames)); key < poolCapacity; ++key) {
-            frames[key].selected = 0;
-            const bool used = frames[key].frame != 0;
-            if (used || esi == 0) {
-                frames[key].selected = 1;
-            }
-            ++esi;
-        }
-        PanelPaint(app);
-        break;
-    }
-
-    case 240: {  // 0xF0: selects all records in the gravity track
-        app->state.dialogFlags[3] = 1;
-        std::int32_t esi = 0;
-        auto* frames = app->GravityKeys();
-        for (std::size_t key = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(frames)); key < poolCapacity; ++key) {
-            frames[key].selected = 0;
-            const bool used = frames[key].frame != 0;
-            if (used || esi == 0) {
-                frames[key].selected = 1;
-            }
-            ++esi;
-        }
-        PanelPaint(app);
-        break;
-    }
-
-    case 241: {  // 0xF1: all 255 accessory frame tables
-        app->state.dialogFlags[5] = 1;
-        for (int tbl = 0; tbl < 0xFF; ++tbl) {
-            auto* keys = app->AccessoryKeys(tbl);
-            if (keys == nullptr)
-                continue;
-            for (std::size_t i = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(keys)); i < poolCapacity; ++i)
-                keys[i].selected = (i == 0 || keys[i].frame != 0) ? 1 : 0;
-        }
-        PanelPaint(app);
+        if (id == 237) SelectionReeval(app);
         break;
     }
 

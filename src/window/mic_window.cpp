@@ -20,12 +20,15 @@
 #include "mikumikustudio/viewport_resize_preview.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/bake_ui_lock.hpp"
+#include "bottom_panel_control_paint.hpp"
+#include "viewport_pick_input.hpp"
 #endif
 
 #include <cstdint>
 #include <cstdlib>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/model_duplicate.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "../plugins/native_viewport_history.hpp"
 #include "../plugins/native_camera_follow.hpp"
@@ -130,7 +133,7 @@ bool SceneRecoveryBlocksMicInput(const MMDApp& app, UINT msg, WPARAM wParam,
 // VA 0x00466A10 - separate ("Mic") window procedure.
 LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
                             LPARAM lParam) {
-    updates::MessageScope dispatchScope;
+    updates::MessageScope dispatchScope(hwnd, msg, wParam);
     MMDApp* app = g_Block;
     if (msg == WM_CREATE) DragAcceptFiles(hwnd, TRUE);
     if (msg == WM_DROPFILES) {
@@ -197,7 +200,12 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
          (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
          (msg == WM_SYSCOMMAND && (wParam & 0xfff0) == SC_CLOSE)))
         return 0;
-    if (plugins::HandleBoundViewportMessage(s, hwnd, msg, wParam, lParam)) return 0;
+    // Keyboard focus can remain here while the pointer is over a main-window slider.
+    if (msg == WM_MOUSEWHEEL && ui::BlockFloatingWheel(s, hwnd, lParam)) return 0;
+    static thread_local ViewportPickInput pickInput;
+    if (pickInput.Route(s, hwnd, msg, wParam, lParam)) return 0;
+    if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) &&
+        pickInput.BeginLeft(s, hwnd, wParam, lParam)) return 0;
 #endif
     if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
         msg == WM_LBUTTONDBLCLK || msg == WM_MOUSEMOVE) {
@@ -207,6 +215,12 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
     switch (msg) {
     case WM_SETCURSOR:
         if (reinterpret_cast<HWND>(wParam) == hwnd && LOWORD(lParam) == HTCLIENT) {
+#if !MMD_ORIGINAL_PROFILE
+            if (model_duplicate::IsViewportModelPickPending()) {
+                SetCursor(LoadCursorA(nullptr, IDC_CROSS));
+                return TRUE;
+            }
+#endif
             SetCursor(LoadCursorA(nullptr, s.ViewportToolHovered() ? IDC_SIZEALL : IDC_ARROW));
             return TRUE;
         }
@@ -276,11 +290,19 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         return MA_ACTIVATE;
     case WM_LBUTTONDOWN:                                           // 0x466C4E
     case WM_LBUTTONDBLCLK:
+#if !MMD_ORIGINAL_PROFILE
+        if (model_duplicate::IsViewportModelPickPending()) {
+            const int x = static_cast<std::int16_t>(LOWORD(lParam));
+            const int y = static_cast<std::int16_t>(HIWORD(lParam));
+            model_duplicate::HandleViewportModelPickClick(app, hwnd, x, y);
+            return 0;
+        }
+#endif
         s.MouseX() = static_cast<std::int16_t>(LOWORD(lParam));
         s.MouseY() = static_cast<std::int16_t>(HIWORD(lParam));
         SetCapture(s.FloatingWindow());
         SetFocus(hwnd);
-        if (!HandleViewportToolPress(app))
+        if (s.externalBonePick.active() || !HandleViewportToolPress(app))
             HandleViewportBonePress(app, (wParam & MK_SHIFT) != 0);
         return 0;
     case WM_RBUTTONDBLCLK:
@@ -288,6 +310,11 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         s.MouseY() = static_cast<std::int16_t>(HIWORD(lParam));
         HandleViewportRightDoubleClick(app);
         return 0;
+#if !MMD_ORIGINAL_PROFILE
+    case WM_RBUTTONUP:
+        if (GetCapture() == hwnd) ReleaseCapture();
+        return DefWindowProcA(hwnd, msg, wParam, lParam);
+#endif
     case WM_CAPTURECHANGED:
         HandleViewportToolRelease(app);
         return 0;

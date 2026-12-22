@@ -1,4 +1,3 @@
-#include <commctrl.h>
 #include <commdlg.h>
 #include <algorithm>
 #include <string>
@@ -8,6 +7,7 @@
 #include "mikumikustudio/skinning_menu.hpp"
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "ui_language_settings.hpp"
 
 namespace mikumikustudio::system_settings_ui {
 #if !MMD_ORIGINAL_PROFILE
@@ -16,7 +16,9 @@ enum Page { General, Viewport, Rendering, Keyboard, Backup, PageCount };
 constexpr int navId = 601, headerTitleId = 602, headerDescId = 603, footerHintId = 606,
     firstButton = 620, catalogList = 60012;
 constexpr UINT guideOpacity = 60001, keysEdit = 60002, keysImport = 60003,
-    keysExport = 60004, settingsImport = 60005, settingsExport = 60006, legIkPole = 60007, outlineHull = 60008;
+    keysExport = 60004, settingsImport = 60005, settingsExport = 60006, legIkPole = 60007,
+    silhouetteHull = 60009, multiKeyBatchDrag = 60010, modelComboViewportPick = 60011,
+    videoExportFrameProgress = 60013;
 
 struct Caption { const wchar_t* zh; const wchar_t* en; const wchar_t* ja; };
 const wchar_t* Local(MMDApp* app, Caption text) {
@@ -36,9 +38,9 @@ constexpr Caption pageDescriptions[] = {
     {L"视口操作柄、辅助线显示以及骨骼与姿态编辑选项。",
      L"Viewport gizmos, axis guides, and bone/pose editing controls.",
      L"ビューポート操作ハンドル、補助線、ボーン編集設定。"},
-    {L"渲染运算设备、抗锯齿组件与模型轮廓线效果。",
-     L"Rendering processors, antialiasing modules and model outline hull.",
-     L"描画デバイス、アンチエイリアス、モデルの輪郭線設定。"},
+    {L"选择渲染设备。取消勾选“轮廓线贴合”即使用原版 MMD 轮廓线。",
+     L"Choose the rendering device. Clear Fit outlines to use original MMD outlines.",
+     L"描画デバイスを選択します。「輪郭線を合わせる」をオフにすると MMD 標準の輪郭線になります。"},
     {L"查看完整快捷键映射，修改可重绑动作或导入导出配置。",
      L"Browse editable and fixed shortcuts, rebind actions, or import/export.",
      L"ショートカット一覧の確認、変更、読み込みと書き出し。"},
@@ -47,115 +49,15 @@ constexpr Caption pageDescriptions[] = {
      L"履歴・リソース上限、自動バックアップ、設定ファイルの移行。"}
 };
 constexpr Caption title{L"设置", L"Settings", L"設定"};
-constexpr Caption outlineTitle{L"模型轮廓线", L"Model outlines", L"モデルの輪郭線"};
 
 // Remember the last active settings page across close/reopen in this session.
 int lastCenterPage = General;
-
-struct OutlineHullDialog {
-    MMDApp* app;
-    antialias::OutlineHull initialHull;
-    unsigned initialPercent;
-    bool syncing = false;
-};
 
 void RefreshPreviewWindow(MMDApp* app) {
     if (!app) return;
     if (HWND main = app->MainWindow()) InvalidateRect(main, &app->ViewportRect(), FALSE);
     if (HWND floating = app->FloatingWindow()) InvalidateRect(floating, nullptr, FALSE);
     PresentViewportPreview(app);
-}
-
-void PreviewOutlineFromDialog(HWND dialog, const OutlineHullDialog& state) {
-    const bool silhouette = IsDlgButtonChecked(dialog, 102) == BST_CHECKED;
-    const auto mode = silhouette ? antialias::OutlineHull::Silhouette : antialias::OutlineHull::Classic;
-    const unsigned percent = silhouette
-        ? static_cast<unsigned>(std::clamp<LRESULT>(SendDlgItemMessageW(dialog, 105, TBM_GETPOS, 0, 0), 0, 100))
-        : state.initialPercent;
-    antialias::PreviewOutlineHull(state.app, mode, percent);
-    RefreshPreviewWindow(state.app);
-}
-
-INT_PTR CALLBACK OutlineHullProcedure(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
-    auto* state = reinterpret_cast<OutlineHullDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
-    if (message == WM_INITDIALOG) {
-        state = reinterpret_cast<OutlineHullDialog*>(lp);
-        SetWindowLongPtrW(dialog, DWLP_USER, lp);
-        auto* app = state->app;
-        SetWindowTextW(dialog, Local(app, outlineTitle));
-        SetDlgItemTextW(dialog, 101, Local(app, {L"经典 MMD（Inverted Hull）", L"Classic MMD (Inverted Hull)", L"MMD 標準（Inverted Hull）"}));
-        SetDlgItemTextW(dialog, 102, Local(app, {L"轮廓线溢出控制", L"Outline overflow control", L"輪郭線のはみ出し抑制"}));
-        SetDlgItemTextW(dialog, 103, Local(app, {L"视线后推（挤出距离的 0–100%）", L"Push-back (% of extrusion, 0–100)", L"視線方向の押し込み（押出量の 0–100%）"}));
-        SetDlgItemTextW(dialog, IDOK, Local(app, {L"确定", L"OK", L"決定"}));
-        SetDlgItemTextW(dialog, IDCANCEL, Local(app, {L"取消", L"Cancel", L"キャンセル"}));
-        CheckRadioButton(dialog, 101, 102, state->initialHull == antialias::OutlineHull::Silhouette ? 102 : 101);
-        SendDlgItemMessageW(dialog, 105, TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
-        SendDlgItemMessageW(dialog, 105, TBM_SETPAGESIZE, 0, 5);
-        SendDlgItemMessageW(dialog, 105, TBM_SETPOS, TRUE, state->initialPercent);
-        state->syncing = true;
-        SendDlgItemMessageW(dialog, 104, EM_SETLIMITTEXT, 3, 0);
-        SetDlgItemInt(dialog, 104, state->initialPercent, FALSE);
-        state->syncing = false;
-        const bool silhouette = state->initialHull == antialias::OutlineHull::Silhouette;
-        for (int id : {103, 104, 105, 106}) EnableWindow(GetDlgItem(dialog, id), silhouette);
-        return TRUE;
-    }
-    if (!state || !state->app) return FALSE;
-    auto* app = state->app;
-    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
-        antialias::PreviewOutlineHull(app, state->initialHull, state->initialPercent);
-        RefreshPreviewWindow(app);
-        EndDialog(dialog, IDCANCEL);
-        return TRUE;
-    }
-    if (message == WM_HSCROLL && reinterpret_cast<HWND>(lp) == GetDlgItem(dialog, 105)) {
-        if (state->syncing) return TRUE;
-        const unsigned value = static_cast<unsigned>(std::clamp<LRESULT>(SendDlgItemMessageW(dialog, 105, TBM_GETPOS, 0, 0), 0, 100));
-        state->syncing = true;
-        SetDlgItemInt(dialog, 104, value, FALSE);
-        state->syncing = false;
-        PreviewOutlineFromDialog(dialog, *state);
-        return TRUE;
-    }
-    if (message != WM_COMMAND) return FALSE;
-    if (LOWORD(wp) == 101 || LOWORD(wp) == 102) {
-        const bool silhouette = IsDlgButtonChecked(dialog, 102) == BST_CHECKED;
-        for (int id : {103, 104, 105, 106}) EnableWindow(GetDlgItem(dialog, id), silhouette);
-        PreviewOutlineFromDialog(dialog, *state);
-        return TRUE;
-    }
-    if (LOWORD(wp) == 104 && HIWORD(wp) == EN_CHANGE) {
-        if (state->syncing) return TRUE;
-        BOOL valid = FALSE;
-        const unsigned value = GetDlgItemInt(dialog, 104, &valid, FALSE);
-        if (!valid || value > 100) return TRUE;
-        state->syncing = true;
-        SendDlgItemMessageW(dialog, 105, TBM_SETPOS, TRUE, value);
-        state->syncing = false;
-        PreviewOutlineFromDialog(dialog, *state);
-        return TRUE;
-    }
-    if (LOWORD(wp) != IDOK) return FALSE;
-    const bool silhouette = IsDlgButtonChecked(dialog, 102) == BST_CHECKED;
-    BOOL valid = FALSE;
-    unsigned percent = GetDlgItemInt(dialog, 104, &valid, FALSE);
-    if (!silhouette)
-        percent = state->initialPercent;
-    else if (!valid || percent > 100) {
-        MessageBoxW(dialog, Local(app, {L"请输入 0 到 100 的整数。", L"Enter a whole number from 0 to 100.", L"0 から 100 の整数を入力してください。"}),
-            Local(app, outlineTitle), MB_OK | MB_ICONWARNING);
-        SetFocus(GetDlgItem(dialog, 104));
-        return TRUE;
-    }
-    const auto mode = silhouette ? antialias::OutlineHull::Silhouette : antialias::OutlineHull::Classic;
-    if (antialias::SetOutlineHull(app, mode, percent)) {
-        RefreshPreviewWindow(app);
-        EndDialog(dialog, IDOK);
-    } else {
-        MessageBoxW(dialog, Local(app, {L"无法保存模型轮廓线设置。", L"Could not save the outline settings.", L"輪郭線の設定を保存できませんでした。"}),
-            Local(app, outlineTitle), MB_OK | MB_ICONERROR);
-    }
-    return TRUE;
 }
 
 // Grouped sections rendered as BS_GROUPBOX cards on the right detail pane.
@@ -167,7 +69,7 @@ constexpr SectionNames sections[PageCount] = {
       {L"窗口与显示", L"Window & display", L"ウィンドウと表示"}}, 2},
     {{{L"视口辅助", L"Viewport guides", L"ビュー補助"},
       {L"骨骼与姿态编辑", L"Bone & pose editing", L"ボーンとポーズ編集"}}, 2},
-    {{{L"图形设备与抗锯齿", L"Graphics device & antialiasing", L"描画デバイスとアンチエイリアス"},
+    {{{L"图形设备", L"Graphics device", L"描画デバイス"},
       {L"模型外观", L"Model appearance", L"モデル外観"}}, 2},
     {{}, 0},
     {{{L"历史与自动备份", L"History & automatic backup", L"履歴と自動バックアップ"},
@@ -191,10 +93,11 @@ HMENU Help(MMDApp* app) {
 }
 int Group(UINT id, HMENU submenu) {
     if (submenu && (id == kSkinningMenuId || GetMenuState(submenu, kRendererAutomaticId, MF_BYCOMMAND) != UINT(-1))) return Rendering;
+    // Optional plugin actions, including MMSNvidiaAAFix, stay in Help.
+    // Help keeps the language shortcut alongside the direct picker in General.
     switch (id) {
     case 260: case 310: case 311: case 281: case 301: case 32817: return General;
     case 32810: case 32819: case 32820: return Viewport;
-    case 34920: case 34921: return Rendering;
     case kCommand: case 32813: return Backup;
     default: return -1;
     }
@@ -204,9 +107,8 @@ int SectionOf(UINT id) {
     case 260: case 310: case 311: return 0;             // General: language & translation
     case 32817: case 281: case 301: return 1;           // General: window & display
     case 32810: case guideOpacity: return 0;            // Viewport: guides
-    case 32819: case 32820: case legIkPole: return 1;   // Viewport: bone & pose editing
-    case 34920: case 34921: return 0;                   // Rendering: graphics device & AA
-    case outlineHull: return 1;                         // Rendering: model appearance
+    case 32819: case 32820: case legIkPole: case multiKeyBatchDrag: return 1;   // Viewport: bone & pose editing
+    case silhouetteHull: return 1;    // Rendering: model appearance
     case kCommand: case 32813: return 0;                // Backup: history & autosave
     case settingsImport: case settingsExport: return 1; // Backup: full settings transfer
     default: return 0;
@@ -214,7 +116,7 @@ int SectionOf(UINT id) {
 }
 bool IsCheckboxCommand(UINT id) {
     switch (id) {
-    case 311: case 281: case 301: case 32819: case 32820: case legIkPole: return true;
+    case 311: case 281: case 301: case 32819: case 32820: case legIkPole: case multiKeyBatchDrag: case silhouetteHull: return true;
     default: return false;
     }
 }
@@ -222,7 +124,7 @@ bool IsCheckboxCommand(UINT id) {
 // dialog can be dispatched directly and refreshed in-place with zero flicker.
 bool IsInPlaceCommand(UINT id) {
     switch (id) {
-    case 260: case 310: case 311: case 281: case 301:
+    case 310: case 311: case 281: case 301:
     case 32810: case 32819: case 32820: return true;
     default: return false;
     }
@@ -268,6 +170,7 @@ struct CenterState {
     int page = General;
     std::vector<Row> visibleRows;
     std::vector<HWND> dynamicControls;
+    std::vector<std::string> languageCodes;
     HWND catalog = nullptr;
     HFONT titleFont = nullptr;
 };
@@ -325,6 +228,7 @@ void RefreshPage(HWND dlg, CenterState& state) {
         if (IsWindow(child)) DestroyWindow(child);
     state.dynamicControls.clear();
     state.visibleRows.clear();
+    state.languageCodes.clear();
     state.catalog = nullptr;
     state.page = std::clamp(state.page, 0, PageCount - 1);
     SetDlgItemTextW(dlg, headerTitleId, Local(state.app, pages[state.page]));
@@ -346,9 +250,26 @@ void RefreshPage(HWND dlg, CenterState& state) {
         AddRow(allRows, state.app, guideOpacity, {L"操作轴辅助线不透明度…", L"Axis guide opacity…", L"軸ガイドの不透明度…"}, 0);
         AddRow(allRows, state.app, legIkPole, {L"用 FK 旋转控制 IK 极向量", L"Control IK pole vectors with FK rotation",
             L"FK 回転で IK ポールベクトルを制御する"}, 1);
+        AddRow(allRows, state.app, multiKeyBatchDrag, {L"多选帧时将操作视为批量偏移", L"Treat edits as batch offsets when multiple keys are selected",
+            L"複数選択時は操作を一括オフセットとして扱う"}, 1);
+        if (viewport_corner_settings::MultiKeyBatchDragEnabled())
+            allRows.back().flags |= MFS_CHECKED;
+        AddRow(allRows, state.app, modelComboViewportPick, {L"模型下拉框插入 [视口吸取] 入口",
+            L"Insert [Viewport Pick] in model dropdowns",
+            L"モデル選択に [ビューポート吸取] を表示"}, 1);
+        if (viewport_corner_settings::ModelComboViewportPickEnabled())
+            allRows.back().flags |= MFS_CHECKED;
+        AddRow(allRows, state.app, videoExportFrameProgress, {L"视频导出显示单帧进度条",
+            L"Show single-frame progress bar during video export",
+            L"動画出力で単フレーム進捗バーを表示"}, 1);
+        if (viewport_corner_settings::VideoExportFrameProgressEnabled())
+            allRows.back().flags |= MFS_CHECKED;
     }
     if (state.page == Rendering) {
-        AddRow(allRows, state.app, outlineHull, {L"模型轮廓线…", L"Model outlines…", L"モデルの輪郭線…"}, 1);
+        antialias::Initialize(state.app);
+        AddRow(allRows, state.app, silhouetteHull, {L"轮廓线贴合", L"Fit outlines", L"輪郭線を合わせる"}, 1);
+        if (state.app->antialiasing.silhouetteHullEnabled)
+            allRows.back().flags |= MFS_CHECKED;
     }
     if (state.page == Keyboard) {
         AddRow(allRows, state.app, keysEdit, {L"设置快捷键…", L"Configure shortcuts…", L"ショートカットを設定…"}, 0);
@@ -401,7 +322,8 @@ void RefreshPage(HWND dlg, CenterState& state) {
         if (group) state.dynamicControls.push_back(group);
 
         LONG rowY = cursorY + 14;
-        for (const Row* row : groupRows) {
+        for (size_t i = 0; i < groupRows.size(); ++i) {
+            const Row* row = groupRows[i];
             const bool check = IsCheckboxCommand(row->command);
             const LONG rowH = check ? 14 : 18;
             const int ctrlId = firstButton + static_cast<int>(state.visibleRows.size());
@@ -414,10 +336,18 @@ void RefreshPage(HWND dlg, CenterState& state) {
                     WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
                     ctrlId, detailLeft + 96, rowY + 1, detailRight - 10, rowY + 90);
                 if (combo) {
-                    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"日本語"));
-                    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"English"));
-                    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"简体中文"));
-                    SendMessageW(combo, CB_SETCURSEL, std::clamp<int>(state.app->EnglishUI(), 0, 2), 0);
+                    auto& languages = plugins::GlobalLocalizationService();
+                    const auto current = languages.CurrentLanguage();
+                    for (const auto& choice : languages.LanguageChoices()) {
+                        std::wstring name;
+                        try { name = plugins::Wide(choice.displayName); }
+                        catch (const std::invalid_argument&) { continue; }
+                        const auto index = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+                        if (index < 0) continue;
+                        // Keep the code even if a plugin unregisters or reorders languages while open.
+                        state.languageCodes.push_back(choice.code);
+                        if (choice.code == current) SendMessageW(combo, CB_SETCURSEL, index, 0);
+                    }
                     EnableWindow(combo, !(row->flags & MFS_DISABLED));
                     state.dynamicControls.push_back(combo);
                 }
@@ -551,9 +481,9 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         if (row.command == 260) {
             if (HIWORD(wp) != CBN_SELCHANGE) return FALSE;
             const LRESULT sel = SendDlgItemMessageW(dlg, id, CB_GETCURSEL, 0, 0);
-            if (sel >= 0 && sel <= 2 && sel != state->app->EnglishUI()) {
-                state->app->state.englishUI = static_cast<std::uint8_t>((sel + 2) % 3);
-                SendMessageW(state->app->MainWindow(), WM_COMMAND, 260, 0);
+            if (sel >= 0 && static_cast<size_t>(sel) < state->languageCodes.size()) {
+                const auto code = state->languageCodes[sel];
+                SwitchUiLanguage(state->app, code);
                 RefreshChrome(dlg, *state);
                 RefreshPage(dlg, *state);
             }
@@ -583,24 +513,41 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             } else {
                 RefreshPreviewWindow(state->app);
             }
+        } else if (row.command == multiKeyBatchDrag) {
+            if (!viewport_corner_settings::SetMultiKeyBatchDragEnabled(IsDlgButtonChecked(dlg, id) == BST_CHECKED)) {
+                CheckDlgButton(dlg, id, viewport_corner_settings::MultiKeyBatchDragEnabled() ? BST_CHECKED : BST_UNCHECKED);
+                MessageBoxW(dlg, Local(state->app, {L"未能保存多选帧联动拖动设置。", L"Could not save the multi-keyframe batch drag setting.",
+                    L"複数選択キーの一括ドラッグ設定を保存できませんでした。"}), Local(state->app, title), MB_OK | MB_ICONERROR);
+            }
+        } else if (row.command == modelComboViewportPick) {
+            if (!viewport_corner_settings::SetModelComboViewportPickEnabled(IsDlgButtonChecked(dlg, id) == BST_CHECKED)) {
+                CheckDlgButton(dlg, id, viewport_corner_settings::ModelComboViewportPickEnabled() ? BST_CHECKED : BST_UNCHECKED);
+                MessageBoxW(dlg, Local(state->app, {L"未能保存模型下拉框视口吸取入口设置。",
+                    L"Could not save the model dropdown viewport pick setting.",
+                    L"モデル選択のビューポート吸取設定を保存できませんでした。"}), Local(state->app, title), MB_OK | MB_ICONERROR);
+            }
+        } else if (row.command == videoExportFrameProgress) {
+            if (!viewport_corner_settings::SetVideoExportFrameProgressEnabled(IsDlgButtonChecked(dlg, id) == BST_CHECKED)) {
+                CheckDlgButton(dlg, id, viewport_corner_settings::VideoExportFrameProgressEnabled() ? BST_CHECKED : BST_UNCHECKED);
+                MessageBoxW(dlg, Local(state->app, {L"未能保存视频导出单帧进度条设置。",
+                    L"Could not save the video export single-frame progress setting.",
+                    L"動画出力の単フレーム進捗バー設定を保存できませんでした。"}), Local(state->app, title), MB_OK | MB_ICONERROR);
+            }
         } else if (row.command == guideOpacity) {
             viewport_corner_settings::ShowGuideOpacityDialog(state->app, dlg);
-        } else if (row.command == outlineHull) {
-            INITCOMMONCONTROLSEX icc{sizeof icc, ICC_BAR_CLASSES};
-            InitCommonControlsEx(&icc);
-            antialias::Initialize(state->app);
-            OutlineHullDialog outlineState{
-                state->app,
-                state->app->antialiasing.outlineHull,
-                unsigned(state->app->antialiasing.outlinePushBack * 100.f + .5f),
-            };
-            DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(9283),
-                dlg, OutlineHullProcedure, reinterpret_cast<LPARAM>(&outlineState));
+        } else if (row.command == silhouetteHull) {
+            const bool enabled = IsDlgButtonChecked(dlg, id) == BST_CHECKED;
+            if (antialias::SetSilhouetteHull(state->app, enabled)) {
+                RefreshPreviewWindow(state->app);
+            } else {
+                CheckDlgButton(dlg, id, state->app->antialiasing.silhouetteHullEnabled ? BST_CHECKED : BST_UNCHECKED);
+                MessageBoxW(dlg, Local(state->app, {L"无法保存模型轮廓线设置。", L"Could not save the outline settings.",
+                    L"輪郭線の設定を保存できませんでした。"}), Local(state->app, title), MB_OK | MB_ICONERROR);
+            }
         } else if (row.command == settingsImport || row.command == settingsExport) {
             TransferAll(dlg, *state, row.command == settingsImport);
         } else if (IsInPlaceCommand(row.command)) {
             SendMessageW(state->app->MainWindow(), WM_COMMAND, row.command, 0);
-            if (row.command == 260) RefreshChrome(dlg, *state);
             RefreshPage(dlg, *state);
         } else {
             lastCenterPage = std::clamp(state->page, 0, PageCount - 1);
@@ -661,7 +608,8 @@ void PrepareHelpPopup(MMDApp* app, HMENU popup) {
         ParkedItem item;
         if (!ReadItem(popup,i,item)) continue;
         const bool separator = (item.item.fType & MFT_SEPARATOR) || (!item.item.wID && !item.item.hSubMenu && item.label.empty());
-        if (Group(item.item.wID,item.item.hSubMenu) < 0 && !(separator && !keepSeparator)) {
+        const bool hideSetting = item.item.wID != 260 && Group(item.item.wID,item.item.hSubMenu) >= 0;
+        if (!hideSetting && !(separator && !keepSeparator)) {
             keepSeparator = !separator;
             continue;
         }

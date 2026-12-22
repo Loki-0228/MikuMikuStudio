@@ -1,4 +1,8 @@
 #include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/model_duplicate.hpp"
+#include "mikumikustudio/modern_edit_tools.hpp"
+#include "mikumikustudio/ui_language.hpp"
+#include "../plugins/history_runtime.hpp"
 // ===========================================================================
 // Select-dialog family (original sub_47A3F0 SelectNavDlgProc helpers)
 // ===========================================================================
@@ -48,6 +52,8 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 
 namespace mikumikustudio {
 
@@ -56,6 +62,40 @@ namespace mikumikustudio {
 // full port at the bottom of this file (local matrix + euler decomposition
 // into edits 688..693).
 void RefreshSelectNavDisplay(MMDApp* app, HWND hDlg);                // VA 0x004250C0
+void CommitTargetBonePick(MMDApp* app, HWND hDlg);
+namespace {
+void OnSelectNavViewportBonePicked(void* user, int boneIndex) {
+    HWND hDlg = static_cast<HWND>(user);
+    if (!g_Block || !hDlg || !IsWindow(hDlg) || !g_Block->AccessoryEditArray()) return;
+    const HWND combo677 = GetDlgItem(hDlg, panel::kGroupNameCombo);
+    const int count = static_cast<int>(SendMessageA(combo677, CB_GETCOUNT, 0, 0));
+    const int* boneIds = static_cast<const int*>(g_Block->AccessoryEditArray());
+    for (int i = 0; i < count; ++i) {
+        if (boneIds[i] == boneIndex) {
+            SendMessageA(combo677, CB_SETCURSEL, i, 0);
+            CommitTargetBonePick(g_Block, hDlg);
+            return;
+        }
+    }
+}
+void SyncSelectNavExternalBonePick(MMDApp* app, HWND hDlg, int modelSlot, int targetBone) {
+    if (!app || modelSlot < 0) {
+        if (app) app->externalBonePick.clear(hDlg);
+        return;
+    }
+    unsigned char* model = app->ModelSlot(modelSlot);
+    if (!model) {
+        app->externalBonePick.clear(hDlg);
+        return;
+    }
+    app->externalBonePick.model = model;
+    app->externalBonePick.selectedBone = targetBone;
+    app->externalBonePick.owner = hDlg;
+    app->externalBonePick.user = hDlg;
+    app->externalBonePick.onPicked = &OnSelectNavViewportBonePicked;
+    try { updates::RequestViewport(app, false); } catch (...) {}
+}
+}
 
 // ---- intra-family forward declarations (mutual recursion) ------------------
 void SyncSelectAttachCombo(MMDApp* app, HWND hDlg);                // VA 0x00461C20
@@ -245,6 +285,43 @@ void InitSelectNavDialog(MMDApp* app, HWND hDlg) {  // was Sub466630, VA 0x00466
     }
 
     SyncSelectAttachCombo(app, hDlg);                                            // 0x4669F0
+#if !MMD_ORIGINAL_PROFILE
+    model_duplicate::InstallModelComboViewportPickHook(app, combo673);
+    // Dynamically add a bone-scoped external-parent key transfer button below the Apply button (630).
+    constexpr int kTransferBoneKeysButtonId = 698;
+    if (!GetDlgItem(hDlg, kTransferBoneKeysButtonId)) {
+        if (HWND applyBtn = GetDlgItem(hDlg, panel::kOrderUpButton)) {
+            RECT btnRc{}, dlgClient{}, dlgWin{};
+            GetWindowRect(applyBtn, &btnRc);
+            POINT tl{btnRc.left, btnRc.top}, br{btnRc.right, btnRc.bottom};
+            ScreenToClient(hDlg, &tl);
+            ScreenToClient(hDlg, &br);
+            GetClientRect(hDlg, &dlgClient);
+            GetWindowRect(hDlg, &dlgWin);
+            const int btnW = (std::max)(180, static_cast<int>(dlgClient.right) - 24);
+            const int btnH = 24;
+            const int newY = static_cast<int>(dlgClient.bottom) + 6;
+            SetWindowPos(hDlg, nullptr, 0, 0,
+                         dlgWin.right - dlgWin.left,
+                         (dlgWin.bottom - dlgWin.top) + btnH + 14,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            const wchar_t* label = app->EnglishUI() == kUiChinese
+                ? L"迁移此骨骼全部关键帧到所选外部亲"
+                : app->EnglishUI() == kUiJapanese
+                    ? L"このボーンの全キーを選択した外部親へ移行"
+                    : L"Apply selected parent to all bone keys";
+            HWND newBtn = CreateWindowExW(0, L"BUTTON", label,
+                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                          12, newY, btnW, btnH, hDlg,
+                                          reinterpret_cast<HMENU>(static_cast<INT_PTR>(kTransferBoneKeysButtonId)),
+                                          GetModuleHandleW(nullptr), nullptr);
+            if (newBtn) {
+                if (HFONT font = reinterpret_cast<HFONT>(SendMessageW(applyBtn, WM_GETFONT, 0, 0)))
+                    SendMessageW(newBtn, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            }
+        }
+    }
+#endif
 }
 
 // ===========================================================================
@@ -300,6 +377,7 @@ void RebuildTargetBoneList(MMDApp* app, HWND hDlg, int keepSelection) {  // was 
         SendMessageA(combo677, CB_RESETCONTENT, 0, 0);
         AddSelectNavString(combo677, "------");                      // 0x52C0E8
         SendMessageA(combo677, CB_SETCURSEL, 0, 0);
+        SyncSelectNavExternalBonePick(app, hDlg, -1, -1);
         RefreshSelectNavDisplay(app, hDlg);                                        // 0x43D394
         return;
     }
@@ -356,6 +434,7 @@ void RebuildTargetBoneList(MMDApp* app, HWND hDlg, int keepSelection) {  // was 
         SendMessageA(combo677, CB_SETCURSEL, 0, 0);                         // 0x43D538
         rec->targetBoneIndex = 0;                                    // 0x43D544
     }
+    SyncSelectNavExternalBonePick(app, hDlg, modelSlot, rec->targetBoneIndex);
     RefreshSelectNavDisplay(app, hDlg);                                            // 0x43D554
 }
 
@@ -373,8 +452,10 @@ void CommitTargetBonePick(MMDApp* app, HWND hDlg) {  // was Sub43D560, VA 0x0043
             GetDlgItem(hDlg, panel::kGroupNameCombo), CB_GETCURSEL, 0, 0));                    // 0x43D5DF
         rec->targetBoneIndex =
             static_cast<int*>(app->AccessoryEditArray())[pick];
+        SyncSelectNavExternalBonePick(app, hDlg, rec->targetModelSlot, rec->targetBoneIndex);
     } else {
         rec->targetBoneIndex = 0;                                    // 0x43D5B0
+        SyncSelectNavExternalBonePick(app, hDlg, -1, -1);
     }
     RefreshSelectNavDisplay(app, hDlg);                                            // 0x43D5C0
 }
@@ -429,6 +510,7 @@ void ResetModelSelection(MMDApp* app) {  // was Sub4256C0, VA 0x004256C0
     if (app->LastRegisteredFrame() < registeredFrames)                // 0x42594E
         app->LastRegisteredFrame() = registeredFrames;
 
+    plugins::NotifyTimelineSelectionChanged(app);
     PanelPaint(app);                                                 // 0x414610
     app->AccessoryApplyGate() = 1;                         // 0x42595D
 }
@@ -558,6 +640,9 @@ void RefreshSelectNavDisplay(MMDApp* app, HWND hDlg) {  // was Sub4250C0, VA 0x0
         for (int i = 0; i < 6; ++i)                              // 0x42513D
             SetWindowTextA(GetDlgItem(hDlg, 688 + i), "------");
         EnableWindow(GetDlgItem(hDlg, panel::kOrderUpButton), FALSE);              // 0x42569A
+#if !MMD_ORIGINAL_PROFILE
+        if (HWND xfer = GetDlgItem(hDlg, 698)) EnableWindow(xfer, FALSE);
+#endif
         return;
     }
 
@@ -657,6 +742,55 @@ void RefreshSelectNavDisplay(MMDApp* app, HWND hDlg) {  // was Sub4250C0, VA 0x0
         SetWindowTextA(GetDlgItem(hDlg, 688 + i), text);
     }
     EnableWindow(GetDlgItem(hDlg, panel::kOrderUpButton), TRUE);                   // 0x425685
+#if !MMD_ORIGINAL_PROFILE
+    if (HWND xfer = GetDlgItem(hDlg, 698)) EnableWindow(xfer, TRUE);
+#endif
 }
+
+#if !MMD_ORIGINAL_PROFILE
+void TransferSelectNavBoneKeys(MMDApp* app, HWND hDlg) {
+    if (!app || app->PlaybackActive() || app->CameraMode() || !app->SelectedModel()) return;
+    const int boneSel = static_cast<int>(SendMessageA(
+        GetDlgItem(hDlg, panel::kBoneNameCombo), CB_GETCURSEL, 0, 0));
+    if (boneSel <= 0) return;
+    const int attach = static_cast<int>(SendMessageA(
+        GetDlgItem(hDlg, panel::kMorphNameCombo), CB_GETCURSEL, 0, 0));
+    const SelectAttachRecord* const rec = SelRecord(app, boneSel);
+    if (!rec) return;
+    auto* history = plugins::NativeHistory(app);
+    if (!history) return;
+    const int32_t targetModel = (attach >= 2) ? rec->targetModelSlot : (attach == 1 ? -2 : -1);
+    const int32_t targetBone = (attach >= 2) ? rec->targetBoneIndex : 0;
+    plugins::ExternalParentTransferResult stats{};
+    const MmsResult res = plugins::TransferBoneExternalParentKeys(
+        *app, *history,
+        static_cast<unsigned>(app->SelectedModelSlot()),
+        static_cast<uint32_t>(boneSel),
+        targetModel, targetBone, &stats);
+    wchar_t msg[192]{};
+    if (res == MMS_OK) {
+        app->SceneModified() = 1;
+        PanelPaint(app);
+        SelectionReeval(app);
+        swprintf_s(msg,
+            app->EnglishUI() == kUiChinese
+                ? L"已迁移此骨骼外部亲：当前 %u 项，关键帧 %u 项。"
+                : app->EnglishUI() == kUiJapanese
+                    ? L"外部親を移行しました：現在 %u 件、キー %u 件。"
+                    : L"Transferred bone external parent: current %u, keys %u.",
+            stats.currentUpdated, stats.keysUpdated);
+        MessageBoxW(hDlg, msg, L"MikuMikuStudio", MB_OK | MB_ICONINFORMATION);
+    } else {
+        swprintf_s(msg,
+            app->EnglishUI() == kUiChinese
+                ? L"迁移失败（可能存在循环引用或目标无效，错误码 %d）。"
+                : app->EnglishUI() == kUiJapanese
+                    ? L"移行に失敗しました（循環参照または無効な対象、エラー %d）。"
+                    : L"Transfer failed (cycle or invalid target, error %d).",
+            static_cast<int>(res));
+        MessageBoxW(hDlg, msg, L"MikuMikuStudio", MB_OK | MB_ICONWARNING);
+    }
+}
+#endif
 
 }  // namespace mikumikustudio

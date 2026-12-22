@@ -25,6 +25,7 @@
 #include <Windows.h>
 #include <commctrl.h>
 
+#include <algorithm>
 #include <cstdint>
 
 #include "mikumikustudio/mmd_app.hpp"
@@ -74,7 +75,7 @@ void HandleVScroll(LPARAM lParam, WPARAM wParam) {
             }
             if (app->DisplayObjectListScrollPosition() < 0)
                 app->DisplayObjectListScrollPosition() = 0;
-            const int upper = app->DisplayObjectListMatchCount() - 2;
+            const int upper = (std::max)(0, app->DisplayObjectListMatchCount() - 2);
             if (app->DisplayObjectListScrollPosition() > upper)
                 app->DisplayObjectListScrollPosition() = upper;
         } else {
@@ -105,8 +106,9 @@ void HandleVScroll(LPARAM lParam, WPARAM wParam) {
             }
             if (record.boneListPos < 0)
                 record.boneListPos = 0;
-            if (record.boneListPos > record.boneListRows - 2)
-                record.boneListPos = record.boneListRows - 2;
+            const int upper = (std::max)(0, record.boneListRows - 2);
+            if (record.boneListPos > upper)
+                record.boneListPos = upper;
         }
         PostLanguageSweep(app);                                   // 0x42F1E0
         return;

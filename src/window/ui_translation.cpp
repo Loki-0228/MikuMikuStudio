@@ -2,16 +2,19 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include <cstring>
 #include <cwchar>
 #include <limits>
 #include <string>
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/status_title_checked_gdi.hpp"
+#include "../plugins/localization_service.hpp"
+#include <mutex>
 
 namespace mikumikustudio {
 namespace {
-struct Translation { const char* en; const wchar_t* zh; };
+struct Translation { const char* en; const wchar_t* zh; const wchar_t* ja = nullptr; };
 constexpr Translation kLabels[] = {
     {"Load physics preset", L"加载物理预设"}, {"Save physics preset", L"保存物理预设"},
     {"load AVI file", L"加载视频"}, {"load picture data", L"加载背景图片"},
@@ -87,8 +90,8 @@ constexpr Translation kLabels[] = {
     {"save motion data", L"保存动作"},
     {"load motion data", L"加载动作"},
     {"load model", L"加载模型"},
-    {"save", L"保存"},
-    {"error", L"错误"},
+    {"save", L"保存", L"保存"},
+    {"error", L"错误", L"エラー"},
     {"Cannot open save file", L"无法打开保存文件"},
     {"Cannot open the model file", L"无法打开模型文件"},
     {"Cannot open file", L"无法打开文件"},
@@ -173,7 +176,109 @@ constexpr Translation kLabels[] = {
     {"Change all selected frame point(under physics)", L"将选中的物理骨骼关键帧"},
     {"to physics", L"物理设为"}, {"ON (X mark)", L"开启（X标记）"},
     {"OK", L"确定"}, {"cancel", L"取消"},
+    // Legacy error dialog captions and bodies routed through LegacyUiMessageBoxA.
+    {"DirectShowInit", L"DirectShow 初始化", L"DirectShow 初期化"},
+    {"create main window", L"创建主窗口", L"メインウィンドウの作成"},
+    {"create separate window", L"创建独立窗口", L"独立ウィンドウの作成"},
+    {"over size", L"尺寸超出限制"},
+    {"open AVI file", L"打开视频文件"},
+    {"open BMP file", L"打开背景图片"},
+    {"open wave", L"打开音频文件"},
+    {"add model", L"添加模型"},
+    {"register frame", L"登记关键帧"},
+    {"load accessory", L"加载配件"},
+    {"randomly register blinking", L"随机登记眨眼"},
+    {"delete unused frame", L"删除未使用关键帧"},
+    {"enhance model", L"扩展模型"},
+    {"open oni data", L"打开 OpenNI 数据"},
+    {"open pose data", L"打开姿势数据"},
+    {"open vsq data", L"打开 VSQ 数据"},
+    {"angle limit", L"角度限制"},
+    {"add joint", L"添加关节"},
+    {"vsq analysis", L"VSQ 解析"},
+    {"lipsync", L"口型同步"},
+    {"WARNING", L"警告", L"警告"},
+    {"InitFont", L"初始化字体", L"フォントの初期化"},
+    {"Direct3D::Init", L"Direct3D 初始化", L"Direct3D 初期化"},
+    {"Mesh cache / PMM", L"网格缓存 / PMM", L"メッシュキャッシュ / PMM"},
+    {"The performance of the graphics card doesn't suffice.", L"显卡性能不足，无法完成初始化。", L"グラフィックカードの性能が不足しているため、初期化できません。"},
+    {"CreateWindow failed", L"创建窗口失败。", L"ウィンドウの作成に失敗しました。"},
+    {"RegisterClass failed", L"注册窗口类失败。", L"ウィンドウクラスの登録に失敗しました。"},
+    {"RecWindow failed", L"创建录制窗口失败。", L"録画ウィンドウの作成に失敗しました。"},
+    {"MicWindow failed", L"创建独立窗口失败。", L"独立ウィンドウの作成に失敗しました。"},
+    {"output size must less than screen resolution in 3D Vision.", L"3D Vision 模式下，输出尺寸必须小于屏幕分辨率。"},
+    {"Failed to create system enumerator", L"无法创建系统设备枚举器。", L"システムデバイス列挙子を作成できません。"},
+    {"Failed to create class enumerator", L"无法创建编码器分类枚举器。", L"コーデックのカテゴリ列挙子を作成できません。"},
+    {"Failed CoInitialize!", L"COM（DirectShow）初始化失败。", L"COM（DirectShow）の初期化に失敗しました。"},
+    {"This codec cannot use in DirectShow.", L"此编码器无法在 DirectShow 中使用。"},
+    {"failed create a filter graph", L"无法创建 DirectShow 滤镜图。"},
+    {"Could not add DIB Sequential source filter to the graph.", L"无法将帧源滤镜添加到 DirectShow 滤镜图。"},
+    {"Could not get DIB Sequential source filter interface.", L"无法获取帧源滤镜接口。"},
+    {"Could not add selected compressor to the graph.", L"无法将所选视频编码器添加到滤镜图。"},
+    {"Failed create a SampleGrabber filter", L"无法创建 SampleGrabber 滤镜。"},
+    {"Failed create a SampleGrabber Interface", L"无法获取 SampleGrabber 接口。"},
+    {"Failed insert a SampleGrabber", L"无法插入 SampleGrabber 滤镜。"},
+    {"Could not add Sample Grabber filter to the graph.", L"无法将 SampleGrabber 滤镜添加到滤镜图。"},
+    {"failed create a CaptureGraphBuilder", L"无法创建 CaptureGraphBuilder。"},
+    {"failed set a filter graph", L"无法设置 DirectShow 滤镜图。"},
+    {"Cannot set up MUX and File Writer", L"无法配置封装器（MUX）与文件写入器。"},
+    {"Could not connect SourcePin to pVideoIn.", L"无法将视频源引脚连接到编码器输入。"},
+    {"Could not use selected compressor", L"无法使用所选视频编码器。"},
+    {"Could not connect pVideoOut to pMuxIn1.", L"无法将视频编码输出连接到封装器。"},
+    {"Could not read WAVE file.\n\nTrying output only movie.", L"无法读取 WAVE 音频文件。\n\n将尝试仅输出视频。"},
+    {"Could not out Wave file.\n\nTrying output only movie.", L"无法输出 WAVE 音频。\n\n将尝试仅输出视频。"},
+    {"Could not SetSyncSource NULL on the graph", L"无法在滤镜图上关闭同步时钟（SetSyncSource NULL）。"},
+    {"Could not set interleaving mode", L"无法设置音视频交错模式。"},
+    {"Could not put interleave time", L"无法设置音视频交错时间。"},
+    {"DxOpenNI.dll cannot find in Data folder.\n\nPlease download it from http://www.geocities.jp/higuchuu4/", L"在 Data 文件夹中未找到 DxOpenNI.dll。\n\n请先下载并放置该文件。"},
+    {"Cannot move OpenNI.\nOpenNI might be failed install.", L"无法启动 OpenNI。\nOpenNI 可能未正确安装。"},
+    {"\"DxOpenNI.dll\" version is wrong.\n(Version1.30 is necessary)", L"\"DxOpenNI.dll\" 版本不匹配。\n（需要 1.30 版本）"},
+    {"\"DxOpenNI.dll\" version is wrong.\n(Version1.30 or 1.40 or 1.50 is necessary)", L"\"DxOpenNI.dll\" 版本不匹配。\n（需要 1.30、1.40 或 1.50 版本）"},
+    {"Cannot open AVI file!!", L"无法打开 AVI 视频文件。"},
+    {"Cannot open AVI file", L"无法打开 AVI 视频文件。"},
+    {"Cannot read AVIFILEINFO!!", L"无法读取 AVI 文件信息。"},
+    {"Failed AVIFileGetStream", L"无法获取 AVI 视频流。"},
+    {"Failed AVIStreamInfo", L"无法读取 AVI 视频流信息。"},
+    {"Cannot open BMP file", L"无法打开图片文件。"},
+    {"Cannot retain background picture data", L"无法保留背景图片数据（内存不足）。"},
+    {"Cannot find Wave file!!", L"找不到 WAVE 音频文件。"},
+    {"This is not WAVE(PCM) file", L"此文件不是有效的 WAVE (PCM) 音频文件。"},
+    {"cannot make AVIdispTxtr", L"无法创建背景视频显示纹理。"},
+    {"Cannot make Surface for AVI file", L"无法为视频文件创建渲染表面。"},
+    {"DirectX9 is not installed in your PC!!\nPlease install it if you want.", L"当前系统未安装 DirectX 9 运行库，请先安装。"},
+    {"CreateDevice Failed!", L"创建 Direct3D 设备失败。", L"Direct3D デバイスの作成に失敗しました。"},
+    {"failed load axis.x from memory!", L"无法从内存加载坐标轴模型（axis.x）。", L"メモリから座標軸モデル（axis.x）を読み込めません。"},
+    {"Initialize Error", L"初始化错误。", L"初期化エラー。"},
+    {"Initialize Error: failed to load default effect file. Please check video card capability.", L"初始化错误：无法加载默认着色器效果文件，请检查显卡兼容性。", L"初期化エラー：標準エフェクトを読み込めません。グラフィックカードの対応状況を確認してください。"},
+    {"vsq analysis error!!", L"VSQ 文件解析失败。"},
+    {"Cannot Lipsync because this model has not facial data of 'a'!!", L"此模型缺少“あ（a）”表情，无法生成口型同步。"},
+    {"Cannot Lipsync because this model has not facial data of 'i'!!", L"此模型缺少“い（i）”表情，无法生成口型同步。"},
+    {"Cannot Lipsync because this model has not facial data of 'u'!!", L"此模型缺少“う（u）”表情，无法生成口型同步。"},
+    {"Cannot Lipsync because this model has not facial data of 'e'!!", L"此模型缺少“え（e）”表情，无法生成口型同步。"},
+    {"Cannot Lipsync because this model has not facial data of 'o'!!", L"此模型缺少“お（o）”表情，无法生成口型同步。"},
+    {"Cannot find xfile!!\n\nIf Japanese font is included in the filename,please rewrite it in English font.", L"找不到 X 配件文件。\n\n如果文件名包含无法识别的字符，请尝试重命名后重试。"},
+    {"This is not x_file.\n\nIf Japanese font is included in the filename,please rewrite it in English font.", L"此文件不是有效的 X 配件文件。\n\n如果文件名包含无法识别的字符，请尝试重命名后重试。"},
+    {"too big for your PC!", L"画面尺寸超出当前显卡或内存承受范围。"},
+    {"You cannot register blinking because this model has not facial motion of 'blink'.", L"此模型缺少“眨眼（まばたき）”表情，无法登记眨眼。"},
+    {"End frame is less than start frame!", L"结束帧不能小于起始帧。"},
+    {"Motion data will be saved only selected frame point.\nPlease select frame point.", L"保存动作时仅导出已选中的关键帧。\n请先选择需要保存的关键帧。"},
+    {"Please preserve the edit result as a new model by 'save enhanced model'.", L"请使用“保存扩展模型”将编辑结果另存为新模型。"},
+    {"Please select model!", L"请先选择一个模型。"},
+    {"Not selected model!", L"未选择模型。"},
+    {"y-axis limit must between -90 to 90", L"Y 轴角度限制必须在 -90 到 90 之间。"},
+    {"There is no Body.\nPlease add body first.", L"当前没有刚体。\n请先添加刚体。"},
+    {"cannot load hud_sprites.png", L"无法加载界面精灵图（hud_sprites.png）。"},
 };
+}
+
+const wchar_t* UiText3(unsigned char uiLanguage, const wchar_t* ja, const wchar_t* en, const wchar_t* zh) noexcept {
+    if (uiLanguage == kUiChinese) return zh ? zh : en;
+    if (uiLanguage == kUiJapanese) return ja ? ja : en;
+    return en ? en : zh;
+}
+
+const wchar_t* UiText3(const MMDApp* app, const wchar_t* ja, const wchar_t* en, const wchar_t* zh) noexcept {
+    return UiText3(app ? app->EnglishUI() : kUiEnglish, ja, en, zh);
 }
 
 const wchar_t* ChineseUiText(const char* english) {
@@ -273,7 +378,7 @@ void ReportMissingDialog(HWND owner, int id) noexcept {
         : L"このビルドにはダイアログリソース %d がないため、ウィンドウを開けません。最新のリソースで再ビルドしてください。";
     wchar_t text[256]{};
     _snwprintf_s(text, _countof(text), _TRUNCATE, format, id);
-    MessageBoxW(owner, text, L"MMS", MB_OK | MB_ICONWARNING);
+    ShowUiMessageBox(g_Block, owner, text, L"MMS", MB_OK | MB_ICONWARNING);
 }
 HWND CreateUiDialogParamA(HINSTANCE instance, LPCSTR name, HWND owner, DLGPROC proc, LPARAM parameter) {
     if (!DialogTemplatePresentA(instance, name)) {
@@ -314,6 +419,9 @@ int LegacyUiMessageBoxA(HWND owner, LPCSTR body, LPCSTR caption, UINT flags) {
         if (!text) return result;
         if (g_Block && g_Block->EnglishUI() == kUiChinese)
             if (const auto* translated = ChineseUiText(text)) return std::wstring(translated);
+        if (g_Block && g_Block->EnglishUI() == kUiJapanese)
+            for (const auto& entry : kLabels)
+                if (entry.ja && std::strcmp(entry.en, text) == 0) return std::wstring(entry.ja);
         // ASCII and UTF-8 diagnostics are accepted first; original Japanese
         // literals are Shift-JIS, independently of the Windows ANSI code page.
         if (!text_encoding::Decode(text, CP_UTF8, result) &&
@@ -321,7 +429,7 @@ int LegacyUiMessageBoxA(HWND owner, LPCSTR body, LPCSTR caption, UINT flags) {
         return result;
     };
     const auto wideBody = decode(body), wideCaption = decode(caption);
-    return MessageBoxW(owner, wideBody.c_str(), wideCaption.c_str(), flags);
+    return ShowUiMessageBox(g_Block, owner, wideBody.c_str(), wideCaption.c_str(), flags);
 }
 
 const wchar_t* LocalizedUiTextW(const wchar_t* text) {
@@ -488,5 +596,36 @@ LRESULT AddUiComboText(MMDApp* app, HWND combo, const char* english) {
         if (const auto* zh = ChineseUiText(english))
             return SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh));
     return SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(english));
+}
+
+void RegisterBuiltinUiTranslations() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        auto toUtf8 = [](const wchar_t* w) -> std::string {
+            if (!w || !w[0]) return {};
+            const int len = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+            if (len <= 1) return {};
+            std::string out(static_cast<size_t>(len - 1), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, w, -1, out.data(), len, nullptr, nullptr);
+            return out;
+        };
+        auto& loc = plugins::GlobalLocalizationService();
+        for (const auto& entry : kLabels) {
+            if (!entry.en || !entry.en[0]) continue;
+            const std::string en(entry.en);
+            loc.ReportVisible(MMS_I18N_SCOPE_HOST_MODULE, "mms.core",
+                              MMS_I18N_KIND_STATIC_UI, en, en);
+            if (entry.zh && entry.zh[0]) {
+                loc.RegisterCoreRule("zh-CN", MMS_I18N_MATCH_EXACT, 0,
+                                     MMS_I18N_SCOPE_HOST_MODULE, MMS_I18N_KIND_STATIC_UI,
+                                     "mms.core", en, toUtf8(entry.zh));
+            }
+            if (entry.ja && entry.ja[0]) {
+                loc.RegisterCoreRule("ja", MMS_I18N_MATCH_EXACT, 0,
+                                     MMS_I18N_SCOPE_HOST_MODULE, MMS_I18N_KIND_STATIC_UI,
+                                     "mms.core", en, toUtf8(entry.ja));
+            }
+        }
+    });
 }
 }

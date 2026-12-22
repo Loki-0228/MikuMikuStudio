@@ -6,7 +6,21 @@
 #include "mikumikustudio/rotation_edit.hpp"
 #include <Windows.h>
 #include <d3d9.h>
+// Expose the optional 8.1 COM declarations only while parsing dcomp.h.
+// EnsureTarget still resolves DCompositionCreateDevice2 at runtime.
+#pragma push_macro("_WIN32_WINNT")
+#pragma push_macro("NTDDI_VERSION")
+#if _WIN32_WINNT < _WIN32_WINNT_WINBLUE
+#undef _WIN32_WINNT
+#define _WIN32_WINNT _WIN32_WINNT_WINBLUE
+#endif
+#if NTDDI_VERSION < NTDDI_WINBLUE
+#undef NTDDI_VERSION
+#define NTDDI_VERSION NTDDI_WINBLUE
+#endif
 #include <dcomp.h>
+#pragma pop_macro("NTDDI_VERSION")
+#pragma pop_macro("_WIN32_WINNT")
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -18,6 +32,7 @@
 #include <utility>
 #include <vector>
 
+#include "mikumikustudio/camera_projection.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -439,40 +454,21 @@ bool PublishEditorViewport(MMDApp* app,IDirect3DDevice9* device,const D3DVIEWPOR
 // data flow is assertable without a window (tests/panel_key_tests.cpp).
 bool BuildCameraPerspectiveProjection(const MMDApp* app, float aspect,
                                       float out[16]) {
-    if (app == nullptr || out == nullptr || !(aspect > 0.0f)) {
-        return false;
-    }
-    // dbl_52BB20 (0x140132BA8) = 0.01745329238474369, mulss: the original
-    // converts degrees to radians in single precision; the two other
-    // conversion sites in this file do the same.  (The state member is read directly -
+    if (!app || !out) return false;
     // CameraFov() has no const overload. Defect B1-07.
     const float fovDegrees = app->state.cameraFov;
-    const float fovRadians = fovDegrees * 0.01745329238474369f;
-    if (!(fovRadians > 0.0f)) {
-        return false;
-    }
+    if (!camera_projection::ValidPerspective(fovDegrees, aspect)) return false;
 
+    // Keep calling the original entry point so MME sees the projection.
     auto& api = d3dx::Get();
-    if (api.Load()) {
-        d3dx::D3DXMATRIXF matrix{};
-        // zn = flt_140132984 (1.0f), zf = flt_140132B44 (100000.0f).
-        api.perspectiveFovLH(&matrix, fovRadians, aspect, 1.0f, 100000.0f);
-        std::memcpy(out, &matrix, sizeof(matrix));
-        return true;
+    if (!api.Load() || !api.perspectiveFovLH) {
+        return camera_projection::PerspectiveLH(fovDegrees, aspect, out);
     }
-    // The original cannot start without the d3dx import; keep the restored
-    // build operable with the identical closed form (same constants, same
-    // row-major layout D3DXMatrixPerspectiveFovLH writes).
-    constexpr float kNear = 1.0f;
-    constexpr float kFar = 100000.0f;
-    const float yScale = 1.0f / std::tan(fovRadians * 0.5f);
-    const float xScale = yScale / aspect;
-    std::memset(out, 0, 16 * sizeof(float));
-    out[0] = xScale;
-    out[5] = yScale;
-    out[10] = kFar / (kFar - kNear);
-    out[11] = 1.0f;
-    out[14] = -kNear * kFar / (kFar - kNear);
+    d3dx::D3DXMATRIXF matrix{};
+    if (!api.perspectiveFovLH(&matrix, camera_projection::FovRadians(fovDegrees),
+                              aspect, camera_projection::kNear, camera_projection::kFar) ||
+        !camera_projection::ValidScale(matrix.m[0][0], matrix.m[1][1])) return false;
+    std::memcpy(out, &matrix, sizeof(matrix));
     return true;
 }
 
@@ -505,18 +501,8 @@ CameraFrameProjection ApplyFrameCameraProjection(MMDApp* app) {
 
     float projection[16]{};
     if (kind == CameraFrameProjection::Orthographic) {
-        // x64 0x140027E96..0x140027F1F (the port's previous inline copy).
-        const float distance = app->CameraDistance();
-        if (distance == 0.0f || !std::isfinite(distance)) return CameraFrameProjection::None;
-        const float m00 = -2.0f / distance;
-        const float m11 = aspect * m00;
-        // A legacy or adjacent registration may still yield a singular pose.
-        // Retain the last device projection instead of publishing infinities.
-        if (!std::isfinite(m00) || !std::isfinite(m11)) return CameraFrameProjection::None;
-        projection[0] = m00;
-        projection[5] = m11;
-        projection[10] = 0.0013f;
-        projection[15] = 1.0f;
+        if (!camera_projection::OrthographicLH(app->CameraDistance(), aspect, projection))
+            return CameraFrameProjection::None;
     } else if (!BuildCameraPerspectiveProjection(app, aspect, projection)) {
         return CameraFrameProjection::None;
     }
@@ -611,8 +597,13 @@ void RefreshMainWindowViewport(MMDApp* app) {  // was Sub42C810
     const int bottomExtra = nativePanels.bottomExtra;
     if(editor){
         FrameViewportGeometry geometry;
+        if (HasShellViewportOverride(app)) {
+            if (IsIconic(hwnd) || !ApplyShellViewportOverride(app, view, renderWidth, renderHeight, geometry)) { view = {}; return; }
+            view = geometry.scene;
+            return;
+        }
         const auto rows = FitViewportToolbarRows(nativePanels.bottomTop,ui_scale::Percent());
-        if(IsIconic(hwnd)||!CalculateFrameViewport(view,s.SidebarWidth(),pluginHeight,FrameViewportMode::Docked,
+        if(IsIconic(hwnd)||!CalculateFrameViewport(view,EffectiveSidebarForViewport(app),pluginHeight,FrameViewportMode::Docked,
             renderWidth,renderHeight,geometry,propertyHeight,plugins::LeftAreaWidth(app),plugins::RightAreaWidth(app),
             bottomExtra,rows)){view={};return;}
         const auto panels = MakeViewportPanelLayout(geometry.available,geometry.scene,true,
@@ -698,6 +689,11 @@ void RefreshMainWindowViewport(MMDApp* app) {  // was Sub42C810
     // viewport path below does; using the output width here scales it twice.
     wrapper->viewScale = static_cast<float>(
         static_cast<double>(view.right - view.left) * 1.2 / 1280.0);
+    if (editor) {
+        // Keep hidden media ready to be shown after a resize as well.
+        if (s.PictureBackgroundTexture()) PicBgOverlayRefresh(app);
+        if (s.AviBackgroundSurface()) AviBgPlacementRefresh(app);
+    }
 
     const float width = static_cast<float>(view.right - view.left);
     WriteQuad(s.LeftViewportVertices(),
@@ -834,8 +830,9 @@ void RefreshSeparateWindowViewport(MMDApp* app) {  // was Sub4290F0, 0x4290F0..0
     if (s.WaveEnabled() != 0)
         TimelineDrawTicks(s.TimelineStartFrame(),
                           s.SidebarWidth());
-    if (s.PictureBackgroundEnabled() != 0)
+    if (s.PictureBackgroundEnabled() != 0 || (editor && s.PictureBackgroundTexture()))
         PicBgOverlayRefresh(app);
+    if (editor && s.AviBackgroundSurface()) AviBgPlacementRefresh(app);
 
     const float width = static_cast<float>(view.right - view.left);
     WriteQuad(s.LeftViewportVertices(),

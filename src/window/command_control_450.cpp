@@ -123,6 +123,7 @@
 #include <new>
 #include <memory>
 #include <vector>
+#include "mikumikustudio/plugin_scene.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include <array>
 #include <cmath>
@@ -130,7 +131,6 @@
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/native_edit_history.hpp"
-#include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "../plugins/native_pose_scope.hpp"
@@ -146,6 +146,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "parameter_readout.hpp"
 
 namespace mikumikustudio {
 
@@ -877,8 +878,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
             SetWindowTextA(GetDlgItem(hwnd, 0x1CD + ch), buf);  // 461..463
         }
         for (int ax = 0; ax < 3; ++ax) {
-            sprintf_s(buf, 0x100, "%+3.1f",
-                      static_cast<double>(direction[ax]));
+            ui::FormatLightDirection(buf, sizeof(buf), direction[ax]);
             SetWindowTextA(GetDlgItem(hwnd, 0x1D0 + ax), buf);  // 464..466
         }
         for (int ch = 0; ch < 3; ++ch) {
@@ -890,10 +890,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         }
         for (int ax = 0; ax < 3; ++ax) {
             SendMessageA(GetDlgItem(hwnd, panel::kLightDirSliderX + ax), TBM_SETPOS,
-                         1, static_cast<LPARAM>(static_cast<int>(
-                                static_cast<double>(
-                                    direction[ax]) *
-                                100.0)));  // sliders 458..460, dbl_52B8E0
+                         1, ui::HundredthTick(direction[ax]));
         }
         RefreshRequest(-2);
         break;
@@ -1052,6 +1049,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         }
         curve_host::ForgetAccessory(app, found);
         app->AccessorySlot(found) = nullptr;
+        plugins::RefreshSceneBindCounts(*app);
         // dispose the previous frame blob of this slot
         if (app->AccessoryKeys(found) != nullptr) {
             mdl::KeyPoolDestroy(app->AccessoryKeys(found));
@@ -1111,8 +1109,10 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         EnableMenuItem(GetMenu(hwnd), 0xF9, MF_BYCOMMAND |
             (lastSlot < 0 ? MF_GRAYED : MF_ENABLED));
         RebuildCameraModePanel(app);
+#if MMD_ORIGINAL_PROFILE
         SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_DELETESTRING, 5, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_DELETESTRING, 4, 0);
+#endif
         PostModelReload2(app);
         app->GlobalTrackSelected(GlobalTimelineTrack::Camera) = 0;
         RefreshRequest(-1);
@@ -1324,7 +1324,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         for (int edit = panel::kReadoutPosXEdit; edit <= panel::kReadoutDistEdit; ++edit)
             SendDlgItemMessageA(owner, edit, EM_SETMODIFY, FALSE, 0);
         PushBoneEditUndo(app);
-        for (int i = 0; i < record->boneCount; ++i) {
+        for (int i = 0; static_cast<std::uint32_t>(i) < record->boneCount; ++i) {
             if (!record->boneSelection[i]) continue;
             auto& bone = record->boneTable[i];
             for (float& value : bone.trans) value = 0.0f;

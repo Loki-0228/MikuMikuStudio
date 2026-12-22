@@ -48,7 +48,9 @@
 #include "../render/viewport_cursor_style.hpp"
 #include "mikumikustudio/bone_combo.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "parameter_readout.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "transform_edit_layout.hpp"
@@ -57,6 +59,13 @@
 #include "mikumikustudio/d3d9_resource_pool.hpp"
 
 namespace mikumikustudio {
+
+#if !MMD_ORIGINAL_PROFILE
+namespace model_duplicate {
+void InstallModelComboContextHook(MMDApp* app, HWND combo) noexcept;
+void InstallModelComboViewportPickHook(MMDApp* app, void* comboHwnd) noexcept;
+}
+#endif
 
 static int EvalPos(const ui::PosExpr& e, int sidebar) {
     switch (e.kind) {
@@ -291,7 +300,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     // A new project has no audio. Bind the waveform drawing context without
     // opening a sound device; LoadWaveFile handles imports and PMM audio.
     ClearTimelineAndCurveDCs(app);
-    s.Audio()->englishUI = app->EnglishUI() != 0 ? 1 : 0;
+    s.Audio()->englishUI = app->EnglishUI();
     s.Audio()->mainWindow = hwnd;
     s.Audio()->timelineDC = s.TimelineDC();
 
@@ -537,6 +546,13 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
         initializeTrackRange(control, c.id);
         InstallControlSubclass(app, control, c.id);
         InstallPanelCheckboxPaint(control);
+#if !MMD_ORIGINAL_PROFILE
+        if (c.id == panel::kMainComboModel)
+            model_duplicate::InstallModelComboContextHook(app, control);
+        if (c.id == panel::kMainComboModel || c.id == panel::kMainComboGround ||
+            c.id == panel::kMainComboNormal)
+            model_duplicate::InstallModelComboViewportPickHook(app, control);
+#endif
     }
 
     curve_host::CreateControls(app, hwnd);
@@ -569,9 +585,10 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     if (!shadowFilter) return false;
     SendMessageW(shadowFilter, BM_SETCHECK, app->ShadowFilterEnhanced() ? BST_CHECKED : BST_UNCHECKED, 0);
     D3DCAPS9 shadowCaps{};
-    EnableWindow(shadowFilter, app->Renderer()->device &&
+    const bool dx9Filter = app->Renderer()->device &&
         SUCCEEDED(app->Renderer()->device->GetDeviceCaps(&shadowCaps)) &&
-        shadowCaps.PixelShaderVersion >= D3DPS_VERSION(3, 0));
+        shadowCaps.PixelShaderVersion >= D3DPS_VERSION(3, 0);
+    EnableWindow(shadowFilter, D3D12NativeAvailable() || dx9Filter);
     ApplyUiFontToControl(app, shadowFilter, panel::kShadowFilterCheckbox);
     InstallControlSubclass(app, shadowFilter, panel::kShadowFilterCheckbox);
     InstallPanelCheckboxPaint(shadowFilter);
@@ -612,12 +629,10 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
               static_cast<int>(static_cast<double>(s.LightColor()[2]) *
                                256.0));
     setEdit(463, text);
-    sprintf_s(text, 0x100, "%+3.1f", direction[0]);
-    setEdit(464, text);
-    sprintf_s(text, 0x100, "%+3.1f", direction[1]);
-    setEdit(465, text);
-    sprintf_s(text, 0x100, "%+3.1f", direction[2]);
-    setEdit(466, text);
+    for (int axis = 0; axis < 3; ++axis) {
+        ui::FormatLightDirection(text, sizeof(text), direction[axis]);
+        setEdit(464 + axis, text);
+    }
     sprintf_s(text, 0x100, "%3d",
               static_cast<int>(s.CameraFov()));
     setEdit(448, text);
@@ -629,12 +644,8 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
                                   256.0));
     setTrack(457, static_cast<int>(static_cast<double>(s.LightColor()[2]) *
                                   256.0));
-    setTrack(458, static_cast<int>(static_cast<double>(direction[0]) *
-                                  100.0));
-    setTrack(459, static_cast<int>(static_cast<double>(direction[1]) *
-                                  100.0));
-    setTrack(460, static_cast<int>(static_cast<double>(direction[2]) *
-                                  100.0));
+    for (int axis = 0; axis < 3; ++axis)
+        setTrack(458 + axis, ui::HundredthTick(direction[axis]));
 
     // ---- 0x46AC60..0x46AF22: initial command availability/state ----------
     // MF_GRAYED is passed by command ID in the original.  These commands

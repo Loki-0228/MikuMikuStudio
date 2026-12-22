@@ -1,6 +1,9 @@
 #include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/negative_frames.hpp"
+#include "../animation/negative_selection.hpp"
+#include "../animation/negative_rate.hpp"
+#include "interpolation_settings.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include <set>
@@ -211,6 +214,8 @@
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/ui_message.hpp"
@@ -219,6 +224,7 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "interpolation_link_state.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/frame_scope.hpp"
@@ -235,6 +241,7 @@
 #include "../plugins/native_key_paste.hpp"
 #include "../plugins/native_global_copy.hpp"
 #include "../plugins/frame_copy_batch.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 
 namespace mikumikustudio {
 
@@ -723,9 +730,7 @@ void RegisterCameraState(MMDApp* app, int frame) {
     std::uint8_t defaultInterpolation[4][6]{};
     std::memset(defaultInterpolation[0], 20, 12);
     std::memset(defaultInterpolation[2], 107, 12);
-    const bool resetInterpolation =
-        SendMessageA(GetDlgItem(app->MainWindow(), panel::kPhysicsFrameCheckbox),
-                     BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool resetInterpolation = curve_host::LinkAdjacent(*app);
     const std::uint8_t (*interpolation)[6] = defaultInterpolation;
     mdl::CameraKey* existing = FindGlobalFrame(app->CameraKeys(), absolute);
     if (existing != nullptr && !resetInterpolation) {
@@ -2328,8 +2333,11 @@ static bool PrepareFramePaste(MMDApp* app,
                 for(std::uint32_t i=0;i<count;++i) {
                     const auto target=resolve(app,raw,i);
                     if (target == frame_clipboard::kMissingTarget) {
+                        // A complete-paste preflight has no caller to confirm
+                        // skipping missing tracks. Only the dialog path can.
+                        if (!missingOut) return false;
                         std::string name(records[i].name, strnlen_s(records[i].name, sizeof records[i].name));
-                        if (missingOut && seenMissing.emplace(name).second)
+                        if (seenMissing.emplace(name).second)
                             missingOut->push_back(std::move(name));
                         continue;
                     }
@@ -2740,6 +2748,37 @@ static void Cmd400_FrameReversePaste(MMDApp* app, HWND hwnd) {
               app->PlaybackPhysicsMode());
     app->PhysicsResetPending() = 1;
 }
+
+// These buttons operate on the native selector. A missing control would
+// otherwise read as channel zero, and CB_ERR must never become an array index.
+static int CurveButtonChannel(MMDApp* app, HWND hwnd, bool copy = false) {
+    const HWND combo = GetDlgItem(hwnd, panel::kInterpCurveCombo);
+    if (!combo) return CB_ERR;
+    const bool camera = app->CameraMode() != 0;
+    const int all = camera ? bone_scale::kInterpCameraAll : bone_scale::kInterpBoneAll;
+#if !MMD_ORIGINAL_PROFILE
+    const auto* editor = curve_host::Settings(*app);
+    if (editor && !editor->Valid(camera)) return CB_ERR;
+    const LRESULT channel = editor ? editor->channel : SendMessageW(combo, CB_GETCURSEL, 0, 0);
+#else
+    const LRESULT channel = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+#endif
+    if (channel < 0 || channel > all || GetDlgItem(hwnd, panel::kInterpCurveCombo) != combo ||
+        camera != (app->CameraMode() != 0)) return CB_ERR;
+    if (camera) {
+        if (!app->CameraKeys()) return CB_ERR;
+    } else {
+        auto* model = app->SelectedModelSlot() < kModelSlotCount ? ActiveModel(app) : nullptr;
+        if (!model || !mdl::BoneKeys(model)) return CB_ERR;
+    }
+#if !MMD_ORIGINAL_PROFILE
+    // The direct pool writers cannot commit a signed preset. Copy has a
+    // separate read-only path below.
+    if (!copy && negative_frames::HasSelectedInterpolationKey(*app, camera ? nullptr : app->SelectedModel())) return CB_ERR;
+#endif
+    return static_cast<int>(channel);
+}
+
 // ------------------------------------------------------------------
 // 430 (0x00481109): light colour <- selected frame.  Combo 0x1B1
 // cursor selects the source row; the source frame is the first frame
@@ -2753,8 +2792,30 @@ static void Cmd400_FrameReversePaste(MMDApp* app, HWND hwnd) {
 // EnableWindow(0x1AF) + SetFocus.
 // ------------------------------------------------------------------
 static void Cmd400_CurveCopyFromFrame(MMDApp* app, HWND hwnd) {
-    const LRESULT sel =
-        SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0);
+    const int sel = CurveButtonChannel(app, hwnd, true);
+    if (sel == CB_ERR) return;
+#if !MMD_ORIGINAL_PROFILE
+    negative_frames::RateKey first{};
+    const bool camera = app->CameraMode() != 0;
+    if (!negative_frames::VisitSelectedRates(*app, camera ? nullptr : app->SelectedModel(), &first,
+        [](void* context, const negative_frames::RateKey& key) {
+            auto& source = *static_cast<negative_frames::RateKey*>(context);
+            if (!source.frame) source = key;
+        })) return;
+    if (first.frame < 0) {
+        const int channels = camera ? bone_scale::kInterpCameraAll : bone_scale::kInterpBoneAll;
+        for (int row = 0; row < (sel < channels ? 6 : channels); ++row) {
+            const auto& curve = first.lanes[sel < channels ? sel : row];
+            app->state.lightA[row] = curve[0];
+            app->state.lightB[row] = curve[1];
+            app->state.lightC[row] = curve[2];
+            app->state.lightD[row] = curve[3];
+        }
+        EnableWindow(GetDlgItem(hwnd, panel::kCurvePasteButton), TRUE);
+        SetFocus(hwnd);
+        return;
+    }
+#endif
     if (app->state.optflag[0] != 0) {
         const std::int32_t idx = FirstSelectedFrame374(app);
         if (idx < 0) {
@@ -2811,9 +2872,9 @@ static void Cmd400_CurvePasteToFrames(MMDApp* app, HWND hwnd) {
 #if !MMD_ORIGINAL_PROFILE
     if (plugins::TryApplyBoundInterpolation(app, hwnd, false)) return;
 #endif
+    const int sel = CurveButtonChannel(app, hwnd);
+    if (sel == CB_ERR) return;
     app->SceneModified() = 1;
-    const LRESULT sel =
-        SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0);
     if (app->state.optflag[0] != 0) {
         auto* keys = app->CameraKeys();
         for (std::int32_t i = 0, poolCapacity = static_cast<std::int32_t>(mdl::KeyPoolCapacity(keys)); i < poolCapacity; ++i) {
@@ -2871,9 +2932,9 @@ static void Cmd400_CurveResetRows(MMDApp* app, HWND hwnd) {
 #if !MMD_ORIGINAL_PROFILE
     if (plugins::TryApplyBoundInterpolation(app, hwnd, true)) return;
 #endif
+    const int sel = CurveButtonChannel(app, hwnd);
+    if (sel == CB_ERR) return;
     app->SceneModified() = 1;
-    const LRESULT sel =
-        SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0);
     if (app->state.optflag[0] != 0) {
         auto* keys = app->CameraKeys();
         for (std::int32_t i = 0, poolCapacity = static_cast<std::int32_t>(mdl::KeyPoolCapacity(keys)); i < poolCapacity; ++i) {
@@ -3104,6 +3165,7 @@ static void Cmd400_DeleteModel(MMDApp* app, HWND hwnd) {
         DeleteModel(model, 1);  // model dispose (thiscall)
     }
     app->ModelSlot(found) = nullptr;
+    plugins::RefreshSceneBindCounts(*app);
     app->SceneModified() = 1;
     app->state.mainModelComboSelection = 0;
     // any-model 扫描环：x64 0x7FF7CB460C2C mov rcx,r13（=0xFF，同界）
@@ -3221,18 +3283,34 @@ static void Cmd400_DeleteModel(MMDApp* app, HWND hwnd) {
 // SeekModelFrame(model, frame 0x980, 0xA0CC4) + PostLanguageSweep +
 // SelectionReeval.
 // ------------------------------------------------------------------
+static HWND g_selectNavDialog = nullptr;
 static void Cmd400_AccessoryEditDialog(MMDApp* app, HWND hwnd) {
+    if (g_selectNavDialog && IsWindow(g_selectNavDialog)) {
+        ShowWindow(g_selectNavDialog, SW_SHOW);
+        SetForegroundWindow(g_selectNavDialog);
+        return;
+    }
     app->state.enterKeyState = 1;
     app->state.accessoryEditDialogOpen = 1;
-    const std::intptr_t result =
-        UiDialogBoxParamW(static_cast<HINSTANCE>(app->HInstance()),
-                        app->state.englishUI != 0
-                            ? MAKEINTRESOURCEW(0x329)
-                            : MAKEINTRESOURCEW(0x328),
-                        hwnd, &SelectNavDlgProc, 0);
-    if (result == 2) {
-        return;  // was: break (switch exit)
+    // Open modeless so the 3D viewport remains interactive for camera orbit and
+    // single-select bone picking; plugins may still acquire an explicit lock via
+    // mms.ui.pointer acquireViewportLock.
+    HWND dlg = CreateDialogParamW(static_cast<HINSTANCE>(app->HInstance()),
+                                  app->state.englishUI != 0
+                                      ? MAKEINTRESOURCEW(0x329)
+                                      : MAKEINTRESOURCEW(0x328),
+                                  hwnd, &SelectNavDlgProc, 0);
+    if (!dlg) {
+        app->state.accessoryEditDialogOpen = 0;
+        return;
     }
+    g_selectNavDialog = dlg;
+    ShowWindow(dlg, SW_SHOW);
+}
+void FinishSelectNavDialog(MMDApp* app, HWND hDlg) {
+    if (g_selectNavDialog == hDlg) g_selectNavDialog = nullptr;
+    if (!app) return;
+    app->externalBonePick.clear(hDlg);
     app->SceneModified() = 1;
     app->state.accessoryEditDialogOpen = 0;
     if (app->AccessoryOrderArray() != nullptr) {
@@ -3248,11 +3326,9 @@ static void Cmd400_AccessoryEditDialog(MMDApp* app, HWND hwnd) {
         app->state.selectNavRecords = nullptr;
     }
     if (app->AccessoryApplyGate() == 0) {
-        return;  // was: break (switch exit)
+        return;
     }
     unsigned char* model = ActiveModel(app);
-    // original: sub_4B4260(ecx = model, frame = app+0x980,
-    // app+0xA0CC4)
     SeekModelFrame(model,
               app->state.currentFrame,
               app->PlaybackPhysicsMode());
@@ -3390,15 +3466,12 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
     case 429: {
         const std::int32_t sidebar =
             app->SidebarWidth();
-        const std::int32_t count = (sidebar - 0x54) / 26;
+        const std::int32_t count = TimelineHalfPage(app);
         const std::int32_t frame =
             app->state.currentFrame;
-        if(frame<0)app->state.timelineStartFrame=static_cast<int>((std::max)(std::int64_t(frame_limits::minimum),std::int64_t(frame)-count));
-        else if (frame > count) {
-            app->state.timelineStartFrame = frame - count;
-        } else {
-            app->state.timelineStartFrame = 0;
-        }
+        timeline_scroll::Set(*app, frame < 0
+            ? static_cast<int>((std::max)(std::int64_t(frame_limits::minimum), std::int64_t(frame) - count))
+            : frame > count ? frame - count : 0);
         PanelPaint(app);
         if (app->state.waveEnabled != 0) {
             TimelineDrawTicks(app->state.timelineStartFrame,
@@ -3599,11 +3672,13 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
 
     case 415:  // frame-range selection (0x004829E4) -> Cmd400_FrameRangeSelect
         Cmd400_FrameRangeSelect(app, hwnd);
+        plugins::NotifyTimelineSelectionChanged(app);
         break;
 
     case 416:  // selection-mark sync (0x0048073E) -> Cmd400_SelectionMarkSync
         negative_frames::SelectColumns(app);
         Cmd400_SelectionMarkSync(app);
+        plugins::NotifyTimelineSelectionChanged(app);
         break;
 
     case 420: { // frame copy (0x004834D2) -> Cmd400_FrameCopy

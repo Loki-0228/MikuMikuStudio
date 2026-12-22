@@ -50,7 +50,10 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "parameter_readout.hpp"
 #include "interpolation_curve_handles.hpp"
+#include "curve_publication.hpp"
+#include "../animation/negative_rate.hpp"
 
 namespace mikumikustudio {
 
@@ -127,6 +130,7 @@ bool operator!=(const Curve& left, const Curve& right) {
 
 #if !MMD_ORIGINAL_PROFILE
 bool DrawMorphPreview(MMDApp& app) {
+    if (app.SelectedModelSlot() >= kModelSlotCount) return false;
     const auto* model = app.SelectedModel();
     animation_curve::Track interval;
     if (!morph_curve::ReadSelectedPreview(model, interval)) return false;
@@ -190,187 +194,157 @@ Curve ReadScaleCurve(MMDApp* app, std::size_t slot) {
             static_cast<std::int8_t>(curve[2]), static_cast<std::int8_t>(curve[3])};
 }
 
-// One track scan of the x64 repaint loop (camera and bone records share
-// the shape).  First active record draws its curve and seeds the baseline
-// plus (in all-channel mode) the per-channel snapshots; every later record
-// redraws only differing curves, clearing interpCurveUniformFound on any
-// cross-record difference and perChannelUniform on any per-channel one.
-// In single-channel mode the original forces perChannelUniform false right
-// after the first record (kept as-is: button 430 then keys off
-// interpCurveUniformFound alone).
+// Collect the selected slots and their common curve in one pass. Drawing
+// is optional and never decides whether a numeric edit is available.
+struct RateSelection {
+    Curve baseline{};
+    bool found = false, uniform = false, perChannelUniform = true;
+};
+
 template <typename Key, typename CurveAt>
-void ScanCurveTrack(MMDApp* app, const Key* keys, std::size_t capacity,
-                    int channelCount, int channel, Curve& baseline,
-                    Curve (&firstChannels)[6], bool& found,
-                    bool& perChannelUniform, CurveAt curveAt) {
-    if (keys == nullptr)
-        return;
-    // Imported/baked motion can select hundreds of thousands of keys sharing
-    // just a few curves. Drawing the same opaque line again has no visual
-    // effect, but the old per-key GDI loop blocked input for large selections.
+void ScanCurveTrack(MMDApp& app, interpolation_ui::Publication& publication, const Key* keys,
+                    std::size_t capacity, int channelCount, RateSelection& result, CurveAt curveAt) {
+    if (!keys) return;
+    const int channel = int(publication.plot.channel);
+    const bool all = channel == channelCount;
+    const int first = all ? 0 : channel, end = all ? channelCount : channel + 1;
+    Curve firstChannels[6]{};
     std::unordered_set<std::uint32_t> drawn;
     const auto drawUnique = [&](const Curve& curve) {
+        if (!publication.Painting()) return;
         const std::uint32_t id =
             std::uint32_t(static_cast<std::uint8_t>(curve.x1)) |
             (std::uint32_t(static_cast<std::uint8_t>(curve.y1)) << 8) |
             (std::uint32_t(static_cast<std::uint8_t>(curve.x2)) << 16) |
             (std::uint32_t(static_cast<std::uint8_t>(curve.y2)) << 24);
-        if (drawn.insert(id).second) interpolation_ui::DrawRateCurve(*app, curve);
+        if (drawn.insert(id).second) interpolation_ui::DrawRateCurve(app, curve);
     };
-    for (std::size_t i = 0; i < capacity; ++i) {
-        const Key& key = keys[i];
-        if (!CurveKeyActive(key))
-            continue;
-        if (!found) {
-            if (channel >= channelCount) {
-                drawUnique(curveAt(key, 0, i));
-                baseline = curveAt(key, 0, i);
-                firstChannels[0] = baseline;
-                app->state.interpCurveUniformFound = 1;
-                for (int c = 1; c < channelCount; ++c) {
-                    firstChannels[c] = curveAt(key, c, i);
-                    if (curveAt(key, c, i) != baseline) {
-                        drawUnique(curveAt(key, c, i));
-                        app->state.interpCurveUniformFound = 0;
-                    }
+    const auto add = [&](std::uint32_t index, std::uint32_t frame, auto read) {
+        publication.Select(index, frame);
+        for (int c = first; c < end; ++c) {
+            const auto curve = read(c);
+            if (!result.found) {
+                firstChannels[c] = curve;
+                if (c == first) {
+                    result.baseline = curve;
+                    result.uniform = true;
+                    result.perChannelUniform = all;
+                    drawUnique(curve);
                 }
-            } else {
-                drawUnique(curveAt(key, channel, i));
-                baseline = curveAt(key, channel, i);
-                perChannelUniform = false;
-                app->state.interpCurveUniformFound = 1;
-            }
-            found = true;
-        } else if (channel >= channelCount) {
-            for (int c = 0; c < channelCount; ++c) {
-                if (curveAt(key, c, i) != baseline) {
-                    drawUnique(curveAt(key, c, i));
-                    app->state.interpCurveUniformFound = 0;
-                }
-            }
-            for (int c = 0; c < channelCount; ++c) {
-                if (curveAt(key, c, i) != firstChannels[c])
-                    perChannelUniform = false;
-            }
-        } else {
-            if (curveAt(key, channel, i) != baseline) {
-                drawUnique(curveAt(key, channel, i));
-                app->state.interpCurveUniformFound = 0;
+            } else if (all && curve != firstChannels[c]) result.perChannelUniform = false;
+            if (curve != result.baseline) {
+                result.uniform = false;
+                drawUnique(curve);
             }
         }
+        result.found = true;
+    };
+#if !MMD_ORIGINAL_PROFILE
+    auto accept = [&](const negative_frames::RateKey& key) {
+        // The frame's sign distinguishes a negative bone identity from a
+        // nonnegative pool slot. Preserve all 32 bits of both components.
+        add(key.bone, std::uint32_t(key.frame), [&](int c) {
+            const auto& lane = key.lanes[c];
+            return Curve{lane[0], lane[1], lane[2], lane[3]};
+        });
+    };
+    if (!negative_frames::VisitSelectedRates(app, publication.plot.camera ? nullptr : app.SelectedModel(),
+            &accept, [](void* context, const negative_frames::RateKey& key) {
+                (*static_cast<decltype(accept)*>(context))(key);
+            }, &publication.plot.blockedLinks)) {
+        publication.unsupportedSelection = true;
+        result = {};
+        return;
     }
+#endif
+    for (std::size_t i = 0; i < capacity; ++i) {
+        const Key& key = keys[i];
+        if (!CurveKeyActive(key)) continue;
+        add(static_cast<std::uint32_t>(i), key.frame, [&](int c) { return curveAt(key, c, i); });
+    }
+}
+
+RateSelection ResolveRate(MMDApp& app, interpolation_ui::Publication& publication) {
+    RateSelection result;
+    if (publication.plot.camera) {
+        const auto* keys = app.CameraKeys();
+        ScanCurveTrack(app, publication, keys, mdl::KeyPoolCapacity(keys), bone_scale::kInterpCameraAll,
+            result, [](const mdl::CameraKey& key, int c, std::size_t) { return ReadCurve(key, c); });
+    } else if (app.SelectedModelSlot() < kModelSlotCount) {
+        auto* model = app.SelectedModel();
+        auto* keys = model ? mdl::BoneKeys(model) : nullptr;
+        ScanCurveTrack(app, publication, keys, mdl::BoneKeyCapacity(keys), bone_scale::kInterpBoneAll,
+            result, [&app](const mdl::BoneKey& key, int c, std::size_t slot) {
+                return c == bone_scale::kInterpScaleChannel ? ReadScaleCurve(&app, slot) : ReadCurve(key, c);
+            });
+    }
+    const auto& b = result.baseline;
+    if (result.uniform && b.x1 >= 0 && b.y1 >= 0 && b.x2 >= 0 && b.y2 >= 0) {
+        publication.plot.controls[0] = {double(b.x1), double(b.y1), {b.x1, 127 - b.y1}};
+        publication.plot.controls[1] = {double(b.x2), double(b.y2), {b.x2, 127 - b.y2}};
+        publication.Finish();
+    }
+    return result;
 }
 
 }  // namespace
 
-// ===========================================================================
-// x64 0x7FF7CB482BB0 - CurvePanelRepaint(app)
-// ===========================================================================
-// Repaints the 128x128 interpolation-curve mini panel (white pen/brush
-// wash into hdcInterpCurve).  Channel = CB_GETCURSEL of combo 433; the
-// camera mode (optflag[0]) scans the global camera track (84-byte keys,
-// gate = selected +72, six interpolation channels in interpolation[4][6]),
-// model mode the selected model's bone-key table (60-byte records, gate =
-// allocated +56, four channels in interpolation[16]).  When the combo
-// selects the "all" entry (camera >= 6 / bone >= 4) the first active
-// record's channel-0 curve seeds the baseline and each further differing
-// curve (any channel, any record) is redrawn over it, else only the
-// selected channel is compared.  All curves identical -> the current
-// curve is highlighted (sub_7FF7CB483790) and 0x9DA04 stores that fact;
-// button 430 follows that flag or, in all-channel mode only, the weaker
-// per-channel consistency; 432 follows "any key found"; 431 additionally
-// requires the signed preset-A lead byte (0x9DA0A) to be >= 0.  Tail:
-// InvalidateRect{8, bottom-135, 137, bottom-6} on the main window.
-// Port detail: the x64 walks 0x927C0 60-byte bone slots (the E build's
-// larger table); the port scans the pool's runtime capacity like the sibling
-// ports
-// (0x416280 / 0x430510 in ui_selection_reeval.cpp).
-// =========================================================================//
-void CurvePanelRepaint(MMDApp* app) {  // x64 0x7FF7CB482BB0
-    constexpr int kInterpCurveCombo = 433;   // channel selector combo
-    constexpr int kCurveUniformButton = 430; // enabled when curves agree
-    constexpr int kCurvePresetButton = 431;  // also gated on preset-A byte
-    constexpr int kCurveFoundButton = 432;   // enabled when a key exists
-
-    app->state.interpCurveUniformFound = 0;
-    HDC dc = app->CurveDC();
-    HPEN whitePen = CreatePen(PS_SOLID, 1, 0x00FFFFFFu);
-    HBRUSH whiteBrush = CreateSolidBrush(0x00FFFFFFu);
-    HGDIOBJ oldPen = SelectObject(dc, whitePen);
-    HGDIOBJ oldBrush = SelectObject(dc, whiteBrush);
-    Rectangle(dc, 0, 0, kCurvePanelSize, kCurvePanelSize);
-    SelectObject(dc, oldPen);
-    SelectObject(dc, oldBrush);
-    DeleteObject(whitePen);
-    DeleteObject(whiteBrush);
-
-    const HWND window = static_cast<HWND>(app->Hwnd());
-    // MMS addition: the selector layout is owned by this module (control 433 now
-    // carries the bone scale channel in the model panel).  Another code path can
-    // truncate the list, so the layout is repaired before the cursor is read.
-    EnsureInterpChannelCombo(app);
-    int channel = static_cast<int>(SendMessageA(
-        GetDlgItem(window, kInterpCurveCombo), CB_GETCURSEL, 0, 0));
-
-    bool found = false;             // x64 v83: any active record seen
-    bool perChannelUniform = true;  // x64 v84: per-channel consistency
 #if !MMD_ORIGINAL_PROFILE
-    if (curve_host::DrawValueInterpolation(*app) || (app->CameraMode() == 0 && DrawMorphPreview(*app))) {
-        for(int id : {kCurveUniformButton,kCurvePresetButton,kCurveFoundButton})EnableWindow(GetDlgItem(window,id),FALSE);
-        RECT client{};GetClientRect(window,&client);
-        const RECT dirty = BottomCurveRect(app, client.bottom);
-        InvalidateRect(window, &dirty, FALSE);
+void interpolation_ui::PublishSelection(MMDApp& app) {
+    Publication publication(app, nullptr);
+    const auto* settings = curve_host::Settings(app);
+    if (!settings || !settings->Valid(publication.plot.camera) ||
+        (!publication.plot.camera && app.SelectedModelSlot() >= kModelSlotCount)) return;
+    publication.plot.channel = unsigned(settings->channel);
+    if (!curve_host::PublishValueInterpolation(app, publication)) ResolveRate(app, publication);
+}
+#endif
+
+// The native 128 x 128 plot and its three preset buttons consume the same
+// selection as a parameter editor. Only this presenter updates the legacy
+// Y-down control cache and the native button states.
+void CurvePanelRepaint(MMDApp* app) {
+    const HWND window = app->MainWindow();
+    if (!app->CurveDC()) {
+#if !MMD_ORIGINAL_PROFILE
+        interpolation_ui::PublishSelection(*app);
+#endif
         return;
     }
+    EnsureInterpChannelCombo(app);
+    if (!IsWindow(window) || app->MainWindow() != window || !app->CurveDC()) return;
+    HDC dc = app->CurveDC();
+    const bool camera = app->CameraMode() != 0;
+    int channel = -1;
+#if !MMD_ORIGINAL_PROFILE
+    if (const auto* settings = curve_host::Settings(*app)) channel = settings->Valid(camera) ? settings->channel : -1;
+    else
 #endif
-    Curve baseline{};
-    Curve firstChannels[6]{};
-
-    if (app->state.optflag[0] != 0) {
-        if (channel < 0 || channel > bone_scale::kInterpCameraAll)
-            channel = 3;
-        ScanCurveTrack(app, app->CameraKeys(), mdl::KeyPoolCapacity(app->CameraKeys()),
-                       6, channel, baseline, firstChannels, found,
-                       perChannelUniform,
-                       [](const mdl::CameraKey& key, int c, std::size_t) {
-                           return ReadCurve(key, c);
-                       });
-    } else {
-        unsigned char* model = app->SelectedModel();
-        // Runtime capacity of the selected model's pool; the null-pool overload
-        // reports 0, which ScanCurveTrack already treats as "no keys".  The
-        // model panel's channels are the four legacy ones plus the bone scale
-        // channel, and the trailing "all" entry is index 5.
-        if (channel < 0 || channel > bone_scale::kInterpBoneAll)
-            channel = 3;
-        ScanCurveTrack(app, model != nullptr ? mdl::BoneKeys(model) : nullptr,
-                       mdl::BoneKeyCapacity(model != nullptr ? mdl::BoneKeys(model)
-                                                             : nullptr),
-                       bone_scale::kInterpBoneAll, channel, baseline,
-                       firstChannels, found, perChannelUniform,
-                       [app](const mdl::BoneKey& key, int c, std::size_t slot) {
-                           return c == bone_scale::kInterpScaleChannel
-                                      ? ReadScaleCurve(app, slot)
-                                      : ReadCurve(key, c);
-                       });
+        channel = int(SendDlgItemMessageW(window, panel::kInterpCurveCombo, CB_GETCURSEL, 0, 0));
+    interpolation_ui::Publication publication(*app, dc);
+    app->state.interpCurveUniformFound = 0;
+    const RECT canvas{0, 0, kCurvePanelSize, kCurvePanelSize};
+    FillRect(dc, &canvas, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+    const int all = camera ? bone_scale::kInterpCameraAll : bone_scale::kInterpBoneAll;
+    const bool valid = channel >= 0 && channel <= all;
+    publication.plot.channel = unsigned(channel);
+    RateSelection rates;
+    bool rate = valid;
+#if !MMD_ORIGINAL_PROFILE
+    if (valid && (curve_host::PublishValueInterpolation(*app, publication) ||
+                  (!camera && DrawMorphPreview(*app)))) rate = false;
+#endif
+    if (rate) {
+        rates = ResolveRate(*app, publication);
+        if (publication.unsupportedSelection && !rates.found)
+            FillRect(dc, &canvas, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        app->state.interpCurveUniformFound = rates.uniform;
+        if (rates.uniform) interpolation_ui::DrawRateControls(*app, rates.baseline);
     }
-
-    if (app->state.interpCurveUniformFound != 0) {
-        interpolation_ui::DrawRateControls(*app, baseline);
-        EnableWindow(GetDlgItem(window, kCurveUniformButton), TRUE);
-    } else {
-        EnableWindow(GetDlgItem(window, kCurveUniformButton),
-                     perChannelUniform ? TRUE : FALSE);
-    }
-    EnableWindow(GetDlgItem(window, kCurveFoundButton),
-                 found ? TRUE : FALSE);
-    EnableWindow(GetDlgItem(window, kCurvePresetButton),
-                 found &&
-                         reinterpret_cast<const std::int8_t&>(
-                             app->state.lightA[0]) >= 0
-                     ? TRUE
-                     : FALSE);
-
+    EnableWindow(GetDlgItem(window, 430), rate && !publication.unsupportedSelection &&
+                 (rates.uniform || rates.perChannelUniform));
+    EnableWindow(GetDlgItem(window, 432), rates.found);
+    EnableWindow(GetDlgItem(window, 431), rates.found && static_cast<std::int8_t>(app->state.lightA[0]) >= 0);
     RECT client{};
     GetClientRect(window, &client);
     const RECT dirty = BottomCurveRect(app, client.bottom);
@@ -413,13 +387,10 @@ void MorphPanelRefresh(unsigned char* model) {  // x64 0x7FF7CB4ED750
         char text[256];
         for (int group = 0; group < 4; ++group) {
             const std::int32_t selection = m->selectedMorphs[group];
-            if (selection < 0)
+            if (selection < 0 || static_cast<std::uint32_t>(selection) >= m->morphCount)
                 continue;
             const float value = m->morphs[selection].value;
-            SendMessageA(GetDlgItem(window, kMorphSlider[group]),
-                         TBM_SETPOS, 1,
-                         static_cast<LPARAM>(
-                             static_cast<int>(value * 100.0f)));
+            SendMessageA(GetDlgItem(window, kMorphSlider[group]), TBM_SETPOS, 1, ui::MorphPanelTick(value));
             sprintf_s(text, 0x100, "%5.4f", static_cast<double>(value));
             SetWindowTextA(GetDlgItem(window, kMorphEdit[group]), text);
         }
@@ -722,9 +693,7 @@ void InitGravityDialog(HWND hDlg) {  // was Sub423160, VA 0x00423160
         SendMessageA(GetDlgItem(hDlg, kDirectionTracks[axis]),
                      TBM_SETTICFREQ, 0x3E8, 0);
         SendMessageA(GetDlgItem(hDlg, kDirectionTracks[axis]),
-                     TBM_SETPOS, 1,
-                     static_cast<int>(
-                         static_cast<double>(direction[axis]) * 100.0));
+                     TBM_SETPOS, 1, ui::HundredthTick(direction[axis]));
     }
     sprintf_s(buf, 0x100, "%d", app->state.gravityNoise);
     SetWindowTextA(GetDlgItem(hDlg, panel::kGravityNoiseEdit), buf);

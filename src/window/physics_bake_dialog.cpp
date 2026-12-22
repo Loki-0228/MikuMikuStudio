@@ -1,7 +1,10 @@
 #include "baking_menu_commands.hpp"
+#include "bake_error_text.hpp"
 #include "physics_settings_controls.hpp"
+#include "physics_dialog_layout.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/ui_translation.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -77,6 +80,9 @@ struct Context {
 #if !MMD_ORIGINAL_PROFILE
     physics_engine_settings::Schema engineSchema;
     std::vector<EngineSettingControl> engineControls;
+    HWND solverGroup = nullptr;
+    HWND presetGroup = nullptr;
+    physics_dialog_layout::ScrollState advancedScroll;
 #endif
 };
 void EnableInputs(HWND d,Context& c,bool enabled);
@@ -102,6 +108,9 @@ HWND Control(HWND dlg,const wchar_t* kind,const wchar_t* text,DWORD style,int id
     RECT r{x,y,x+w,y+h};MapDialogRect(dlg,&r);
     auto child=CreateWindowExW(wcscmp(kind,L"EDIT")==0?WS_EX_CLIENTEDGE:0,kind,text,
         WS_CHILD|WS_VISIBLE|style,r.left,r.top,r.right-r.left,r.bottom-r.top,dlg,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
+#if !MMD_ORIGINAL_PROFILE
+    if (_wcsicmp(kind, WC_COMBOBOXW) == 0) ui::GuardTrackbarSelector(child, true);
+#endif
     SendMessageW(child,WM_SETFONT,SendMessageW(dlg,WM_GETFONT,0,0),TRUE);return child;
 }
 void Label(HWND d,const wchar_t* t,int x,int y,int w,int h=12){Control(d,L"STATIC",t,0,-1,x,y,w,h);}
@@ -121,7 +130,11 @@ const wchar_t* MainTitle(const Context& c) {
     return IsPhysics(c)?Text(c,L"物理烧录",L"Physics baking",L"物理焼き込み")
                        :Text(c,L"关键帧烧录",L"Keyframe baking",L"キー焼き込み");
 }
-void ErrorBox(HWND dlg,Context& c,const wchar_t* message){MessageBoxW(dlg,message,MainTitle(c),MB_OK|MB_ICONWARNING);}
+void ErrorBox(HWND dlg, Context& c, const wchar_t* message) {
+    std::wstring storage;
+    ShowUiMessageBox(c.app, dlg, DisplayBakeError(c.app->EnglishUI(), message, storage),
+                     MainTitle(c), MB_OK | MB_ICONWARNING);
+}
 // ---- channel selection -----------------------------------------------------
 // The list of selectable channels follows the page the main window shows.  The
 // model page offers the selected model's own tracks only, so a bake started
@@ -354,12 +367,15 @@ bool DrawBakeEngineOption(const DRAWITEMSTRUCT& item) {
     return true;
 }
 void BuildAdvancedEngineControls(HWND d, Context& c) {
+    physics_dialog_layout::ResetScroll(d, c.advancedScroll);
     c.engineControls.clear();
     c.engineSchema = {};
-    int rows = 0;
     constexpr int groupTop = 174;
     constexpr int rowStart = groupTop + 12;
     constexpr int rowPitch = 18;
+    constexpr int baseWidth = 324;
+    physics_dialog_layout::GridPlan plan{};
+    plan.dialogWidthDlu = baseWidth;
     const auto solver = static_cast<MmsHandle>(c.request.externalSolver);
     if (solver && physics_solver::HasEngineSettings(solver)) {
         const auto schemaJson = physics_solver::EngineSettingsSchemaJson(solver);
@@ -380,14 +396,18 @@ void BuildAdvancedEngineControls(HWND d, Context& c) {
                 if (values.object.find(item.id) != values.object.end()) ++visibleCount;
             }
             if (visibleCount > 0) {
+                plan = physics_dialog_layout::ComputeEngineGrid(
+                    d, baseWidth, groupTop + 32, static_cast<int>(visibleCount),
+                    296, 12, rowPitch);
                 std::wstring groupTitle = Text(c, L"引擎参数", L"Engine settings", L"エンジン設定");
                 if (!engine.empty()) {
                     groupTitle += L" — ";
                     groupTitle += plugins::Wide(engine);
                 }
-                const int groupHeight = 12 + static_cast<int>(visibleCount) * rowPitch + 5;
-                Control(d, L"BUTTON", groupTitle.c_str(), BS_GROUPBOX, -1, 8, groupTop, 308, groupHeight);
+                Control(d, L"BUTTON", groupTitle.c_str(), BS_GROUPBOX, -1, 8, groupTop,
+                        plan.dialogWidthDlu - 16, plan.groupHeightDlu);
             }
+            int visibleIdx = 0;
             for (std::size_t i = 0; i < c.engineSchema.items.size(); ++i) {
                 const auto& item = c.engineSchema.items[i];
                 const auto found = values.object.find(item.id);
@@ -396,9 +416,12 @@ void BuildAdvancedEngineControls(HWND d, Context& c) {
                 EngineSettingControl control;
                 control.item = &item;
                 control.id = EngineSettingsBase + static_cast<int>(i);
-                const int y = rowStart + rows * rowPitch;
+                const int col = plan.rowsPerCol > 0 ? (visibleIdx / plan.rowsPerCol) : 0;
+                const int row = plan.rowsPerCol > 0 ? (visibleIdx % plan.rowsPerCol) : visibleIdx;
+                const int colX = 16 + col * (plan.colWidthDlu + plan.colGapDlu);
+                const int y = rowStart + row * rowPitch;
                 const auto label = physics_engine_settings::Pick(item.label, language);
-                control.label = Control(d, L"STATIC", label.c_str(), SS_LEFT, -1, 16, y + 2, 116, 12);
+                control.label = Control(d, L"STATIC", label.c_str(), SS_LEFT | SS_ENDELLIPSIS, -1, colX, y + 2, 116, 12);
                 std::wstring rangeText;
                 if ((item.kind == physics_engine_settings::Kind::Int ||
                      item.kind == physics_engine_settings::Kind::Float) &&
@@ -411,7 +434,7 @@ void BuildAdvancedEngineControls(HWND d, Context& c) {
                 case physics_engine_settings::Kind::Enum: {
                     control.control = Control(d, L"COMBOBOX", L"",
                         WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL,
-                        control.id, 134, y, 174, 110);
+                        control.id, colX + 118, y, 174, 110);
                     int selection = 0;
                     for (std::size_t option = 0; option < item.options.size(); ++option) {
                         const auto optionText = physics_engine_settings::Pick(item.options[option].label, language);
@@ -429,36 +452,46 @@ void BuildAdvancedEngineControls(HWND d, Context& c) {
                 case physics_engine_settings::Kind::Int: {
                     const auto initial = plugins::Wide(value.text);
                     control.control = Control(d, L"EDIT", initial.c_str(),
-                        WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER, control.id, 134, y, 66, 14);
+                        WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER, control.id, colX + 118, y, 66, 14);
                     SendDlgItemMessageW(d, control.id, EM_SETLIMITTEXT, 16, 0);
                     if (!rangeText.empty()) {
-                        control.range = Control(d, L"STATIC", rangeText.c_str(), SS_LEFT, -1, 204, y + 2, 104, 12);
+                        control.range = Control(d, L"STATIC", rangeText.c_str(), SS_LEFT, -1, colX + 188, y + 2, 104, 12);
                     }
                     break;
                 }
                 case physics_engine_settings::Kind::Float: {
                     const auto initial = plugins::Wide(value.text);
                     control.control = Control(d, L"EDIT", initial.c_str(),
-                        WS_TABSTOP | ES_AUTOHSCROLL, control.id, 134, y, 66, 14);
+                        WS_TABSTOP | ES_AUTOHSCROLL, control.id, colX + 118, y, 66, 14);
                     SendDlgItemMessageW(d, control.id, EM_SETLIMITTEXT, 32, 0);
                     if (!rangeText.empty()) {
-                        control.range = Control(d, L"STATIC", rangeText.c_str(), SS_LEFT, -1, 204, y + 2, 104, 12);
+                        control.range = Control(d, L"STATIC", rangeText.c_str(), SS_LEFT, -1, colX + 188, y + 2, 104, 12);
                     }
                     break;
                 }
                 case physics_engine_settings::Kind::Bool:
                     control.control = Control(d, L"BUTTON", L"",
-                        WS_TABSTOP | BS_AUTOCHECKBOX, control.id, 134, y, 20, 14);
+                        WS_TABSTOP | BS_AUTOCHECKBOX, control.id, colX + 118, y, 20, 14);
                     SendMessageW(control.control, BM_SETCHECK,
                         value.text == "true" ? BST_CHECKED : BST_UNCHECKED, 0);
                     break;
                 }
                 c.engineControls.push_back(control);
-                ++rows;
+                ++visibleIdx;
             }
         }
     }
-    const int buttonsY = rows ? (groupTop + 12 + rows * rowPitch + 5 + 7) : 176;
+    if (c.solverGroup) {
+        RECT r{8, 6, plan.dialogWidthDlu - 8, 132};
+        MapDialogRect(d, &r);
+        MoveWindow(c.solverGroup, r.left, r.top, r.right - r.left, r.bottom - r.top, TRUE);
+    }
+    if (c.presetGroup) {
+        RECT r{8, 137, plan.dialogWidthDlu - 8, 169};
+        MapDialogRect(d, &r);
+        MoveWindow(c.presetGroup, r.left, r.top, r.right - r.left, r.bottom - r.top, TRUE);
+    }
+    const int buttonsY = plan.groupHeightDlu > 0 ? (groupTop + plan.groupHeightDlu + 7) : 176;
     const auto moveButton = [&](int id, int x, int w) {
         HWND button = GetDlgItem(d, id);
         if (!button) return;
@@ -466,15 +499,9 @@ void BuildAdvancedEngineControls(HWND d, Context& c) {
         MapDialogRect(d, &r);
         MoveWindow(button, r.left, r.top, r.right - r.left, r.bottom - r.top, TRUE);
     };
-    moveButton(IDOK, 196, 56);
-    moveButton(IDCANCEL, 258, 58);
-    RECT client{}, outer{}, target{0, 0, 324, buttonsY + 25};
-    MapDialogRect(d, &target);
-    GetClientRect(d, &client);
-    GetWindowRect(d, &outer);
-    const int frame = (outer.bottom - outer.top) - client.bottom;
-    SetWindowPos(d, nullptr, 0, 0, outer.right - outer.left, target.bottom + frame,
-        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    moveButton(IDOK, plan.dialogWidthDlu - 128, 56);
+    moveButton(IDCANCEL, plan.dialogWidthDlu - 66, 58);
+    physics_dialog_layout::ResizeAndClampDialog(d, plan.dialogWidthDlu, buttonsY + 25, c.advancedScroll);
 }
 bool ReadAdvancedEngineValues(HWND d, Context& c, std::string& valuesJson, std::wstring& error) {
     if (c.engineControls.empty()) {
@@ -567,9 +594,15 @@ bool ReadAdvancedEngineValues(HWND d, Context& c, std::string& valuesJson, std::
 #endif
 void InitAdvanced(HWND d,Context& c) {
     SetWindowTextW(d,Text(c,L"烘焙物理设置",L"Bake physics settings",L"ベイク物理設定"));
-    Control(d,L"BUTTON",Text(c,L"求解器参数",L"Solver parameters",L"ソルバー設定"),BS_GROUPBOX,-1,8,6,308,126);
+    HWND sg = Control(d,L"BUTTON",Text(c,L"求解器参数",L"Solver parameters",L"ソルバー設定"),BS_GROUPBOX,-1,8,6,308,126);
     c.controls.Create(d,c.app->EnglishUI(),16,18,292,c.request.settings);
-    Control(d,L"BUTTON",Text(c,L"预设",L"Preset",L"プリセット"),BS_GROUPBOX,-1,8,137,308,32);
+    HWND pg = Control(d,L"BUTTON",Text(c,L"预设",L"Preset",L"プリセット"),BS_GROUPBOX,-1,8,137,308,32);
+#if !MMD_ORIGINAL_PROFILE
+    c.solverGroup = sg;
+    c.presetGroup = pg;
+#else
+    (void)sg; (void)pg;
+#endif
     Label(d,Text(c,L"名称",L"Name",L"名前"),16,150,42);
     Control(d,L"EDIT",c.request.settings.name.c_str(),WS_TABSTOP|ES_AUTOHSCROLL,Name,60,148,140,14);
     SendDlgItemMessageW(d,Name,EM_SETLIMITTEXT,128,0);
@@ -801,7 +834,7 @@ void RunMotion(HWND d,Context& c){
         req.destination=&destination;
     }else{
         auto note=std::wstring(Text(c,L"将改写当前模型的目标关键帧，范围 ",L"Replace the affected model keys in frames ",L"対象のモデルキーを書き換えます。範囲 "))+std::to_wstring(req.first)+L" – "+std::to_wstring(req.last);
-        if(MessageBoxW(d,note.c_str(),MainTitle(c),MB_OKCANCEL|MB_ICONQUESTION)!=IDOK)return;
+        if(ShowUiMessageBox(c.app,d,note.c_str(),MainTitle(c),MB_OKCANCEL|MB_ICONQUESTION)!=IDOK)return;
     }
     c.running=true;c.cancel=false;EnableInputs(d,c,false);ShowWindow(GetDlgItem(d,Bar),SW_SHOW);
     model_motion_bake::Result result;
@@ -835,7 +868,7 @@ void RunMotion(HWND d,Context& c){
         Text(c,L"已完成。区间骨骼键数  ",L"Complete. Bone keys in range  ",L"完了。範囲内のボーンキー数  "))+
         std::to_wstring(result.before)+L" → "+std::to_wstring(result.after);
     if(!result.message.empty())summary+=L"\n"+result.message;
-    MessageBoxW(d,summary.c_str(),MainTitle(c),MB_OK|MB_ICONINFORMATION);EndDialog(d,IDOK);
+    ShowUiMessageBox(c.app,d,summary.c_str(),MainTitle(c),MB_OK|MB_ICONINFORMATION);EndDialog(d,IDOK);
 }
 void Run(HWND d,Context& c) {
     c.request.keepLayerEffects=false;
@@ -897,7 +930,7 @@ void Run(HWND d,Context& c) {
     if(existing) {
         const auto message=std::wstring(scenePhysics?Text(c,L"将覆盖全场景模型物理骨骼在以下范围内的关键帧：",L"Replace physics bone keys on all scene models in this range: ",L"全シーンモデルの物理ボーンで、次の範囲のキーを上書きします："):Text(c,L"将覆盖当前模型目标骨骼在以下范围内的关键帧：",L"Replace keys on the target bones of the current model in this range: ",L"現在のモデルの対象ボーンで、次の範囲のキーを上書きします："))+
             std::to_wstring(c.request.firstFrame)+L" – "+std::to_wstring(c.request.lastFrame);
-        if(MessageBoxW(d,message.c_str(),Text(c,L"覆盖关键帧",L"Replace keyframes",L"キーの上書き"),MB_OKCANCEL|MB_ICONWARNING)!=IDOK)return;
+        if(ShowUiMessageBox(c.app,d,message.c_str(),Text(c,L"覆盖关键帧",L"Replace keyframes",L"キーの上書き"),MB_OKCANCEL|MB_ICONWARNING)!=IDOK)return;
     }
     c.running=true;c.cancel=false;EnableInputs(d,c,false);ShowWindow(GetDlgItem(d,Bar),SW_SHOW);
     // The interface is locked for the whole simulation and the commit, like
@@ -1017,6 +1050,8 @@ INT_PTR CALLBACK Proc(HWND d,UINT msg,WPARAM wp,LPARAM lp) {
     }
     if(msg==WM_CLOSE){if(c->running)c->cancel=true;else EndDialog(d,IDCANCEL);return TRUE;}
 #if !MMD_ORIGINAL_PROFILE
+    if(c && c->advanced && physics_dialog_layout::HandleDialogScroll(d, msg, wp, lp, c->advancedScroll))
+        return TRUE;
     if(c && c->advanced && msg==WM_DRAWITEM && lp){
         const auto& item=*reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
         if(item.CtlType==ODT_COMBOBOX)return DrawBakeEngineOption(item)?TRUE:FALSE;

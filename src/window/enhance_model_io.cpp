@@ -60,6 +60,7 @@
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/model_alpha_pass.hpp"
@@ -369,9 +370,11 @@ int CollectToonFileNames(HWND hDlg) {  // was Sub41EA20, VA 0x0041EA20
         char def[0x100];
         sprintf_s(def, 0x100, "toon%02d.bmp", i);
         if (!representable) {
-            MessageBoxW(hDlg,
-                        L"文件名必须能用日文 Shift-JIS（CP932）编码，且长度不能超过 99 字节。",
-                        L"Toon 纹理", MB_OK | MB_ICONWARNING);
+            MessageBoxW(hDlg, UiText3(app,
+                L"ファイル名は Shift-JIS（CP932）で表現可能かつ 99 バイト以内である必要があります。",
+                L"File name must be representable in Japanese Shift-JIS (CP932) and at most 99 bytes.",
+                L"文件名必须能用日文 Shift-JIS（CP932）编码，且长度不能超过 99 字节。"),
+                UiText3(app, L"トゥーンテクスチャ", L"Toon texture", L"Toon 纹理"), MB_OK | MB_ICONWARNING);
             allFound = 0;
             continue;
         }
@@ -384,7 +387,11 @@ int CollectToonFileNames(HWND hDlg) {  // was Sub41EA20, VA 0x0041EA20
         if (path[0] != L'\0' &&
             LoadTextureShared(reinterpret_cast<unsigned char*>(renderer),
                               path) != 0) {
-            strcpy_s(model.pmdToonFileNames[i - 1], 0x64, name);
+            auto& slot = model.pmdToonFileNames[i - 1];
+            if (std::strncmp(slot, name, sizeof(slot)) != 0) {
+                strcpy_s(slot, sizeof(slot), name);
+                plugins::InvalidateSceneBind(&model, MMS_CHANNEL_MATERIALS | MMS_CHANNEL_TEXTURES);
+            }
         } else {
             allFound = 0;
             char text[0x100];
@@ -413,7 +420,15 @@ int CollectToonFileNames(HWND hDlg) {  // was Sub41EA20, VA 0x0041EA20
                 caption = "\x83\x67\x83\x44\x81\x5B\x83\x93\x83\x65\x83\x4E"
                           "\x83\x58\x83\x60\x83\x83";
             }
-            LegacyUiMessageBoxA(hDlg, text, caption, 0);
+            if (app->EnglishUI() == kUiChinese) {
+                const auto wideName = text_encoding::Display(name);
+                wchar_t wtext[512]{};
+                swprintf_s(wtext, L"找不到“%s”。\n\n请将“%s”放在模型文件（*.pmd）所在的同一文件夹中。",
+                           wideName.c_str(), wideName.c_str());
+                MessageBoxW(hDlg, wtext, L"Toon 纹理", 0);
+            } else {
+                LegacyUiMessageBoxA(hDlg, text, caption, 0);
+            }
         }
     }
     return allFound;
@@ -458,7 +473,10 @@ EnhancedPmdWriteResult WriteEnhancedModelPmd(MMDApp* app, unsigned char* object,
     }
 #else
     if (!save_compatibility::CanSavePmd(model)) {
-        const wchar_t* message = L"PMD 无法无损保存这些名称或显示项，操作已取消。请保留原模型并保存 PMM 工程。\nPMD cannot preserve these names or display entries. Keep the source model and save a PMM project.";
+        const wchar_t* message = UiText3(app,
+            L"これらの名前または表示枠は PMD 形式で無損失保存できないため、操作を中止しました。元のモデルを保持し、PMM プロジェクトを保存してください。",
+            L"PMD cannot preserve these names or display entries losslessly. Operation cancelled. Keep the source model and save a PMM project.",
+            L"PMD 无法无损保存这些名称或显示项，操作已取消。请保留原模型并保存 PMM 工程。");
         if(!check.deferErrors && app->MainWindow())MessageBoxW(app->MainWindow(), message, L"PMD", MB_OK | MB_ICONWARNING);
         SetLastError(ERROR_INVALID_DATA);return EnhancedPmdWriteResult::Refused;
     }
@@ -772,8 +790,10 @@ void SaveEnhancedModel(MMDApp* app, const wchar_t* path) {  // was Sub41EC10, 0x
     if (plugins::TrySaveBoundEnhancedModel(app, path)) return;
 #endif
     auto* const object = app ? app->SelectedModel() : nullptr;
-    if (WriteEnhancedModelPmd(app, object, path) == EnhancedPmdWriteResult::Written)
+    if (WriteEnhancedModelPmd(app, object, path) == EnhancedPmdWriteResult::Written) {
         wcscpy_s(mdl::Mdl(object)->path, 0x100, path);
+        plugins::InvalidateSceneBind(object, MMS_CHANNEL_DRAW_ORDER);
+    }
 }
 
 // ===========================================================================
@@ -1127,7 +1147,7 @@ constexpr MenuText kMocapMenu[] = {
 };
 
 constexpr MenuText kHelpMenu[] = {
-    {0, "Chinese Mode(&C)", "English Mode(&E)", L"日语(&J)", 260 },
+    // Command 260 uses the next registered language's own name in EnsureItem.
     {1, "Current model default language: Auto", "Current model default language: Auto", L"当前模型默认语言：自动", 310 },
     {2, "Model language auto-translation", "Model language auto-translation", L"模型语言自动翻译", 311 },
     {2, "Enhance model(&M)",

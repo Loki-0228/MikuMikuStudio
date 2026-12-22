@@ -88,10 +88,12 @@
 
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include "mikumikustudio/ui_control_readout.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "parameter_readout.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_global_commands.hpp"
@@ -110,12 +112,14 @@ void HandleMorphSlider(MMDApp* app, HWND hwnd, int sliderId,
 #if !MMD_ORIGINAL_PROFILE
     if (plugins::TryCommitBoundMorphSlider(app, GetDlgItem(hwnd, sliderId), code)) return;
 #endif
+    if (app->SelectedModelSlot() >= kModelSlotCount) return;
     unsigned char* model = app->SelectedModel();
+    if (!model || !mdl::Mdl(model)->morphs) return;
     const std::int32_t boneIdx = mdl::Mdl(model)->selectedMorphs[lane];
     // Gate (0x44AF11): proceed iff (physics == 2 || boneIdx > 0) &&
     // boneIdx >= 0 - the original ORs the physics byte with a positive
     // index; only a negative index unconditionally skips.
-    if (boneIdx < 0 ||
+    if (boneIdx < 0 || static_cast<unsigned>(boneIdx) >= mdl::Mdl(model)->morphCount ||
         (boneIdx <= 0 && mdl::Mdl(model)->physicsMode != 2)) {
         return;
     }
@@ -124,17 +128,18 @@ void HandleMorphSlider(MMDApp* app, HWND hwnd, int sliderId,
                                      TBM_GETPOS, 0, 0);
     const double scaled = static_cast<double>(pos) / 100.0;
 
-    model = app->SelectedModel();
-    mdl::MorphRecord* records = mdl::Morphs(model);
-    if (records != nullptr) {
-        const std::int32_t idx = mdl::Mdl(model)->selectedMorphs[lane];
-        records[static_cast<std::size_t>(idx)].value =
-            static_cast<float>(scaled);
-    }
+    if (app->SelectedModelSlot() >= kModelSlotCount || model != app->SelectedModel() ||
+        !mdl::Mdl(model)->morphs || mdl::Mdl(model)->selectedMorphs[lane] != boneIdx ||
+        static_cast<unsigned>(boneIdx) >= mdl::Mdl(model)->morphCount) return;
+    mdl::Morphs(model)[boneIdx].value = static_cast<float>(scaled);
 
     char buf[256];
     sprintf_s(buf, 0x100, "%5.4f", scaled);
-    ui::SetReadoutTextIfChangedA(GetDlgItem(hwnd, echoId), buf);
+    const HWND edit = GetDlgItem(hwnd, echoId);
+    ui::SetReadoutTextIfChangedA(edit, buf);
+#if !MMD_ORIGINAL_PROFILE
+    if (code == TB_THUMBTRACK) ui::PaintPendingReadout(edit);
+#endif
 }
 
 // Edit-control echo sequence used by the RGB/acc/FOV blocks: read the
@@ -148,15 +153,6 @@ void EchoEditText(HWND hwnd, int id, const char* text) {
                  static_cast<LPARAM>(GetWindowTextLengthA(edit)));
     SendMessageA(edit, EM_REPLACESEL, 0,
                  reinterpret_cast<LPARAM>(text));
-}
-
-void FormatLegacyOneDecimal(char* text, std::size_t size, float value) {
-    // The original VC9 formatter rounds an exact half away from zero;
-    // modern UCRT printf follows the active ties-to-even FP rounding mode.
-    const double magnitude = std::floor(std::fabs(
-        static_cast<double>(value)) * 10.0 + 0.5) / 10.0;
-    const double rounded = std::signbit(value) ? -magnitude : magnitude;
-    sprintf_s(text, size, "%+3.1f", rounded);
 }
 
 void ApplySceneLight(MMDApp* app) {
@@ -245,7 +241,7 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
         app->LightDirection()[0] =
             static_cast<float>(static_cast<double>(pos) / 100.0);
         char buf[256];
-        FormatLegacyOneDecimal(buf, 0x100, app->LightDirection()[0]);
+        ui::FormatLightDirection(buf, sizeof(buf), app->LightDirection()[0]);
         EchoEditText(hwnd, 464, buf);
         ApplySceneLight(app);
         RefreshRequest(-2);
@@ -255,7 +251,7 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
         app->LightDirection()[1] =
             static_cast<float>(static_cast<double>(pos) / 100.0);
         char buf[256];
-        FormatLegacyOneDecimal(buf, 0x100, app->LightDirection()[1]);
+        ui::FormatLightDirection(buf, sizeof(buf), app->LightDirection()[1]);
         EchoEditText(hwnd, 465, buf);
         ApplySceneLight(app);
         RefreshRequest(-2);
@@ -265,7 +261,7 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
         app->LightDirection()[2] =
             static_cast<float>(static_cast<double>(pos) / 100.0);
         char buf[256];
-        FormatLegacyOneDecimal(buf, 0x100, app->LightDirection()[2]);
+        ui::FormatLightDirection(buf, sizeof(buf), app->LightDirection()[2]);
         EchoEditText(hwnd, 466, buf);
         ApplySceneLight(app);
         RefreshRequest(-2);
@@ -346,7 +342,8 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
             break;
         }
         const auto page = (std::max)(std::int64_t(1), std::int64_t(app->state.timelineScrollNPage));
-        app->state.timelineStartFrame = static_cast<int>((std::clamp)(nextFrame, std::int64_t(frame_limits::minimum), std::int64_t(frame_limits::maximum) - page));
+        timeline_scroll::Set(*app, static_cast<int>((std::clamp)(nextFrame,
+            std::int64_t(frame_limits::minimum), std::int64_t(frame_limits::maximum) - page)));
         PanelPaint(app);                                        // 0x414610
         if (app->state.waveEnabled != 0) {
             TimelineDrawTicks(app->state.timelineStartFrame,

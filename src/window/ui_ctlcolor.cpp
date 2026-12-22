@@ -50,6 +50,7 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
 #include "bottom_panel_control_paint.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 
 namespace mikumikustudio {
 namespace {
@@ -259,7 +260,7 @@ LRESULT HandleCtlColor(HWND control, HDC dc) {
 // Reference: ../translated/MikuMikuDance/fcn_0044a9a0.cpp
 // =========================================================================//
 void HandleLButtonUp(MMDApp* app) {
-    const bool controlledTimeline=negative_frames::BoundDragActive(app);
+    const bool wasRateDrag = app->PendingTimelineSelectionRow() != TimelineSelectionRow::None;
     negative_frames::EndDrag(app);
 #if !MMD_ORIGINAL_PROFILE
     const auto sidebarSerial = app->sidebarSizingSerial;
@@ -277,6 +278,7 @@ void HandleLButtonUp(MMDApp* app) {
 #endif
     const bool dragActive = app->SelectionBoxDragging() != 0;
     app->SidebarResizeDragging() = 0;
+    app->timelineNameResizeDragging = false;
     app->WindowLayoutReady() = 1;
 
     if (dragActive) {
@@ -300,14 +302,19 @@ void HandleLButtonUp(MMDApp* app) {
         app->SelectionBoxDragging() = 0;
         app->TimelineSelectionChanged() = 0;
         app->ClearTimelineRange();
+        // A click or cancelled move can leave a new selection without a history entry.
+        plugins::NotifyTimelineSelectionChanged(app);
         PanelPaint(app);               // 0x414610
-        if(!controlledTimeline)SelectionReeval(app); // Common publication already owns final pose.
+        // History refreshes the pose, not the curve selection. A click can
+        // change the marks and a move can cross zero without changing them.
+        SelectionReeval(app);
     }
 
 #if !MMD_ORIGINAL_PROFILE
     if (app->sidebarSizingSerial != sidebarSerial || app->bottomPanelSizingSerial != bottomSerial) return;
 #endif
     app->PendingTimelineSelectionRow() = TimelineSelectionRow::None;
+    if (wasRateDrag && app->CurveDC()) SelectionReeval(app);
 }
 
 }  // namespace mikumikustudio

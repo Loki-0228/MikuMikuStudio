@@ -30,6 +30,7 @@
 #include <cstring>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 
@@ -155,6 +156,8 @@ void CollectEnglishNameEdit(MMDApp* app, HWND hEdit, int idx) {  // was Sub43BED
         if(text_encoding::EncodeExact(value.c_str(),932,bytes)&&bytes.size()<capacity){
             std::memset(mirror,0,capacity);std::memcpy(mirror,bytes.data(),bytes.size());
         }
+        plugins::InvalidateSceneBind(raw, MMS_CHANNEL_BONES | MMS_CHANNEL_MORPHS |
+                                     (idx == 0 ? MMS_CHANNEL_DRAW_ORDER : 0));
         app->SceneModified()=1;
         MirrorBoneFrameNames(&model);MirrorFacialFrameNames(&model);
         PostLanguageSweep(app);PostLoadInit(raw);

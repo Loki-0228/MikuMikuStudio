@@ -62,7 +62,7 @@
 //   1009 tool combo          1010 fit all          1011 fit time
 //   1012 shortcut toggle     1013 shortcut text
 //   1014 channel label       1015 channel list     1016 select all channels
-//   1020 curve canvas        1030 MMD label        1031 MMD panel
+//   1020 curve canvas        1030 panel mode       1031 interval panel
 //   1032 MMD readout
 //   1040 frame label         1041 frame edit       1042 value label
 //   1043 value edit          1044 interpolation label 1045 interpolation combo
@@ -150,6 +150,7 @@
 
 #include "mikumikustudio/animation_curve_comparison.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
+#include "../animation/curve_preset.hpp"
 #include "mikumikustudio/interpolation_link.hpp"
 
 #include <algorithm>
@@ -176,6 +177,10 @@
 #include "curve_editor_segments.hpp"
 #include "curve_editor_scrub.hpp"
 #include "curve_editor_axis.hpp"
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+#include "curve_editor_gestures.hpp"
+#endif
+#include "curve_editor_value_panel.hpp"
 #include "curve_editor_channel_scroll.hpp"
 #include "ui_control_layout.hpp"
 
@@ -224,7 +229,6 @@ constexpr int kHandleSize = 7;      // key square, logical pixels
 // Three persistent handle modes, followed by four one-shot slope presets.
 constexpr int kTangentAutomatic = 2;
 constexpr int kTangentFlat = 3;
-constexpr int kTangentStraight = 4;
 constexpr int kTangentEaseIn = 5;
 constexpr int kTangentEaseOut = 6;
 constexpr int kGripSize = 9;        // range bar end grip, logical pixels
@@ -238,7 +242,7 @@ enum : int {
     kIdCanvas = 1020, kIdPlay = 1021, kIdPreviousFrame = 1022, kIdNextFrame = 1023,
     kIdTimelineFrame = 1024, kIdSeekFrame = 1025,
     kIdPreviousKey = 1026, kIdNextKey = 1027,
-    kIdMmdLabel = 1030, kIdMmdPanel = 1031, kIdMmdReadout = 1032,
+    kIdMiniMode = 1030, kIdMmdPanel = 1031, kIdMmdReadout = 1032,
     kIdMmdX1 = 1096, kIdMmdY1 = 1097, kIdMmdX2 = 1098, kIdMmdY2 = 1099,
     kIdFrameLabel = 1040, kIdFrameEdit = 1041,
     kIdValueLabel = 1042, kIdValueEdit = 1043,
@@ -355,7 +359,7 @@ const wchar_t *T(unsigned language, Str id) {
                        : L"中ボタンまたはスペース＋ドラッグ：2 軸パン。ホイールは縦移動、Shift は横移動、Alt は時間ズーム、Ctrl は値ズーム、Ctrl+Alt は両方。Home で全体表示、F で時間フィット、H でパンツール、V で選択ツール。範囲バーの中央で移動、両端でズーム。時間バーまたは値バーの中央・両端をクリックした後は方向キーでも同じ移動・ズームができ、Shift で 10 倍になります。Insert で追加、Delete で削除、Ctrl+Z で元に戻し、Ctrl+Y または Ctrl+Shift+Z でやり直します。上部のフレーム目盛をクリック・ドラッグして移動します。Tab でフォーカスを移動します。入力欄は文字編集キーを保持します。";
     case StrChannels: return zh ? L"通道" : en ? L"Channels" : L"チャンネル";
     case StrSelectAll: return zh ? L"全选" : en ? L"Select all" : L"全選択";
-    case StrMmdTitle: return zh ? L"MMD 速率（0–127）" : en ? L"MMD rate (0–127)" : L"MMD 補間率 (0–127)";
+    case StrMmdTitle: return zh ? L"MMD 速率" : en ? L"MMD rate" : L"MMD 補間率";
     case StrKeyFrame: return zh ? L"帧" : en ? L"Frame" : L"フレーム";
     case StrKeyValue: return zh ? L"数值" : en ? L"Value" : L"値";
     case StrInterpolation: return zh ? L"插值" : en ? L"Interpolation" : L"補間";
@@ -458,18 +462,18 @@ const wchar_t *T(unsigned language, Str id) {
                   : en ? L"The comparison mode could not be stored; the mode is unchanged: "
                        : L"比較モードを保存できませんでした。モードは変更していません：";
     case StrHiddenCurve:
-        return zh ? L"当前活动曲线已在列表中隐藏，双击该行即可恢复显示。"
-                  : en ? L"The active curve is hidden in the list; double-click its row to show it again."
-                       : L"編集中のカーブは一覧で非表示です。行をダブルクリックすると再表示します。";
+        return zh ? L"当前轨道已隐藏，单击列表中的轨道名称即可恢复显示。"
+                  : en ? L"The active track is hidden. Click its name in the list to show it again."
+                       : L"編集中のトラックは非表示です。一覧の名前をクリックすると再表示します。";
     case StrChannelShown: return zh ? L"已显示曲线：" : en ? L"Curve shown: " : L"表示：";
     case StrChannelHidden: return zh ? L"已隐藏曲线：" : en ? L"Curve hidden: " : L"非表示：";
     case StrActiveCurve: return zh ? L"活动曲线：" : en ? L"Active curve: " : L"編集カーブ：";
     // Hover hints: one short line per control, shown in the hint line above the
     // status control while the pointer rests on that control.
     case StrHintChannelList:
-        return zh ? L"通道集合：展开物体、骨骼和类型；点击轴通道开始编辑，勾选框切换显示；集合勾选框批量显示或隐藏。空格切换显示，回车编辑通道或展开集合。"
-                  : en ? L"Collections: expand object, bone and type; click a channel to edit, check to show. Group checks toggle all descendants. Space toggles visibility; Enter edits or expands."
-                       : L"コレクション：物体・ボーン・種類を展開し、チャンネルをクリックして編集します。チェックで表示切替、グループで一括切替。Space で表示、Enter で編集または展開。";
+        return zh ? L"点击通道名编辑，勾选框或 Ctrl+单击切换显示，Shift+单击连续加选，Ctrl+A 全选可用轨道。勾选也决定烘焙范围。"
+                  : en ? L"Click a name to edit. Ctrl-click toggles a track, Shift-click adds a range, Ctrl+A checks all populated tracks. Checks also set the bake scope."
+                       : L"名前で編集、Ctrl+クリックで表示切替、Shift+クリックで範囲追加、Ctrl+A でキーのある全トラックを選択。チェックはベイク対象にもなります。";
     case StrHintCompareMode:
         return zh ? L"对比模式（三段）：左段同组变化显示当前曲线同分类的已登记变化曲线，中段自由显示只显示列表里勾选的曲线，右段四组对比显示四个分类的曲线；点任一段会立即选中该段，并把活动曲线恢复到打开窗口时的主表情并显示它。"
                   : en ? L"Comparison mode (three segments): the left segment shows the registered curves that change in this curve's own group, the middle one shows only what the list has ticked, the right one shows all four groups; clicking a segment selects it at once and returns the active curve to the expression the window was opened for, showing it."
@@ -479,9 +483,9 @@ const wchar_t *T(unsigned language, Str id) {
                   : en ? L"Select non-constant (one click, one run): ticks the curves that change inside the span (the smallest and largest of two or more selected keys, else the start and end fields) and switches the display to the free mode; the active curve does not move and the status line names the span that was used."
                        : L"変化を選択（1 回だけ実行）：選択キー 2 つ以上の最小最大（なければ開始・終了欄）の区間で変化するカーブを選択し、表示を自由表示に切り替えます。編集カーブは変わりません。使用した範囲はステータス行に表示します。";
     case StrHintAddKey:
-        return zh ? L"添加关键帧：在帧号处添加关键帧；该帧已有关键帧时改为选中它。"
-                  : en ? L"Add key: inserts a key at the frame number; when that frame already has one, it is selected instead."
-                       : L"キー追加：フレーム欄の位置にキーを追加します。既にキーがある場合はそれを選択します。";
+        return zh ? L"按输入的帧号添加关键帧。也可右键在当前曲线按时间插帧，或双击曲线插帧。已有帧只选中。"
+                  : en ? L"Add a key at the entered frame. Right-click to insert on the active curve or double-click a curve. Existing keys are selected."
+                       : L"指定フレームにキーを追加します。右クリックで現在の曲線に、ダブルクリックでその曲線に追加できます。既存のキーは選択します。";
     case StrHintDeleteKey:
         return zh ? L"删除关键帧：删除选中的关键帧，可用撤销恢复。"
                   : en ? L"Delete key: removes the selected keys; undo restores them."
@@ -674,6 +678,9 @@ struct SourceState {
     // this source; kCompareOff means the source offers no comparison at all,
     // which is the only place that state is used.
     int compareMode = kCompareOff;
+    bool valuePanel = false;
+    std::string channelAnchor, keyAnchorChannel;
+    int keyAnchorFrame = -1;
     std::map<std::string, bool> expandedCollections;
 };
 using SourceStates=std::vector<SourceState>;
@@ -745,8 +752,20 @@ struct MmdDragTarget {
     std::uint64_t generation=0;
     std::size_t endKey=0;
     std::int32_t startFrame=0,endFrame=0;
+    bool valuePanel=false;
     bool pending=false;
 };
+struct TrackExtent {
+    bool valid = false;
+    double first = 0, last = 100;
+    double low = -1, high = 1;
+    double speedLow = -1, speedHigh = 1;
+};
+
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+thread_local GestureHost gestureHost;
+#endif
+
 struct Editor {
     std::shared_ptr<void> motionSession = std::make_shared<char>();
     unsigned activeCalls = 0;
@@ -811,6 +830,23 @@ struct Editor {
     double valueLow = -1, valueHigh = 1;
     double speedLow = -1, speedHigh = 1;
 
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    // Do not enter a channel sampler from the pointer dispatcher. The last
+    // normal view clamp supplied the same limits used for wheel navigation.
+    TrackExtent navigationExtent{};
+    struct Navigation {
+        uint64_t sequence{};
+        int mode{};
+        struct Range { double start{}, end{}, low{}, high{}; };
+        Range original{}, origin{};
+        double anchorX{}, anchorY{};
+        bool pair{};
+    } navigation;
+    bool Navigating() const noexcept { return navigation.sequence != 0; }
+#else
+    bool Navigating() const noexcept { return false; }
+#endif
+
     // Canvas geometry in canvas client coordinates.
     RECT plot = {};
     RECT timeBar = {};
@@ -843,6 +879,7 @@ struct Editor {
     bool handleOutSide = false;
     POINT handleLastPoint = {};
     std::set<std::size_t> dragSelection;
+    int singleClickFrame = -1;
     long long dragFrameDelta = 0;
     double dragValueDelta = 0;
     bool dragMoved = false;
@@ -853,6 +890,7 @@ struct Editor {
 
     // MMD panel.
     bool mmdEnabled = false;
+    value_panel::Geometry miniGeometry;
     std::wstring mmdReason;
     std::array<double, 4> mmdControls = {{0, 0, 0, 0}};
     int mmdEndKey = 0;
@@ -1469,6 +1507,7 @@ int HintForControl(int id) {
     case kIdApplyKey: return StrHintApplyKey;
     case kIdInterpolationCombo: return StrHintInterpolation;
     case kIdTangentCombo: return StrHintTangent;
+    case kIdMiniMode:
     case kIdMmdX1: case kIdMmdY1: case kIdMmdX2: case kIdMmdY2: return StrHintMmdHandles;
     case kIdPreviousKey: case kIdPreviousFrame: case kIdNextFrame: case kIdNextKey: return StrHintNavigation;
     default: return -1;
@@ -1495,8 +1534,12 @@ int HoverHintCode(int hint) {
 }
 
 void ApplyHoverHintText(Editor &editor) {
-    const std::wstring text = editor.hoverHint >= 0 ? T(editor.session->language, static_cast<Str>(editor.hoverHint))
-                                                    : std::wstring();
+    const auto lang = editor.session->language;
+    std::wstring text = editor.hoverHint >= 0 ? T(lang, static_cast<Str>(editor.hoverHint)) : L"";
+    if (editor.hoverHint == StrHintMmdHandles && CurrentState(editor).valuePanel)
+        text = lang == 2 ? L"数值贝塞尔按帧和实际数值调整手柄。可输入小数，按 Enter 应用。两个控制点的帧号须在区间内依次递增。"
+             : lang == 1 ? L"Value Bézier uses frame and value. Enter applies fractional coordinates. Keep both frames in order inside the interval."
+                         : L"値ベジェはフレームと値で調整します。小数入力後 Enter で適用。制御点は区間内で時間順に指定します。";
     SetControlText(editor.window, kIdHoverHint, text);
 }
 
@@ -1674,12 +1717,11 @@ bool HandlePoint(const Editor &editor, const Track &track, std::size_t key, bool
 }
 
 // Handle of a selected key under the pointer: returns the key, or -1.
-int HandleAtPoint(Editor &editor, POINT point, double radius, bool &outSide) {
+int HandleAtPoint(Editor &editor, POINT point, double &bestDistance, bool &outSide) {
     SourceState &state = CurrentState(editor);
     if (state.channels.empty() || editor.viewMode != 0) return -1;
     const Track &track = state.channels[state.active].track;
     int best = -1;
-    double bestDistance = radius;
     for (const std::size_t index : state.selection) {
         for (bool side : {false, true}) {
             POINT handle{};
@@ -2289,14 +2331,14 @@ void PollExternalHistory(Editor& editor){
     if(!CurrentSource(editor).externalHistory||editor.externalOperationActive||editor.externalCallbackActive)return;
     auto& state=CurrentState(editor);
     if(!QueryExternalHistory(editor,false)){UpdateEnabledState(editor);return;}
-    if(editor.drag!=Drag::None||editor.mmdDragHandle>=0){UpdateEnabledState(editor);return;}
+    if(editor.Navigating()||editor.drag!=Drag::None||editor.mmdDragHandle>=0){UpdateEnabledState(editor);return;}
     if(state.externalReadPending||!state.externalObserved||state.observedHistoryRevision!=state.externalState.revision)
         RefreshExternalSource(editor,false);
     else UpdateEnabledState(editor); // Limits can remove undo/redo without changing revision.
 }
 void ProcessSourceChanges(Editor &editor) {
     editor.sourceChangePosted = false;
-    if (editor.drag != Drag::None || editor.mmdDragHandle >= 0 || editor.externalOperationActive || editor.externalCallbackActive) {
+    if (editor.Navigating() || editor.drag != Drag::None || editor.mmdDragHandle >= 0 || editor.externalOperationActive || editor.externalCallbackActive) {
         // Only poll while a drag or host callback delays an actual pending update.
         SetTimer(editor.window, kSourceChangedTimer, kPlayheadIntervalMs, nullptr);
         return;
@@ -2326,13 +2368,6 @@ Sample SampleTrack(Editor &editor, const Track &track, double frame) {
     const Channel *channel = ChannelForTrack(editor, track);
     return channel ? SampleChannel(editor,*channel,frame) : animation_curve::Evaluate(track, frame);
 }
-struct TrackExtent {
-    bool valid = false;
-    double first = 0, last = 100;
-    double low = -1, high = 1;
-    double speedLow = -1, speedHigh = 1;
-};
-
 TrackExtent ExtentOf(Editor& editor,const Track &track, const Channel *channel = nullptr) {
     return WithSamplingSlice(editor,[&]{
     TrackExtent extent;
@@ -2557,10 +2592,30 @@ void CanvasMetrics(Editor &editor) {
     if (editor.plot.bottom < editor.plot.top + 20) editor.plot.bottom = editor.plot.top + 20;
     editor.timeBar = {editor.plot.left,editor.plot.bottom,editor.plot.right,client.bottom};
     editor.valueBar = {editor.plot.right,editor.plot.top,client.right,editor.plot.bottom};
+
+    // The range endpoints are key centres. Reserve room for the key and
+    // its hover ring inside the paper, away from the ruler and range bars.
+    const int inset=std::min({(editor.Pixels(kHandleSize)+1)/2+3,
+        int(PlotWidth(editor))/4,int(PlotHeight(editor))/4});
+    InflateRect(&editor.plot,-inset,-inset);
+}
+
+RECT CanvasPaper(const Editor& editor) {
+    return {editor.timeBar.left,editor.valueBar.top,editor.valueBar.left,editor.timeBar.top};
+}
+
+bool OnCanvasPaper(const Editor& editor, POINT point) {
+    const RECT paper=CanvasPaper(editor);
+    return PtInRect(&paper,point)!=FALSE;
+}
+
+void ClipToPaper(const Editor& editor, Gdiplus::Graphics& graphics) {
+    const RECT r=CanvasPaper(editor);
+    graphics.SetClip(Gdiplus::Rect(r.left,r.top,r.right-r.left,r.bottom-r.top));
 }
 
 bool MouseCoordinates(Editor& editor,double& frame,double& value) {
-    return editor.mouseInPlot && PtInRect(&editor.plot,editor.mousePoint) &&
+    return editor.mouseInPlot && OnCanvasPaper(editor,editor.mousePoint) &&
         XToTime(editor,editor.mousePoint.x,frame) && YToValue(editor,editor.mousePoint.y,value) &&
         std::isfinite(frame) && std::isfinite(value);
 }
@@ -2584,7 +2639,7 @@ void RefreshMouseReadout(Editor& editor) {
 
 void UpdateMouseReadout(Editor& editor,POINT point,bool inside=true) {
     editor.mousePoint=point;
-    editor.mouseInPlot=inside && PtInRect(&editor.plot,point);
+    editor.mouseInPlot=inside && OnCanvasPaper(editor,point);
     RefreshMouseReadout(editor);
 }
 
@@ -2658,8 +2713,7 @@ void DrawCurve(Editor &editor, HDC dc,const PreparedCurve& curve) {
     Gdiplus::Graphics graphics(dc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-    graphics.SetClip(Gdiplus::Rect(editor.plot.left,editor.plot.top,
-                                  editor.plot.right-editor.plot.left,editor.plot.bottom-editor.plot.top));
+    ClipToPaper(editor,graphics);
     std::vector<Gdiplus::Point> line;line.reserve(points.size());
     for(const auto& point:points)line.emplace_back(point.x,point.y);
     Gdiplus::Pen pen(Gdiplus::Color(255,GetRValue(colour),GetGValue(colour),GetBValue(colour)),1.6f);
@@ -2681,9 +2735,7 @@ void DrawComparisonCurves(Editor &editor, HDC dc,const std::vector<PreparedCurve
     graphics.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-    graphics.SetClip(Gdiplus::Rect(editor.plot.left, editor.plot.top,
-                                   editor.plot.right - editor.plot.left,
-                                   editor.plot.bottom - editor.plot.top));
+    ClipToPaper(editor,graphics);
     std::vector<Gdiplus::Point> line;
     for (const auto& curve:curves) {
         const auto& points=curve.points;if(points.size()<2)continue;
@@ -2698,6 +2750,7 @@ void DrawComparisonCurves(Editor &editor, HDC dc,const std::vector<PreparedCurve
 }
 
 void DrawGrid(Editor &editor, HDC dc) {
+    const auto paper=CanvasPaper(editor);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, curve_editor_theme::muted);
     HPEN grid = CreatePen(PS_SOLID, 1, curve_editor_theme::grid);
@@ -2711,7 +2764,8 @@ void DrawGrid(Editor &editor, HDC dc) {
     double low = 0, high = 0;
     ValueRange(editor, low, high);
     if (high > low && std::isfinite(low) && std::isfinite(high)) {
-        const double step = NiceStep(high - low, 5);
+        const int rows=std::clamp(editor.LogicalPixels(int(PlotHeight(editor)))/18,1,5);
+        const double step = NiceStep(high - low, rows);
         const double firstIndex = std::ceil(low / step);
         const double lastIndex = std::floor(high / step);
         if (std::isfinite(firstIndex) && lastIndex - firstIndex < kMaxGridLines &&
@@ -2722,10 +2776,10 @@ void DrawGrid(Editor &editor, HDC dc) {
             if (!ValueToY(editor, value, y)) continue;
             const int row = static_cast<int>(std::lround(y));
             SelectObject(dc,value==0?zero:grid);
-            MoveToEx(dc, editor.plot.left, row, nullptr);
-            LineTo(dc, editor.plot.right, row);
+            MoveToEx(dc, paper.left, row, nullptr);
+            LineTo(dc, paper.right, row);
             const std::wstring label = FormatNumber(value);
-            RECT text = {editor.Pixels(2),row-editor.Pixels(7),editor.plot.left-editor.Pixels(7),row+editor.Pixels(8)};
+            RECT text = {editor.Pixels(2),row-editor.Pixels(7),paper.left-editor.Pixels(7),row+editor.Pixels(8)};
             DrawTextW(dc, label.c_str(), -1, &text, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
         }
     }
@@ -2742,10 +2796,10 @@ void DrawGrid(Editor &editor, HDC dc) {
             if (!TimeToX(editor, frame, x)) continue;
             const int column = static_cast<int>(std::lround(x));
             SelectObject(dc,frame==0?zero:grid);
-            MoveToEx(dc, column, editor.plot.top, nullptr);
-            LineTo(dc, column, editor.plot.bottom);
+            MoveToEx(dc, column, paper.top, nullptr);
+            LineTo(dc, column, paper.bottom);
             const std::wstring label = FormatInteger(static_cast<long long>(std::llround(frame)));
-            RECT text = {column-editor.Pixels(20),editor.plot.top-editor.Pixels(19),column+editor.Pixels(20),editor.plot.top-editor.Pixels(2)};
+            RECT text = {column-editor.Pixels(20),paper.top-editor.Pixels(19),column+editor.Pixels(20),paper.top-editor.Pixels(2)};
             DrawTextW(dc, label.c_str(), -1, &text, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
     }
@@ -2760,8 +2814,7 @@ void DrawKeys(Editor &editor, HDC dc,const std::vector<PreparedKey>& keys,COLORR
     const float radius=float(editor.Pixels(kHandleSize))/2.0f;
     GdiFlush();Gdiplus::Graphics graphics(dc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    graphics.SetClip(Gdiplus::Rect(editor.plot.left-editor.Pixels(4),editor.plot.top-editor.Pixels(4),
-        editor.plot.right-editor.plot.left+editor.Pixels(8),editor.plot.bottom-editor.plot.top+editor.Pixels(8)));
+    ClipToPaper(editor,graphics);
     Gdiplus::Pen outline(Gdiplus::Color(255,GetRValue(colour),GetGValue(colour),GetBValue(colour)),1.4f);
     Gdiplus::Pen selectedOutline(Gdiplus::Color(255,204,145,19),1.2f);
     Gdiplus::SolidBrush paper(Gdiplus::Color(255,GetRValue(curve_editor_theme::paper),GetGValue(curve_editor_theme::paper),GetBValue(curve_editor_theme::paper)));
@@ -2786,6 +2839,9 @@ void DrawKeys(Editor &editor, HDC dc,const std::vector<PreparedKey>& keys,COLORR
 struct PreparedTangent {POINT key{},handle{};};
 void DrawTangents(Editor &editor, HDC dc,const std::vector<PreparedTangent>& tangents) {
     if(tangents.empty())return;
+    ScopedDcState clip(dc);
+    const auto paper=CanvasPaper(editor);
+    IntersectClipRect(dc,paper.left,paper.top,paper.right,paper.bottom);
     const HGDIOBJ oldPen = SelectObject(dc, GetStockObject(BLACK_PEN));
     for(const auto& tangent:tangents){
         MoveToEx(dc, tangent.key.x, tangent.key.y, nullptr);
@@ -2810,15 +2866,16 @@ void DrawPlayhead(Editor &editor, HDC dc,double frame) {
     if (x < editor.plot.left || x > editor.plot.right) return;
     HPEN pen = CreatePen(PS_SOLID, 1, curve_editor_theme::accent);
     HGDIOBJ oldPen = SelectObject(dc, pen);
-    MoveToEx(dc, static_cast<int>(std::lround(x)), editor.plot.top, nullptr);
-    LineTo(dc, static_cast<int>(std::lround(x)), editor.plot.bottom);
+    const auto paper=CanvasPaper(editor);
+    MoveToEx(dc, static_cast<int>(std::lround(x)), paper.top, nullptr);
+    LineTo(dc, static_cast<int>(std::lround(x)), paper.bottom);
     SelectObject(dc, oldPen);
     DeleteObject(pen);
     const std::wstring caption=FormatInteger(static_cast<long long>(std::llround(frame)));
     SIZE size{};GetTextExtentPoint32W(dc,caption.c_str(),int(caption.size()),&size);
-    const int width=std::max(editor.Pixels(20),int(size.cx)+editor.Pixels(8));
-    const int left=std::clamp(int(std::lround(x))-width/2,int(editor.plot.left),int(editor.plot.right)-width);
-    RECT flag={left,editor.plot.top-editor.Pixels(20),left+width,editor.plot.top-editor.Pixels(2)};
+    const int width=std::min(int(paper.right-paper.left),std::max(editor.Pixels(20),int(size.cx)+editor.Pixels(8)));
+    const int left=std::clamp(int(std::lround(x))-width/2,int(paper.left),int(paper.right)-width);
+    RECT flag={left,paper.top-editor.Pixels(20),left+width,paper.top-editor.Pixels(2)};
     HBRUSH fill=CreateSolidBrush(curve_editor_theme::accent);FillRect(dc,&flag,fill);DeleteObject(fill);
     const COLORREF previous=SetTextColor(dc,curve_editor_theme::accentText);SetBkMode(dc,TRANSPARENT);
     DrawTextW(dc,caption.c_str(),-1,&flag,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
@@ -3078,7 +3135,7 @@ void PaintCanvas(Editor &editor, HDC dc,double playhead,const PreparedCanvas& pr
     DeleteObject(background);
     CanvasMetrics(editor);
 
-    curve_editor_theme::Fill(dc,editor.plot,curve_editor_theme::paper);
+    curve_editor_theme::Fill(dc,CanvasPaper(editor),curve_editor_theme::paper);
     ScopedSelectedObject selectedFont(dc,editor.font ? editor.font : GetStockObject(DEFAULT_GUI_FONT));
     DrawGrid(editor, dc);
     DrawComparisonCurves(editor, dc,prepared.compared);
@@ -3101,6 +3158,9 @@ void PaintCanvas(Editor &editor, HDC dc,double playhead,const PreparedCanvas& pr
     }
 
     if (editor.drag == Drag::Rubber) {
+        ScopedDcState clip(dc);
+        const auto paper=CanvasPaper(editor);
+        IntersectClipRect(dc,paper.left,paper.top,paper.right,paper.bottom);
         HPEN pen = CreatePen(PS_DOT, 1, RGB(64, 64, 64));
         HGDIOBJ oldPen = SelectObject(dc, pen);
         HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -3127,7 +3187,7 @@ bool MmdDragTargetMatches(Editor &editor,const MmdDragTarget &target) {
     if(!SameSessionOwner(target.session,editor.motionSession))return false;
     if(target.source!=editor.sourceIndex)return false;
     const SourceState &state=CurrentState(editor);
-    if(target.generation!=state.channelGeneration)return false;
+    if(target.generation!=state.channelGeneration || target.valuePanel!=state.valuePanel)return false;
     // The panel edits the active channel; a selection change inside the same
     // channel generation must retire the gesture instead of committing the
     // previously displayed channel.
@@ -3145,7 +3205,7 @@ bool MmdDragTargetCurrent(Editor &editor) {
 // Identifies the gesture record itself, not just the state it describes, so a
 // nested message that installed a new gesture is left untouched.
 bool SameMmdDragTarget(const MmdDragTarget &left,const MmdDragTarget &right) {
-    return left.pending==right.pending&&left.source==right.source&&left.channel==right.channel&&
+    return left.pending==right.pending&&left.valuePanel==right.valuePanel&&left.source==right.source&&left.channel==right.channel&&
         left.channelId==right.channelId&&left.generation==right.generation&&
         left.endKey==right.endKey&&left.startFrame==right.startFrame&&left.endFrame==right.endFrame&&
         !left.session.owner_before(right.session)&&!right.session.owner_before(left.session);
@@ -3164,6 +3224,7 @@ bool CaptureMmdDragTarget(Editor &editor,MmdDragTarget &target) {
     MmdDragTarget captured;
     captured.session=editor.motionSession;
     captured.source=editor.sourceIndex;
+    captured.valuePanel=state.valuePanel;
     captured.channel=state.active;
     captured.channelId=channel.id;
     captured.generation=state.channelGeneration;
@@ -3234,6 +3295,17 @@ void ComputeMmdControls(Editor &editor) {
         return;
     }
     const Channel &channel = state.channels[state.active];
+    if (state.valuePanel) {
+        if (end.interpolation == Interpolation::Step) {
+            editor.mmdReason = T(editor.session->language, StrMmdStep);
+        } else if (value_panel::Read(track, endKey, editor.miniGeometry)) {
+            editor.mmdControls = editor.miniGeometry.controls;
+            editor.mmdEnabled = true;
+        } else {
+            editor.mmdReason = T(editor.session->language, StrMmdNoInterval);
+        }
+        return;
+    }
     if (!channel.nativeControls.empty()) {
         std::array<double,4> native{};
         if (ReadChannelControls(channel, endKey, native)) {
@@ -3286,6 +3358,15 @@ void ComputeMmdControls(Editor &editor) {
     editor.mmdEnabled = true;
 }
 
+POINT PanelPoint(Editor& editor, const RECT& square, double x, double y) {
+    const auto& g = editor.miniGeometry;
+    const bool value = CurrentState(editor).valuePanel;
+    const double u = value ? (x-g.first)/(g.last-g.first) : x/127.0;
+    const double v = value ? (y-g.low)/(g.high-g.low) : y/127.0;
+    return {square.left + LONG(std::lround(u*(square.right-square.left))),
+            square.bottom - LONG(std::lround(v*(square.bottom-square.top)))};
+}
+
 void PaintMmd(Editor &editor, HDC dc) {
     ScopedDcState dcState(dc);
     RECT client = {};
@@ -3309,15 +3390,14 @@ void PaintMmd(Editor &editor, HDC dc) {
     } else {
         FrameRect(dc, &square, GetSysColorBrush(COLOR_GRAYTEXT));
     }
-    const auto toPoint = [&](double u, double v) {
-        return POINT{square.left + static_cast<LONG>(std::lround(u / 127.0 * side)),
-                     square.bottom - static_cast<LONG>(std::lround(v / 127.0 * side))};
-    };
+    IntersectClipRect(dc,square.left+1,square.top+1,square.right-1,square.bottom-1);
+    const bool value = editor.mmdEnabled && CurrentState(editor).valuePanel;
+    const auto& g = editor.miniGeometry;
     HPEN diagonal = CreatePen(PS_SOLID, 1, curve_editor_theme::grid);
     HGDIOBJ oldPen = SelectObject(dc, diagonal);
     // "far" is a legacy Windows macro, so the second point needs its own name.
-    const POINT origin = toPoint(0, 0);
-    const POINT opposite = toPoint(127, 127);
+    const POINT origin = value ? PanelPoint(editor,square,g.first,g.startValue) : POINT{square.left,square.bottom};
+    const POINT opposite = value ? PanelPoint(editor,square,g.last,g.endValue) : POINT{square.right,square.top};
     MoveToEx(dc, origin.x, origin.y, nullptr);
     LineTo(dc, opposite.x, opposite.y);
     SelectObject(dc, oldPen);
@@ -3325,10 +3405,10 @@ void PaintMmd(Editor &editor, HDC dc) {
 
     if (editor.mmdEnabled) {
         const std::array<double, 4> &c = editor.mmdControls;
-        const POINT p0 = toPoint(0, 0);
-        const POINT p3 = toPoint(127, 127);
-        const POINT p1 = toPoint(c[0], c[1]);
-        const POINT p2 = toPoint(c[2], c[3]);
+        const POINT p0 = origin;
+        const POINT p3 = opposite;
+        const POINT p1 = PanelPoint(editor,square,c[0],c[1]);
+        const POINT p2 = PanelPoint(editor,square,c[2],c[3]);
         const auto&state=CurrentState(editor);
         HPEN curve = CreatePen(PS_SOLID, 1, editor.mmdEnabled&&state.active<state.channels.size() ? ChannelColour(state.channels[state.active]) : RGB(140, 140, 140));
         oldPen = SelectObject(dc, curve);
@@ -3390,6 +3470,18 @@ void SyncMmdCoordinateFields(Editor &editor) {
 }
 
 void UpdateMmdPanel(Editor &editor) {
+    const unsigned lang=editor.session->language;
+    auto& state=CurrentState(editor);
+    if (CurrentSource(editor).id=="bones.free") state.valuePanel=true;
+    if (CurrentSource(editor).id=="bones") state.valuePanel=false;
+    const bool value=state.valuePanel;
+    SendDlgItemMessageW(editor.window,kIdMiniMode,CB_SETCURSEL,value?1:0,0);
+    for(int row=0;row<2;++row){
+        SetControlText(editor.window,1100+row*3,lang==2?(row?L"终点":L"起点"):lang==1?(row?L"End":L"Start"):(row?L"終点":L"始点"));
+        SetControlText(editor.window,1101+row*3,value ? (lang==2?L"帧":L"F") : L"X");
+        SetControlText(editor.window,1102+row*3,value ? (lang==2?L"值":lang==1?L"V":L"値") : L"Y");
+    }
+    if (editor.hoverHint==StrHintMmdHandles) ApplyHoverHintText(editor);
     ComputeMmdControls(editor);
     SyncMmdCoordinateFields(editor);
     std::wstring readout;
@@ -3616,8 +3708,8 @@ void UpdateEnabledState(Editor &editor) {
     for (int id : {kIdFitAll, kIdFitRange, kIdViewCombo, kIdToolCombo, kIdChannelList, kIdChannelAll, kIdChannelInvert}) {
         EnableWindow(GetDlgItem(editor.window, id), hasChannel ? TRUE : FALSE);
     }
-    EnableWindow(GetDlgItem(editor.window, kIdDeleteKey), (writable && hasSelection) ? TRUE : FALSE);
-    EnableWindow(GetDlgItem(editor.window, kIdApplyKey), (writable && hasSelection) ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(editor.window, kIdDeleteKey), writable && hasSelection && ActiveChannelVisible(editor));
+    EnableWindow(GetDlgItem(editor.window, kIdApplyKey), writable && hasSelection && state.selection.size()==1);
     const Track* track = ActiveTrack(editor);
     const bool handles = writable && hasSelection && track && !track->discrete;
     const bool hasInterval = handles && std::any_of(state.selection.begin(), state.selection.end(),
@@ -3956,7 +4048,7 @@ void InvalidateCanvas(Editor &editor) {
     if (editor.canvas) InvalidateRect(editor.canvas, nullptr, FALSE);
 }
 
-// Repaints only the columns the playhead left and entered.  The playhead is
+// Repaint the ruler flag and the columns the playhead left and entered. The playhead is
 // read from the session at paint time, so nothing here touches channel data.
 void InvalidatePlayhead(Editor &editor) {
     if (!editor.canvas) return;
@@ -3968,10 +4060,12 @@ void InvalidatePlayhead(Editor &editor) {
         if (!std::isfinite(frame)) continue;
         double x = 0;
         if (!TimeToX(editor, frame, x)) continue;
-        RECT piece = {static_cast<LONG>(std::lround(x)) - 2, editor.plot.top,
-                      static_cast<LONG>(std::lround(x)) + 3, editor.plot.bottom};
-        if (piece.left < editor.plot.left) piece.left = editor.plot.left;
-        if (piece.right > editor.plot.right) piece.right = editor.plot.right;
+        if (x < editor.plot.left || x > editor.plot.right) continue;
+        const auto paper=CanvasPaper(editor);
+        RECT piece = {static_cast<LONG>(std::lround(x)) - 2, paper.top,
+                      static_cast<LONG>(std::lround(x)) + 3, paper.bottom};
+        if (piece.left < paper.left) piece.left = paper.left;
+        if (piece.right > paper.right) piece.right = paper.right;
         if (piece.right <= piece.left) continue;  // the column is off screen
         if (!any) {
             band = piece;
@@ -3981,6 +4075,11 @@ void InvalidatePlayhead(Editor &editor) {
         }
     }
     if (!any) return;
+    const auto paper=CanvasPaper(editor);
+    // Even the maximum ten-digit frame caption only needs a local strip.
+    const auto radius=editor.Pixels(120);
+    const RECT ruler{std::max(paper.left,band.left-radius),0,std::min(paper.right,band.right+radius),paper.top};
+    InvalidateRect(editor.canvas, &ruler, FALSE);
     InvalidateRect(editor.canvas, &band, FALSE);
 }
 
@@ -4014,7 +4113,7 @@ void PublishKeySelection(Editor& editor,bool ownedOperation){
 }
 bool PullKeySelection(Editor& editor,bool publishUi,bool ownedOperation){
     if(editor.externalCallbackActive||(!ownedOperation&&editor.externalOperationActive))return false;
-    if(editor.drag!=Drag::None||editor.mmdDragHandle>=0)return false;
+    if(editor.Navigating()||editor.drag!=Drag::None||editor.mmdDragHandle>=0)return false;
     EditorLease continuation(editor);
     const auto* channel=ActiveChannel(editor);
     if(!channel||!CurrentSource(editor).readKeySelection)return false;
@@ -4197,6 +4296,10 @@ void AddKey(Editor &editor) {
 void DeleteSelectedKeys(Editor &editor) {
     if (!CheckSourceCurrent(editor)) return;
     PullKeySelection(editor);
+    if (!ActiveChannelVisible(editor)) {
+        SetStatus(editor,T(editor.session->language,StrHiddenCurve),true);
+        return;
+    }
     SourceState &state = CurrentState(editor);
     Track *track = ActiveTrack(editor);
     if (!track || state.selection.empty()) {
@@ -4257,39 +4360,56 @@ void ApplyCurveChoice(Editor& editor, int id) {
         return;
     }
     auto next = CopyChannels(editor);
-    Track& working = next[state.active].track;
+    Channel& channel = next[state.active];
+    Track& working = channel.track;
     std::string error;
-    for (const auto key : state.selection) {
+    if (id == kIdTangentCombo && row >= kTangentFlat && row <= kTangentEaseOut) {
+        // Visit each interval once. Adjacent selected keys must not turn
+        // each other's easing back into a straight line.
+        animation_curve::UpdateAutomatic(working);
+        for (std::size_t end = 1; end < working.keys.size(); ++end) {
+            const bool startSelected = state.selection.count(end - 1) != 0;
+            const bool endSelected = state.selection.count(end) != 0;
+            if (!startSelected && !endSelected) continue;
+            const bool easeIn = row == kTangentEaseIn && (endSelected || end == 1);
+            const bool easeOut = row == kTangentEaseOut && (startSelected || end + 1 == working.keys.size());
+            const animation_curve::preset::Shape shape{
+                easeOut || (row == kTangentFlat && startSelected),
+                easeIn || (row == kTangentFlat && endSelected)};
+            if (channel.nativeControls.empty()) {
+                shape.Apply(working, end);
+            } else {
+                // Even a constant Euler axis may own the rate for the whole
+                // rotation. Its scalar slopes alone cannot express that rate.
+                if (!SetChannelControls(channel, end, shape.Rate(), error)) {
+                    SetStatus(editor, Widen(error), true);
+                    UpdateKeyFields(editor);
+                    return;
+                }
+                working.keys[end-1].tangent = working.keys[end].tangent = Tangent::Free;
+            }
+        }
+    } else for (const auto key : state.selection) {
         if (key >= working.keys.size()) continue;
         if (id == kIdInterpolationCombo) {
             if (key > 0 && row <= int(Interpolation::Bezier))
                 working.keys[key].interpolation = static_cast<Interpolation>(row);
             continue;
         }
-        if (row > kTangentEaseOut) continue;
+        if (row > kTangentAutomatic) continue;
         EnableBezierHandles(working, key);
-        if (row == kTangentEaseIn || row == kTangentEaseOut) {
-            animation_curve::ApplyEase(working, key, row == kTangentEaseIn);
-        } else {
-            const Tangent tangent = row == 0 ? Tangent::Free : row == 1 ? Tangent::Aligned :
-                row == kTangentAutomatic ? Tangent::Automatic : row == kTangentFlat ? Tangent::Flat : Tangent::Linear;
-            if (!animation_curve::SetTangent(working, key, tangent, error)) {
-                SetStatus(editor, Widen(error), true);
-                UpdateKeyFields(editor);
-                return;
-            }
-            if (row == kTangentStraight) {
-                if (key > 0) working.keys[key].interpolation = Interpolation::Linear;
-                if (key + 1 < working.keys.size()) working.keys[key + 1].interpolation = Interpolation::Linear;
-            }
-            if (row >= kTangentFlat) working.keys[key].tangent = Tangent::Free;
+        const Tangent tangent = row == 0 ? Tangent::Free : row == 1 ? Tangent::Aligned : Tangent::Automatic;
+        if (!animation_curve::SetTangent(working, key, tangent, error)) {
+            SetStatus(editor, Widen(error), true);
+            UpdateKeyFields(editor);
+            return;
         }
     }
     animation_curve::UpdateAutomatic(working);
     // Re-selecting a mode (or reapplying an unchanged preset) must not create
     // an undo entry or discard redo. Compare every selected key's result, not
     // just the highlighted row, because a multi-selection can contain different modes.
-    if (!SameTrack(*track, working))
+    if (!SameTrack(*track, working) || channel.nativeControls != state.channels[state.active].nativeControls)
         CommitChannels(editor, std::move(next), T(editor.session->language, StrReady));
     // A refusal must restore the highlight too; presets never stay selected.
     UpdateKeyFields(editor);
@@ -4391,10 +4511,10 @@ void ApplyKeyFields(Editor &editor) {
 }
 
 void SelectAllChannels(Editor &editor) {
-    SourceState &state = CurrentState(editor);
     if(!EnterFreeForManualDisplay(editor))return;
-    for (Channel &channel : state.channels) channel.selected = !ComparisonSupported(editor)||curve_comparison::IsRegistered(channel.track);
-    SyncVisibilityToList(editor);UpdateCompareUi(editor);InvalidateCanvas(editor);
+    auto& state = CurrentState(editor);
+    for (Channel &channel : state.channels) channel.selected = curve_comparison::IsRegistered(channel.track);
+    SyncVisibilityToList(editor);UpdateEnabledState(editor);InvalidateCanvas(editor);
     SetStatus(editor, T(editor.session->language, StrReady), false);
 }
 
@@ -4405,7 +4525,7 @@ void InvertChannels(Editor &editor) {
         channel.selected=!channel.selected;
         if(ComparisonSupported(editor)&&!curve_comparison::IsRegistered(channel.track))channel.selected=false;
     }
-    SyncVisibilityToList(editor);UpdateCompareUi(editor);InvalidateCanvas(editor);
+    SyncVisibilityToList(editor);UpdateEnabledState(editor);InvalidateCanvas(editor);
     SetStatus(editor,T(editor.session->language,StrReady),false);
 }
 
@@ -4610,8 +4730,7 @@ void BoundSpan(double &low, double &high, double minSpan, double maxSpan,
 }
 }  // namespace
 
-void ClampTimeView(Editor &editor) {
-    const TrackExtent extent = VisibleExtent(editor);
+void ClampTimeView(Editor &editor, const TrackExtent& extent) {
     const double first = extent.valid ? extent.first : 0.0;
     const double last = extent.valid ? extent.last : 100.0;
     const double maxSpan = std::max(300.0, 3.0 * (last - first));
@@ -4622,8 +4741,7 @@ void ClampTimeView(Editor &editor) {
     }
 }
 
-void ClampValueView(Editor &editor) {
-    const TrackExtent extent = VisibleExtent(editor);
+void ClampValueView(Editor &editor, const TrackExtent& extent) {
     const auto bound = [](double &low, double &high, double dataLow, double dataHigh) {
         const double reference = std::max(1.0, dataHigh - dataLow);
         BoundSpan(low, high, std::max(kMinimumValueSpan, reference * 1.0e-3),
@@ -4639,15 +4757,19 @@ void ClampValueView(Editor &editor) {
 
 void ClampView(Editor &editor) {
     WithSamplingSlice(editor,[&]{
-    ClampTimeView(editor);
-    ClampValueView(editor);
+        const auto extent = VisibleExtent(editor);
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        editor.navigationExtent = extent;
+#endif
+        ClampTimeView(editor, extent);
+        ClampValueView(editor, extent);
     });
 }
 
 void ZoomTime(Editor &editor, double anchorFrame, double factor) {
     editor.timeStart = anchorFrame + (editor.timeStart - anchorFrame) * factor;
     editor.timeEnd = anchorFrame + (editor.timeEnd - anchorFrame) * factor;
-    ClampTimeView(editor);
+    ClampTimeView(editor, VisibleExtent(editor));
 }
 
 void ZoomValue(Editor &editor, double anchorValue, double factor) {
@@ -4658,7 +4780,7 @@ void ZoomValue(Editor &editor, double anchorValue, double factor) {
         editor.speedLow = anchorValue + (editor.speedLow - anchorValue) * factor;
         editor.speedHigh = anchorValue + (editor.speedHigh - anchorValue) * factor;
     }
-    ClampValueView(editor);
+    ClampValueView(editor, VisibleExtent(editor));
 }
 
 void PanTime(Editor &editor, double deltaFrames) {
@@ -4796,8 +4918,28 @@ void EditKeyShape(Editor &editor, std::size_t key, Edit edit) {
     InvalidateCanvas(editor);
 }
 
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+bool RouteCanvasGesture(Editor& editor, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+    if (!gestureHost.dispatch || gestureHost.owner != editor.owner || !editor.canvas) return false;
+    if (msg == WM_POINTERDOWN || msg == WM_POINTERUPDATE || msg == WM_POINTERUP ||
+        msg == WM_POINTERCAPTURECHANGED || msg == WM_NCDESTROY)
+        return gestureHost.dispatch(editor.canvas, msg, wp, lp);
+    if (!editor.Navigating()) return false;
+    // SetControlText refreshes the frame field during playback. Its Win32
+    // edit notifications are not user commands and must not cancel a pan.
+    if (msg == WM_COMMAND && (HIWORD(wp) == EN_UPDATE || HIWORD(wp) == EN_CHANGE)) return false;
+    if (msg == WM_KEYDOWN && wp != VK_ESCAPE) msg = WM_CANCELMODE;
+    if (msg == kInterfaceScaleMessage || msg == WM_HSCROLL || msg == WM_VSCROLL)
+        msg = WM_CANCELMODE;
+    return gestureHost.dispatch(editor.canvas, msg, wp, lp);
+}
+#endif
+
 void CancelDrag(Editor &editor) {
     EditorLease continuation(editor);
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if (editor.Navigating()) RouteCanvasGesture(editor, WM_CANCELMODE, 0, 0);
+#endif
     const bool samplingCallback=editor.samplingBorrow!=nullptr;
     if (editor.drag == Drag::Keys && editor.dragMoved&&!samplingCallback) InvalidateCanvas(editor);
     if (editor.drag == Drag::Handle) {
@@ -4864,6 +5006,7 @@ void SelectKeyRange(Editor &editor, const RECT &box, bool additive) {
     return selected;
     });
     state.selection.swap(selected);
+    if(!additive)state.keyAnchorFrame=-1;
     UpdateKeyFields(editor);
     UpdateMmdPanel(editor);
     UpdateEnabledState(editor);
@@ -4947,8 +5090,9 @@ void CanvasMouseDown(Editor &editor, UINT flags, POINT point) {
 
     ClearMmdDragTarget(editor);
 
-    if(editor.session->seek&&point.x>=editor.plot.left&&point.x<=editor.plot.right&&
-       point.y>=editor.plot.top-editor.Pixels(24)&&point.y<editor.plot.top){
+    const auto paper=CanvasPaper(editor);
+    if(editor.session->seek && point.x>=paper.left && point.x<paper.right &&
+       point.y>=0 && point.y<paper.top){
         editor.drag=Drag::Seek;SetCapture(editor.canvas);continuation.RequireCurrent();
         SeekAtPoint(editor,point);return;
     }
@@ -4986,9 +5130,7 @@ void CanvasMouseDown(Editor &editor, UINT flags, POINT point) {
         return;
     }
 
-    const bool inPlot = point.x >= editor.plot.left && point.x <= editor.plot.right && point.y >= editor.plot.top &&
-                        point.y <= editor.plot.bottom;
-    if (!inPlot) return;
+    if (!PtInRect(&paper,point)) return;
 
     // Middle button and Space+left take the navigation branch even when the
     // pointer is over a key, so hovering a key never hijacks a pan.
@@ -5009,11 +5151,17 @@ void CanvasMouseDown(Editor &editor, UINT flags, POINT point) {
     if (!track) return;
     const double hitRadius = editor.HandleHitRadius();
 
-    // Bezier handles of the selected keys come first: they can sit on top of
-    // another key.  Alt-click straightens that side; a plain press drags it.
+    if (!ActiveChannelVisible(editor)) {
+        SetStatus(editor,T(editor.session->language,StrHiddenCurve),true);
+        return;
+    }
+    // Dense curves often put a handle within a few pixels of a key. Pick the
+    // closer marker, keeping Alt-click available for an overlapping handle.
+    double nearest = hitRadius;
     bool handleOut = false;
-    const int handleHit = HandleAtPoint(editor, point, hitRadius, handleOut);
-    if (handleHit >= 0) {
+    const int handleHit = HandleAtPoint(editor, point, nearest, handleOut);
+    const int hit = alt && handleHit >= 0 ? -1 : KeyAtPoint(editor, point, nearest);
+    if (handleHit >= 0 && hit < 0) {
         if (alt) {
             EditKeyShape(editor, static_cast<std::size_t>(handleHit), [&](Track &working) {
                 animation_curve::StraightenSide(working, static_cast<std::size_t>(handleHit), handleOut);
@@ -5031,7 +5179,6 @@ void CanvasMouseDown(Editor &editor, UINT flags, POINT point) {
         return;
     }
 
-    const int hit = KeyAtPoint(editor, point, hitRadius);
     // Alt-click on a key: a linear key gets two Bezier handles, a curved key
     // becomes linear.
     if (hit >= 0 && alt) {
@@ -5043,12 +5190,31 @@ void CanvasMouseDown(Editor &editor, UINT flags, POINT point) {
         });
         return;
     }
-    const bool additive = (flags & MK_CONTROL) != 0 || (flags & MK_SHIFT) != 0;
+    const bool additive = (flags & (MK_CONTROL | MK_SHIFT)) != 0;
     if (hit >= 0) {
+        const auto index=std::size_t(hit);
+        const auto& id=state.channels[state.active].id;
+        if(flags & MK_SHIFT){
+            auto anchor=state.selection.empty()?index:*state.selection.rbegin();
+            if(anchor>=track->keys.size())anchor=index;
+            if(state.keyAnchorChannel==id && state.keyAnchorFrame>=0){
+                const auto it=std::lower_bound(track->keys.begin(),track->keys.end(),state.keyAnchorFrame,
+                    [](const Key& k,int frame){return k.frame<frame;});
+                if(it!=track->keys.end() && it->frame==state.keyAnchorFrame)
+                    anchor=std::size_t(it-track->keys.begin());
+            }
+            state.keyAnchorChannel=id;
+            state.keyAnchorFrame=track->keys[anchor].frame;
+            for(auto k=std::min(anchor,index);k<=std::max(anchor,index);++k)
+                state.selection.insert(state.selection.end(),k);
+        }else{
+            state.keyAnchorChannel=id;
+            state.keyAnchorFrame=track->keys[index].frame;
+        }
         if (!state.selection.count(static_cast<std::size_t>(hit))) {
             if (!additive) state.selection.clear();
             state.selection.insert(static_cast<std::size_t>(hit));
-        } else if (additive) {
+        } else if (additive && !(flags & MK_SHIFT)) {
             state.selection.erase(static_cast<std::size_t>(hit));
             PublishKeySelection(editor);
             UpdateKeyFields(editor);
@@ -5076,6 +5242,8 @@ void CanvasMouseDown(Editor &editor, UINT flags, POINT point) {
         editor.drag = Drag::Keys;
         editor.dragBase = currentTrack.keys;
         editor.dragSelection = currentState.selection;
+        // Keep the full selection until release so a drag still moves the group.
+        editor.singleClickFrame = !additive && currentState.selection.size() > 1 ? keyFrame : -1;
         if(!currentChannel->keyFrameGroup.empty()){
             if(keyFrame==0)editor.dragSelection.clear();
             else if(!currentTrack.keys.empty()&&currentTrack.keys.front().frame==0)editor.dragSelection.erase(0);
@@ -5108,7 +5276,8 @@ void CanvasMouseMove(Editor &editor, POINT point) {
     if(editor.externalOperationActive||editor.externalCallbackActive)return;
     if(editor.drag==Drag::Seek){SeekAtPoint(editor,point);return;}
     if (editor.drag == Drag::None) {
-        const int hit = KeyAtPoint(editor, point, editor.HandleHitRadius());
+        const int hit = ActiveChannelVisible(editor) && OnCanvasPaper(editor,point)
+            ? KeyAtPoint(editor, point, editor.HandleHitRadius()) : -1;
         if (hit != editor.hoverKey) {
             editor.hoverKey = hit;
             InvalidateCanvas(editor);
@@ -5254,6 +5423,9 @@ void CanvasMouseMove(Editor &editor, POINT point) {
         return;
     }
     if (editor.drag == Drag::Rubber) {
+        const auto paper=CanvasPaper(editor);
+        point.x=std::clamp(point.x,paper.left,paper.right-1);
+        point.y=std::clamp(point.y,paper.top,paper.bottom-1);
         editor.rubber.left = std::min(editor.dragOrigin.x, point.x);
         editor.rubber.right = std::max(editor.dragOrigin.x, point.x);
         editor.rubber.top = std::min(editor.dragOrigin.y, point.y);
@@ -5311,6 +5483,7 @@ void CanvasMouseUp(Editor &editor, POINT point) {
         if (trivial) {
             if (!editor.rubberAdd) {
                 CurrentState(editor).selection.clear();
+                CurrentState(editor).keyAnchorFrame=-1;
                 UpdateKeyFields(editor);
                 UpdateMmdPanel(editor);
                 UpdateEnabledState(editor);
@@ -5322,7 +5495,20 @@ void CanvasMouseUp(Editor &editor, POINT point) {
         }
     } else if (drag == Drag::Keys) {
         if (editor.dragMoved) CommitKeyDrag(editor);
-        else InvalidateCanvas(editor);
+        else if (editor.singleClickFrame >= 0) {
+            const Track* track = ActiveTrack(editor);
+            if (track) {
+                const auto key = std::lower_bound(track->keys.begin(), track->keys.end(), editor.singleClickFrame,
+                    [](const Key& value, int frame) { return value.frame < frame; });
+                if (key != track->keys.end() && key->frame == editor.singleClickFrame) {
+                    CurrentState(editor).selection = {std::size_t(key - track->keys.begin())};
+                    UpdateKeyFields(editor);
+                    UpdateMmdPanel(editor);
+                    UpdateEnabledState(editor);
+                    SetStatus(editor, std::wstring(T(editor.session->language, StrSelectedKeys)) + L"1", false);
+                }
+            }
+        }
     } else if (drag == Drag::Handle) {
         Track *track = ActiveTrack(editor);
         if (track && editor.dragMoved) {
@@ -5352,7 +5538,6 @@ void CanvasMouseUp(Editor &editor, POINT point) {
 void CanvasWheel(Editor &editor, WPARAM wparam, POINT point) {
     const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
     if (delta == 0) return;
-    CanvasMetrics(editor);
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
@@ -5444,7 +5629,7 @@ const int kTabOrder[] = {
     kIdPreviousKey,kIdPreviousFrame,kIdNextFrame,kIdNextKey,kIdPlay,kIdTimelineFrame,kIdSeekFrame,
     kIdViewCombo, kIdToolCombo, kIdFitAll, kIdFitRange,
     kIdCompareSameGroup, kIdCompareFree, kIdCompareAllGroups, kIdCompareFilter,
-    kIdChannelList, kIdChannelInvert, kIdChannelAll, kIdCanvas, kIdMmdPanel,
+    kIdChannelList, kIdChannelInvert, kIdChannelAll, kIdCanvas, kIdMiniMode, kIdMmdPanel,
     kIdMmdX1,kIdMmdY1,kIdMmdX2,kIdMmdY2,
     kIdFrameEdit, kIdValueEdit, kIdInterpolationCombo, kIdTangentCombo,
     1090,
@@ -5519,6 +5704,29 @@ bool EditingShortcut(Editor& editor, HWND target, UINT message, WPARAM key, LPAR
     const bool control=(GetKeyState(VK_CONTROL)&0x8000)!=0;
     const bool shift=(GetKeyState(VK_SHIFT)&0x8000)!=0;
     int command=0;
+    if(control&&!shift&&key=='A' && (target==editor.canvas || target==GetDlgItem(editor.window,kIdChannelList))){
+        if((data&(LPARAM(1)<<30)) || (GetKeyState(VK_MENU)&0x8000) ||
+           editor.drag!=Drag::None || editor.mmdDragHandle>=0)return true;
+        if(target!=editor.canvas){
+            SelectAllChannels(editor);
+        }else if(!ActiveChannelVisible(editor)){
+            SetStatus(editor,T(editor.session->language,StrHiddenCurve),true);
+        }else if(auto* track=ActiveTrack(editor)){
+            auto& state=CurrentState(editor);
+            std::set<std::size_t> all;
+            for(std::size_t k=0;k<track->keys.size();++k)all.insert(all.end(),k);
+            state.selection.swap(all);
+            state.keyAnchorFrame=-1;
+            UpdateKeyFields(editor);
+            UpdateMmdPanel(editor);
+            UpdateEnabledState(editor);
+            InvalidateCanvas(editor);
+            SetStatus(editor,std::wstring(T(editor.session->language,StrSelectedKeys))+
+                FormatInteger(static_cast<long long>(state.selection.size())),false);
+            PublishKeySelection(editor);
+        }
+        return true;
+    }
     if(control&&key=='Z')command=shift?kIdRedo:kIdUndo;
     else if(control&&key=='Y')command=kIdRedo;
     else if(!control&&!shift&&key==VK_INSERT)command=kIdAddKey;
@@ -5551,8 +5759,14 @@ bool HandleChildMessage(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, L
             return false;
         }
     }
-    if(auto* editor=EditorForChild(hwnd))
+    if(auto* editor=EditorForChild(hwnd)) {
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        if (editor->Navigating() && (message == WM_KEYDOWN || message == WM_LBUTTONDOWN ||
+            message == WM_MBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MOUSEWHEEL) &&
+            RouteCanvasGesture(*editor, message, wparam, lparam)) { result=0; return true; }
+#endif
         if(EditingShortcut(*editor,hwnd,message,wparam,lparam)){result=0;return true;}
+    }
     const bool coordinate=id>=kIdMmdX1&&id<=kIdMmdY2;
     if(coordinate && message==WM_KEYDOWN && wparam==VK_RETURN){
         if(!(lparam&(LPARAM(1)<<30)) && !(lparam&(LPARAM(1)<<29)) && !(GetKeyState(VK_MENU)&0x8000))
@@ -5627,7 +5841,7 @@ void ToggleCollection(Editor&editor,HTREEITEM item){
         while(parent&&parent!=item)parent=TreeView_GetParent(tree,parent);
         if(parent)state.channels[index].selected=show;
     }
-    SyncVisibilityToList(editor);UpdateCompareUi(editor);InvalidateCanvas(editor);
+    SyncVisibilityToList(editor);UpdateEnabledState(editor);InvalidateCanvas(editor);
 }
 
 // One click shows or hides exactly one curve.  The active editing curve, the key
@@ -5650,6 +5864,7 @@ void ToggleChannelVisible(Editor &editor, int item) {
     SourceState &currentState = CurrentState(editor);
     if (index >= currentState.channels.size()) return;
     Channel &channel = currentState.channels[index];
+    currentState.channelAnchor=channel.id;
     channel.selected = !channel.selected;
     // Re-syncing the ticks can move the caret of a list box that does not hold
     // the focus, so it is saved and put back: showing or hiding a curve must
@@ -5658,7 +5873,7 @@ void ToggleChannelVisible(Editor &editor, int item) {
     const HTREEITEM caret = list ? TreeView_GetSelection(list) : nullptr;
     SyncVisibilityToList(editor);
     if (list && caret) TreeView_SelectItem(list, caret);
-    UpdateCompareUi(editor);
+    UpdateEnabledState(editor);
     InvalidateCanvas(editor);
     SetStatus(editor, T(editor.session->language, channel.selected ? StrChannelShown : StrChannelHidden) +
                           ChannelRowText(channel, false),
@@ -5673,7 +5888,9 @@ void ActivateChannel(Editor &editor, int item) {
     if (!EnterFreeForManualDisplay(editor)) return;
     const std::size_t index = static_cast<std::size_t>(item);
     state.channels[index].selected = true;
+    state.channelAnchor=state.channels[index].id;
     if (state.active != index) {
+        state.keyAnchorFrame=-1;
         state.active = index;
         state.selection.clear();
     }
@@ -5685,6 +5902,39 @@ void ActivateChannel(Editor &editor, int item) {
     UpdateEnabledState(editor);
     FitAll(editor);
     SetStatus(editor, T(editor.session->language, StrActiveCurve) + ChannelRowText(state.channels[index], false), false);
+}
+
+// Follow the tree's displayed order. The source may interleave tracks from
+// different collections, and collapsed branches are not part of a click range.
+void AddChannelRange(Editor& editor, HWND tree, int channel) {
+    if (!EnterFreeForManualDisplay(editor)) return;
+    auto& state=CurrentState(editor);
+    if(channel<0 || std::size_t(channel)>=state.channels.size())return;
+    std::vector<std::size_t> rows;
+    std::size_t from=SIZE_MAX,to=SIZE_MAX;
+    if(state.channelAnchor.empty() && state.active<state.channels.size())
+        state.channelAnchor=state.channels[state.active].id;
+    for(auto item=TreeView_GetRoot(tree);item;item=TreeView_GetNextVisible(tree,item)){
+        const int n=TreeChannel(tree,item);
+        if(n<0 || std::size_t(n)>=state.channels.size())continue;
+        if(state.channels[n].id==state.channelAnchor)from=rows.size();
+        if(n==channel)to=rows.size();
+        rows.push_back(std::size_t(n));
+    }
+    if(to==SIZE_MAX)return;
+    if(from==SIZE_MAX){
+        from=to;
+        state.channelAnchor=state.channels[channel].id;
+    }
+    if(from>to)std::swap(from,to);
+    for(;from<=to;++from){
+        auto& lane=state.channels[rows[from]];
+        if(curve_comparison::IsRegistered(lane.track))lane.selected=true;
+    }
+    SyncVisibilityToList(editor);
+    UpdateEnabledState(editor);
+    InvalidateCanvas(editor);
+    SetStatus(editor,T(editor.session->language,StrReady),false);
 }
 
 // Keyboard parity with the mouse: the arrow keys only move the caret, Space
@@ -5719,6 +5969,18 @@ LRESULT CALLBACK ChannelListSubclassProc(HWND hwnd, UINT message, WPARAM wparam,
     if(editor&&!editor->rebuildingChannels){
         if(message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK){
             UINT flags=0;HTREEITEM item=ChannelTreeHit(hwnd,POINT{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)},flags);
+            if(item&&(flags&(TVHT_ONITEMSTATEICON|TVHT_ONITEMLABEL|TVHT_ONITEMICON)) &&
+               (wparam&(MK_CONTROL|MK_SHIFT))){
+                const int channel=TreeChannel(hwnd,item);
+                if(channel>=0){
+                    SetFocus(hwnd);TreeView_SelectItem(hwnd,item);
+                    if(message==WM_LBUTTONDOWN){
+                        if(wparam&MK_SHIFT)AddChannelRange(*editor,hwnd,channel);
+                        else ToggleChannelVisible(*editor,channel);
+                    }
+                    return 0;
+                }
+            }
             if(item&&(flags&TVHT_ONITEMSTATEICON)){
                 SetFocus(hwnd);TreeView_SelectItem(hwnd,item);
                 if(message==WM_LBUTTONDOWN){
@@ -5751,6 +6013,22 @@ LRESULT CALLBACK TabSubclassProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
     try {
     LRESULT shared = 0;
     if (HandleChildMessage(hwnd, message, wparam, lparam, shared)) return shared;
+    if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) {
+        // A mode strip is backed by a combo whose selection can write keys.
+        // Off-control wheels belong to the canvas, even with keyboard focus.
+        wchar_t type[32]{};
+        if (GetClassNameW(hwnd, type, ARRAYSIZE(type)) && !_wcsicmp(type, WC_COMBOBOXW)) {
+            const auto dropped = SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0);
+            lease.RequireSession();
+            if (!dropped) {
+                if (GetCapture()) return 0;
+                const HWND hit = WindowFromPoint({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+                lease.RequireSession();
+                if (hit != hwnd && !IsChild(hwnd, hit))
+                    return DefWindowProcW(hwnd, message, wparam, lparam);
+            }
+        }
+    }
     if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, TabSubclassProc, subclassId);
     return DefSubclassProc(hwnd, message, wparam, lparam);
     }catch(const RetiredContinuation&){return 0;}
@@ -5785,16 +6063,8 @@ RECT MmdSquare(Editor &editor) {
     return square;
 }
 
-POINT MmdHandlePoint(const Editor &editor, int index) {
-    Editor &mutableEditor = const_cast<Editor &>(editor);
-    const RECT square = MmdSquare(mutableEditor);
-    const int side = square.right - square.left;
-    const double u = editor.mmdControls[static_cast<std::size_t>(index) * 2];
-    const double v = editor.mmdControls[static_cast<std::size_t>(index) * 2 + 1];
-    POINT point = {};
-    point.x = square.left + static_cast<LONG>(std::lround(u / 127.0 * side));
-    point.y = square.bottom - static_cast<LONG>(std::lround(v / 127.0 * side));
-    return point;
+POINT MmdHandlePoint(Editor &editor, int index) {
+    return PanelPoint(editor,MmdSquare(editor),editor.mmdControls[index*2],editor.mmdControls[index*2+1]);
 }
 
 void MmdMouseDown(Editor &editor, POINT point) {
@@ -5847,11 +6117,23 @@ std::array<double, 4> MmdDragControlsAtPoint(Editor &editor, POINT point) {
     if (point.x == editor.mmdDragOrigin.x && point.y == editor.mmdDragOrigin.y) return controls;
     const RECT square = MmdSquare(editor);
     const int side = std::max(1, static_cast<int>(square.right - square.left));
-    const double u = std::clamp((point.x - square.left) * 127.0 / side, 0.0, 127.0);
-    const double v = std::clamp((square.bottom - point.y) * 127.0 / side, 0.0, 127.0);
+    const double u = std::clamp(double(point.x - square.left)/side,0.0,1.0);
+    const double v = std::clamp(double(square.bottom - point.y)/side,0.0,1.0);
     const int offset = editor.mmdDragHandle * 2;
-    controls[offset] = std::floor(u + 0.5);
-    controls[offset + 1] = std::floor(v + 0.5);
+    if (editor.mmdDragTarget.valuePanel) {
+        const auto& g=editor.miniGeometry;
+        const double span=g.last-g.first;
+        const double gap=span*0.0002;
+        const double low=offset ? controls[0]+gap : g.first+gap;
+        const double high=offset ? g.last-gap : controls[2]-gap;
+        if (low<=high) controls[offset]=std::clamp(g.first+span*u,low,high);
+        controls[offset+1]=g.low+(g.high-g.low)*v;
+    } else {
+        const double low=offset ? controls[0]+1 : 1;
+        const double high=offset ? 126 : controls[2]-1;
+        if (low<=high) controls[offset]=std::clamp(std::round(u*127),low,high);
+        controls[offset+1]=std::round(v*127);
+    }
     return controls;
 }
 
@@ -5878,6 +6160,34 @@ void MmdMouseMove(Editor &editor, POINT point) {
     if (editor.mmd) InvalidateRect(editor.mmd, nullptr, FALSE);
 }
 
+bool CommitPanelControls(Editor& editor, const MmdDragTarget& target, const std::array<double,4>& controls) {
+    EditorLease continuation(editor);
+    if(!MmdDragTargetMatches(editor,target))return false;
+    auto next=CopyChannels(editor);
+    continuation.RequireCurrent();
+    if(!MmdDragTargetMatches(editor,target) || target.channel>=next.size())return false;
+    auto& lane=next[target.channel];
+    auto& keys=lane.track.keys;
+    if(lane.id!=target.channelId || !target.endKey || target.endKey>=keys.size() ||
+        keys[target.endKey-1].frame!=target.startFrame || keys[target.endKey].frame!=target.endFrame)return false;
+    const auto lang=editor.session->language;
+    std::string error;
+    if(target.valuePanel){
+        if(!value_panel::Apply(lane.track,target.endKey,controls)){
+            SetStatus(editor,lang==2?L"控制点超出有效范围，请检查帧间距和数值。":
+                lang==1?L"Check the spacing and values of the control points.":L"制御点の間隔と値を確認してください。",true);
+            return false;
+        }
+    } else if(!SetChannelControls(lane,target.endKey,controls,error)){
+        SetStatus(editor,std::wstring(T(lang,StrApplyRejected))+Widen(error),true);
+        return false;
+    }
+    if(!CommitChannels(editor,std::move(next),T(lang,StrReady),!target.valuePanel))return false;
+    continuation.RequireCurrent();
+    UpdateKeyFields(editor);UpdateMmdPanel(editor);UpdateEnabledState(editor);
+    return true;
+}
+
 void ApplyMmdCoordinateFields(Editor &editor) {
     if(editor.externalOperationActive||editor.externalCallbackActive)return;
     if(!editor.mmdEnabled || !CurrentState(editor).valid || !CurrentSource(editor).apply ||
@@ -5888,56 +6198,44 @@ void ApplyMmdCoordinateFields(Editor &editor) {
     MmdDragTarget target;
     if(!CaptureMmdDragTarget(editor,target))return;
     EditorLease continuation(editor);
-    std::array<double,4> controls{};
+    std::array<double,4> controls=editor.mmdControls;
     const int ids[]={kIdMmdX1,kIdMmdY1,kIdMmdX2,kIdMmdY2};
+    const auto lang=editor.session->language;
     for(int i=0;i<4;++i){
-        long long value=0;
-        if(!ParseIntegerText(ControlText(editor.window,ids[i]),value) || value<0 || value>127 ||
-           (i%2==0 && (value<1 || value>126))){
-            SetStatus(editor,L"控制点坐标需为整数：横坐标 1–126，纵坐标 0–127。",true);
-            SetFocus(GetDlgItem(editor.window,ids[i]));
-            SendMessageW(GetDlgItem(editor.window,ids[i]),EM_SETSEL,0,-1);
-            continuation.RequireCurrent();
-            return;
+        const auto text=ControlText(editor.window,ids[i]);
+        if(target.valuePanel){
+            // Preserve the original double when the user edited only its neighbour.
+            if(text==FormatNumber(controls[i]) || ParseDoubleText(text,controls[i]))continue;
+            SetStatus(editor,T(lang,StrInvalidNumber),true);
+        } else {
+            long long value=0;
+            if(ParseIntegerText(text,value)&&value>=0&&value<=127&&
+               (i%2 || (value>=1&&value<=126))){
+                controls[i]=double(value);
+                continue;
+            }
+            SetStatus(editor,T(lang,StrHintMmdHandles),true);
         }
-        controls[i]=double(value);
-    }
-    if(controls[0]>=controls[2]){
-        SetStatus(editor,L"起始点横坐标必须小于终止点横坐标，请调整后按 Enter。",true);
+        SetFocus(GetDlgItem(editor.window,ids[i]));
+        SendMessageW(GetDlgItem(editor.window,ids[i]),EM_SETSEL,0,-1);
         continuation.RequireCurrent();
+        return;
+    }
+    if(controls[0]>=controls[2] ||
+        (target.valuePanel && (controls[0]<=target.startFrame || controls[2]>=target.endFrame))){
+        SetStatus(editor,lang==2?L"两个控制点的横坐标必须在区间内，且起点小于终点。":
+            lang==1?L"Keep both control points inside the interval, with the first before the second.":
+                    L"両制御点を区間内で始点、終点の順に指定してください。",true);
         return;
     }
     continuation.RequireCurrent();
-    if(!MmdDragTargetMatches(editor,target))return;
-    std::vector<Channel> next=CopyChannels(editor);
-    continuation.RequireCurrent();
-    // The copy may have run user callables.  Validate the pinned identity again
-    // and commit to that channel index, never to a re-resolved active channel.
-    if(!MmdDragTargetMatches(editor,target) || target.channel>=next.size() ||
-       next[target.channel].id!=target.channelId ||
-       target.endKey==0 || target.endKey>=next[target.channel].track.keys.size() ||
-       next[target.channel].track.keys[target.endKey-1].frame!=target.startFrame ||
-       next[target.channel].track.keys[target.endKey].frame!=target.endFrame){
-        UpdateMmdPanel(editor);
-        continuation.RequireCurrent();
-        return;
-    }
-    std::string error;
-    if(!SetChannelControls(next[target.channel],target.endKey,controls,error)){
-        SetStatus(editor,std::wstring(T(editor.session->language,StrApplyRejected))+Widen(error),true);
-        return;
-    }
-    if(CommitChannels(editor,std::move(next),T(editor.session->language,StrReady),true)){
-        UpdateKeyFields(editor);UpdateMmdPanel(editor);UpdateEnabledState(editor);
-        continuation.RequireCurrent();
-    }
+    if(controls!=editor.mmdControls) CommitPanelControls(editor,target,controls);
 }
 
 void MmdMouseUp(Editor &editor, POINT point) {
     if(editor.externalOperationActive||editor.externalCallbackActive)return;
     if (editor.mmdDragHandle < 0) return;
     EditorLease continuation(editor);
-    const int handle = editor.mmdDragHandle;
     const auto base = editor.mmdDragBase;
     auto applied = MmdDragControlsAtPoint(editor, point);
     const MmdDragTarget target = editor.mmdDragTarget;
@@ -5955,43 +6253,7 @@ void MmdMouseUp(Editor &editor, POINT point) {
         UpdateMmdPanel(editor);
         return;
     }
-    // A dragged handle pair must stay strictly separated in time, otherwise the
-    // core rejects it and the panel keeps the previous display.
-    if (applied[0] >= applied[2]) {
-        if (handle == 0) applied[0] = applied[2] - 1;
-        else applied[2] = applied[0] + 1;
-    }
-    applied[0] = std::max(1.0, std::min(126.0, applied[0]));
-    applied[2] = std::max(1.0, std::min(126.0, applied[2]));
-    if (applied == base) {
-        UpdateMmdPanel(editor);
-        return;
-    }
-    std::vector<Channel> next = CopyChannels(editor);
-    continuation.RequireCurrent();
-    // The copy may have run user callables. Validate the pinned identity again
-    // and commit to that channel index, never to a re-resolved active channel.
-    if (!MmdDragTargetMatches(editor, target) || target.channel >= next.size() ||
-        next[target.channel].id != target.channelId ||
-        target.endKey == 0 || target.endKey >= next[target.channel].track.keys.size() ||
-        next[target.channel].track.keys[target.endKey - 1].frame != target.startFrame ||
-        next[target.channel].track.keys[target.endKey].frame != target.endFrame) {
-        UpdateMmdPanel(editor);
-        return;
-    }
-    std::string error;
-    if (!SetChannelControls(next[target.channel], target.endKey, applied, error)) {
-        SetStatus(editor, std::wstring(T(editor.session->language, StrApplyRejected)) + Widen(error), true);
-        UpdateMmdPanel(editor);
-        return;
-    }
-    if (CommitChannels(editor, std::move(next), T(editor.session->language, StrReady), true)) {
-        UpdateKeyFields(editor);
-        UpdateMmdPanel(editor);
-        UpdateEnabledState(editor);
-    } else {
-        UpdateMmdPanel(editor);
-    }
+    if (!CommitPanelControls(editor,target,applied)) UpdateMmdPanel(editor);
 }
 
 // ---------------------------------------------------------------------------
@@ -6190,7 +6452,7 @@ void LayoutEditor(Editor &editor) {
     const int width=right-left,label=S(48),fieldGap=S(16);
     auto put=[&](int id,int x,int y,int w,int h){
         HWND c=GetDlgItem(editor.window,id);
-        if(id==1002||id==1007||id==1009||id==1045||id==1047)
+        if(id==1002||id==1007||id==1009||id==kIdMiniMode||id==1045||id==1047)
             SendMessageW(c,CB_SETITEMHEIGHT,WPARAM(-1),S(20));
         MoveControl(editor,id,x,y,w,h);
     };
@@ -6266,18 +6528,20 @@ void LayoutEditor(Editor &editor) {
     ShowWindow(GetDlgItem(editor.window,kIdShortcutText),helpHeight?SW_SHOW:SW_HIDE);
     if(helpHeight)put(kIdShortcutText,left,canvasBottom+gap,width,helpHeight);
 
-    tag(kIdMmdLabel,margin,stripTop,sidebar,height);
-    int side=miniSide,panelY=stripTop+height;
+    // The selector and both coordinate rows share a centered column.
+    const int side=miniSide,panelY=stripTop+height;
+    put(kIdMiniMode,margin,stripTop,sidebar,height);
     put(kIdMmdPanel,margin+(sidebar-side)/2,panelY,side,side);
     const int coordinateY=panelY+side+gap;
+    const int nameWidth=S(34),axisWidth=S(14),axisCell=(sidebar-nameWidth-gap)/2;
     for(int row=0;row<2;++row){
         const int cy=coordinateY+row*pitch;
-        tag(1100+row*3,margin,cy,S(58),height);
-        const int input=(sidebar-S(90))/2;
-        put(kIdMmdX1+row*2,margin+S(58),cy,input,height);
-        tag(1101+row*3,margin+S(58)+input,cy,S(16),height);
-        put(kIdMmdY1+row*2,margin+S(74)+input,cy,input,height);
-        tag(1102+row*3,margin+S(74)+2*input,cy,S(16),height);
+        tag(1100+row*3,margin,cy,nameWidth,height);
+        const int x=margin+nameWidth, y=x+axisCell+gap;
+        tag(1101+row*3,x,cy,axisWidth,height);
+        put(kIdMmdX1+row*2,x+axisWidth,cy,axisCell-axisWidth,height);
+        tag(1102+row*3,y,cy,axisWidth,height);
+        put(kIdMmdY1+row*2,y+axisWidth,cy,margin+sidebar-y-axisWidth,height);
     }
     put(kIdMmdReadout,margin,coordinateY+2*pitch,sidebar,S(24));
     int half=(width-fieldGap)/2;
@@ -6431,7 +6695,10 @@ void ApplyLanguage(Editor &editor) {
     SetControlText(editor.window, kIdViewLabel, T(language, StrView));
     SetControlText(editor.window, kIdToolLabel, T(language, StrTool));
     SetControlText(editor.window, kIdChannelLabel, T(language, StrChannels));
-    SetControlText(editor.window, kIdMmdLabel, T(language, StrMmdTitle));
+    const HWND miniMode = GetDlgItem(editor.window, kIdMiniMode);
+    SendMessageW(miniMode, CB_RESETCONTENT, 0, 0);
+    for (Str name : {StrMmdTitle, StrViewValue})
+        SendMessageW(miniMode, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(T(language, name)));
     SetControlText(editor.window, kIdFrameLabel, T(language, StrKeyFrame));
     SetControlText(editor.window, kIdValueLabel, T(language, StrKeyValue));
     SetControlText(editor.window, kIdInterpolationLabel, T(language, StrInterpolation));
@@ -6617,20 +6884,24 @@ void CreateControls(Editor &editor) {
     construction.RequireSession();
     if(!editor.canvas)throw std::runtime_error("curve canvas creation failed");
     SetWindowLongPtrW(editor.canvas, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&editor));
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if (gestureHost.attach && gestureHost.owner == editor.owner)
+        gestureHost.attach(editor.canvas);
+#endif
 
-    MakeControl(editor, L"STATIC", T(language, StrMmdTitle), SS_LEFT, kIdMmdLabel);
+    MakeControl(editor, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, kIdMiniMode);
     editor.mmd = CreateWindowExW(0, kMmdClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, editor.window,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdMmdPanel)), instance, nullptr);
     construction.RequireSession();
     if(!editor.mmd)throw std::runtime_error("curve MMD panel creation failed");
     SetWindowLongPtrW(editor.mmd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&editor));
-    MakeControl(editor, L"STATIC", L"", SS_LEFT, kIdMmdReadout);
+    MakeControl(editor, L"STATIC", L"", SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS, kIdMmdReadout);
     for(int row=0;row<2;++row){
-        MakeControl(editor,L"STATIC",row?L"终止点（":L"起始点（",SS_LEFT,1100+row*3);
-        MakeControl(editor,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,kIdMmdX1+row*2);
-        MakeControl(editor,L"STATIC",L"，",SS_CENTER,1101+row*3);
-        MakeControl(editor,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,kIdMmdY1+row*2);
-        MakeControl(editor,L"STATIC",L"）",SS_LEFT,1102+row*3);
+        MakeControl(editor,L"STATIC",L"",SS_LEFT,1100+row*3);
+        MakeControl(editor,L"STATIC",L"X",SS_LEFT,1101+row*3);
+        MakeControl(editor,L"EDIT",L"",WS_TABSTOP|ES_CENTER|ES_AUTOHSCROLL,kIdMmdX1+row*2);
+        MakeControl(editor,L"STATIC",L"Y",SS_LEFT,1102+row*3);
+        MakeControl(editor,L"EDIT",L"",WS_TABSTOP|ES_CENTER|ES_AUTOHSCROLL,kIdMmdY1+row*2);
     }
 
     MakeControl(editor, L"STATIC", T(language, StrKeyFrame), SS_LEFT, kIdFrameLabel);
@@ -6674,11 +6945,80 @@ void CreateControls(Editor &editor) {
 // ---------------------------------------------------------------------------
 // Command dispatch.
 // ---------------------------------------------------------------------------
+void SelectMiniMode(Editor& editor, bool value) {
+    EditorLease lease(editor);
+    auto& before=CurrentState(editor);
+    if(editor.drag!=Drag::None || editor.mmdDragHandle>=0 || before.valuePanel==value){
+        SendDlgItemMessageW(editor.window,kIdMiniMode,CB_SETCURSEL,before.valuePanel?1:0,0);
+        return;
+    }
+    // Native bones store shared 0..127 rates. True value handles belong to
+    // the matching free-curve source. Preserve identity by channel ID and time.
+    const auto& sources=editor.session->sources;
+    if(CurrentSource(editor).id==(value?"bones":"bones.free")){
+        const auto counterpart=std::find_if(sources.begin(),sources.end(),[value](const Source& s){
+            return s.id==(value?"bones.free":"bones");
+        });
+        if(counterpart==sources.end()){
+            UpdateMmdPanel(editor);
+            return;
+        }
+        std::string id;
+        std::vector<int> frames;
+        if(const auto* channel=ActiveChannel(editor)){
+            id=channel->id;
+            for(auto k:before.selection)
+                if(k<channel->track.keys.size())frames.push_back(channel->track.keys[k].frame);
+        }
+        const auto next=std::size_t(counterpart-sources.begin());
+        const double start=editor.timeStart,end=editor.timeEnd;
+        const double low=editor.valueLow,high=editor.valueHigh;
+        const double speedLow=editor.speedLow,speedHigh=editor.speedHigh;
+        SwitchSource(editor,next);
+        lease.RequireSession();
+        if(editor.sourceIndex!=next)return;
+        auto& after=CurrentState(editor);
+        if(after.valid){
+            auto it=std::find_if(after.channels.begin(),after.channels.end(),[&](const Channel& c){return c.id==id;});
+            if(it!=after.channels.end()){
+                after.active=std::size_t(it-after.channels.begin());
+                after.selection.clear();
+                for(int frame:frames){
+                    const auto& keys=it->track.keys;
+                    const auto key=std::lower_bound(keys.begin(),keys.end(),frame,[](const Key& k,int f){return k.frame<f;});
+                    if(key!=keys.end()&&key->frame==frame)after.selection.insert(std::size_t(key-keys.begin()));
+                }
+                if(after.channels.size()==before.channels.size())
+                    for(std::size_t i=0;i<after.channels.size();++i)
+                        if(after.channels[i].id==before.channels[i].id)after.channels[i].selected=before.channels[i].selected;
+                editor.timeStart=start;editor.timeEnd=end;
+                editor.valueLow=low;editor.valueHigh=high;
+                editor.speedLow=speedLow;editor.speedHigh=speedHigh;
+                RefreshEditorsUi(editor);
+                SyncSelectionToList(editor);
+                UpdateBakeFields(editor);
+            }
+        }
+        SendDlgItemMessageW(editor.window,kIdSourceCombo,CB_SETCURSEL,next,0);
+        UpdateWindowTitle(editor);
+    } else {
+        before.valuePanel=value;
+        UpdateMmdPanel(editor);
+    }
+    UpdateEnabledState(editor);
+}
+
 void HandleCommand(Editor &editor, WPARAM wparam) {
     if(editor.externalOperationActive||editor.externalCallbackActive)return;
     const int id = LOWORD(wparam);
     const int code = HIWORD(wparam);
     switch (id) {
+    case kIdMiniMode:
+        if (code == CBN_SELCHANGE) {
+            const auto mode=SendDlgItemMessageW(editor.window,id,CB_GETCURSEL,0,0);
+            if(mode==0 || mode==1) SelectMiniMode(editor,mode==1);
+        }
+        return;
     case kIdSourceCombo:
         if (code == CBN_SELCHANGE) {
             const int selected = static_cast<int>(SendMessageW(GetDlgItem(editor.window, kIdSourceCombo), CB_GETCURSEL, 0, 0));
@@ -6782,7 +7122,9 @@ void BufferedPaint(Editor& editor,HWND hwnd,HDC dc,const RECT& dirty,bool miniat
     if(miniature)PaintMmd(editor,originalDc);else PaintCanvas(editor,originalDc,playhead,*prepared);
     BitBlt(dc,dirty.left,dirty.top,dirty.right-dirty.left,dirty.bottom-dirty.top,originalDc,dirty.left,dirty.top,SRCCOPY);
 }
+enum class InsertionTarget { Curve, ActiveTime };
 struct PreparedInsertion {
+    InsertionTarget target;
     std::vector<Channel> channels;
     std::string channelId;
     std::set<std::size_t> selection;
@@ -6818,36 +7160,59 @@ bool PrepareInsertionPayload(Editor& editor,POINT point,PreparedInsertion& prepa
     prepared.channels=CopyChannels(editor);
     RequireInsertionView(editor,continuation,view);
     const auto& state=CurrentState(editor);
-    std::vector<std::size_t> candidates=ComparedChannels(editor);
-    if(ActiveChannelVisible(editor))candidates.insert(candidates.begin(),state.active);
+    std::size_t hit=state.active;
+    double hitFrame=0;
     const int radius=editor.Pixels(6);
-    double best=double(radius*radius)+1,hitFrame=0;
-    std::size_t hit=prepared.channels.size();
-    // Match the visible curve near the pointer, preferring the active curve at
-    // intersections. Sampling a small pixel band also works on steep slopes.
-    for(const std::size_t c:candidates){
-        if(c>=prepared.channels.size())continue;
-        const auto& channel=prepared.channels[c];const auto& track=channel.track;
-        if(track.keys.empty() || (editor.viewMode==1&&track.discrete))continue;
-        for(int x=std::max(int(editor.plot.left),int(point.x)-radius);x<=std::min(int(editor.plot.right),int(point.x)+radius);++x){
-            double frame=0,y=0;if(!XToTime(editor,x,frame))continue;
-            const Sample value=SampleInsertionChannel(editor,channel,frame,view);
-            RequireInsertionView(editor,continuation,view);
-            if(!ValueToY(editor,editor.viewMode?value.derivative*kFramesPerSecond:value.value,y)||!std::isfinite(y))continue;
-            const double distance=double(x-point.x)*(x-point.x)+(y-point.y)*(y-point.y);
-            if(distance+.25<best){best=distance;hitFrame=frame;hit=c;}
+    if (prepared.target == InsertionTarget::ActiveTime) {
+        if (hit<prepared.channels.size() && !prepared.channels[hit].selected && !prepared.channels[hit].track.keys.empty()) {
+            SetStatus(editor,T(editor.session->language,StrHiddenCurve),true);
+            return false;
         }
+        // A right click addresses only the active lane and the pointer's time.
+        if (hit >= prepared.channels.size() ||
+            !XToTime(editor, std::clamp(point.x,editor.plot.left,editor.plot.right), hitFrame)) return false;
+    } else {
+        std::vector<std::size_t> candidates=ComparedChannels(editor);
+        if(ActiveChannelVisible(editor))candidates.insert(candidates.begin(),state.active);
+        double best=double(radius*radius)+1;
+        hit=prepared.channels.size();
+        // Match the visible curve near the pointer, preferring the active curve at
+        // intersections. Sampling a small pixel band also works on steep slopes.
+        for(const std::size_t c:candidates){
+            if(c>=prepared.channels.size())continue;
+            const auto& channel=prepared.channels[c];const auto& track=channel.track;
+            if(track.keys.empty() || (editor.viewMode==1&&track.discrete))continue;
+            for(int x=std::max(int(editor.plot.left),int(point.x)-radius);x<=std::min(int(editor.plot.right),int(point.x)+radius);++x){
+                double frame=0,y=0;if(!XToTime(editor,x,frame))continue;
+                const Sample value=SampleInsertionChannel(editor,channel,frame,view);
+                RequireInsertionView(editor,continuation,view);
+                if(!ValueToY(editor,editor.viewMode?value.derivative*kFramesPerSecond:value.value,y)||!std::isfinite(y))continue;
+                const double distance=double(x-point.x)*(x-point.x)+(y-point.y)*(y-point.y);
+                if(distance+.25<best){best=distance;hitFrame=frame;hit=c;}
+            }
+        }
+        if(hit==prepared.channels.size())return false;
     }
-    if(hit==prepared.channels.size())return false;
     const Channel& channel=prepared.channels[hit];
     int frame=int(std::clamp(std::round(hitFrame),0.0,double(kMaximumFrame)));
-    // A visible key wins over neighbouring rounded frames when zoomed out.
-    for(const Key& key:channel.track.keys){
-        double x=0,y=0;
-        const Sample sample=SampleInsertionChannel(editor,channel,key.frame,view);
-        RequireInsertionView(editor,continuation,view);
-        if(TimeToX(editor,key.frame,x)&&ValueToY(editor,editor.viewMode?sample.derivative*kFramesPerSecond:key.value,y)&&
-           std::hypot(x-point.x,y-point.y)<=radius){frame=key.frame;break;}
+    // Double-clicking a visible key selects it even when zoomed out.
+    if (prepared.target == InsertionTarget::Curve) {
+        double nearest = radius;
+        for (const Key& key : channel.track.keys) {
+            double x=0,y=0;
+            if (!TimeToX(editor,key.frame,x) || std::abs(x-point.x)>nearest) continue;
+            double value = key.value;
+            if (editor.viewMode == 1) {
+                value = SampleInsertionChannel(editor,channel,key.frame,view).derivative*kFramesPerSecond;
+                RequireInsertionView(editor,continuation,view);
+            }
+            if (!ValueToY(editor,value,y)) continue;
+            const double distance = std::hypot(x-point.x,y-point.y);
+            if (distance <= nearest) {
+                nearest = distance;
+                frame = key.frame;
+            }
+        }
     }
     const auto existing=std::lower_bound(channel.track.keys.begin(),channel.track.keys.end(),frame,
         [](const Key& key,int f){return key.frame<f;});
@@ -6874,6 +7239,12 @@ bool PrepareInsertionPayload(Editor& editor,POINT point,PreparedInsertion& prepa
             if(!accepted){
                 SetStatus(editor,detail.empty()?L"当前来源没有提供原生曲线细分。骨骼可切换到自由曲线。":detail,true);return false;
             }
+        }else if(channel.track.keys.empty()){
+            Key first{};
+            first.frame=frame;
+            first.value=channel.base;
+            first.interpolation=channel.track.discrete ? Interpolation::Step : Interpolation::Linear;
+            prepared.channels[hit].track.keys.push_back(first);
         }else if(animation_curve::InsertPreservingShape(prepared.channels[hit].track,frame,prepared.index,error)!=animation_curve::InsertResult::Inserted){
             SetStatus(editor,L"此位置无法在当前权重限制内保持原曲线，请选择其他帧。",true);return false;
         }
@@ -6903,15 +7274,15 @@ bool PrepareInsertion(Editor& editor,POINT point,PreparedInsertion& prepared,con
     }
 }
 
-void InsertCurveKeyAtPoint(Editor& editor,POINT point,UINT flags) {
+void InsertCurveKeyAtPoint(Editor& editor,POINT point,UINT flags,InsertionTarget target) {
     if(editor.externalOperationActive||editor.externalCallbackActive)return;
-    EditorLease continuation(editor);PreparedInsertion prepared;
+    EditorLease continuation(editor);PreparedInsertion prepared{target};
     std::optional<SamplingView> inputView;
     bool commitOwnsPreflight=false;
     try{
     CanvasMetrics(editor);
     inputView.emplace(editor);
-    if(!PtInRect(&editor.plot,point) || editor.tool==1 ||
+    if(!OnCanvasPaper(editor,point) || (target==InsertionTarget::Curve && editor.tool==1) ||
        (flags&(MK_CONTROL|MK_SHIFT)) || (GetKeyState(VK_SPACE)&0x8000) || (GetKeyState(VK_MENU)&0x8000))return;
     CancelDrag(editor);RequireInsertionView(editor,continuation,*inputView);
     SetFocus(editor.canvas);RequireInsertionView(editor,continuation,*inputView);
@@ -6923,7 +7294,7 @@ void InsertCurveKeyAtPoint(Editor& editor,POINT point,UINT flags) {
     if(prepared.inserted){
         // CommitChannels owns the remaining preflight and validates the view
         // again immediately before its writer handoff.
-        const std::wstring success=L"已添加关键帧，原曲线形状保持不变。";
+        const std::wstring success=std::wstring(T(editor.session->language,StrAdded))+FormatInteger(prepared.frame);
         commitOwnsPreflight=true;
         if(!CommitChannels(editor,std::move(prepared.channels),success,false,&*inputView))return;
     }else{
@@ -6941,7 +7312,10 @@ void InsertCurveKeyAtPoint(Editor& editor,POINT point,UINT flags) {
     auto selected=prepared.selection.extract(prepared.selection.begin());
     selected.value()=std::size_t(key-channel->track.keys.begin());
     state.active=std::size_t(channel-state.channels.begin());state.selection.clear();state.selection.insert(std::move(selected));
-    RefreshEditorsUi(editor);PublishKeySelection(editor);SeekTimeline(editor,prepared.frame);OnPlayheadTimer(editor);
+    state.keyAnchorChannel=channel->id;state.keyAnchorFrame=prepared.frame;
+    editor.mmdFollowPlayhead=false;
+    RefreshEditorsUi(editor);
+    PublishKeySelection(editor);
     }catch(...){
         ReleaseChannelPayload(editor,continuation,prepared.channels);
         continuation.ReleaseStorage();continuation.RequireCurrent();
@@ -6956,6 +7330,9 @@ LRESULT CALLBACK CanvasProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     EditorLease lease(editor);
     try {
     LRESULT constructing=0;if(HandleNativeConstruction(*editor,hwnd,message,wparam,constructing))return constructing;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if (RouteCanvasGesture(*editor, message, wparam, lparam)) return 0;
+#endif
     if((editor->externalOperationActive||editor->externalCallbackActive)&&
         (message==WM_KEYDOWN||message==WM_SYSKEYDOWN||message==WM_LBUTTONDOWN||
          message==WM_LBUTTONUP||message==WM_LBUTTONDBLCLK||message==WM_MBUTTONDOWN||
@@ -7010,7 +7387,7 @@ LRESULT CALLBACK CanvasProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case WM_LBUTTONDBLCLK:
         if (editor->drag != Drag::None) return 0;
         if(!CenterBarAtPoint(*editor,POINT{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)}))
-            InsertCurveKeyAtPoint(*editor,POINT{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)},UINT(wparam));
+            InsertCurveKeyAtPoint(*editor,POINT{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)},UINT(wparam),InsertionTarget::Curve);
         return 0;
     case WM_MBUTTONDOWN: {
         if (editor->drag != Drag::None) return 0;
@@ -7035,6 +7412,8 @@ LRESULT CALLBACK CanvasProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             CanvasMouseUp(*editor, POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
         return 0;
     case WM_RBUTTONUP:
+        if (editor->drag == Drag::None && !(wparam & (MK_LBUTTON | MK_MBUTTON)))
+            InsertCurveKeyAtPoint(*editor,POINT{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)},UINT(wparam),InsertionTarget::ActiveTime);
         return 0;
     case WM_MOUSEMOVE: {
         const POINT point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
@@ -7047,7 +7426,7 @@ LRESULT CALLBACK CanvasProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             SetHoverHint(*editor, StrHintTimeBar);
         else if (PtInRect(&editor->valueBar, point))
             SetHoverHint(*editor, StrHintValueBar);
-        else if (PtInRect(&editor->plot, point))
+        else if (OnCanvasPaper(*editor, point))
             SetHoverHint(*editor, StrHintCanvas);
         else
             SetHoverHint(*editor, -1);
@@ -7061,7 +7440,13 @@ LRESULT CALLBACK CanvasProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         return 0;
     case WM_MOUSEWHEEL: {
         POINT point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        ScreenToClient(hwnd, &point);
+        // A focused canvas also gets wheels outside its bounds. Keep the
+        // range and drag origins stable until the pointer is released.
+        if (GetCapture() || editor->drag != Drag::None || WindowFromPoint(point) != hwnd) return 0;
+        lease.RequireSession();
+        if (!ScreenToClient(hwnd, &point)) return 0;
+        CanvasMetrics(*editor);
+        if (PtInRect(&editor->timeBar, point) || PtInRect(&editor->valueBar, point)) return 0;
         CanvasWheel(*editor, wparam, point);
         UpdateMouseReadout(*editor,point);
         return 0;
@@ -7455,6 +7840,11 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     EditorLease lease(editor);
     try {
     LRESULT constructing=0;if(HandleNativeConstruction(*editor,hwnd,message,wparam,constructing))return constructing;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if (editor->Navigating() && message != WM_NCDESTROY &&
+        (message < WM_POINTERUPDATE || message > WM_POINTERHWHEEL) &&
+        RouteCanvasGesture(*editor, message, wparam, lparam)) return 0;
+#endif
     switch (message) {
     case WM_NOTIFY:{
         auto*header=reinterpret_cast<NMHDR*>(lparam);
@@ -7697,6 +8087,97 @@ Editor *FindEditor(void *owner) {
 // ---------------------------------------------------------------------------
 // Public entry points.
 // ---------------------------------------------------------------------------
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+void SetGestureHost(GestureHost host) noexcept {
+    gestureHost = host;
+}
+
+bool GestureBounds(HWND canvas, uint32_t source, RECT& paper, uint32_t& dpi) noexcept {
+    auto* editor = FindEditor(gestureHost.owner);
+    if (!editor || !editor->nativeCreateReturned || editor->canvas != canvas ||
+        editor->externalOperationActive || editor->externalCallbackActive || editor->samplingBorrow ||
+        editor->drag != Drag::None || editor->mmdDragHandle >= 0 || editor->resizingChannels ||
+        editor->layingOut || editor->refreshingScale || !IsWindowVisible(canvas) ||
+        !IsWindowEnabled(canvas) || !IsWindowEnabled(editor->window) || IsIconic(editor->window)) return false;
+    // In Select mode let Windows promote the pen to the existing precision
+    // key/handle path. Pan mode gives the pen a reversible view-only drag.
+    if (source == MMS_UI_GESTURE_SOURCE_PEN && editor->tool != 1) return false;
+    CanvasMetrics(*editor);
+    paper = CanvasPaper(*editor);
+    dpi = editor->systemDpi;
+    return !IsRectEmpty(&paper) && PlotWidth(*editor) > 0 && PlotHeight(*editor) > 0;
+}
+
+bool Navigate(HWND canvas, const MmsUiGestureEventV1& e, uint32_t dpi) noexcept {
+    auto* editor = FindEditor(gestureHost.owner);
+    if (!editor || editor->canvas != canvas) return false;
+    auto& view = *editor;
+    auto& nav = view.navigation;
+    if (e.phase == MMS_UI_GESTURE_BEGIN) {
+        if (nav.sequence) return false;
+        nav.sequence = e.sequenceId;
+        nav.mode = view.viewMode;
+        nav.original.start = view.timeStart;
+        nav.original.end = view.timeEnd;
+        ValueRange(view, nav.original.low, nav.original.high);
+        nav.origin = nav.original;
+    }
+    if (!nav.sequence || nav.sequence != e.sequenceId) return false;
+    if (nav.mode != view.viewMode) { nav = {}; return false; }
+    double& low = nav.mode ? view.speedLow : view.valueLow;
+    double& high = nav.mode ? view.speedHigh : view.valueHigh;
+    if (e.phase == MMS_UI_GESTURE_CANCEL) {
+        view.timeStart = nav.original.start; view.timeEnd = nav.original.end;
+        low = nav.original.low; high = nav.original.high;
+        nav = {};
+    } else {
+        if (!nav.pair && e.contacts.count == 2) {
+            // Rebase at the second finger without losing the pre-drag view
+            // for Esc. A touchpad can already have moved on the first frame.
+            nav.origin = {view.timeStart, view.timeEnd, low, high};
+            const auto* pair = static_cast<const MmsUiContactV1*>(e.contacts.data);
+            nav.anchorX = (pair[0].clientPx.x + pair[1].clientPx.x) * .5;
+            nav.anchorY = (pair[0].clientPx.y + pair[1].clientPx.y) * .5;
+            nav.pair = true;
+        }
+        if (e.gesture) {
+            const auto& origin = nav.origin;
+            const double dx = e.translationDip.x * dpi / 96.0, dy = e.translationDip.y * dpi / 96.0;
+            const double tx = (nav.anchorX - view.plot.left) / PlotWidth(view);
+            const double ty = (view.plot.bottom - nav.anchorY) / PlotHeight(view);
+            const double time = origin.end - origin.start, value = origin.high - origin.low;
+            // The transform is cumulative. Clamp spans before anchoring so
+            // the cursor stays still even when a zoom reaches its limit.
+            double width = time, height = value;
+            if (e.scale != 1.0) {
+                view.timeStart = origin.start;
+                view.timeEnd = origin.start + time / e.scale;
+                low = origin.low;
+                high = origin.low + value / e.scale;
+                ClampTimeView(view, view.navigationExtent);
+                ClampValueView(view, view.navigationExtent);
+                width = view.timeEnd - view.timeStart;
+                height = high - low;
+            }
+            view.timeStart = origin.start + tx * (time - width) - dx * width / PlotWidth(view);
+            view.timeEnd = view.timeStart + width;
+            low = origin.low + ty * (value - height) + dy * height / PlotHeight(view);
+            high = low + height;
+            ClampTimeView(view, view.navigationExtent);
+            ClampValueView(view, view.navigationExtent);
+            view.hoverKey = -1;
+        }
+        if (e.phase == MMS_UI_GESTURE_END) nav = {};
+        if (!e.gesture) return true;
+    }
+    InvalidateRect(canvas, nullptr, FALSE);
+    // Updating the readout sends control messages. Keep the editor leased,
+    // and make no further use of its state after that call.
+    EditorLease lease(view);
+    RefreshMouseReadout(view);
+    return true;
+}
+#endif
 bool ReadMmdFallback(const Channel &channel, std::size_t end, std::array<double,4> &out) {
     const auto& keys = channel.track.keys;
     if (end == 0 || end >= keys.size()) return false;
@@ -7712,6 +8193,10 @@ bool ReadChannelControls(const Channel &channel, std::size_t end, std::array<dou
         end < channel.controlGeometry.size()) {
         const Key &a = channel.track.keys[end-1], &b = channel.track.keys[end];
         const std::array<double,4> geometry = {a.outWeight, a.outSlope, b.inWeight, b.inSlope};
+        if (b.interpolation == Interpolation::Linear && a.value == b.value) {
+            out = {42.,42.,85.,85.};
+            return true;
+        }
         if (b.interpolation == Interpolation::Bezier && geometry == channel.controlGeometry[end]) {
             out = channel.nativeControls[end]; return true;
         }
@@ -7768,6 +8253,11 @@ void *Open(void *owner, Session session, bool visible) {
         // it after replacing the Session would instead cancel a new gesture.
         CancelDrag(*existing);
         allocation.RequireCurrent();
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        // A nested Open may defer the router's CANCEL until dispatch ends.
+        // Never apply that session's snapshot to its replacement.
+        existing->navigation = {};
+#endif
         if(GetCapture()==existing->mmd)ReleaseCapture();
         allocation.RequireCurrent();
         // Invalidate continuations belonging to the previous session before
@@ -7813,6 +8303,8 @@ void *Open(void *owner, Session session, bool visible) {
         if(existing->themeShell)DeleteObject(existing->themeShell);
         existing->themeShell=CreateSolidBrush(curve_editor_theme::shell);
         curve_editor_theme::Apply(existing->window);
+        continuation.RequireSession();
+        curve_editor_segments::Apply(existing->window);
         continuation.RequireSession();
         existing->channelTreeSource.clear();
         PopulateChannels(*existing);

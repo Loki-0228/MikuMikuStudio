@@ -1,10 +1,14 @@
 #include "mikumikustudio/legacy_undo_cursor.hpp"
+#include "timeline_press.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/negative_frames.hpp"
+#include "../animation/negative_selection.hpp"
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/history_runtime.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/display_capacity.hpp"
+#include "mikumikustudio/morph_display_rows.hpp"
 #include "mikumikustudio/key_pool.hpp"
 // ===========================================================================
 // VA 0x00446A70 - HandleLButtonDown  (original: sub_446A70)
@@ -57,6 +61,8 @@
 #include <vector>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "timeline_rows.hpp"
+#include "parameter_readout.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/model.hpp"
@@ -65,6 +71,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "interpolation_curve_handles.hpp"
+#include "curve_publication.hpp"
 
 namespace mikumikustudio {
 void RefreshAfterFrameApply(MMDApp*);
@@ -112,12 +119,6 @@ int CompareFunction(const void* a, const void* b) {
 // ---- file-local helpers (extracted from sub_446A70, original VAs in the
 //      comments) -----------------------------------------------------------
 
-// Signed division by 13 (original magic 0x4EC4EC4F, sar 2) - used for the
-// (coord - 100) / 13 row indexing.  (sub_446A70 @ 0x4473F8 etc.)
-static int Div13(int v) {
-    return v / 13;
-}
-
 // Signed division by 14 (original magic 0x92492493, sar 3) - used for the
 // (coord - 160) / 14 and (coord - 216) / 14 row indexing.  (sub_446A70 @
 // 0x446B5C, 0x446CA2, 0x4472E7)
@@ -150,20 +151,14 @@ int BoneListRowBoneIndex(const mikumikustudio::mdl::ModelRecord* record,
     return idx;
 }
 
-// Same row, but only the -1-morph records are of interest: returns the morph
-// index encoded in the record (-1 - record) or -1 when the row is not a morph
-// row.  A -999 record encodes want == 998, which never matches a real morph,
-// exactly like the original's `or r11,-1 / sub r11d,edx` fall-through.
+// Share row validation with positive and signed key projection.
 std::int32_t BoneListRowMorphIndex(const mikumikustudio::mdl::ModelRecord* record,
                                    std::int32_t row) {
     if (record == nullptr)
         return -1;
     if (row < 0 || row >= 200)
         return -1;
-    const std::int32_t idx = record->boneListRowRecord[row];
-    if (idx >= 0 || idx == -999)
-        return -1;
-    return -1 - idx;
+    return morph_display::RowIndex(*record, row, mdl::DisplayRowType(*record, row));
 }
 
 // Active model pointer = slot[byte this+0x910] of the 100-slot array at
@@ -207,16 +202,12 @@ static void ClearSelectionBitmaps(MMDApp* app) {
     for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(app->GravityKeys()); i < capacity; ++i)
         app->GravityKeys()[i].selected = 0;
     for (int s = 0; s < 0xFF; ++s) {
-        auto* rec = reinterpret_cast<unsigned char*>(app->AccessoryKeys(s));
-        if (rec == nullptr)
-            continue;
-        // Original termination is byte offset 0x927C0 (0x44781E,
-        // 0x44795E, 0x447A3E).  Dividing by the 0x3C record stride gives
-        // exactly 0x2710 records.  The old 0x3D80 loop wrote 344,640 bytes
-        // beyond every 600,000-byte accessory table and made a timeline
-        // key click corrupt the neighbouring heap allocations.
-        for (int i = 0, poolCapacity = static_cast<int>(mdl::KeyPoolCapacity(app->AccessoryKeys(s))); i < poolCapacity; ++i)
-            rec[i * 0x3C + 0x18] = 0;
+        // Startup reserves a pool even for vacant slots. Only loaded
+        // tracks participate, including those scrolled out of view.
+        if (!build_profile::original && !app->AccessorySlot(s)) continue;
+        auto* keys = app->AccessoryKeys(s);
+        for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(keys); i < capacity; ++i)
+            keys[i].selected = 0;
     }
 }
 
@@ -262,27 +253,32 @@ static void SetTimelineSelectionRange(MMDApp* app, std::int32_t firstOffset,
     app->TimelineRangeLastBase() = lastBase;
 }
 
-// Capture global-track selections through the key type. This keeps the scan
-// bound, selection byte and frame value tied to the same record definition.
+// Count and copy against the same live capacity. Model pools can grow
+// beyond the original fixed number of morph and display records.
 template <typename Key>
-static void FillSelectionRecords(MMDApp* app, const Key* keys,
-                                 TimelineSelectionBand band) {
+static void FillSelectionRecords(MMDApp* app, const Key* keys, TimelineSelectionBand band,
+                                 std::size_t capacity, std::uint8_t Key::*mark) {
     auto& count = app->TimelineSelectionCount(band);
     count = 0;
-    if (keys == nullptr) return;
-    for (std::size_t i = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(keys)); i < poolCapacity; ++i)
-        if (keys[i].selected) ++count;
-    if (count == 0) return;
+    if (!keys) return;
+    for (std::size_t i = 0; i < capacity; ++i)
+        if (keys[i].*mark) ++count;
+    if (!count) return;
     auto* records = static_cast<TimelineSelectionRecord*>(
         ::operator new(sizeof(TimelineSelectionRecord) * count));
     app->TimelineSelectionRecords(band) = records;
     int out = 0;
-    for (std::size_t i = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(keys)); i < poolCapacity; ++i) {
-        if (keys[i].selected)
+    for (std::size_t i = 0; i < capacity; ++i) {
+        if (keys[i].*mark)
             records[out++] = {{static_cast<std::int32_t>(i), 0, 0,
                               static_cast<std::int32_t>(keys[i].frame)}};
     }
     qsort(records, count, sizeof(TimelineSelectionRecord), CompareFunction);
+}
+
+template <typename Key>
+static void FillSelectionRecords(MMDApp* app, const Key* keys, TimelineSelectionBand band) {
+    FillSelectionRecords(app, keys, band, mdl::KeyPoolCapacity(keys), &Key::selected);
 }
 
 // Shared selection-change point (loc_448EEB-0x44A437): dirty flag + click
@@ -291,9 +287,11 @@ static void FillSelectionRecords(MMDApp* app, const Key* keys,
 // selection-range reset (0xA05C0-0xA05CC / 0xA05D0).
 // (sub_446A70 @ 0x448EEB-0x44A437)
 static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
+    timeline_press::marqueeInput = {};
     app->SelectionBoxDragging() = 1;
     app->SelectionBoxAnchorX() = x - 6;
     app->SelectionBoxAnchorY() = y - kTimelineGridTop;
+    plugins::InvalidateTimelineSnapshot(app);
 #if !MMD_ORIGINAL_PROFILE
     if (app->TimelineSelectionChanged() && (plugins::BoundNativePoseHistory(app) || plugins::NativeHistory(app))) {
         negative_frames::BeginDrag(app);
@@ -328,7 +326,8 @@ static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
                         for (int j = 0; j < 5; ++j) {
                             auto* slot = app->AccessoryKeys(g * 5 + j);
                             if (slot && off < mdl::KeyPoolCapacity(slot) && slot[off].selected != 0) {
-                                out[1] = off;
+                                out[0] = 0;
+                                out[1] = static_cast<std::int32_t>(off);
                                 out[2] = g * 5 + j;
                                 out[3] = static_cast<std::int32_t>(slot[off].frame);
                                 out += 4;
@@ -430,6 +429,7 @@ static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
                         mikumikustudio::mdl::BoneKey& key = bones[slot];
                         if (key.allocated != 0) {
                             bout[0] = static_cast<std::int32_t>(slot);
+                            bout[1] = bout[2] = 0;
                             bout[3] = static_cast<std::int32_t>(key.frame);
                             bout += 4;
                         }
@@ -438,79 +438,23 @@ static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
                           static_cast<std::size_t>(boneCnt),
                           0x10, CompareFunction);
                 }
-                // morph-temp records (0x449F56-0x44A1C2): 5 flags per 0x64-stride
-                // record -> 0xA041C/0xA0420, qsorted
-                std::int32_t& morphCnt =
-                    app->TimelineSelectionCount(TimelineSelectionBand::ModelMorph);
-                morphCnt = 0;
-                {
-                    unsigned char* mm = ActiveModel(app);
-                    mikumikustudio::mdl::MorphKey* morphs = mikumikustudio::mdl::MorphKeys(mm);
-                    const auto morphCapacity2 = mikumikustudio::mdl::MorphKeyCapacity(morphs);
-                    for (std::size_t i = 0; i < morphCapacity2; ++i)
-                        if (morphs[i].allocated != 0) ++morphCnt;
-                    if (morphCnt > 0) {
-                        std::int32_t* mout = static_cast<std::int32_t*>(
-                            ::operator new(static_cast<std::size_t>(morphCnt) * 0x10));
-                        app->TimelineSelectionRecords(TimelineSelectionBand::ModelMorph) =
-                            reinterpret_cast<TimelineSelectionRecord*>(mout);
-                        int idx = 2;
-                        for (int i = 0; i < 0xFA0; ++i) {
-                            for (int k = 0; k < 5; ++k) {
-                                mikumikustudio::mdl::MorphKey& key = morphs[i * 5 + k];
-                                if (key.allocated != 0) {
-                                    mout[0] = idx - 2 + k;
-                                    mout[3] = static_cast<std::int32_t>(key.frame);
-                                    mout += 4;
-                                }
-                            }
-                            idx += 5;
-                        }
-                        qsort(app->TimelineSelectionRecords(TimelineSelectionBand::ModelMorph),
-                              static_cast<std::size_t>(morphCnt),
-                              0x10, CompareFunction);
-                    }
-                }
-                // IK-temp records (0x44A1C2-0x44A426): 5 flags per 0x8C-stride
-                // record -> 0xA0424/0xA0428, qsorted at loc_44A426
-                std::int32_t& ikCnt =
-                    app->TimelineSelectionCount(TimelineSelectionBand::ModelBone);
-                ikCnt = 0;
-                {
-                    unsigned char* mm = ActiveModel(app);
-                    mikumikustudio::mdl::DisplayKey* displayKeys = mikumikustudio::mdl::DisplayKeys(mm);
-                    for (std::size_t i = 0, poolCapacity = static_cast<std::size_t>(mdl::KeyPoolCapacity(displayKeys)); i < poolCapacity; ++i)
-                        if (displayKeys[i].allocated != 0) ++ikCnt;
-                    if (ikCnt > 0) {
-                        std::int32_t* iout = static_cast<std::int32_t*>(
-                            ::operator new(static_cast<std::size_t>(ikCnt) * 0x10));
-                        app->TimelineSelectionRecords(TimelineSelectionBand::ModelBone) =
-                            reinterpret_cast<TimelineSelectionRecord*>(iout);
-                        int idx = 2;
-                        for (int i = 0; i < 0xC8; ++i) {       // 0x6D60/0x8C
-                            for (int k = 0; k < 5; ++k) {
-                                mikumikustudio::mdl::DisplayKey& key = displayKeys[i * 5 + k];
-                                if (key.allocated != 0) {
-                                    iout[0] = idx - 2 + k;
-                                    iout[3] = static_cast<std::int32_t>(key.frame);
-                                    iout += 4;
-                                }
-                            }
-                            idx += 5;
-                        }
-                    }
-                }
-                // fall into the shared qsort site at loc_44A426 with the IK pair.
-                qsort(app->TimelineSelectionRecords(TimelineSelectionBand::ModelBone),
-                      static_cast<std::size_t>(
-                          app->TimelineSelectionCount(TimelineSelectionBand::ModelBone)),
-                      0x10, CompareFunction);
+                const auto* morphs = mdl::MorphKeys(m);
+                FillSelectionRecords(app, morphs, TimelineSelectionBand::ModelMorph,
+                                     mdl::MorphKeyCapacity(morphs), &mdl::MorphKey::allocated);
+                const auto* display = mdl::DisplayKeys(m);
+                FillSelectionRecords(app, display, TimelineSelectionBand::ModelBone,
+                                     mdl::KeyPoolCapacity(display), &mdl::DisplayKey::allocated);
             }
         }
     }
     if(app->TimelineSelectionChanged())negative_frames::BeginDrag(app);
     // loc_44A437
-    PanelPaint(app);                               // 0x414610
+    if (!app->TimelineSelectionChanged() &&
+        app->TimelineRangeFirstOffset() < app->TimelineRangeLastOffset() &&
+        app->TimelineRangeFirstBase() < app->TimelineRangeLastBase())
+        timeline_press::ApplyRangeAndPaint(app, !app->TimelineRangeApplyEnabled());
+    else
+        PanelPaint(app);
     SelectionReeval(app);                          // 0x430510
 }
 
@@ -531,11 +475,11 @@ static void ToggleTimelineCell(MMDApp* app, bool shiftActive,
         if (shiftActive)
             selected = 0;
         else
-            app->TimelineSelectionChanged() = 1;
+            app->TimelineSelectionChanged() = timeline_press::existingSelection;
     } else if (!shiftActive) {
         ClearSelectionBitmaps(app);
         selected = 1;
-        app->TimelineSelectionChanged() = 1;
+        app->TimelineSelectionChanged() = timeline_press::newSelection;
     } else {
         selected = 1;
     }
@@ -585,13 +529,13 @@ static void ToggleModelKeyAllocated(MMDApp* app, KeyT& key,
         if (shiftActive)
             key.allocated = 0;
         else
-            app->TimelineSelectionChanged() = 1;
+            app->TimelineSelectionChanged() = timeline_press::existingSelection;
     } else if (shiftActive) {
         key.allocated = 1;
     } else {
         ClearActiveModelFlags(app);
         key.allocated = 1;
-        app->TimelineSelectionChanged() = 1;
+        app->TimelineSelectionChanged() = timeline_press::newSelection;
     }
 }
 
@@ -603,7 +547,7 @@ static void StageRangeRow(MMDApp* app, std::int32_t type,
                                       frameColumn + 1, trackRow + 1);
             app->TimelineRangeApplyEnabled() = 1;
         } else {
-            app->TimelineSelectionChanged() = 1;
+            app->TimelineSelectionChanged() = timeline_press::existingSelection;
         }
     } else {                                   // type == -2, loc_4483F1/0x448AF1
         SetTimelineSelectionRange(app, frameColumn, trackRow,
@@ -613,12 +557,45 @@ static void StageRangeRow(MMDApp* app, std::int32_t type,
         if (!shiftActive) {
             app->SelectionBoxDragging() = 1;
             app->TimelineSelectionChanged() = 0;
-            PanelPaint(app); // Resolve the collapsed row into actual selected keys.
+            timeline_press::ApplyRangeAndPaint(app, true);
             app->ClearTimelineRange();
-            app->TimelineSelectionChanged() = 1;
+            app->TimelineSelectionChanged() = timeline_press::newSelection;
         }
     }
 }
+
+#if !MMD_ORIGINAL_PROFILE
+// Validate both the typed publication and the records consumed by the native
+// click handlers. Repeated references cannot be checked by a reverse link.
+static bool CurrentModelLabelRange(MMDApp& app, int lo, int hi) {
+    namespace rows = timeline_rows;
+    if (lo < 0 || lo > hi || hi >= int(rows::RowCount) || !rows::ModelLayoutCurrent(app)) return false;
+    const auto& view = rows::detail::published.view;
+    const auto& model = *mdl::Mdl(app.SelectedModel());
+    if (!model.boneSelection) return false;
+    for (int row = lo; row <= hi; ++row) {
+        const auto& track = view.rows[row];
+        if (track.ownerSlot != view.modelSlot) return false;
+        const auto type = mdl::DisplayRowType(model, row);
+        switch (track.kind) {
+        case rows::Bone:
+            if (type || BoneListRowBoneIndex(&model, row) != int(track.index)) return false;
+            break;
+        case rows::Morph:
+            if (!model.morphs || morph_display::RowIndex(model, row, type) != int(track.index)) return false;
+            break;
+        case rows::Display:
+            if (type != 1 || model.boneListSelLine != row || model.boneListRowRecord[row] != -999) return false;
+            break;
+        case rows::Group:
+            if (type != track.index || model.boneListRowRecord[row] != -999) return false;
+            break;
+        default: return false;
+        }
+    }
+    return true;
+}
+#endif
 
 // ---- S2 (VA 0x446B01-0x446B9C): margin column (X in (4,20)) ---------------
 // Row-type display toggle, edit mode only; entered with the row gates
@@ -628,11 +605,14 @@ static void StageRangeRow(MMDApp* app, std::int32_t type,
 static void HandleLButtonDown_MarginColumnToggle(MMDApp* app,
                                                  std::int32_t y) {
     if (app->state.optflag[0] == 0) {  // 760 (0x2F8)
+        const auto row = Div14(y - 0xA0);
+#if !MMD_ORIGINAL_PROFILE
+        if (!CurrentModelLabelRange(*app, row, row)) return;
+#endif
         unsigned char* model = app->SelectedModel();
         if (model == nullptr)
             return;
-        const std::int32_t type =
-            mdl::DisplayRowType(*mdl::Mdl(model), Div14(y - 0xA0));
+        const std::int32_t type = mdl::DisplayRowType(*mdl::Mdl(model), row);
         if (type > 0) {
             mdl::DisplayGroup& frame = mdl::DisplayGroups(model)[type];
             frame.flags = (frame.flags == 0) ? 1 : 0;   // cmp/setz toggle
@@ -641,6 +621,33 @@ static void HandleLButtonDown_MarginColumnToggle(MMDApp* app,
     }
     return;
 }
+
+#if !MMD_ORIGINAL_PROFILE
+// Name and grid ranges have separate anchors within the same model or camera view.
+static MMDApp::SelectionAnchor& BindSelectionAnchor(MMDApp& app, const void* model) {
+    auto& anchor = app.selectionAnchor;
+    const int mode = model ? 0 : 1;
+    if (anchor.mode != mode || anchor.model != model) {
+        anchor = {};
+        anchor.mode = mode;
+        anchor.model = model;
+    }
+    return anchor;
+}
+
+static bool CurrentGlobalNameRange(MMDApp& app, int lo, int hi) {
+    constexpr int fixed = timeline_rows::FixedRows;
+    if (lo < 0 || hi >= int(timeline_rows::RowCount)) return false;
+    if (hi < fixed) return timeline_rows::Current(&app) != nullptr;
+
+    // Empty grid cells can start a marquee, but an empty label has no owner.
+    const int first = (std::max)(lo, fixed) - fixed;
+    const int end = hi - fixed + 1;
+    for (int line = first; line < end; ++line)
+        if (app.state.jointLineMap[line] < 0) return false;
+    return timeline_rows::AccessoryRangeCurrent(app, first, end);
+}
+#endif
 
 // ---- S3+S4 (VA 0x446BA1-0x44738F): name column (X in (20,95]) --------------
 // Bone/morph row selection; entered with the row gates already checked.
@@ -663,12 +670,17 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
         };
         const std::int32_t clickedRow = Div14(y - 0xA0);
 #if !MMD_ORIGINAL_PROFILE
-        const bool ctrlActive = app->CtrlModifierActive();
-        const bool shiftActive = app->ShiftModifierActive();
-        const bool keepExisting = ctrlActive;
+        const auto& anchor = app->selectionAnchor;
+        const bool extend = app->ShiftModifierActive() && anchor.mode == 1 &&
+                            !anchor.model && anchor.nameRow >= 0;
+        const int start = extend ? anchor.nameRow : clickedRow;
+        const int lo = std::min(start, clickedRow);
+        const int hi = std::max(start, clickedRow);
+        if (!CurrentGlobalNameRange(*app, lo, hi)) return;
+        const bool keepExisting = app->CtrlModifierActive();
 #else
-        const bool ctrlActive = false;
-        const bool shiftActive = false;
+        if (clickedRow >= 4 && !timeline_rows::AccessoryRangeCurrent(*app, clickedRow - 4, clickedRow - 3))
+            return;
         const bool keepExisting = app->ShiftModifierActive();
 #endif
         const auto clearCameraRows = [&] {
@@ -681,11 +693,8 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
             app->ClearGlobalTimelineTrackSelection();  // 0xA03E4..0xA03E7
         };
 #if !MMD_ORIGINAL_PROFILE
-        if (shiftActive && app->selectionAnchor.mode == 1 &&
-            app->selectionAnchor.nameRow >= 0 && clickedRow >= 0 && clickedRow < 200) {
-            if (!ctrlActive) clearCameraRows();
-            const std::int32_t lo = std::min(app->selectionAnchor.nameRow, clickedRow);
-            const std::int32_t hi = std::max(app->selectionAnchor.nameRow, clickedRow);
+        if (extend) {
+            if (!keepExisting) clearCameraRows();
             for (std::int32_t r = lo; r <= hi; ++r) {
                 if (r < 4) {
                     app->GlobalTrackSelected(kColumnBands[r].track) = 1;
@@ -706,11 +715,7 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
             clearCameraRows();
         }
 #if !MMD_ORIGINAL_PROFILE
-        if (clickedRow >= 0 && clickedRow < 200) {
-            app->selectionAnchor.model = nullptr;
-            app->selectionAnchor.mode = 1;
-            app->selectionAnchor.nameRow = clickedRow;
-        }
+        BindSelectionAnchor(*app, nullptr).nameRow = clickedRow;
 #endif
         // loc_447210: column-band toggles (band selected by this+8) - four
         // isomorphic {y-range, global-track} blocks merged into the table
@@ -754,8 +759,21 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
 
     // ---- edit-mode name column: clear stale selection state ---------
     // (0x446BC7-0x446C8A)
+#if !MMD_ORIGINAL_PROFILE
+    const bool ctrlModel = app->CtrlModifierActive();
+    const int clickedModelRow = Div14(y - 0xA0);
+    const auto& anchor = app->selectionAnchor;
+    if (app->SelectedModelSlot() >= kModelSlotCount) return;
+    const bool extend = app->ShiftModifierActive() && anchor.mode == 0 &&
+                        anchor.model == ActiveModel(app) && anchor.nameRow >= 0;
+    const int start = extend ? anchor.nameRow : clickedModelRow;
+    const int lo = std::min(start, clickedModelRow);
+    const int hi = std::max(start, clickedModelRow);
+    if (!CurrentModelLabelRange(*app, lo, hi)) return;
+#else
     if (ActiveModel(app) == nullptr)
         return;
+#endif
     const auto clearModelRows = [&] {
         unsigned char* m0 = ActiveModel(app);
         const std::int32_t boneCount =
@@ -772,17 +790,10 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
         mikumikustudio::mdl::Mdl(ActiveModel(app))->displayKeyframesPresent = 0;
     };
 #if !MMD_ORIGINAL_PROFILE
-    const bool ctrlModel = app->CtrlModifierActive();
-    const bool shiftModel = app->ShiftModifierActive();
-    const std::int32_t clickedModelRow = Div14(y - 0xA0);
-    if (shiftModel && app->selectionAnchor.mode == 0 &&
-        app->selectionAnchor.model == ActiveModel(app) &&
-        app->selectionAnchor.nameRow >= 0 && clickedModelRow >= 0 && clickedModelRow < 200) {
-        if (!ctrlModel) clearModelRows();
+    if (!ctrlModel) clearModelRows();
+    if (extend) {
         unsigned char* m = ActiveModel(app);
         mdl::ModelRecord* const record = mikumikustudio::mdl::Mdl(m);
-        const std::int32_t lo = std::min(app->selectionAnchor.nameRow, clickedModelRow);
-        const std::int32_t hi = std::max(app->selectionAnchor.nameRow, clickedModelRow);
         const std::int32_t morphCount =
             static_cast<std::int32_t>(mikumikustudio::mdl::FacialFrameCount(*record));
         for (std::int32_t r = lo; r <= hi; ++r) {
@@ -804,12 +815,7 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
         PostLanguageSweep2(app);
         return;
     }
-    if (!ctrlModel) clearModelRows();
-    if (clickedModelRow >= 0 && clickedModelRow < 200) {
-        app->selectionAnchor.model = ActiveModel(app);
-        app->selectionAnchor.mode = 0;
-        app->selectionAnchor.nameRow = clickedModelRow;
-    }
+    BindSelectionAnchor(*app, ActiveModel(app)).nameRow = clickedModelRow;
 #else
     if (!app->ShiftModifierActive()) {
         clearModelRows();
@@ -846,13 +852,7 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
             // the state but showed nothing until some later repaint.
             PostLanguageSweep(app);
             // via 0x44702D
-        } else if (BoneListRowMorphIndex(record, row) >= 0) {
-            // Any negative record other than the -999 sentinel is a morph row
-            // and encodes its morph index as -1-idx; -999 (a row without a
-            // record) skips the morph search and falls through to the row-type
-            // dispatch below, exactly like the original's
-            // `test edx,edx / js` + `cmp edx,0xFFFFFC19 / je` pair.
-            const std::int32_t want = BoneListRowMorphIndex(record, row);
+        } else if (const auto want = BoneListRowMorphIndex(record, row); want >= 0) {
             const std::int32_t morphCount =
                 static_cast<std::int32_t>(mikumikustudio::mdl::FacialFrameCount(*mikumikustudio::mdl::Mdl(m)));
             int i = 0;
@@ -916,11 +916,9 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
                         }
                     }
                     // Morph value spin/text sync (0x446FB4-0x447027):
-                    // spin gets (int)(value*100.0), text gets "%5.4f"
                     const float v = mikumikustudio::mdl::Morphs(m)[
                         mikumikustudio::mdl::Mdl(m)->selectedMorphs[panelIndex]].value;
-                    SendMessageA(hSpin, TBM_SETPOS, 1,
-                                 static_cast<LPARAM>(static_cast<std::int32_t>(v * 100.0)));
+                    SendMessageA(hSpin, TBM_SETPOS, 1, ui::HundredthTick(v));
                     char valBuf[0x64];
                     sprintf_s(valBuf, 0x64u, "%5.4f", static_cast<double>(v));
                     SetWindowTextA(hText, valBuf);
@@ -968,18 +966,16 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
         // for each record whose type byte (record+0x28, read signed like
         // the original movsx) matches the clicked row type, toggle the
         // selection flag of the bone named by the uint16 at record+0x2A.
-        for (int i = 0;
-             i < static_cast<int>(mdl::Mdl(m)->rigidBodyCount); ++i) {
-            mdl::FrameGroup& rigid = mdl::RigidGroups(m)[i];
-            if (mikumikustudio::mdl::FrameGroupIndex(rigid) == type) {
-                const std::int32_t boneIdx = mikumikustudio::mdl::FrameTargetIndex(rigid);
-                unsigned char* p =
-                    mikumikustudio::mdl::Mdl(m)->boneSelection + boneIdx;
-                if (*p != 0)
-                    *p = 0;
-                else
-                    *p = 1;
-            }
+        // PMX permits several rows in the same group to refer to one bone.
+        // Reuse the morph scratch space and toggle each target once.
+        selected.assign(model.boneCount, 0);
+        for (std::uint32_t i = 0; i < model.rigidBodyCount; ++i) {
+            const auto& rigid = mdl::RigidGroups(m)[i];
+            if (mdl::FrameGroupIndex(rigid) != type) continue;
+            const auto bone = mdl::FrameTargetIndex(rigid);
+            if (bone >= model.boneCount || selected[bone]) continue;
+            selected[bone] = 1;
+            model.boneSelection[bone] = !model.boneSelection[bone];
         }
         PostLanguageSweep(app);
         PostLanguageSweep2(app);
@@ -993,12 +989,20 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
 // the three-stage row-type chain.  Both converge on SelectionStats
 // (loc_448EEB).
 static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
-                                              std::int32_t x,
-                                              std::int32_t y) {
+                                              std::int32_t x, std::int32_t y,
+                                              const MainPanelVerticalLayout& layout) {
     if (app->PlaybackActive() != 0)
         return;
-    const auto negativeCell=std::int64_t(app->state.timelineStartFrame)+Div13(x-100);
+    const auto negativeCell=std::int64_t(app->state.timelineStartFrame)+layout.FrameColumn(x);
     if(negativeCell<0 && negativeCell>=frame_limits::minimum) {
+        const int row = Div14(y - 160);
+#if !MMD_ORIGINAL_PROFILE
+        if (!app->CameraMode() && !CurrentModelLabelRange(*app, row, row)) return;
+#endif
+        if (app->CameraMode() && y >= 0xD8) {
+            const auto line = Div14(y - 0xD8);
+            if (!timeline_rows::AccessoryRangeCurrent(*app, line, line + 1)) return;
+        }
         app->TimelineSelectionChanged()=0;
         app->ClearTimelineRange();
 #if !MMD_ORIGINAL_PROFILE
@@ -1006,24 +1010,25 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
 #else
         const bool multi=app->ShiftModifierActive();
 #endif
-        const bool selected=negative_frames::CellSelected(app,int(negativeCell),Div14(y-160));
+        const bool selected=negative_frames::CellSelected(app,int(negativeCell),row);
         if(!multi && !selected)ClearTimelineKeySelection(app);
-        const bool hit=selected && !multi ? true : negative_frames::SelectCell(app,int(negativeCell),Div14(y-160),multi);
-        app->TimelineSelectionChanged()=hit && !multi;
+        const bool hit=selected && !multi ? true : negative_frames::SelectCell(app,int(negativeCell),row,multi);
+        if (hit && !multi)
+            app->TimelineSelectionChanged() = selected ? timeline_press::existingSelection : timeline_press::newSelection;
         SelectionStats(app,x,y,hwnd);
         if(!negative_frames::BoundDragActive(app))SelectionReeval(app);
         return;
     }
-    app->TimelineSelectionChanged() = 0;
-    app->ClearTimelineRange();
     if (app->state.optflag[0] != 0) {  // 760 (0x2F8)
+        app->TimelineSelectionChanged() = 0;
+        app->ClearTimelineRange();
         // ---- S5a: display-mode selection columns --------------------
         // (0x4473DA-0x4479BB) band selected by this+8, row by
         // (x-100)/13 (magic 0x4EC4EC4F, sar 2).  Selection indices are
         // latched into locals (rigid/joint/ik/morph); when none of the
         // five bands hit and mode != 3 the four selection bitmaps are
         // cleared wholesale (0x447990-0x447A48).
-        const std::int32_t rowD = Div13(x - 0x64);
+        const std::int32_t rowD = layout.FrameColumn(x);
         const std::int32_t rowY = Div14(y - 0xA0);
         std::int32_t bandIdx = -1;  // var_194 / hWnd var / var_198 / wParam var
         std::int32_t joint2dIdx = -1;                        // var_18C
@@ -1045,14 +1050,22 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
             {0xCA, 0xD8, app->state.rowHitBand3, GravityKeySelected}, // morph
         };
 #if !MMD_ORIGINAL_PROFILE
-        if (rangeShift && app->selectionAnchor.mode == 1 &&
+        const auto anchorColumn = std::int64_t(app->selectionAnchor.timelineCol) +
+            app->selectionAnchor.timelineFirstFrame - app->TimelineStartFrame();
+        if (rangeShift && app->selectionAnchor.mode == 1 && !app->selectionAnchor.model &&
+            anchorColumn >= 0 &&
+            anchorColumn < timeline_rows::detail::painted.columns &&
             app->selectionAnchor.timelineCol >= 0 && app->selectionAnchor.timelineRow >= 0 &&
             rowD >= 0 && rowD < 200 && rowY >= 0 && rowY < 200) {
-            if (!ctrlActive) ClearSelectionBitmaps(app);
-            const std::int32_t cLo = std::max(0, std::min(app->selectionAnchor.timelineCol, rowD));
-            const std::int32_t cHi = std::min(199, std::max(app->selectionAnchor.timelineCol, rowD));
+            const std::int32_t cLo = std::min(int(anchorColumn), rowD);
+            const std::int32_t cHi = std::max(int(anchorColumn), rowD);
             const std::int32_t rLo = std::max(0, std::min(app->selectionAnchor.timelineRow, rowY));
             const std::int32_t rHi = std::min(199, std::max(app->selectionAnchor.timelineRow, rowY));
+            const auto fixedMask = (1u << (std::min)(rHi + 1, 4)) - (1u << (std::min)(rLo, 4));
+            if (!timeline_rows::FixedRangeCurrent(*app, fixedMask, cLo, cHi + 1)) return;
+            if (!timeline_rows::AccessoryRangeCurrent(*app, (std::max)(0, rLo - 4), rHi - 3, cLo, cHi + 1))
+                return;
+            if (!ctrlActive) ClearSelectionBitmaps(app);
             for (std::int32_t r = rLo; r <= rHi; ++r) {
                 if (r < 4) {
                     for (std::int32_t c = cLo; c <= cHi; ++c) {
@@ -1062,11 +1075,11 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
                 } else {
                     const std::int32_t jrow = r - 4;
                     const std::int32_t slotIdx = app->state.jointLineMap[jrow];
-                    if (slotIdx >= 0 && app->AccessoryKeys(slotIdx) != nullptr) {
-                        unsigned char* slot = reinterpret_cast<unsigned char*>(app->AccessoryKeys(slotIdx));
+                    if (slotIdx >= 0) {
+                        auto* keys = app->AccessoryKeys(slotIdx);
                         for (std::int32_t c = cLo; c <= cHi; ++c) {
                             const std::int32_t idx = app->state.rowHitAcc[c * 0xC8 + jrow];
-                            if (idx >= 0) *(slot + idx * 0x3C + 0x18) = 1;
+                            if (idx >= 0) keys[idx].selected = 1;
                         }
                     }
                 }
@@ -1074,12 +1087,16 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
             SelectionStats(app, x, y, hwnd);
             return;
         }
-        if (rowD >= 0 && rowD < 200 && rowY >= 0 && rowY < 200) {
-            app->selectionAnchor.model = nullptr;
-            app->selectionAnchor.mode = 1;
-            app->selectionAnchor.timelineCol = rowD;
-            app->selectionAnchor.timelineRow = rowY;
-        }
+#endif
+        if (rowD < 0 || rowD >= 200 || rowY < 0 || rowY >= 200) return;
+        if (rowY < 4 && !timeline_rows::FixedRangeCurrent(*app, 1u << rowY, rowD, rowD + 1)) return;
+        if (rowY >= 4 && !timeline_rows::AccessoryRangeCurrent(*app, rowY - 4, rowY - 3, rowD, rowD + 1))
+            return;
+#if !MMD_ORIGINAL_PROFILE
+        auto& anchor = BindSelectionAnchor(*app, nullptr);
+        anchor.timelineCol = rowD;
+        anchor.timelineFirstFrame = app->TimelineStartFrame();
+        anchor.timelineRow = rowY;
 #endif
         for (const TimelineBandHit& band : bands) {
             if (y < band.yMin || y >= band.yMax)
@@ -1093,26 +1110,11 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
             const std::int32_t jrow = Div14(y - 0xD8);
             const std::int32_t slotIdx =
                 app->state.jointLineMap[jrow];
-            const std::int32_t col = Div13(x - 0x64);
+            const std::int32_t col = layout.FrameColumn(x);
             joint2dIdx =
                 app->state.rowHitAcc[col * 0xC8 + jrow];
-            if (joint2dIdx >= 0) {
-                unsigned char* slot = reinterpret_cast<unsigned char*>(
-                    app->AccessoryKeys(slotIdx));
-                unsigned char* rec = slot + joint2dIdx * 0x3C + 0x18;
-                if (*rec != 0) {
-                    if (shiftActive)
-                        *rec = 0;
-                    else
-                        app->TimelineSelectionChanged() = 1;
-                } else if (!shiftActive) {
-                    ClearSelectionBitmaps(app);
-                    *rec = 1;
-                    app->TimelineSelectionChanged() = 1;
-                } else {
-                    *rec = 1;
-                }
-            }
+            if (joint2dIdx >= 0)
+                ToggleTimelineCell(app, shiftActive, app->AccessoryKeys(slotIdx)[joint2dIdx].selected);
         }
         // loc_447990: no band hit at all -> wholesale bitmap clear
         if (bandIdx == -1 && joint2dIdx == -1 && !shiftActive) {
@@ -1127,24 +1129,31 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
     // each toggling one flag of the active model; the shared
     // selection-change point (loc_448EEB) runs the selection stats.
     else {
-        if (ActiveModel(app) == nullptr)
+        if (app->SelectedModelSlot() >= kModelSlotCount || ActiveModel(app) == nullptr)
             return;
-        const std::int32_t col = Div13(x - 0x64);
+        const std::int32_t col = layout.FrameColumn(x);
         const std::int32_t row = Div14(y - 0xA0);
 #if !MMD_ORIGINAL_PROFILE
         const bool ctrlActive = app->CtrlModifierActive();
         const bool rangeShift = app->ShiftModifierActive();
         const bool shiftActive = ctrlActive;
-        if (rangeShift && app->selectionAnchor.mode == 0 &&
+        const auto anchorColumn = std::int64_t(app->selectionAnchor.timelineCol) +
+            app->selectionAnchor.timelineFirstFrame - app->TimelineStartFrame();
+        if (rangeShift && app->selectionAnchor.mode == 0 && anchorColumn >= 0 &&
+            anchorColumn < timeline_rows::detail::painted.columns &&
             app->selectionAnchor.model == ActiveModel(app) &&
             app->selectionAnchor.timelineCol >= 0 && app->selectionAnchor.timelineRow >= 0 &&
             col >= 0 && col < 200 && row >= 0 && row < 200) {
-            if (!ctrlActive) ClearActiveModelFlags(app);
             unsigned char* m = ActiveModel(app);
-            const std::int32_t cLo = std::max(0, std::min(app->selectionAnchor.timelineCol, col));
-            const std::int32_t cHi = std::min(199, std::max(app->selectionAnchor.timelineCol, col));
-            const std::int32_t rLo = std::max(0, std::min(app->selectionAnchor.timelineRow, row));
-            const std::int32_t rHi = std::min(199, std::max(app->selectionAnchor.timelineRow, row));
+            const std::int32_t cLo = std::min(int(anchorColumn), col);
+            const std::int32_t cHi = std::max(int(anchorColumn), col);
+            if (app->selectionAnchor.timelineRow >= int(timeline_rows::RowCount)) return;
+            const std::int32_t rLo = std::min(app->selectionAnchor.timelineRow, row);
+            const std::int32_t rHi = std::max(app->selectionAnchor.timelineRow, row);
+            if (!timeline_rows::ModelRangeCurrent(*app, cLo, cHi + 1, rLo, rHi + 1)) return;
+            app->TimelineSelectionChanged() = 0;
+            app->ClearTimelineRange();
+            if (!ctrlActive) ClearActiveModelFlags(app);
             for (std::int32_t c = cLo; c <= cHi; ++c) {
                 for (std::int32_t r = rLo; r <= rHi; ++r) {
                     const std::int32_t cell = c * 0xC8 + r;
@@ -1159,14 +1168,21 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
                     else if (bn == -10) mdl::BoneKeys(m)[0].allocated = 1;
                 }
             }
+            // Aggregate cells have no individual slot in the hit tables.
+            SetTimelineSelectionRange(app, cLo, rLo, cHi + 1, rHi + 1);
             SelectionStats(app, x, y, hwnd);
             return;
         }
+#endif
+        if (!timeline_rows::ModelRangeCurrent(*app, col, col + 1, row, row + 1)) return;
+        app->TimelineSelectionChanged() = 0;
+        app->ClearTimelineRange();
+#if !MMD_ORIGINAL_PROFILE
         if (col >= 0 && col < 200 && row >= 0 && row < 200) {
-            app->selectionAnchor.model = ActiveModel(app);
-            app->selectionAnchor.mode = 0;
-            app->selectionAnchor.timelineCol = col;
-            app->selectionAnchor.timelineRow = row;
+            auto& anchor = BindSelectionAnchor(*app, ActiveModel(app));
+            anchor.timelineCol = col;
+            anchor.timelineFirstFrame = app->TimelineStartFrame();
+            anchor.timelineRow = row;
         }
 #else
         const bool shiftActive = app->ShiftModifierActive();
@@ -1195,12 +1211,6 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
             ToggleModelKeyAllocated(app,
                 mikumikustudio::mdl::MorphKeys(ActiveModel(app))[0],
                 shiftActive);
-        } else if (morphType == -1) {               // loc_4483B8
-            StageRangeRow(app, morphType, shiftActive,
-                          Div13(x - 0x64), Div14(y - 0xA0));
-        } else if (morphType == -2) {               // loc_4483F1
-            StageRangeRow(app, morphType, shiftActive,
-                          Div13(x - 0x64), Div14(y - 0xA0));
         }
         // stage 3 (loc_4485FB): bone-type flags, model+0x26E0 0x3C flag
         // stride with flag at +0x38
@@ -1213,13 +1223,13 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
             ToggleModelKeyAllocated(app,
                 mikumikustudio::mdl::BoneKeys(ActiveModel(app))[0],
                 shiftActive);
-        } else if (boneType == -1) {                // loc_448AB8
-            StageRangeRow(app, boneType, shiftActive,
-                          Div13(x - 0x64), Div14(y - 0xA0));
-        } else if (boneType == -2) {                // loc_448AF1
-            StageRangeRow(app, boneType, shiftActive,
-                          Div13(x - 0x64), Div14(y - 0xA0));
         }
+        // A folded header can represent both kinds. StageRangeRow can
+        // repaint both maps, so decide from the two original hits once.
+        if (morphType == -1 || boneType == -1)
+            StageRangeRow(app, -1, shiftActive, col, row);
+        else if (morphType == -2 || boneType == -2)
+            StageRangeRow(app, -2, shiftActive, col, row);
         // loc_448CFB: none of the three stages hit -> wholesale
         // active-model flag clear (unless mode == 3)
         if (ikType == 0 && morphType == 0 && boneType == 0 && !shiftActive)
@@ -1236,7 +1246,7 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
 // physics/audio.
 static void HandleLButtonDown_FrameStripHit(MMDApp* app, HWND hwnd,
                                             std::int32_t x, std::int32_t y,
-                                            std::int32_t sidebar) {
+                                            const MainPanelVerticalLayout& layout) {
     if (app->PlaybackActive() != 0)
         return;
     app->CameraAttachmentTransformSuppressed() = 0;
@@ -1267,7 +1277,7 @@ static void HandleLButtonDown_FrameStripHit(MMDApp* app, HWND hwnd,
     // scrollbar 0x1A1 sync (0x44A520-0x44A5BA): frame =
     // (x-100)/13 + scroll offset; EM_SETSEL (0xB1) to the end of the old
     // text, then WM_SETTEXT (0xC2) with the new frame
-    const auto clickedFrame=std::int64_t(Div13(x-0x64))+app->state.timelineStartFrame;
+    const auto clickedFrame=std::int64_t(layout.FrameColumn(x))+app->state.timelineStartFrame;
     if(clickedFrame<frame_limits::minimum||clickedFrame>frame_limits::maximum)return;
     app->state.currentFrame=static_cast<std::int32_t>(clickedFrame);
     const LRESULT textLen = GetWindowTextLengthA(GetDlgItem(hwnd, panel::kCurrentFrameEdit));
@@ -1379,20 +1389,25 @@ bool BeginInterpolationControlDrag(MMDApp* app, POINT pointer) {
     if (!PtInRect(&plot, pointer)) return false;
     const POINT design = BottomCurveDesignPoint(plot, pointer);
     const auto& cache = app->state.interpCurveControlCache;
-    constexpr int hitRadius = interpolation_ui::kHandleRadius + 1;
-    for (int handle = 0; handle < 2; ++handle) {
-        const int offset = handle * 2;
-        const int x = static_cast<std::int8_t>(cache[offset]);
-        const int y = static_cast<std::int8_t>(cache[offset + 1]);
-        if (std::abs(design.x - x) > hitRadius || std::abs(design.y - y) > hitRadius)
-            continue;
-        if (auto* model = ActiveModel(app))
-            SnapshotSelectedKeysForUndo(model, app->state.currentFrame);
-        app->PendingTimelineSelectionRow() = handle == 0
-            ? TimelineSelectionRow::Bone : TimelineSelectionRow::Morph;
-        return true;
-    }
-    return false;
+    const auto grip = [&](int i) -> POINT {
+        return {static_cast<std::int8_t>(cache[i]), static_cast<std::int8_t>(cache[i + 1])};
+    };
+    const auto handle = interpolation_ui::HitControl(false, design, grip(0), grip(2));
+    if (!handle) return false;
+#if !MMD_ORIGINAL_PROFILE
+    if (curve_host::MainRoutesCurvePress(*app) || plugins::BoneCommandHistory(app) ||
+        negative_frames::HasSelectedInterpolationKey(*app, app->CameraMode() ? nullptr : app->SelectedModel())) {
+        if (!interpolation_ui::BeginRateDraft(*app, handle, pointer, plot)) {
+            if (GetCapture() == app->MainWindow()) ReleaseCapture();
+            return true;
+        }
+    } else
+#endif
+    if (auto* model = ActiveModel(app))
+        SnapshotSelectedKeysForUndo(model, app->state.currentFrame);
+    app->PendingTimelineSelectionRow() = handle == 1
+        ? TimelineSelectionRow::Bone : TimelineSelectionRow::Morph;
+    return true;
 }
 
 void HandleLButtonDown(MMDApp* app) {
@@ -1414,7 +1429,7 @@ void HandleLButtonDown(MMDApp* app) {
     // Controls move as one layout batch before each repaint. Gates as in the
     // original): y <= bottom-0x9E(158) && x <= sidebar+6 &&
     // [0xA0D38]==0 && sidebar <= x.
-    if (clientY <= layout.bottomTop + 2 && x <= sidebar + 6 &&
+    if (!IsSidebarHidden(app) && clientY <= layout.bottomTop + 2 && x <= sidebar + 6 &&
         app->FloatingWindow() == nullptr && sidebar <= x) {
 #if !MMD_ORIGINAL_PROFILE
         // Claim before invoking plugin refresh: it may dispatch another input
@@ -1454,33 +1469,41 @@ void HandleLButtonDown(MMDApp* app) {
     //   var_1A0 = y < bottom - 0xF8 (248) ; var_190 = y > 0xA0 (160)
     const int y = layout.DesignY(clientY);
     const int timelineX = layout.DesignX(x);
-    const int timelineRight = layout.DesignX(sidebar - layout.Pixels(18));
-    const bool rowGateY = y > 0xA0 && y < 0xA0 + 200 * 14 && clientY < layout.timelineBottom;
+    const auto hits = layout.TimelineHits(sidebar);
+    const POINT point{x, clientY};
+#if !MMD_ORIGINAL_PROFILE
+    // ---- timeline name-column right-edge resize grip
+    const int nameGripX = layout.Pixels(6) + layout.Pixels(layout.nameColumnRight - 6);
+    if (!IsSidebarHidden(app) && clientY >= layout.GridTop() && clientY < layout.timelineBottom &&
+        x >= nameGripX - 3 && x <= nameGripX + 3) {
+        app->timelineNameResizeDragging = true;
+        SetCapture(hwnd);
+        return;
+    }
+#endif
 
     // ---- S2: margin column (X in (4,20)): row-type display toggle
-    if (rowGateY && timelineX > 4 && timelineX < 0x14) {
+    if (PtInRect(&hits.margin, point)) {
         HandleLButtonDown_MarginColumnToggle(app, y);
         return;
     }
 
     // ---- S3: name column (X in (20,95]): bone/morph row selection
-    if (rowGateY && timelineX > 0x14 && timelineX <= 0x5F) {
+    if (PtInRect(&hits.tracks, point)) {
         HandleLButtonDown_NameColumnHit(app, hwnd, y);
         return;
     }
 
     // ---- S5: main area (X in (95, sidebar-18) && row gates) --------------
     // (0x447390-0x447A4C) gate fail falls into the frame strip check.
-    if (rowGateY && timelineX > 0x5F && timelineX < timelineRight &&
-        Div13(timelineX - 100) < layout.FrameColumns(sidebar)) {
-        HandleLButtonDown_TimelineAreaHit(app, hwnd, timelineX, y);
+    if (PtInRect(&hits.grid, point)) {
+        HandleLButtonDown_TimelineAreaHit(app, hwnd, timelineX, y, layout);
         return;
     }
 
     // ---- S7: header strip (y in (144,160))
-    if (timelineX < timelineRight && y > 0x90 && y < 0xA0 && timelineX > 0x64 &&
-        Div13(timelineX - 100) < layout.FrameColumns(sidebar)) {
-        HandleLButtonDown_FrameStripHit(app, hwnd, timelineX, y, sidebar);
+    if (PtInRect(&hits.ruler, point)) {
+        HandleLButtonDown_FrameStripHit(app, hwnd, timelineX, y, layout);
         return;
     }
 }

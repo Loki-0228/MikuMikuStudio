@@ -1,6 +1,10 @@
 #include "mikumikustudio/frame_limits.hpp"
 #include "curve_editor_selection.hpp"
 #include "../animation/native_curve_sample.hpp"
+#include "../animation/bone_curve_limits.hpp"
+#include "../animation/value_handle.hpp"
+#include "../animation/negative_value.hpp"
+#include "../animation/negative_selection.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_curve.hpp"
@@ -14,6 +18,8 @@
 #include <commdlg.h>
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "interpolation_curve_handles.hpp"
+#include "curve_publication.hpp"
+#include "interpolation_link_state.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/animation_curve_motion.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -35,7 +41,9 @@
 #include <cstring>
 #include <memory>
 #include <cstdlib>
+#include <limits>
 #include "mikumikustudio/global_key_layout.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/history_runtime.hpp"
 #include "../plugins/native_history_commands.hpp"
@@ -44,6 +52,9 @@
 #include "../plugins/shared_history.hpp"
 #include "../plugins/native_curve_commands.hpp"
 #include "../plugins/native_bone_curve_write.hpp"
+#include "../plugins/ui_curve_draft.hpp"
+#include "../plugins/ui_curve_options.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #endif
@@ -51,13 +62,16 @@
 #include "settings_json.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 
-namespace mikumikustudio { void RefreshAfterFrameApply(MMDApp*); }
+namespace mikumikustudio {
+void RefreshAfterFrameApply(MMDApp*);
+void CurvePanelRepaint(MMDApp*);
+}
 
 namespace mikumikustudio::curve_host {
 namespace {
 #if !MMD_ORIGINAL_PROFILE
 constexpr int kInterpolationMode = 32940;
-constexpr int kInterpolationRate = 32941, kInterpolationAxis = 32943;
+constexpr int kInterpolationRate = kMainRateInterpolationCommand, kInterpolationAxis = 32943;
 struct MiniValueDrag {
     unsigned char* model = nullptr;
     MorphModelIdentity identity;
@@ -71,17 +85,94 @@ struct MiniValueDrag {
     POINT pointer{};
     RECT plot{};
     std::wstring label;
+    std::vector<int> selected;
+    std::uint64_t scene = 0;
+    int channel = -1;
+    negative_frames::ValueSource incoming;
+    interpolation_ui::DraftSource journal;
 };
 struct MiniValuePanel {
-    bool value = false;
-    int axis = -1;
+    bool mainRoutedPress = false;
     std::optional<MiniValueDrag> drag;
 };
-std::map<MMDApp*,MiniValuePanel> interpolationPanels;
+struct InterpolationEditor {
+    InterpolationSettings settings;
+    MiniValuePanel panel;
+    HWND channel = nullptr, link = nullptr;
+};
+thread_local std::map<const MMDApp*,InterpolationEditor> interpolationEditors;
+void ChangeChannel(InterpolationSettings& settings, bool camera, int channel) noexcept {
+    if (settings.channel == channel && settings.cameraChannel == camera) return;
+    const auto axes = plugins::ChannelAxes(camera ? MMS_TIMELINE_CAMERA : MMS_TIMELINE_BONE, unsigned(channel));
+    if (settings.cameraChannel != camera || settings.axis < axes.first || settings.axis >= axes.last)
+        settings.axis = -1;
+    settings.channel = channel;
+    settings.cameraChannel = camera;
+    ++settings.revision;
+}
+void ChangeLink(MMDApp& app, InterpolationSettings& settings, bool linked) noexcept {
+    if (settings.linked == linked) return;
+    settings.linked = linked;
+    interpolation_ui::LinkChanged(app);
+}
+
+void SyncControl(MMDApp& app, HWND child, bool combo) {
+    // A message can re-enter and destroy the owner. Never hold a map
+    // reference across the call or transfer a value to a replacement view.
+    const auto current = SendMessageW(child,combo ? CB_GETCURSEL : BM_GETCHECK,0,0);
+    const auto it = interpolationEditors.find(&app);
+    if (it == interpolationEditors.end()) return;
+    auto& editor = it->second;
+    if (combo && editor.channel == child) ChangeChannel(editor.settings,app.CameraMode()!=0,int(current));
+    if (!combo && editor.link == child) ChangeLink(app,editor.settings,current == BST_CHECKED);
+}
+
+// Programmatic combo/checkbox changes do not send a notification to the
+// parent. Listen at the native adapter, including loads and keyboard toggles.
+LRESULT CALLBACK InterpolationControl(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
+    auto* app = reinterpret_cast<MMDApp*>(data);
+    const bool combo = id == panel::kInterpCurveCombo;
+    if (msg == WM_NCDESTROY) {
+        const auto it = interpolationEditors.find(app);
+        if (it != interpolationEditors.end()) {
+            auto& bound = combo ? it->second.channel : it->second.link;
+            if (bound == hwnd) bound = nullptr;
+        }
+        RemoveWindowSubclass(hwnd,InterpolationControl,id);
+    }
+    const auto result = DefSubclassProc(hwnd,msg,wp,lp);
+    if (combo ? (msg == CB_SETCURSEL || (msg == CB_RESETCONTENT && !ResettingChannelList(*app)) || msg == CB_DELETESTRING ||
+                 msg == CB_SELECTSTRING || msg == CB_INSERTSTRING) : msg == BM_SETCHECK) {
+        if (IsWindow(hwnd) && interpolationEditors.count(app)) SyncControl(*app,hwnd,combo);
+    }
+    return result;
+}
+
+void BindInterpolationControl(MMDApp& app, HWND child, int id, bool restore) {
+    if (!child || (id != panel::kInterpCurveCombo && id != panel::kPhysicsFrameCheckbox)) return;
+    auto it = interpolationEditors.find(&app);
+    if (it == interpolationEditors.end()) return;
+    const bool combo = id == panel::kInterpCurveCombo;
+    const auto settings = it->second.settings;
+    if ((combo ? it->second.channel : it->second.link) == child) return;
+    if (restore) {
+        if (combo) {
+            EnsureInterpChannelCombo(&app,true);
+            const auto* live=Settings(app);
+            if (!live || GetDlgItem(app.MainWindow(),id)!=child) return;
+            SendMessageW(child,CB_SETCURSEL,live->Valid(app.CameraMode()!=0) ? live->channel : -1,0);
+        } else SendMessageW(child,BM_SETCHECK,settings.linked ? BST_CHECKED : BST_UNCHECKED,0);
+        it = interpolationEditors.find(&app);
+        if (it == interpolationEditors.end() || GetDlgItem(app.MainWindow(),id) != child) return;
+    }
+    if (!SetWindowSubclass(child,InterpolationControl,id,reinterpret_cast<DWORD_PTR>(&app))) return;
+    (combo ? it->second.channel : it->second.link) = child;
+    SyncControl(app,child,combo);
+}
 MiniValuePanel* ActiveValuePanel(MMDApp&);
-int MiniAxis(MMDApp&,const MiniValuePanel&);
+int MiniAxis(MMDApp&);
 void UpdateInterpolationCaption(MMDApp&);
-bool InterpolationPanelMessage(MMDApp&,UINT,WPARAM,LPARAM);
+bool InterpolationPanelMessage(MMDApp&,UINT,WPARAM,LPARAM,bool fromMain = false);
 #endif
 
 const wchar_t* Text(unsigned lang,const wchar_t*ja,const wchar_t*en,const wchar_t*zh){return lang==0?ja:lang==1?en:zh;}
@@ -220,11 +311,12 @@ std::vector<int> NativeSelection(Key* keys,std::size_t capacity,std::size_t root
     if(!keys||root>=capacity)return frames;
     std::size_t slot=root;
     for(std::size_t visited=0;visited<capacity;++visited){
-        if(slot>=capacity||(!chain.empty()&&keys[slot].frame<=keys[chain.back()].frame))return {};
-        chain.push_back(slot);
+        if(selected)chain.push_back(slot);
+        else if(SelectionFlag(keys[slot]))frames.push_back(int(keys[slot].frame));
         if(!keys[slot].next)break;
-        slot=keys[slot].next;
-        if(visited+1==capacity)return {};
+        const auto next=std::size_t(keys[slot].next);
+        if(next>=capacity||keys[next].frame<=keys[slot].frame||visited+1==capacity)return {};
+        slot=next;
     }
     if(selected){
         curve_editor::FrameSelectionCursor wanted(*selected);
@@ -242,6 +334,7 @@ void BindSelection(curve_editor::Source& source,MMDApp* app,Callback callback){
         if(app->PlaybackActive())return;
         if(callback(channel,nullptr)==frames)return;
         callback(channel,&frames);
+        plugins::NotifyTimelineSelectionChanged(app);
         // This updates selected keys, not a native timeline drag. Arming
         // TimelineSelectionChanged here makes viewport mouse moves re-seek
         // the model and discard manually edited bone rotation/translation.
@@ -510,6 +603,22 @@ void ShowMorphControls(MMDApp* app){
         EnableWindow(button,(mask&(1u<<lane))!=0);
     }
 }
+#if !MMD_ORIGINAL_PROFILE
+// Windows can deliver a wheel directly to the focused selector. A selection
+// change can replace a single slider's target or the entire model panel.
+constexpr int kPanelComboIds[] = {
+    panel::kInterpCurveCombo,panel::kRegisterScopeCombo,panel::kMainComboModel,panel::kIkChainCombo,
+    panel::kMainComboNormal,panel::kBoneRegisterCombo,panel::kAccessoryCombo,
+    panel::kMainComboGround,panel::kAttachBoneCombo};
+void BindPanelSelector(HWND child,int id){
+    if(!child)return;
+    if(std::find(std::begin(kPanelComboIds),std::end(kPanelComboIds),id)==std::end(kPanelComboIds)&&
+       std::find(std::begin(kMorphComboIds),std::end(kMorphComboIds),id)==std::end(kMorphComboIds))return;
+    wchar_t type[32]{};
+    if(GetClassNameW(child,type,ARRAYSIZE(type))&&_wcsicmp(type,L"ComboBox")==0)
+        ui::GuardTrackbarSelector(child);
+}
+#endif
 LRESULT CALLBACK Parent(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
     auto*app=reinterpret_cast<MMDApp*>(data);
     if(msg==WM_MOUSEWHEEL){
@@ -537,6 +646,10 @@ LRESULT CALLBACK Parent(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PT
             FitNameDropDown(reinterpret_cast<HWND>(lp));
     }
 #if !MMD_ORIGINAL_PROFILE
+    if(msg==WM_PARENTNOTIFY && LOWORD(wp)==WM_CREATE){
+        BindPanelSelector(reinterpret_cast<HWND>(lp),HIWORD(wp));
+        BindInterpolationControl(*app,reinterpret_cast<HWND>(lp),HIWORD(wp),true);
+    }
     if(InterpolationPanelMessage(*app,msg,wp,lp))return 0;
 #endif
     if(msg==WM_COMMAND&&LOWORD(wp)==curve_editor::kAccessoryCurve){Open(app);return 0;}
@@ -560,7 +673,8 @@ LRESULT CALLBACK Parent(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PT
     }
     if(msg==WM_NCDESTROY){
 #if !MMD_ORIGINAL_PROFILE
-        interpolationPanels.erase(app);
+        interpolation_ui::Forget(app);
+        interpolationEditors.erase(app);
 #endif
         Reset(app);RemoveWindowSubclass(hwnd,Parent,curve_editor::kAccessoryCurve);
     }
@@ -577,7 +691,7 @@ static void OpenScene(MMDApp*app,bool visible,const std::string&cameraChannel){
         auto*identity=kind==Kind::Accessory?app->AccessorySlot(slot):nullptr;
         curve_editor::Source source;source.id=std::to_string(int(kind))+"/"+std::to_string(slot);source.label=Title(*app,kind);
         source.externalHistory=bool(session.history.query);
-        source.linkAdjacentControls=[app]{return IsDlgButtonChecked(app->MainWindow(),panel::kPhysicsFrameCheckbox)==BST_CHECKED;};
+        source.linkAdjacentControls=[app]{return LinkAdjacent(*app);};
         if(identity)source.label+=L" · "+text_encoding::Display(identity->name);
         const auto historyCurrent=session.history.query;
 #if !MMD_ORIGINAL_PROFILE
@@ -858,7 +972,7 @@ void OpenMorph(MMDApp*app,int lane,bool visible){
         if(!end||*end!=':'||morph<0||std::uint32_t(morph)>=mdl::Mdl(identity.model)->morphCount)return {};
         return NativeSelection(mdl::MorphKeys(identity.model),mdl::MorphKeyCapacity(mdl::MorphKeys(identity.model)),std::size_t(morph),frames);
     });
-    source.linkAdjacentControls=[app]{return IsDlgButtonChecked(app->MainWindow(),panel::kPhysicsFrameCheckbox)==BST_CHECKED;};
+    source.linkAdjacentControls=[app]{return LinkAdjacent(*app);};
     source.label=MorphTitle(app->EnglishUI(),identity);
     source.localizedLabel=[app,identity](unsigned language){
         return IdentityMatches(*app,identity)?MorphTitle(language,identity)
@@ -958,6 +1072,55 @@ double GraphValue(const BoneGraph&keys,const curve_editor::Channel&channel,int a
     const double angle=GraphAngles(q)[axis-3];
     return NearAngle(angle,a.values[axis]+(b.values[axis]-a.values[axis])*raw);
 }
+void SetBoneGraphRate(curve_editor::Channel& channel, std::size_t end, const bone_scale::Curve& curve) {
+    auto& a=channel.track.keys[end-1];
+    auto& b=channel.track.keys[end];
+    const double x1=std::clamp(curve[0]/127.0,0.0002,0.9996);
+    const double x2=std::clamp(curve[2]/127.0,x1+0.0002,0.9998);
+    const double rate=(b.value-a.value)/double(b.frame-a.frame);
+    a.outWeight=x1;b.inWeight=1-x2;
+    a.outSlope=curve[1]/127.0/x1*rate;
+    b.inSlope=(1-curve[3]/127.0)/(1-x2)*rate;
+    for(int k=0;k<4;++k)channel.nativeControls[end][k]=curve[k];
+    channel.controlGeometry[end]={a.outWeight,a.outSlope,b.inWeight,b.inSlope};
+}
+
+#if !MMD_ORIGINAL_PROFILE
+// The nine native graphs describe one linked pose. Prepare their common
+// new row together. The writer evaluates the actual quaternion and matrix
+// from the original model, then the editor re-reads the committed channels.
+bool SubdivideNativeBone(const BoneGraph& graph, curve_editor::Channel* lanes, int frame, std::size_t& index) {
+    if (graph.empty() || frame <= 0 || frame > frame_limits::maximum) return false;
+    const auto next=std::lower_bound(graph.begin(),graph.end(),unsigned(frame),
+        [](const BoneGraphKey& key,unsigned at){return key.frame<at;});
+    if (next==graph.begin() || (next!=graph.end() && next->frame==unsigned(frame))) return false;
+    index=std::size_t(next-graph.begin());
+    std::array<bone_scale::Curve,5> left{},right{};
+    if (next==graph.end()) left.fill(bone_scale::LinearCurve());
+    else {
+        const auto start=(next-1)->frame;
+        if (!plugins::SplitNativeBoneControls(next->controls,double(frame-start)/(next->frame-start),left,right))
+            return false;
+    }
+    for (int axis=0;axis<9;++axis) {
+        auto& lane=lanes[axis];
+        auto& keys=lane.track.keys;
+        if (keys.size()!=graph.size() || lane.nativeControls.size()!=keys.size() ||
+            lane.controlGeometry.size()!=keys.size()) return false;
+        animation_curve::Key key{};
+        key.frame=frame;
+        key.value=GraphValue(graph,lane,axis,frame);
+        key.interpolation=animation_curve::Interpolation::Bezier;
+        key.tangent=animation_curve::Tangent::Free;
+        keys.insert(keys.begin()+index,key);
+        lane.nativeControls.emplace(lane.nativeControls.begin()+index);
+        lane.controlGeometry.emplace(lane.controlGeometry.begin()+index);
+        SetBoneGraphRate(lane,index,left[GraphLane(axis)]);
+        if (next!=graph.end()) SetBoneGraphRate(lane,index+1,right[GraphLane(axis)]);
+    }
+    return true;
+}
+#endif
 bool PrepareNativeBoneRows(unsigned char* model,int bone,const BoneGraph& before,
                            const std::vector<curve_editor::Channel>& channels,
                            const char*const* ids,BoneGraph& rows,std::wstring& error){
@@ -1035,7 +1198,7 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
     auto authoredMode=std::make_shared<bool>(false);
 #endif
     curve_editor::Source source;source.id="bone/"+std::to_string(bone);
-    source.linkAdjacentControls=[app]{return IsDlgButtonChecked(app->MainWindow(),panel::kPhysicsFrameCheckbox)==BST_CHECKED;};
+    source.linkAdjacentControls=[app]{return LinkAdjacent(*app);};
     source.label=text_encoding::ModelLabel(*record,UiUsesEnglishNames(app->EnglishUI()))+L" · "+text_encoding::BoneLabel(record->boneTable[bone],UiUsesEnglishNames(app->EnglishUI()));
     source.read=[app,identity,bone,alive,graph,discrete,includeDisplay,freeCurves
 #if !MMD_ORIGINAL_PROFILE
@@ -1075,14 +1238,8 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
             for(const auto&native:fresh){animation_curve::Key key;key.frame=native.frame;key.value=native.values[c];
                 key.interpolation=animation_curve::Interpolation::Bezier;key.tangent=animation_curve::Tangent::Free;channel.track.keys.push_back(key);}
             channel.nativeControls.resize(fresh.size());channel.controlGeometry.resize(fresh.size());
-            for(std::size_t end=1;end<fresh.size();++end){
-                const auto&curve=fresh[end].controls[GraphLane(c)];auto&a=channel.track.keys[end-1];auto&b=channel.track.keys[end];
-                const double x1=std::clamp(curve[0]/127.0,0.0002,0.9996),x2=std::clamp(curve[2]/127.0,x1+0.0002,0.9998);
-                const double rate=(b.value-a.value)/double(b.frame-a.frame);
-                a.outWeight=x1;b.inWeight=1-x2;a.outSlope=curve[1]/127.0/x1*rate;b.inSlope=(1-curve[3]/127.0)/(1-x2)*rate;
-                for(int k=0;k<4;++k)channel.nativeControls[end][k]=curve[k];
-                channel.controlGeometry[end]={a.outWeight,a.outSlope,b.inWeight,b.inSlope};
-            }
+            for(std::size_t end=1;end<fresh.size();++end)
+                SetBoneGraphRate(channel,end,fresh[end].controls[GraphLane(c)]);
             channel.sample=[snapshot,c](const curve_editor::Channel&current,double frame){
                 const double value=GraphValue(*snapshot,current,c,frame);
                 double derivative=0;
@@ -1106,21 +1263,27 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
             channels.push_back(std::move(channel));
         }
         bone_curve::Tracks authored;
-        bool hasAuthored=false;
+        bool hasAuthored=false,quaternion=false;
 #if !MMD_ORIGINAL_PROFILE
-        if(CommonCurveHistory(*app))hasAuthored=bone_curve::ReadDetached(identity.model,bone,authored);
+        if(CommonCurveHistory(*app))hasAuthored=bone_curve::ReadDetached(identity.model,bone,authored,&quaternion);
         else
 #endif
-        hasAuthored=bone_curve::Read(identity.model,bone,authored);
+        {
+            hasAuthored=bone_curve::Read(identity.model,bone,authored);
+            quaternion=freeCurves&&hasAuthored&&bone_curve::QuaternionInterpolation(identity.model,bone);
+        }
+        const auto rotation=freeCurves&&hasAuthored&&quaternion
+            ?std::make_shared<const bone_curve::Tracks>(std::move(authored)):nullptr;
         if(freeCurves)for(int c=0;c<9;++c){
             auto& channel=channels[c];
-            if(hasAuthored)channel.track=authored[c];
+            if(rotation)channel.track=(*rotation)[c];
+            else if(hasAuthored)channel.track=std::move(authored[c]);
             channel.sample={};channel.nativeControls.clear();channel.controlGeometry.clear();channel.interpolationGroup.clear();
             channel.keyFrameGroup.clear();
-            if(c>=3 && c<6 && hasAuthored && bone_curve::QuaternionInterpolation(identity.model,bone)) {
-                channel.sample=[authored,c](const curve_editor::Channel& current,double frame) {
-                    const double value=bone_curve::SampleQuaternionAngle(authored,frame,c-3,&current.track);
-                    const double derivative=(bone_curve::SampleQuaternionAngle(authored,frame+0.001,c-3,&current.track)-bone_curve::SampleQuaternionAngle(authored,frame-0.001,c-3,&current.track))/0.002;
+            if(c>=3 && c<6 && rotation) {
+                channel.sample=[rotation,c](const curve_editor::Channel& current,double frame) {
+                    const double value=bone_curve::SampleQuaternionAngle(*rotation,frame,c-3,&current.track);
+                    const double derivative=(bone_curve::SampleQuaternionAngle(*rotation,frame+0.001,c-3,&current.track)-bone_curve::SampleQuaternionAngle(*rotation,frame-0.001,c-3,&current.track))/0.002;
                     return animation_curve::Sample{value,derivative};
                 };
             }
@@ -1155,6 +1318,15 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
         return true;
     };
 #if !MMD_ORIGINAL_PROFILE
+    if(!freeCurves && CommonCurveHistory(*app)) {
+        source.subdivide=[graph,alive](auto& lanes,std::size_t selected,int frame,std::size_t& index,std::wstring& error) {
+            if(!alive() || selected>=9 || lanes.size()<9 || !SubdivideNativeBone(*graph,lanes.data(),frame,index)){
+                error=L"当前骨骼无法在该位置插帧，请刷新曲线后重试。";
+                return false;
+            }
+            return true;
+        };
+    }
     BoneCurveCollector collector=[app,identity,bone,alive,graph,discrete,readBaseline,authoredMode](const auto& channels,
         auto& edits,auto& displayRows,bool& hasDisplay,std::wstring& error){
         if(!alive()||!IsWindowEnabled(app->MainWindow())){error=L"当前模型或骨骼已改变，或仍在处理操作。";return false;}
@@ -1171,6 +1343,27 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
         plugins::BoneCurveEdit edit;edit.bone=unsigned(bone);edit.freeCurves=*authoredMode;
         if(boneChanged){
             if(edit.freeCurves){for(int c=0;c<9;++c)edit.tracks[c]=channels[c].track;}
+            else if (channels[0].track.keys.size()==graph->size()+1) {
+                // Only accept a complete subdivision of the unchanged source.
+                // An arbitrary extra scalar key must never replace a full pose.
+                std::size_t row=0;
+                const auto& keys=channels[0].track.keys;
+                while(row<graph->size() && keys[row].frame==int((*graph)[row].frame)) ++row;
+                auto expected=*readBaseline;
+                std::size_t at=0;
+                if(!SubdivideNativeBone(*graph,expected.data(),keys[row].frame,at) || at!=row) {
+                    error=L"骨骼插帧位置无效。";return false;
+                }
+                for(int axis=0;axis<9;++axis) {
+                    if(!SameCurve(expected[axis].track,channels[axis].track) ||
+                        expected[axis].nativeControls!=channels[axis].nativeControls) {
+                        error=L"请在原生骨骼曲线上右键或双击插入完整的骨骼关键帧。";return false;
+                    }
+                }
+                edit.insertFrame=keys[row].frame;
+                for(const auto& original:*graph)
+                    edit.nativeControls.push_back({int(original.frame),original.controls});
+            }
             else{
                 BoneGraph rows;
                 if(!PrepareNativeBoneRows(identity.model,bone,*graph,channels,ids,rows,error))return false;
@@ -1273,41 +1466,153 @@ static curve_editor::Source BoneSource(MMDApp*app,const MorphModelIdentity&ident
 }
 
 #if !MMD_ORIGINAL_PROFILE
+const InterpolationSettings* Settings(const MMDApp& app) noexcept {
+    const auto it = interpolationEditors.find(&app);
+    return it == interpolationEditors.end() ? nullptr : &it->second.settings;
+}
+bool LinkAdjacent(MMDApp& app) noexcept {
+    if (const auto* settings=Settings(app)) return settings->linked;
+    return IsDlgButtonChecked(app.MainWindow(),panel::kPhysicsFrameCheckbox)==BST_CHECKED;
+}
+bool LinkAdjacent(HWND owner) noexcept {
+    if (!owner) return false;
+    for (const auto& [app, editor] : interpolationEditors)
+        if (app->state.hwnd == owner) return editor.settings.linked;
+    return IsDlgButtonChecked(owner,panel::kPhysicsFrameCheckbox)==BST_CHECKED;
+}
+void SetLinkAdjacent(MMDApp& app, bool linked) {
+    const auto it=interpolationEditors.find(&app);
+    if (it != interpolationEditors.end()) ChangeLink(app,it->second.settings,linked);
+    if (const auto child=GetDlgItem(app.MainWindow(),panel::kPhysicsFrameCheckbox))
+        SendMessageW(child,BM_SETCHECK,linked ? BST_CHECKED : BST_UNCHECKED,0);
+}
+
+MmsResult ApplyEditorOptions(MMDApp& app, const MmsUiCurveOptionsV1& options) {
+    const auto it=interpolationEditors.find(&app);
+    const bool camera=app.CameraMode()!=0;
+    if (it==interpolationEditors.end()||!it->second.settings.Valid(camera)) return MMS_E_NOT_READY;
+    if (!plugins::ValidCurveOptions(camera?MMS_TIMELINE_CAMERA:MMS_TIMELINE_BONE,options)) return MMS_E_ARGUMENT;
+    const auto previous=it->second.settings;
+    auto next=previous;
+    next.value=options.mode==MMS_UI_CURVE_VALUE;
+    next.channel=int(options.channel);
+    next.axis=options.axis==MMS_UI_CURVE_AXIS_AUTO?-1:int(options.axis);
+    next.linked=(options.flags&MMS_UI_CURVE_LINKED)!=0;
+    const bool plotChanged=next.value!=previous.value||next.channel!=previous.channel||next.axis!=previous.axis;
+    if (!plotChanged&&next.linked==previous.linked) return MMS_OK;
+    if (plotChanged) ++next.revision;
+    const auto window=app.MainWindow();
+    const auto generation=app.SceneGeneration();
+    // Publish all fields together. Adapter messages can synchronously
+    // replace a child or retire this session. Never forward WM_COMMAND.
+    it->second.settings=next;
+    if (next.linked!=previous.linked) interpolation_ui::LinkChanged(app);
+    const auto current=[&]() -> const InterpolationEditor* {
+        const auto live=interpolationEditors.find(&app);
+        if (live==interpolationEditors.end()||app.MainWindow()!=window||app.SceneGeneration()!=generation||
+            live->second.settings.revision!=next.revision||live->second.settings.linked!=next.linked||
+            bool(app.CameraMode())!=camera) return nullptr;
+        return &live->second;
+    };
+    if (next.channel!=previous.channel) {
+        // Repair a truncated adapter before selecting a possibly missing item.
+        // As with repaint, the logical choice is already published. The
+        // adapter can reenter or disappear while refreshing the captions.
+        try {
+            if (const auto* live=current(); live&&live->channel) EnsureInterpChannelCombo(&app);
+            if (const auto* live=current(); live&&live->channel)
+                SendMessageW(live->channel,CB_SETCURSEL,next.channel,0);
+        } catch (...) { runtime_log::Write("Curve channel refresh deferred"); }
+    }
+    if (next.linked!=previous.linked) {
+        if (const auto* live=current(); live&&live->link)
+            SendMessageW(live->link,BM_SETCHECK,next.linked?BST_CHECKED:BST_UNCHECKED,0);
+    }
+    if (next.value!=previous.value&&current()) UpdateInterpolationCaption(app);
+    if (plotChanged&&current()&&app.CurveDC()&&!app.SceneMutationInProgress()) {
+        // A presentation failure cannot roll back an already visible choice.
+        // The old mapping fails its revision check until the next repaint.
+        try { CurvePanelRepaint(&app); }
+        catch (...) { runtime_log::Write("Curve settings repaint deferred"); }
+    }
+    return MMS_OK;
+}
+static void SetInterpolationChannel(MMDApp& app,int channel) {
+    const auto it = interpolationEditors.find(&app);
+    if (it != interpolationEditors.end()) ChangeChannel(it->second.settings,app.CameraMode()!=0,channel);
+    if (HWND child=GetDlgItem(app.MainWindow(),panel::kInterpCurveCombo))
+        SendMessageW(child,CB_SETCURSEL,channel,0);
+}
+void ResetInterpolationChannel(MMDApp& app) {
+    SetInterpolationChannel(app,3);
+}
+static int EntryChannel(bool camera, int previous) noexcept {
+    // Channels 4 and 5 mean different operations in the two modes.
+    // The model panel always resets to rotation. Only shared channels
+    // can carry over when entering the camera panel.
+    return camera && previous>=0 && previous<4 ? previous : 3;
+}
+bool ReconcileInterpolationMode(MMDApp& app) {
+    const auto it=interpolationEditors.find(&app);
+    if (it==interpolationEditors.end()) return false;
+    auto& settings=it->second.settings;
+    const bool camera=app.CameraMode()!=0;
+    if (settings.cameraChannel==camera) return false;
+    ChangeChannel(settings,camera,EntryChannel(camera,settings.channel));
+    return true;
+}
+void EnterInterpolationMode(MMDApp& app) {
+    const auto* settings = Settings(app);
+    const int previous = settings ? settings->channel :
+        int(SendDlgItemMessageW(app.MainWindow(),panel::kInterpCurveCombo,CB_GETCURSEL,0,0));
+    const bool camera=app.CameraMode()!=0;
+    const int channel=EntryChannel(camera,previous);
+    // Rebuilding the native list can produce a transient selected index.
+    // Always publish the semantic choice once the new entries are present.
+    EnsureInterpChannelCombo(&app,true);
+    if (camera == (app.CameraMode()!=0)) SetInterpolationChannel(app,channel);
+}
 namespace {
-constexpr int kMiniFirstX=8, kMiniLastX=119, kMiniFirstY=21, kMiniLastY=116;
+using interpolation_ui::kMiniFirstX;
+using interpolation_ui::kMiniLastX;
+using interpolation_ui::kMiniFirstY;
+using interpolation_ui::kMiniLastY;
+using interpolation_ui::MiniPoint;
 
 MiniValuePanel* ActiveValuePanel(MMDApp& app) {
-    const auto it=interpolationPanels.find(&app);
-    return it!=interpolationPanels.end()&&it->second.value ? &it->second : nullptr;
+    const auto it=interpolationEditors.find(&app);
+    return it!=interpolationEditors.end()&&it->second.settings.value ? &it->second.panel : nullptr;
 }
 std::pair<int,int> MiniAxes(MMDApp& app) {
-    const int selected=int(SendMessageW(GetDlgItem(app.MainWindow(),panel::kInterpCurveCombo),CB_GETCURSEL,0,0));
-    if(selected>=0&&selected<3) return {selected,selected+1};
-    if(app.CameraMode()) {
-        if(selected==4||selected==5)return {selected+2,selected+3};
-        return selected==bone_scale::kInterpCameraAll?std::pair{0,8}:std::pair{3,6};
-    }
-    if(selected==bone_scale::kInterpScaleChannel)return {6,9};
-    return selected==bone_scale::kInterpBoneAll?std::pair{0,9}:std::pair{3,6};
+    const auto* settings=Settings(app);
+    if(!settings||!settings->Valid(app.CameraMode()!=0))return {-1,-1};
+    const auto axes=plugins::ChannelAxes(app.CameraMode()?MMS_TIMELINE_CAMERA:MMS_TIMELINE_BONE,
+                                         unsigned(settings->channel));
+    return {axes.first,axes.last};
 }
-int MiniAxis(MMDApp& app,const MiniValuePanel& panel) {
+int MiniAxis(MMDApp& app) {
     const auto [first,last]=MiniAxes(app);
-    return panel.axis>=first&&panel.axis<last?panel.axis:first;
+    if(first<0)return -1;
+    const int axis=Settings(app)->axis;
+    return axis>=first&&axis<last?axis:first;
 }
 
 struct MiniValueSource {
+    bool unsupportedSelection = false;
+    negative_frames::ValueSource incoming;
     curve_editor::Source source;
     std::vector<curve_editor::Channel> channels;
     unsigned char* model = nullptr;
     int bone = -1, axis = 0;
     std::size_t end = 0;
-};
-bool ReadMiniValue(MMDApp& app,const MiniValuePanel& panel,MiniValueSource& view) {
-    view.axis=MiniAxis(app,panel);
     std::vector<int> selected;
+};
+bool ReadMiniAxis(MMDApp& app,int axis,MiniValueSource& view) {
+    if(axis<0||(!app.CameraMode()&&app.SelectedModelSlot()>=kModelSlotCount))return false;
+    view.axis=axis;
+    auto& selected=view.selected;
     std::wstring error;
     if(app.CameraMode()) {
-        if(!Read(app,Kind::Camera,0,view.channels,error))return false;
         auto* keys=app.CameraKeys();
         selected=NativeSelection(keys,mdl::KeyPoolCapacity(keys),0,nullptr);
     } else {
@@ -1316,10 +1621,35 @@ bool ReadMiniValue(MMDApp& app,const MiniValuePanel& panel,MiniValueSource& view
         if(!record||!record->boneTable||record->selectedBone<0||
             unsigned(record->selectedBone)>=record->boneCount)return false;
         view.bone=record->selectedBone;
-        view.source=BoneSource(&app,MorphIdentityOf(app,view.model),view.bone,false,true);
-        if(!view.source.read(view.channels,error))return false;
         selected=NativeSelection(mdl::BoneKeys(view.model),mdl::BoneKeyCapacity(*record),view.bone,nullptr);
     }
+    // The positive reader uses the playhead when several keys are marked.
+    // Never clamp a negative playhead onto the first positive interval.
+    if(selected.size()>1&&int(app.CurrentFrame())<0) {
+        view.unsupportedSelection=true;
+        return false;
+    }
+    animation_curve::Track track;
+    const auto result=negative_frames::ReadValue(app,view.bone,unsigned(axis),!selected.empty(),view.incoming,track);
+    if(result==MMS_OK) {
+        view.channels.resize(axis+1);
+        auto& lane=view.channels[axis];
+        lane.track=std::move(track);
+        lane.label=axis==6?Text(app.EnglishUI(),L"距離",L"Distance",L"距离"):
+            axis==7?Text(app.EnglishUI(),L"視野角",L"FOV",L"视角"):std::wstring(1,L"XYZ"[axis%3]);
+        if(view.incoming.selected)selected.push_back(view.incoming.last);
+        view.end=1;
+        return true;
+    }
+    if(result!=MMS_E_NOT_FOUND) {
+        view.unsupportedSelection=result==MMS_E_UNSUPPORTED;
+        return false;
+    }
+    if(view.model) {
+        view.source=BoneSource(&app,MorphIdentityOf(app,view.model),view.bone,false,true);
+        if(!view.source.read(view.channels,error))return false;
+    } else if(!ReadCameraView(app,view.channels,error))return false;
+    if(axis<0||std::size_t(axis)>=view.channels.size())return false;
     const auto& keys=view.channels[view.axis].track.keys;
     if(keys.size()<2)return false;
     const int frame=selected.size()==1?selected.front():int(app.CurrentFrame());
@@ -1328,14 +1658,12 @@ bool ReadMiniValue(MMDApp& app,const MiniValuePanel& panel,MiniValueSource& view
     view.end=it==keys.end()?keys.size()-1:std::size_t(it-keys.begin());
     return true;
 }
+bool ReadMiniValue(MMDApp& app,MiniValueSource& view) {
+    return ReadMiniAxis(app,MiniAxis(app),view);
+}
 
 std::array<double,4> MiniValues(const animation_curve::Track& track,std::size_t end) {
-    const auto& a=track.keys[end-1];const auto& b=track.keys[end];
-    const double span=double(b.frame)-a.frame;
-    const double chord=b.value-a.value;
-    const bool bezier=b.interpolation==animation_curve::Interpolation::Bezier;
-    return {a.value, a.value+a.outWeight*(bezier?a.outSlope*span:chord),
-        b.value-b.inWeight*(bezier?b.inSlope*span:chord), b.value};
+    return animation_curve::ValueControls(track.keys[end-1],track.keys[end]);
 }
 std::pair<double,double> MiniRange(const animation_curve::Track& track,std::size_t end) {
     const auto values=MiniValues(track,end);
@@ -1343,21 +1671,39 @@ std::pair<double,double> MiniRange(const animation_curve::Track& track,std::size
     const double pad=*low==*high?1.0:(*high-*low)*0.14;
     return {*low-pad,*high+pad};
 }
-POINT MiniPoint(double frameRatio,double value,double low,double high) {
-    return {LONG(std::lround(kMiniFirstX+frameRatio*(kMiniLastX-kMiniFirstX))),
-        LONG(std::lround(std::clamp(kMiniLastY-(value-low)/(high-low)*(kMiniLastY-kMiniFirstY),-4096.0,4096.0)))};
-}
 std::array<POINT,4> MiniPoints(const animation_curve::Track& track,std::size_t end,double low,double high) {
     const auto& a=track.keys[end-1];const auto& b=track.keys[end];
     const auto v=MiniValues(track,end);
     return {MiniPoint(0,v[0],low,high),MiniPoint(a.outWeight,v[1],low,high),
         MiniPoint(1-b.inWeight,v[2],low,high),MiniPoint(1,v[3],low,high)};
 }
-bool ShowBoneGroupPreview(MMDApp& app,const MiniValuePanel& panel) {
-    if(app.CameraMode()||panel.axis>=0)return false;
+MmsUiGeometryPointV1 MiniControl(const animation_curve::Track& track,std::size_t end,bool outgoing) {
+    const auto& a=track.keys[end-1];
+    const auto& b=track.keys[end];
+    const double span=double(b.frame)-a.frame;
+    return {outgoing?a.frame+a.outWeight*span:b.frame-b.inWeight*span,
+            MiniValues(track,end)[outgoing?1:2]};
+}
+void PaintMiniCurve(HDC dc,const std::array<POINT,4>& points,bool step) {
+    HPEN curve=CreatePen(PS_SOLID,2,RGB(45,103,190));
+    if(!curve)return;
+    const auto previous=SelectObject(dc,curve);
+    if(step) {
+        POINT stair[]{points[0],{points[3].x,points[0].y},points[3]};
+        Polyline(dc,stair,3);
+    } else {
+        PolyBezier(dc,points.data(),4);
+        interpolation_ui::DrawControlPair(dc,points.data());
+    }
+    SelectObject(dc,previous);
+    DeleteObject(curve);
+}
+bool ShowBoneGroupPreview(MMDApp& app) {
+    if(app.CameraMode()||app.SelectedModelSlot()>=kModelSlotCount||Settings(app)->axis>=0)return false;
     const auto [first,last]=MiniAxes(app);
     auto* model=app.SelectedModel();
-    return last-first>1&&model&&bone_curve::Has(model,mdl::Mdl(model)->selectedBone);
+    return last-first>1&&model&&bone_curve::HasAuthoredTrack(model,mdl::Mdl(model)->selectedBone)&&
+        app.CurrentFrame()>=0&&!negative_frames::HasSelectedInterpolationKey(app,model,mdl::Mdl(model)->selectedBone);
 }
 void UpdateInterpolationCaption(MMDApp& app) {
     const auto lang=app.EnglishUI();
@@ -1365,7 +1711,7 @@ void UpdateInterpolationCaption(MMDApp& app) {
         Text(lang,L"補間率 ▾",L"Rate ▾",L"速率 ▾");
     SetWindowTextW(GetDlgItem(app.MainWindow(),kInterpolationMode),text);
 }
-void ShowInterpolationMenu(MMDApp& app,MiniValuePanel& panel) {
+void ShowInterpolationMenu(MMDApp& app,const InterpolationSettings& panel) {
     HMENU menu=CreatePopupMenu();
     if(!menu)return;
     const auto lang=app.EnglishUI();
@@ -1387,6 +1733,12 @@ void ShowInterpolationMenu(MMDApp& app,MiniValuePanel& panel) {
     DestroyMenu(menu);
     if(choice)SendMessageW(app.MainWindow(),WM_COMMAND,MAKEWPARAM(choice,0),0);
 }
+// Both native and plugin gestures start each move from the same two
+// endpoints. Converting a straight interval must preserve its opposite side.
+bool SetMiniHandle(animation_curve::Track& track,std::size_t end,bool outgoing,MmsUiGeometryPointV1 point) {
+    return !track.discrete && animation_curve::SetValueHandle(
+        track.keys[end-1],track.keys[end],outgoing,point.x,point.y);
+}
 void MoveMiniHandle(MiniValueDrag& drag,POINT point) {
     const auto& a=drag.original.keys[drag.end-1];const auto& b=drag.original.keys[drag.end];
     drag.edited.keys[drag.end-1]=a;
@@ -1395,61 +1747,252 @@ void MoveMiniHandle(MiniValueDrag& drag,POINT point) {
     const double span=double(b.frame)-a.frame;
     const double px=double(drag.plot.right-drag.plot.left-1)/127;
     const double py=double(drag.plot.bottom-drag.plot.top-1)/127;
-    const auto v=MiniValues(drag.original,drag.end);
+    const auto origin=MiniControl(drag.original,drag.end,drag.outgoing);
     const double dx=(point.x-drag.pointer.x)*span/((kMiniLastX-kMiniFirstX)*px);
     const double dy=(drag.pointer.y-point.y)*(drag.top-drag.bottom)/((kMiniLastY-kMiniFirstY)*py);
-    const std::size_t key=drag.outgoing?drag.end-1:drag.end;
-    const double frame=drag.outgoing?a.frame+a.outWeight*span:b.frame-b.inWeight*span;
-    drag.edited.keys[drag.end].interpolation=animation_curve::Interpolation::Bezier;
-    drag.edited.keys[key].tangent=animation_curve::Tangent::Free;
-    if(b.interpolation==animation_curve::Interpolation::Linear) {
-        const double slope=(b.value-a.value)/span;
-        drag.edited.keys[drag.end-1].outSlope=drag.edited.keys[drag.end].inSlope=slope;
+    if(!SetMiniHandle(drag.edited,drag.end,drag.outgoing,{origin.x+dx,origin.y+dy})||
+       !negative_frames::ValidCameraValue(drag.incoming,drag.edited.keys[drag.end-1],drag.edited.keys[drag.end])) {
+        drag.edited.keys[drag.end-1]=a;
+        drag.edited.keys[drag.end]=b;
     }
-    animation_curve::MoveHandle(drag.edited,key,drag.outgoing,frame+dx,v[drag.outgoing?1:2]+dy);
 }
-bool InterpolationPanelMessage(MMDApp& app,UINT message,WPARAM wp,LPARAM lp) {
-    const auto it=interpolationPanels.find(&app);
-    if(it==interpolationPanels.end())return false;
-    auto& panel=it->second;
+
+class ValueDraft final : public plugins::UiCurveDraft {
+    MMDApp& app_;
+    const MmsUiCurveParametersV1 view_;
+    const bool outgoing_;
+    MiniValueSource baseline_;
+    animation_curve::Track segment_;
+    MorphModelIdentity identity_{};
+    std::array<std::uint64_t,2> cameraStamp_{};
+
+    bool ReadSource(MiniValueSource& source) const {
+        // The owner republishes and validates the plot before commit. Read
+        // the resolved axis without another reentrant combo-box message.
+        const auto* plot=interpolation_ui::CurrentSelection(&app_);
+        if(!plot||plot->revision!=view_.curveRevision||!plot->valueMode||plot->preview||
+           plot->axis!=view_.axis||plot->channel!=view_.channel||!CommonCurveHistory(app_))return false;
+        if(!Current()||!ReadMiniAxis(app_,int(view_.axis),source)||!Current())return false;
+        return unsigned(source.bone)==view_.boneIndex&&
+               source.selected.size()==view_.selectedCount;
+    }
+    bool SameSource(const MiniValueSource& source) const {
+        if(!(source.incoming==baseline_.incoming)||source.model!=baseline_.model||source.end!=baseline_.end||
+           source.selected!=baseline_.selected||source.channels.size()!=baseline_.channels.size())return false;
+        // The common writer consumes the complete camera or bone. Refuse to
+        // combine a stale request with a replacement on another lane.
+        for(std::size_t i=0;i<source.channels.size();++i) {
+            const auto& a=baseline_.channels[i];
+            const auto& b=source.channels[i];
+            if(a.id!=b.id||a.nativeControls!=b.nativeControls||a.controlGeometry!=b.controlGeometry||
+               a.preservedCameraIntervals!=b.preservedCameraIntervals||a.sample.target_type()!=b.sample.target_type()||
+               !SameCurve(a.track,b.track))return false;
+        }
+        return source.model?MorphIdentityCurrent(app_,identity_):CameraAuthoringStamp(app_)==cameraStamp_;
+    }
+    void ResetSegment() {
+        const auto& keys=baseline_.channels[view_.axis].track.keys;
+        segment_.keys[0]=keys[baseline_.end-1];
+        segment_.keys[1]=keys[baseline_.end];
+    }
+public:
+    ValueDraft(MMDApp& app,const MmsUiCurveParametersV1& view,unsigned handle)
+        :app_(app),view_(view),outgoing_(handle==MMS_UI_CURVE_FIRST){}
+
+private:
+    MmsResult Prepare() {
+        if(!ReadSource(baseline_))return MMS_E_STALE;
+        segment_.keys.resize(2);
+        ResetSegment();
+        if(segment_.keys[1].interpolation==animation_curve::Interpolation::Step||
+           (segment_.keys[1].interpolation==animation_curve::Interpolation::Linear)!=bool(view_.flags&MMS_UI_CURVE_LINEAR)||
+           segment_.keys[0].value!=view_.startValue||segment_.keys[1].value!=view_.endValue||
+           segment_.keys[0].outWeight!=view_.weights[0]||segment_.keys[1].inWeight!=view_.weights[1]||
+           segment_.keys[0].frame!=view_.xMin||segment_.keys[1].frame!=view_.xMax||
+           MiniRange(segment_,1)!=std::make_pair(view_.yMin,view_.yMax))return MMS_E_STALE;
+        for(unsigned i=0;i<2;++i) {
+            const auto grip=MiniControl(segment_,1,i==0);
+            const auto expected=view_.controls[i];
+            if(grip.x!=expected.x||grip.y!=expected.y)return MMS_E_STALE;
+        }
+        return MMS_OK;
+    }
+public:
+    MmsResult Start() {
+        if(const auto r=Prepare())return r;
+        // Keep only value data across callbacks. Rebuild the controlled
+        // source on release, including its private native read baseline.
+        baseline_.source={};
+        if(baseline_.model)identity_=MorphIdentityOf(app_,baseline_.model);
+        else cameraStamp_=CameraAuthoringStamp(app_);
+        return MMS_OK;
+    }
+    bool Current() const noexcept override {
+        const auto* settings=Settings(app_);
+        if(!settings||!settings->value||unsigned(settings->channel)!=view_.channel||
+           unsigned(MiniAxis(app_))!=view_.axis||ValueDragActive(app_)||
+           app_.SceneRevision()!=view_.sceneRevision)return false;
+        if(app_.CameraMode())return view_.kind==MMS_TIMELINE_CAMERA;
+        if(view_.kind!=MMS_TIMELINE_BONE||view_.ownerSlot>=kModelSlotCount||
+           view_.ownerSlot!=app_.SelectedModelSlot())return false;
+        const auto* model=app_.SelectedModel();
+        return model&&(!baseline_.model||model==baseline_.model)&&
+               unsigned(mdl::Mdl(model)->selectedBone)==view_.boneIndex;
+    }
+    MmsResult Update(MmsUiGeometryPointV1 value,MmsUiGeometryPointV1& effective) override {
+        if(!Current())return MMS_E_STALE;
+        // Allow overshoot beyond the frozen display range, but never send
+        // an unrepresentable value into the native float pose evaluator.
+        if(!std::isfinite(value.x)||value.x<view_.xMin||value.x>view_.xMax||
+           !std::isfinite(value.y)||std::abs(value.y)>(std::numeric_limits<float>::max)())return MMS_E_ARGUMENT;
+        const auto origin=view_.controls[outgoing_?0:1];
+        ResetSegment();
+        if(value.x==origin.x&&value.y==origin.y) {
+            effective=origin;
+            return MMS_OK;
+        }
+        if(!SetMiniHandle(segment_,1,outgoing_,value)||
+           !negative_frames::ValidCameraValue(baseline_.incoming,segment_.keys[0],segment_.keys[1]))return MMS_E_ARGUMENT;
+        if(view_.kind==MMS_TIMELINE_BONE){
+            const auto& key=segment_.keys[outgoing_?0:1];
+            if(!bone_curve::ValidHandle(view_.axis,key.value,outgoing_?key.outSlope:key.inSlope,
+                    outgoing_?key.outWeight:key.inWeight,view_.xMax-view_.xMin,outgoing_))return MMS_E_ARGUMENT;
+        }
+        const auto result=MiniControl(segment_,1,outgoing_);
+        if(!std::isfinite(result.x)||!std::isfinite(result.y)||
+           (view_.xMax<0&&view_.kind==MMS_TIMELINE_CAMERA&&std::abs(result.y)>1e8))return MMS_E_ARGUMENT;
+        effective=result;
+        return MMS_OK;
+    }
+    void Paint() const noexcept override {
+        if(!Current())return;
+        const HDC dc=app_.CurveDC();
+        const int saved=SaveDC(dc);
+        if(!saved)return;
+        const RECT plot{0,kMiniFirstY,128,128};
+        IntersectClipRect(dc,plot.left,plot.top,plot.right,plot.bottom);
+        FillRect(dc,&plot,static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        PaintMiniCurve(dc,MiniPoints(segment_,1,view_.yMin,view_.yMax),false);
+        RestoreDC(dc,saved);
+    }
+    MmsResult Commit() override {
+        if(GetCapture()||app_.PlaybackActive()||app_.SceneMutationInProgress())return MMS_E_BUSY;
+        MiniValueSource live;
+        if(!Current()||!ReadSource(live)||!SameSource(live)||!CommonCurveHistory(app_))return MMS_E_STALE;
+        return WriteSegment(live);
+    }
+    MmsResult ApplyParameter(MmsUiGeometryPointV1 request,MmsUiGeometryPointV1 expected) {
+        // The direct command has already left the DLL. There is no callback
+        // between the fresh read and this write, so reuse the same lanes.
+        interpolation_ui::DraftSource journal;
+        if(!journal.Start(app_))return MMS_E_NOT_READY;
+        if(const auto r=Prepare())return r;
+        MmsUiGeometryPointV1 result{};
+        if(const auto r=Update(request,result))return r;
+        const auto* plot=interpolation_ui::CurrentSelection(&app_);
+        if(!plot||plot->revision!=view_.curveRevision||result.x!=expected.x||result.y!=expected.y||
+           !journal.Current(app_)||GetCapture()||app_.PlaybackActive()||!Current())return MMS_E_STALE;
+        return WriteSegment(baseline_);
+    }
+private:
+    MmsResult WriteSegment(MiniValueSource& live) {
+        auto& keys=live.channels[live.axis].track.keys;
+        auto& a=keys[live.end-1];
+        auto& b=keys[live.end];
+        if(SameCurveKey(a,segment_.keys[0])&&SameCurveKey(b,segment_.keys[1]))return MMS_OK;
+        a=segment_.keys[0];
+        b=segment_.keys[1];
+        std::wstring error;
+        const bool written=live.incoming.last<0?plugins::CommitSignedValue(app_,live.incoming,segment_,error):
+            live.model?live.source.apply(live.channels,error):
+            plugins::WriteBoundGlobalCurves(app_,Kind::Camera,0,live.channels,error);
+        return written?MMS_OK:MMS_E_FAILED;
+    }
+};
+
+bool InterpolationPanelMessage(MMDApp& app,UINT message,WPARAM wp,LPARAM lp,bool fromMain) {
+    const int command=LOWORD(wp);
+    if(message==WM_COMMAND && lp &&
+       ((command==panel::kInterpCurveCombo && HIWORD(wp)==CBN_SELCHANGE) ||
+        (command==panel::kPhysicsFrameCheckbox && HIWORD(wp)==BN_CLICKED))) {
+        const auto child=reinterpret_cast<HWND>(lp);
+        if(GetDlgItem(app.MainWindow(),command)==child)
+            SyncControl(app,child,command==panel::kInterpCurveCombo);
+    }
+    const auto it=interpolationEditors.find(&app);
+    if(it==interpolationEditors.end())return false;
+    auto& panel=it->second.panel;
+    auto& settings=it->second.settings;
+    const bool press=message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK;
+    // Only a fresh press is routed through MainWndProc. An existing native
+    // capture still owns its moves, release and cancellation in Parent.
+    if(press&&panel.mainRoutedPress!=fromMain)return false;
+    const bool channelChange=message==WM_COMMAND&&HIWORD(wp)==CBN_SELCHANGE&&
+        (command==panel::kInterpCurveCombo||command==panel::kMainComboModel);
+    const bool modeChange=message==WM_COMMAND&&command>=kInterpolationMode&&command<kInterpolationAxis+9;
+    const bool cancel=message==WM_CANCELMODE||message==WM_CAPTURECHANGED||message==WM_KILLFOCUS||
+        (message==WM_ACTIVATEAPP&&!wp)||(message==WM_SHOWWINDOW&&!wp)||
+        message==WM_DPICHANGED||message==WM_SIZE||(message==WM_KEYDOWN&&wp==VK_ESCAPE)||
+        (message==WM_MOUSEMOVE&&!(wp&MK_LBUTTON))||
+        (panel.drag&&panel.mainRoutedPress&&(message==WM_MOUSEMOVE||message==WM_LBUTTONUP)&&
+         (GetCapture()!=app.MainWindow()||!panel.drag->journal.Current(app)));
+    if((panel.drag||app.PendingTimelineSelectionRow()!=TimelineSelectionRow::None) &&
+       (channelChange||modeChange||cancel||press)) {
+        if(message==WM_CAPTURECHANGED&&GetCapture()==app.MainWindow())return false;
+        // Retire only the native gesture. The plugin router owns its capture
+        // independently and validates its own binding after the command.
+        panel.drag.reset();
+        interpolation_ui::CancelRateDraft(app);
+        app.PendingTimelineSelectionRow()=TimelineSelectionRow::None;
+        if(GetCapture()==app.MainWindow())ReleaseCapture();
+        if(Settings(app)!=&settings)return true;
+        if(cancel||press) {
+            if(app.CurveDC())SelectionReeval(&app);
+            return press||message==WM_KEYDOWN||message==WM_MOUSEMOVE||message==WM_LBUTTONUP;
+        }
+    }
     if(message==WM_COMMAND&&LOWORD(wp)==kInterpolationMode) {
-        ShowInterpolationMenu(app,panel);
+        ShowInterpolationMenu(app,settings);
         return true;
     }
-    const int command=LOWORD(wp);
     if(message==WM_COMMAND&&command>=kInterpolationRate&&command<kInterpolationAxis+9) {
-        if(panel.drag){
-            panel.drag.reset();
-            if(GetCapture()==app.MainWindow())ReleaseCapture();
+        const bool value=command!=kInterpolationRate;
+        const int axis=command>=kInterpolationAxis?command-kInterpolationAxis:-1;
+        if(settings.value!=value||settings.axis!=axis) {
+            settings.value=value;
+            settings.axis=axis;
+            ++settings.revision;
         }
-        panel.value=command!=kInterpolationRate;
-        panel.axis=command>=kInterpolationAxis?command-kInterpolationAxis:-1;
         UpdateInterpolationCaption(app);
         SelectionReeval(&app);
         return true;
     }
-    if(!panel.value)return false;
-    if(!panel.drag&&message!=WM_LBUTTONDOWN&&message!=WM_LBUTTONDBLCLK)return false;
+    if(!settings.value)return false;
+    if(press&&panel.drag)return true;
+    if(!panel.drag&&!press)return false;
     HWND hwnd=app.MainWindow();RECT client{};GetClientRect(hwnd,&client);
     const RECT plot=BottomCurveRect(&app,client.bottom);
     const POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
-    if((message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK)&&PtInRect(&plot,point)) {
+    if(press&&PtInRect(&plot,point)) {
         if(app.PlaybackActive()||app.SceneMutationInProgress()||!IsWindowEnabled(hwnd)||
            plot.right-plot.left<=1||plot.bottom-plot.top<=1)return true;
         MiniValueSource view;
-        if(ShowBoneGroupPreview(app,panel)||!ReadMiniValue(app,panel,view))return true;
+        if(ShowBoneGroupPreview(app)||!ReadMiniValue(app,view))return true;
         const auto& track=view.channels[view.axis].track;
         if(track.keys[view.end].interpolation==animation_curve::Interpolation::Step)return true;
         const auto [low,high]=MiniRange(track,view.end);
         const auto handles=MiniPoints(track,view.end,low,high);
         const auto design=BottomCurveDesignPoint(plot,point);
-        const auto distance=[&](int i){const auto dx=design.x-handles[i].x,dy=design.y-handles[i].y;return dx*dx+dy*dy;};
-        const bool outgoing=distance(1)<=distance(2);
-        if(distance(outgoing?1:2)>64)return true;
+        const auto handle=interpolation_ui::HitControl(true,design,handles[1],handles[2]);
+        if(!handle)return true;
+        const bool outgoing=handle==1;
         const auto identity=view.model?MorphIdentityOf(app,view.model):MorphModelIdentity{};
+        const int channel=settings.channel;
         panel.drag=MiniValueDrag{view.model,identity,view.model?nullptr:app.CameraKeys(),view.bone,view.axis,view.end,outgoing,track,track,
-            low,high,point,plot,view.channels[view.axis].label};
+            low,high,point,plot,view.channels[view.axis].label,std::move(view.selected),app.SceneGeneration(),channel,view.incoming};
+        if(panel.mainRoutedPress&&!panel.drag->journal.Start(app)){panel.drag.reset();return true;}
         SetCapture(hwnd);
+        if(GetCapture()!=hwnd && ActiveValuePanel(app)==&panel)panel.drag.reset();
         return true;
     }
     if(!panel.drag)return false;
@@ -1457,17 +2000,27 @@ bool InterpolationPanelMessage(MMDApp& app,UINT message,WPARAM wp,LPARAM lp) {
         MoveMiniHandle(*panel.drag,point);
         if(message==WM_MOUSEMOVE){SelectionReeval(&app);return true;}
         auto drag=std::move(*panel.drag);panel.drag.reset();
+        const bool mainRouted=panel.mainRoutedPress;
         if(GetCapture()==hwnd)ReleaseCapture();
+        const auto* current=ActiveValuePanel(app);
+        if(!current||current!=&panel||current->drag||!GetClientRect(hwnd,&client))return true;
+        const auto released=BottomCurveRect(&app,client.bottom);
         MiniValueSource view;
-        if(!app.PlaybackActive()&&!app.SceneMutationInProgress()&&EqualRect(&plot,&drag.plot)&&
+        if(!GetCapture()&&(!mainRouted||drag.journal.Current(app))&&!app.PlaybackActive()&&
+            !app.SceneMutationInProgress()&&EqualRect(&released,&drag.plot)&&
+            app.SceneGeneration()==drag.scene&&drag.channel==settings.channel&&
             !SameCurve(drag.original,drag.edited)&&
             (drag.model?MorphIdentityCurrent(app,drag.identity):drag.camera==app.CameraKeys())&&
-            ReadMiniValue(app,panel,view)&&
-            view.model==drag.model&&view.bone==drag.bone&&
+            ReadMiniValue(app,view)&&
+            view.incoming==drag.incoming&&view.model==drag.model&&view.bone==drag.bone&&view.selected==drag.selected&&
             view.axis==drag.axis&&view.end==drag.end&&SameCurve(view.channels[view.axis].track,drag.original)) {
             view.channels[view.axis].track=std::move(drag.edited);
             std::wstring error;
-            const bool written=view.model?view.source.apply(view.channels,error):Write(app,Kind::Camera,0,view.channels,error);
+            const bool written=view.incoming.last<0?
+                plugins::CommitSignedValue(app,view.incoming,view.channels[view.axis].track,error):
+                view.model?view.source.apply(view.channels,error):
+                CommonCurveHistory(app)?plugins::WriteBoundGlobalCurves(app,Kind::Camera,0,view.channels,error):
+                Write(app,Kind::Camera,0,view.channels,error);
             if(written) {
                 if(view.model)NotifyModelRegistered(&app,false);
                 else {if(!CommonCurveHistory(app))Refresh(app);NotifyRegistered(&app,Kind::Camera);}
@@ -1478,53 +2031,159 @@ bool InterpolationPanelMessage(MMDApp& app,UINT message,WPARAM wp,LPARAM lp) {
         SelectionReeval(&app);
         return true;
     }
-    if(message==WM_CANCELMODE||message==WM_CAPTURECHANGED||(message==WM_KEYDOWN&&wp==VK_ESCAPE)) {
-        panel.drag.reset();
-        if(GetCapture()==hwnd)ReleaseCapture();
-        SelectionReeval(&app);
-        return message==WM_KEYDOWN;
-    }
     return false;
 }
 } // namespace
+
+MmsResult CreateValueDraft(MMDApp& app,const MmsUiCurveParametersV1& view,unsigned handle,
+                           std::unique_ptr<plugins::UiCurveDraft>& out) {
+    if(view.mode!=MMS_UI_CURVE_VALUE||(handle!=MMS_UI_CURVE_FIRST&&handle!=MMS_UI_CURVE_SECOND))
+        return MMS_E_ARGUMENT;
+    if(!(view.flags&MMS_UI_CURVE_EDITABLE)||!(view.flags&MMS_UI_CURVE_CONTROLS)||
+       (view.flags&(MMS_UI_CURVE_STEP|MMS_UI_CURVE_PREVIEW))||!CommonCurveHistory(app))return MMS_E_NOT_READY;
+    auto draft=std::make_unique<ValueDraft>(app,view,handle);
+    if(const auto r=draft->Start())return r;
+    out=std::move(draft);
+    return MMS_OK;
+}
+
+MmsResult CommitValueParameter(MMDApp& app,const MmsUiCurveParametersV1& view,unsigned handle,
+                               MmsUiGeometryPointV1 request,MmsUiGeometryPointV1 expected) {
+    if(view.mode!=MMS_UI_CURVE_VALUE||(handle!=MMS_UI_CURVE_FIRST&&handle!=MMS_UI_CURVE_SECOND))
+        return MMS_E_ARGUMENT;
+    return ValueDraft(app,view,handle).ApplyParameter(request,expected);
+}
+
+void RouteCurvePressThroughMain(MMDApp& app) noexcept {
+    const auto it=interpolationEditors.find(&app);
+    if(it!=interpolationEditors.end())it->second.panel.mainRoutedPress=true;
+}
+
+bool MainRoutesCurvePress(MMDApp& app) noexcept {
+    const auto it=interpolationEditors.find(&app);
+    return it!=interpolationEditors.end()&&it->second.panel.mainRoutedPress;
+}
+
+bool CancelNativeCurveDrag(MMDApp& app) {
+    if(!ValueDragActive(app)&&app.PendingTimelineSelectionRow()==TimelineSelectionRow::None)return false;
+    InterpolationPanelMessage(app,WM_CANCELMODE,0,0);
+    return true;
+}
+
+bool HandleCurvePress(MMDApp& app,UINT message,WPARAM wp,LPARAM lp) {
+    if(!MainRoutesCurvePress(app))return false;
+    if(CancelNativeCurveDrag(app))return true;
+    const auto hwnd=app.MainWindow();
+    RECT client{};
+    GetClientRect(hwnd,&client);
+    const auto plot=BottomCurveRect(&app,client.bottom);
+    const POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+    if(!PtInRect(&plot,point))return false;
+    const auto* before=interpolation_ui::Current(&app);
+    if(!before||app.PlaybackActive()||!IsWindowEnabled(hwnd)||GetCapture())return true;
+    const auto revision=before->revision;
+    // Focus changes may synchronously commit a child editor, change the
+    // selection, resize the plot or even destroy the window.
+    if(GetFocus()!=hwnd)SetFocus(hwnd);
+    if(GetFocus()!=hwnd||GetCapture()||!MainRoutesCurvePress(app)||!GetClientRect(hwnd,&client))return true;
+    const auto currentPlot=BottomCurveRect(&app,client.bottom);
+    // A selection can change synchronously without repainting. An identical
+    // pixel on a different interval must not inherit the old hit target.
+    interpolation_ui::PublishSelection(app);
+    const auto* after=interpolation_ui::Current(&app);
+    if(!after||after->revision!=revision||!EqualRect(&plot,&currentPlot))return true;
+    if(after->valueMode)return InterpolationPanelMessage(app,message,wp,lp,true);
+    if(!interpolation_ui::HitControl(false,BottomCurveDesignPoint(plot,point),
+                                    after->controls[0].design,after->controls[1].design))return true;
+    SetCapture(hwnd);
+    if(GetCapture()!=hwnd)return true;
+    app.MouseX()=point.x;
+    app.MouseY()=point.y;
+    if(!BeginInterpolationControlDrag(&app,point)&&GetCapture()==hwnd)ReleaseCapture();
+    return true;
+}
+
+bool ValueDragActive(MMDApp& app) noexcept {
+    const auto it=interpolationEditors.find(&app);
+    return it!=interpolationEditors.end()&&it->second.panel.drag.has_value();
+}
 #endif
 
-bool DrawValueInterpolation(MMDApp& app) {
+bool PublishValueInterpolation(MMDApp& app,interpolation_ui::Publication& publication) {
 #if !MMD_ORIGINAL_PROFILE
-    auto* panel=ActiveValuePanel(app);
-    if(!panel)return false;
-    if(!panel->drag&&ShowBoneGroupPreview(app,*panel)&&bone_curve::DrawPreview(app))return true;
+    const auto* settings=Settings(app);
+    if(!settings||!settings->value)return false;
+    auto& p=publication.plot;
+    p.valueMode=true;
+    if(!p.camera) {
+        if(app.SelectedModelSlot()>=kModelSlotCount||!app.SelectedModel())return true;
+        p.boneIndex=unsigned(mdl::Mdl(app.SelectedModel())->selectedBone);
+    }
+    // The numeric path does not consume native drag state or call GDI.
+    const auto* panel=publication.Painting()?ActiveValuePanel(app):nullptr;
+    const auto* drag=panel&&panel->drag?&*panel->drag:nullptr;
+    if(!drag&&ShowBoneGroupPreview(app)) {
+        if(publication.Painting())bone_curve::DrawPreview(app,int(p.channel));
+        return true;
+    }
     MiniValueSource view;
-    const auto lang=app.EnglishUI();
-    HDC dc=app.CurveDC();
+    const bool valid=drag||ReadMiniValue(app,view);
+    publication.unsupportedSelection=view.unsupportedSelection;
+    std::array<POINT,4> points{};
+    std::wstring label;
+    if(valid) {
+        publication.incoming=drag?drag->incoming:view.incoming;
+        const auto& track=drag?drag->edited:view.channels[view.axis].track;
+        const auto end=drag?drag->end:view.end;
+        const auto [low,high]=drag?std::make_pair(drag->bottom,drag->top):MiniRange(track,end);
+        const auto& a=track.keys[end-1];
+        const auto& b=track.keys[end];
+        if(b.frame<=a.frame||!(high>low)||!std::isfinite(high-low))return true;
+        points=MiniPoints(track,end,low,high);
+        p.preview=drag!=nullptr;
+        p.step=b.interpolation==animation_curve::Interpolation::Step;
+        p.linear=b.interpolation==animation_curve::Interpolation::Linear;
+        p.axis=unsigned(drag?drag->axis:view.axis);
+        p.boneIndex=unsigned(drag?drag->bone:view.bone);
+        p.xMin=a.frame;
+        p.xMax=b.frame;
+        p.yMin=low;
+        p.yMax=high;
+        publication.firstInterval=b.frame>=0&&end==1;
+        publication.lastInterval=b.frame>=0&&end+1==track.keys.size();
+        publication.startValue=a.value;
+        publication.endValue=b.value;
+        publication.outWeight=a.outWeight;
+        publication.inWeight=b.inWeight;
+        if(drag)p.selectedCount=unsigned(drag->selected.size());
+        else for(int frame:view.selected)publication.Select(0,unsigned(frame));
+        if(!p.step) {
+            for(unsigned i=0;i<2;++i) {
+                const auto grip=MiniControl(track,end,i==0);
+                p.controls[i]={grip.x,grip.y,points[i+1]};
+            }
+        }
+        if(!publication.Painting()) {
+            publication.Finish();
+            return true;
+        }
+        label=(drag?drag->label:view.channels[view.axis].label)+L" "+std::to_wstring(a.frame)+L"–"+std::to_wstring(b.frame);
+    } else if(!publication.Painting())return true;
+
+    const HDC dc=app.CurveDC();
     const int saved=SaveDC(dc);
     if(!saved)return true;
     SetBkMode(dc,TRANSPARENT);
     HFONT font=reinterpret_cast<HFONT>(SendMessageW(GetDlgItem(app.MainWindow(),530),WM_GETFONT,0,0));
     SelectObject(dc,font?font:GetStockObject(DEFAULT_GUI_FONT));
     RECT title{4,2,124,19};
-    if(!panel->drag&&!ReadMiniValue(app,*panel,view)) {
-        DrawTextW(dc,Text(lang,L"区間がありません",L"No key interval",L"没有关键帧区间"),-1,&title,DT_SINGLELINE|DT_CENTER);
-    } else {
-        const auto& track=panel->drag?panel->drag->edited:view.channels[view.axis].track;
-        const auto end=panel->drag?panel->drag->end:view.end;
-        auto [low,high]=MiniRange(track,end);
-        if(panel->drag){low=panel->drag->bottom;high=panel->drag->top;}
-        auto label=(panel->drag?panel->drag->label:view.channels[view.axis].label)+L" "+std::to_wstring(track.keys[end-1].frame)+L"–"+std::to_wstring(track.keys[end].frame);
+    if(valid) {
         DrawTextW(dc,label.c_str(),-1,&title,DT_SINGLELINE|DT_CENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
         IntersectClipRect(dc,0,kMiniFirstY,128,128);
-        auto points=MiniPoints(track,end,low,high);
-        const bool step=track.keys[end].interpolation==animation_curve::Interpolation::Step;
-        HPEN curve=CreatePen(PS_SOLID,2,RGB(45,103,190));
-        SelectObject(dc,curve);
-        if(step) {
-            POINT stair[]{points[0],{points[3].x,points[0].y},points[3]};
-            Polyline(dc,stair,3);
-        } else {
-            PolyBezier(dc,points.data(),4);
-            interpolation_ui::DrawControlPair(dc,points.data());
-        }
-        SelectObject(dc,GetStockObject(DC_PEN));DeleteObject(curve);
+        PaintMiniCurve(dc,points,p.step);
+        publication.Finish();
+    } else {
+        DrawTextW(dc,Text(app.EnglishUI(),L"区間がありません",L"No key interval",L"没有关键帧区间"),-1,&title,DT_SINGLELINE|DT_CENTER);
     }
     RestoreDC(dc,saved);
     return true;
@@ -1567,13 +2226,19 @@ static std::vector<curve_editor::Collection> BoneDisplayCollections(MMDApp*app,u
 
 void OpenInterpolation(MMDApp*app,bool visible){
     if(!app)return;
-    const int selected=int(SendMessageA(GetDlgItem(app->MainWindow(),panel::kInterpCurveCombo),CB_GETCURSEL,0,0));
+    const int selected=
+#if !MMD_ORIGINAL_PROFILE
+        Settings(*app)?Settings(*app)->channel:
+#endif
+        int(SendMessageA(GetDlgItem(app->MainWindow(),panel::kInterpCurveCombo),CB_GETCURSEL,0,0));
     static const char*const mainIds[]={"x","y","z","rx","ry","rz","sx","sy","sz"};
     if(app->state.optflag[0]!=0){
 #if !MMD_ORIGINAL_PROFILE
-        if(auto* panel=ActiveValuePanel(*app)) {
+        if(ActiveValuePanel(*app)) {
             static const char* const cameraIds[]={"x","y","z","rx","ry","rz","distance","fov"};
-            OpenScene(app,visible,cameraIds[MiniAxis(*app,*panel)]);return;
+            const int axis=MiniAxis(*app);
+            if(axis>=0)OpenScene(app,visible,cameraIds[axis]);
+            return;
         }
 #endif
         static const char*const camera[]={"x","y","z","rx","distance","fov"};
@@ -1596,10 +2261,10 @@ void OpenInterpolation(MMDApp*app,bool visible){
     int initialAxis=selected>=0&&selected<3?selected:selected==4?6:3;
     session.initialSource=initiallyAuthored?1:0;
 #if !MMD_ORIGINAL_PROFILE
-    if(interpolationPanels.find(app)!=interpolationPanels.end()){
-        auto* panel=ActiveValuePanel(*app);
-        session.initialSource=panel?1:0;
-        if(panel)initialAxis=MiniAxis(*app,*panel);
+    if(const auto* settings=Settings(*app)){
+        session.initialSource=settings->value?1:0;
+        if(settings->value)initialAxis=MiniAxis(*app);
+        if(initialAxis<0)return;
     }
 #endif
     for(bool freeCurves : {false,true}) {
@@ -1622,7 +2287,7 @@ void OpenInterpolation(MMDApp*app,bool visible){
     source.initialMainChannel="bone"+std::to_string(initialBone)+"/"+mainIds[initialAxis];
     const auto displayCollections=BoneDisplayCollections(app,model);
     source.initialExpandedCollection="object/"+displayCollections[initialBone].id+"/bone"+std::to_string(initialBone);
-    source.linkAdjacentControls=[app]{return IsDlgButtonChecked(app->MainWindow(),panel::kPhysicsFrameCheckbox)==BST_CHECKED;};
+    source.linkAdjacentControls=[app]{return LinkAdjacent(*app);};
     source.read=[app,identity,entries,initialBone](std::vector<curve_editor::Channel>&channels,std::wstring&error){
         if(!MorphIdentityCurrent(*app,identity)){error=ModelGoneMessage(*app,identity);return false;}
         const auto&record=*mdl::Mdl(identity.model);channels.clear();
@@ -1648,6 +2313,40 @@ void OpenInterpolation(MMDApp*app,bool visible){
         }
         return true;
     };
+#if !MMD_ORIGINAL_PROFILE
+    if(CommonCurveHistory(*app)) source.subdivide=[entries,freeCurves](auto& channels,std::size_t selected,
+            int frame,std::size_t& index,std::wstring& error) {
+        if (selected>=channels.size()) return false;
+        std::size_t offset=0;
+        for(const auto& entry:*entries) {
+            const auto count=entry.baseline.size();
+            if(count<9 || offset+count>channels.size()) return false;
+            if(selected>=offset+count) {offset+=count;continue;}
+            if(!freeCurves) {
+                if(!entry.source.subdivide)return false;
+                std::vector<curve_editor::Channel> part(channels.begin()+offset,channels.begin()+offset+count);
+                if(!entry.source.subdivide(part,selected-offset,frame,index,error))return false;
+                std::move(part.begin(),part.end(),channels.begin()+offset);
+                return true;
+            }
+            // Quaternion playback interpolates between the union of rotation
+            // frames. Sample all three Euler components before changing any.
+            if (selected<offset+3 || selected>=offset+6) return false;
+            for(std::size_t axis=offset+3;axis<offset+6;++axis) {
+                auto& lane=channels[axis];
+                if(!lane.sample)return false;
+                const double value=lane.sample(lane,frame).value;
+                std::size_t at=0;std::string detail;
+                const auto result=animation_curve::InsertPreservingShape(lane.track,frame,at,detail);
+                if(result==animation_curve::InsertResult::Rejected){error=L"无法在这里拆分旋转曲线。";return false;}
+                if(result==animation_curve::InsertResult::Inserted)lane.track.keys[at].value=value;
+                if(axis==selected)index=at;
+            }
+            return true;
+        }
+        return false;
+    };
+#endif
     source.apply=[app,entries](const std::vector<curve_editor::Channel>&channels,std::wstring&error){
         std::size_t offset=0;int changed=-1;std::vector<curve_editor::Channel> target;
 #if !MMD_ORIGINAL_PROFILE
@@ -1810,9 +2509,17 @@ void CreateControls(MMDApp*app,void*window){
         reinterpret_cast<HMENU>(static_cast<UINT_PTR>(curve_editor::kInterpolationCurve)),GetModuleHandleW(nullptr),nullptr);
     SendMessageW(interpolation,WM_SETFONT,SendMessageW(GetDlgItem(hwnd,472),WM_GETFONT,0,0),TRUE);
 #if !MMD_ORIGINAL_PROFILE
-    HWND mode=CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,0,0,0,0,hwnd,
+    const auto [editor,created]=interpolationEditors.try_emplace(app);
+    // A shell without a native selector starts on the usual rotation
+    // channel. A present but invalid native selection remains unavailable.
+    if(created&&!GetDlgItem(hwnd,panel::kInterpCurveCombo))
+        ChangeChannel(editor->second.settings,app->CameraMode()!=0,MMS_UI_CURVE_CHANNEL_ROTATION);
+    for(int id:{panel::kInterpCurveCombo,panel::kPhysicsFrameCheckbox})
+        BindInterpolationControl(*app,GetDlgItem(hwnd,id),id,!created);
+    for(int id:kPanelComboIds)BindPanelSelector(GetDlgItem(hwnd,id),id);
+    for(int id:kMorphComboIds)BindPanelSelector(GetDlgItem(hwnd,id),id);
+    CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,0,0,0,0,hwnd,
         reinterpret_cast<HMENU>(static_cast<UINT_PTR>(kInterpolationMode)),GetModuleHandleW(nullptr),nullptr);
-    if(mode)interpolationPanels.try_emplace(app);
 #endif
     // MMS: no panel "read" button - `.x` motion travels in the camera / light
     // VMD (accessory_motion_io.hpp); the File menu entry still imports a curve
@@ -1886,27 +2593,29 @@ void LayoutMorphControls(MMDApp*app){
         // The right edge is unchanged, so the forward arrow beside it stays put.
         move(kMorphComboIds[lane],left+kMorphLauncherWidth,comboRect.top,kMorphComboNarrowWidth,
              kMorphComboHeight);
-        // Native combo height follows its font/theme, not the requested popup
-        // height. Align the entire row to its actual collapsed rectangle.
+        // Set dropped width before locking collapsed height: Win32 resets
+        // CB_SETITEMHEIGHT(-1) on both MoveWindow and CB_SETDROPPEDWIDTH.
+        SendMessageW(combo,CB_SETDROPPEDWIDTH,240,0);
+        ui::SetComboCollapsedHeight(combo,kMorphLauncherHeight);
+        // Align the entire row to the selector's actual collapsed rectangle (22 px);
+        // ResizeBottomPanelControls re-applies the scaled height after font updates.
         const RECT aligned=Rect(hwnd,kMorphComboIds[lane]);
+        const int rowTop=static_cast<int>(aligned.top);
         const int rowHeight=static_cast<int>(aligned.bottom-aligned.top);
-        move(kMorphCurveLane[lane],left,aligned.top,kMorphLauncherWidth,rowHeight);
-        move(kMorphPrevArrowIds[lane],arrowRect.left,aligned.top,
+        move(kMorphCurveLane[lane],left,rowTop,kMorphLauncherWidth,rowHeight);
+        move(kMorphPrevArrowIds[lane],arrowRect.left,rowTop,
              arrowRect.right-arrowRect.left,rowHeight);
         const RECT next=Rect(hwnd,kMorphNextArrowIds[lane]);
-        move(kMorphNextArrowIds[lane],next.left,aligned.top,
+        move(kMorphNextArrowIds[lane],next.left,rowTop,
              next.right-next.left,rowHeight);
-        // Font-dependent combo heights can extend into the legacy slider row.
-        // Keep sibling windows disjoint; otherwise the slider paints across
-        // the selector until the selector repaints on hover.
+        // Keep sibling windows disjoint so the slider never paints across the selector.
         HWND slider=GetDlgItem(hwnd,kMorphSliderIds[lane]);
         const RECT sliderRect=Rect(hwnd,kMorphSliderIds[lane]);
-        const int sliderTop=static_cast<int>(aligned.bottom)+2;
+        const int sliderTop=rowTop+rowHeight+2;
         const int sliderHeight=std::max(1,std::min(25,
-            static_cast<int>(comboRect.top)+48-sliderTop));
+            rowTop+48-sliderTop));
         move(kMorphSliderIds[lane],sliderRect.left,sliderTop,
              sliderRect.right-sliderRect.left,sliderHeight);
-        SendMessageW(combo,CB_SETDROPPEDWIDTH,240,0);
         if(!deferPaint)for(HWND control:{arrow,button,combo,GetDlgItem(hwnd,kMorphNextArrowIds[lane]),slider})
             RedrawWindow(control,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_FRAME);
     }

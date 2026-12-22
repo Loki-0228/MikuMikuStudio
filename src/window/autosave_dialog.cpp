@@ -4,6 +4,7 @@
 #include "native_dialog_backdrop.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ui_scale.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include <ShObjIdl.h>
 #include <commctrl.h>
@@ -34,7 +35,7 @@ void AddTip(HWND dialog, DialogContext& c, int id) {
     SendMessageW(c.tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
 }
 void Error(HWND owner, MMDApp* app, const std::wstring& detail) {
-    MessageBoxW(owner, detail.c_str(), Title(app), MB_OK | MB_ICONWARNING);
+    ShowUiMessageBox(app, owner, detail.c_str(), Title(app), MB_OK | MB_ICONWARNING);
 }
 void PickFolder(HWND dialog, DialogContext& c) {
     Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
@@ -72,7 +73,7 @@ const wchar_t* const tokens[]{L"[/NAME]",L"[/N]",L"[/YY]",L"[/YYYY]",L"[/MM]",L"
 void UpdateNaming(HWND dialog,NamingContext& context) {
     wchar_t buffer[512]{};GetDlgItemTextW(dialog,Pattern,buffer,512);
     SYSTEMTIME now{};GetLocalTime(&now);std::wstring result,error;
-    const bool valid=save_naming::Expand(buffer,context.name,now,L"001",result,error);
+    const bool valid=save_naming::Expand(buffer,context.name,now,L"001",result,error,context.app->EnglishUI());
     SetDlgItemTextW(dialog,Preview,(valid?result+L".pmm":error).c_str());
     EnableWindow(GetDlgItem(dialog,IDOK),valid);
 }
@@ -125,7 +126,7 @@ INT_PTR CALLBACK NamingProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
     if(id==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
     if(id==IDOK) {
         wchar_t buffer[512]{};GetDlgItemTextW(dialog,Pattern,buffer,512);std::wstring error;
-        if(!save_naming::Validate(buffer,error)){UpdateNaming(dialog,*c);return TRUE;}
+        if(!save_naming::Validate(buffer,error,c->app->EnglishUI())){UpdateNaming(dialog,*c);return TRUE;}
         c->pattern=buffer;EndDialog(dialog,IDOK);return TRUE;
     }
     return FALSE;

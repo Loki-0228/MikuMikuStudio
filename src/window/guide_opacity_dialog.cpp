@@ -1,6 +1,8 @@
 #include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/ui_control_readout.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include <commctrl.h>
 
@@ -28,6 +30,9 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         SetDlgItemTextW(dialog, IDCANCEL, Caption(*state->app, L"Cancel", L"取消", L"キャンセル"));
         SendDlgItemMessageW(dialog, 102, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
         SendDlgItemMessageW(dialog, 102, TBM_SETPOS, TRUE, state->initial);
+#if !MMD_ORIGINAL_PROFILE
+        ui::GuardTrackbarWheel(GetDlgItem(dialog, 102));
+#endif
         SendDlgItemMessageW(dialog, 103, EM_SETLIMITTEXT, 3, 0);
         SetDlgItemInt(dialog, 103, state->initial, FALSE);
         return TRUE;
@@ -85,7 +90,7 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
             MessageBoxW(dialog,
                         Caption(*state->app, L"Could not save settings.", L"设置保存失败。",
                                 L"設定を保存できませんでした。"),
-                        nullptr, MB_OK | MB_ICONERROR);
+                        UiText3(state->app, L"エラー", L"Error", L"错误"), MB_OK | MB_ICONERROR);
             return TRUE;
         }
         EndDialog(dialog, IDOK);
@@ -99,6 +104,7 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         state->syncing = true;
         SetDlgItemInt(dialog, 103, value, FALSE);
         state->syncing = false;
+        ui::PaintPendingReadout(GetDlgItem(dialog, 103));
     } else if (message == WM_COMMAND && LOWORD(wParam) == 103 && HIWORD(wParam) == EN_CHANGE) {
         BOOL valid = FALSE;
         value = static_cast<int>(GetDlgItemInt(dialog, 103, &valid, FALSE));

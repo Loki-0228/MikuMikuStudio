@@ -1,5 +1,7 @@
 #include "mikumikustudio/viewport_render_scale.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/ui_control_readout.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/ui_translation.hpp"
@@ -29,7 +31,7 @@ void WritePercent(HWND dialog, double percent) {
     wchar_t text[64]{};
     swprintf_s(text, L"%.12g", percent);
     SetDlgItemTextW(dialog, Percent, text);
-    SendDlgItemMessageW(dialog, Slider, TBM_SETPOS, TRUE, LPARAM(std::clamp(percent, 25.0, 100.0)));
+    ui::SetTrackbarPositionIfChanged(GetDlgItem(dialog, Slider), int(std::clamp(percent, 25.0, 100.0)));
 }
 bool ReadPercent(HWND dialog, double& percent) {
     wchar_t text[128]{};
@@ -123,6 +125,9 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
         SetDlgItemTextW(dialog, IDCANCEL, Text(app, L"关闭", L"Close", L"閉じる"));
         SendDlgItemMessageW(dialog, Slider, TBM_SETRANGE, TRUE, MAKELPARAM(25, 100));
         SendDlgItemMessageW(dialog, Slider, TBM_SETPAGESIZE, 0, 5);
+#if !MMD_ORIGINAL_PROFILE
+        ui::GuardTrackbarWheel(GetDlgItem(dialog, Slider));
+#endif
         SendDlgItemMessageW(dialog, Percent, EM_SETLIMITTEXT, 120, 0);
         WritePercent(dialog, app->viewportRender.percent);
         CheckDlgButton(dialog, Automatic, app->viewportRender.automatic ? BST_CHECKED : BST_UNCHECKED);
@@ -140,7 +145,9 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
         if (!IsWindowEnabled(GetDlgItem(dialog, Slider))) return TRUE;
         if (LOWORD(wp) != TB_ENDTRACK) {
             WritePercent(dialog, double(SendDlgItemMessageW(dialog, Slider, TBM_GETPOS, 0, 0)));
-            UpdateReadout(dialog, app);
+            // EN_CHANGE already recomputed the dimensions synchronously.
+            ui::PaintPendingReadout(GetDlgItem(dialog, Percent));
+            ui::PaintPendingReadout(GetDlgItem(dialog, Dimensions));
         }
         // ENDTRACK covers mouse release and keyboard adjustment. Target
         // allocation never runs while the slider thumb is still held down.

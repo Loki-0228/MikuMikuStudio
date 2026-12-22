@@ -23,6 +23,7 @@
 #include "mikumikustudio/picture_menu.hpp"
 #include "../plugins/native_camera_parent_history.hpp"
 #include "../plugins/native_accessory_parent_history.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 // ===========================================================================
 // VA 0x0047E8A0 - CommandDispatch  (original: sub_47E8A0, 0x10A6A = 68KB)
 // ===========================================================================
@@ -67,6 +68,7 @@
 
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "parameter_readout.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/bone_combo.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -147,9 +149,7 @@ void MorphRowSelect(MMDApp* app, HWND hwnd, HWND combo, std::size_t lane,
         static_cast<std::uint64_t>(index) >= record->morphCount) return;
     mdl::Mdl(app->SelectedModel())->selectedMorphs[lane] = static_cast<std::int32_t>(index);
     const float v = record->morphs[index].value;
-    SendMessageA(GetDlgItem(hwnd, spinId), TBM_SETPOS, 1,
-                 static_cast<LPARAM>(
-                     static_cast<std::int32_t>(v * 100.0)));  // dbl_52B8E0
+    SendMessageA(GetDlgItem(hwnd, spinId), TBM_SETPOS, 1, ui::HundredthTick(v));
     sprintf_s(text, 0x100u, "%5.4f", static_cast<double>(v));
     SetWindowTextA(GetDlgItem(hwnd, textId), text);
     // display-frame row sweep (0x48ec01..0x48ec41)
@@ -201,6 +201,9 @@ bool DefaultSelChangeChain(MMDApp* app, HWND hwnd, HWND ctrl) {
             }
         }
         if (found) {
+#if !MMD_ORIGINAL_PROFILE
+            if (app->selectionAnchor.mode == 1) app->selectionAnchor.nameRow = -1;
+#endif
             app->GlobalTrackSelected(GlobalTimelineTrack::Camera) = 0;
             app->GlobalTrackSelected(GlobalTimelineTrack::Light) = 0;
             app->GlobalTrackSelected(GlobalTimelineTrack::SelfShadow) = 0;
@@ -699,6 +702,9 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
         }
         break;
     }
+    // Select physics-enabled keys.
+    if (id == 274)
+        plugins::NotifyTimelineSelectionChanged(app);
     RefreshForcePasteControls(app);
 }
 

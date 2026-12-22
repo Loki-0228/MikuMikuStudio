@@ -18,8 +18,10 @@
 #include <cstdio>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "parameter_readout.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_history_commands.hpp"
@@ -90,6 +92,8 @@ void RefreshFrameContext(MMDApp* app) {
     if(app->CurrentFrame()<0) {
         const auto frame=app->CurrentFrame();app->CurrentFrame()=0;RefreshFrameContext(app);app->CurrentFrame()=frame;
         negative_frames::EvaluateGlobals(app,frame);
+        SyncCameraFovControls(app);
+        SyncLightControls(app);
         SyncSelfShadowControls(app);
         negative_frames::RefreshControls(app);
         return;
@@ -150,9 +154,10 @@ void RefreshFrameContext(MMDApp* app) {
 void RefreshTimeline(MMDApp* app, bool forward) {
     const std::int64_t frame=app->CurrentFrame();
     const std::uint32_t visible = static_cast<std::uint32_t>(
-        (app->SidebarWidth() - 0x54) / 0x1A);
-    app->state.timelineStartFrame =
-        frame<0 ? static_cast<std::int32_t>((std::max)(std::int64_t(frame_limits::minimum),frame-visible)) : frame<=visible ? 0 : static_cast<std::int32_t>(frame-visible);
+        TimelineHalfPage(app));
+    timeline_scroll::Set(*app, frame < 0
+        ? static_cast<std::int32_t>((std::max)(std::int64_t(frame_limits::minimum), frame - visible))
+        : frame <= visible ? 0 : static_cast<std::int32_t>(frame - visible));
     PanelPaint(app);
 
     if (app->WaveEnabled() != 0 && app->CurrentFrame()>=0) {
@@ -215,6 +220,24 @@ void StepFrame(MMDApp* app, bool forward) {
     RefreshTimeline(app, forward);
 }
 
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+// The scrub cursor stays inside the visible ruler. Preserve its scroll
+// revision, and snapshot unregistered edits against the frame being left.
+void SeekVisibleTimelineFrame(MMDApp& app, int target) {
+    app.CameraAttachmentTransformSuppressed() = 0;
+    SnapshotAndClearBoneEdits(&app);
+    app.CurrentFrame() = target;
+    ApplyFrameToModels(&app);
+    RefreshFrameContext(&app);
+    if (app.state.aviBackgroundEnabled == 1) AviBgOverlayRefresh(&app);
+    app.PhysicsResetPending() = 1;
+    PanelPaint(&app);
+    char text[32]{};
+    sprintf_s(text, sizeof(text), "%d", target);
+    SetWindowTextA(GetDlgItem(app.MainWindow(), panel::kCurrentFrameEdit), text);
+}
+#endif
+
 // was Sub432FA0, VA 0x00432FA0 - re-apply the current frame to every model
 // and accessory track after a frame change / key registration and refresh
 // the timeline, panels and physics-reset flag (the "frame-apply refresh
@@ -227,9 +250,10 @@ void RefreshAfterFrameApply(MMDApp* app) {
 
     const std::int64_t frame=app->CurrentFrame();
     const std::uint32_t visible = static_cast<std::uint32_t>(
-        (app->SidebarWidth() - 84) / 26);
-    app->state.timelineStartFrame =
-        frame<0 ? static_cast<std::int32_t>((std::max)(std::int64_t(frame_limits::minimum),frame-visible)) : frame<=visible ? 0 : static_cast<std::int32_t>(frame-visible);
+        TimelineHalfPage(app));
+    timeline_scroll::Set(*app, frame < 0
+        ? static_cast<std::int32_t>((std::max)(std::int64_t(frame_limits::minimum), frame - visible))
+        : frame <= visible ? 0 : static_cast<std::int32_t>(frame - visible));
     PanelPaint(app);
     if (app->WaveEnabled() != 0 && app->CurrentFrame()>=0) {
         TimelineDrawTicks(app->state.timelineStartFrame,

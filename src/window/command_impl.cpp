@@ -57,6 +57,18 @@ HWND MainHwnd(MMDApp* app) {
     return static_cast<HWND>(app->Hwnd());
 }
 
+// 仅跳过未命名空场景的确认。相机、灯光等编辑可能完全没有模型或附件。
+bool NeedsNewSceneConfirmation(MMDApp& app) {
+    if (app.sceneRecoveryPending || app.SceneModified() || app.EnhancedModelDirty() ||
+        app.EnvFileName()[0])
+        return true;
+    for (auto* model : app.state.modelSlots)
+        if (model) return true;
+    for (auto* object : app.state.objectSlots)
+        if (object) return true;
+    return false;
+}
+
 // 模型帧表的"已分配"扫描（保存 VMD 的选中帧点门用）。
 template <typename Key>
 bool AnyAllocatedKey(const Key* keys, std::size_t count) {
@@ -282,7 +294,7 @@ void CmdSavePose(MMDApp* app) {
 //     EN  标题 "new"（0x7FF7CB54EFB0）/ 正文 "The existing state will be
 //         annulled.\n\nAre you OK?"
 //     JP  标题 "新規作成"（0x54ED60）/ 正文 0x54EFF0
-//   ==IDOK 才走 ResetAppState；之后无标志写。
+//   初始空场景直接重置，其余场景确认后才走 ResetAppState。
 // ---------------------------------------------------------------------------
 void CmdResetState(MMDApp* app) {
     if (!app) return;
@@ -311,10 +323,10 @@ void CmdResetState(MMDApp* app) {
     const auto sceneGenerationBefore = app->SceneGeneration();
     const auto sceneRevisionBefore = app->SceneRevision();
     const bool recoveryPendingAtPrompt = app->sceneRecoveryPending;
-    const int r = ShowUiMessage(app, MainHwnd(app), UiMessage::NewScene,
-                                MB_OKCANCEL | MB_TOPMOST);
-    if (r == IDOK
-        && app->SceneGeneration() == sceneGenerationBefore
+    if (NeedsNewSceneConfirmation(*app) &&
+        ShowUiMessage(app, MainHwnd(app), UiMessage::NewScene, MB_OKCANCEL | MB_TOPMOST) != IDOK)
+        return;
+    if (app->SceneGeneration() == sceneGenerationBefore
         && app->SceneRevision() == sceneRevisionBefore
         && app->sceneRecoveryPending == recoveryPendingAtPrompt
         && !SceneSaveInProgress()

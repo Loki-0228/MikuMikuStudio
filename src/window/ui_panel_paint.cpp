@@ -2,6 +2,8 @@
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/timeline_ruler.hpp"
 #include "mikumikustudio/morph_display_rows.hpp"
+#include "timeline_press.hpp"
+#include <optional>
 #include <algorithm>
 #include <type_traits>
 // ===========================================================================
@@ -73,6 +75,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
+#include "curve_publication.hpp"
 
 #include <cstdio>
 #include <cstdint>
@@ -86,14 +89,13 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "timeline_rows.hpp"
 
 namespace mikumikustudio {
 namespace {
 
 // --- layout / draw constants from the original instruction stream --------
-constexpr int kListLeft = 91;     // 0x5B  list column x
-constexpr int kIconLeft = 95;     // 0x5F  marker x; centred on grid x=100
-constexpr int kRowH = 13;         // 0x0D  row pitch (grid lines, bands)
+constexpr int kRowH = 13;         // Height of one band, excluding its separator.
 constexpr int kBandH = 14;        // 0x0E  band pitch (icon rows)
 constexpr int kBandLastY = 2816;  // 0xB00 band loops run while y < 2816
 constexpr int kGridX0 = 100;      // 0x64  first grid-line x
@@ -128,9 +130,9 @@ unsigned char* CurrentModel(MMDApp* app) {
     return app->SelectedModel();
 }
 
-std::int64_t PreviewFrame(MMDApp* app,std::uint32_t frame,bool selected) noexcept {
-    const auto original=static_cast<std::int32_t>(frame);
-    return std::int64_t(original)+(original>0&&selected?negative_frames::NativeDragOffset(app):0);
+std::int64_t PreviewFrame(int dragOffset, std::uint32_t frame, bool selected) noexcept {
+    const auto original = static_cast<std::int32_t>(frame);
+    return std::int64_t(original) + (original > 0 && selected ? dragOffset : 0);
 }
 
 // One fixed global timeline list.  Per-record body of
@@ -138,7 +140,7 @@ std::int64_t PreviewFrame(MMDApp* app,std::uint32_t frame,bool selected) noexcep
 // (0x414E00) keeps its own body because its map is laid out per row.
 template <typename Key>
 void DrawBandList(MMDApp* app, HDC panel, HDC icons, Key* keys,
-                  int bandY, std::int32_t (&map)[200], int rowCount) {
+                  int bandY, std::int32_t (&map)[200], int rowCount, int dragOffset, int iconLeft) {
     // TEMP(build fix, physics session): the original never sees these
     // four lists null because 0x466D20 (reached via the window proc on
     // WM_CREATE) allocates them before LocalizeUI; that path is not
@@ -148,15 +150,15 @@ void DrawBandList(MMDApp* app, HDC panel, HDC icons, Key* keys,
     const std::int32_t scroll = app->state.timelineStartFrame;
     const std::int64_t limit = std::int64_t(scroll) + rowCount;
     // Selected keys can preview before the fixed chain head.
-    const bool signedPreview = negative_frames::NativeDragOffset(app) < 0;
+    const bool signedPreview = dragOffset < 0;
     if (!signedPreview && static_cast<std::int32_t>(keys[0].frame) >= limit)
         return;
     int record = 0;
     for (;;) {
         const Key& key = keys[record];
-        const auto row = PreviewFrame(app,key.frame,key.selected!=0) - scroll;
+        const auto row = PreviewFrame(dragOffset, key.frame, key.selected != 0) - scroll;
         if (row >= 0 && row < rowCount) {
-            const int x = kRowH * row + kIconLeft;
+            const int x = MainPanelVerticalLayout::FramePitch() * int(row) + iconLeft;
             BitBlt(panel, x, bandY, kIcon, kIcon, icons, kSheetMaskX, 0, SRCAND);
             BitBlt(panel, x, bandY, kIcon, kIcon, icons,
                    key.selected ? kSheetOnX : kSheetOffX, 0, SRCPAINT);
@@ -165,18 +167,20 @@ void DrawBandList(MMDApp* app, HDC panel, HDC icons, Key* keys,
         const int next = static_cast<int>(key.next);
         record = next;
         if (next == 0 || (!signedPreview &&
-            PreviewFrame(app,keys[next].frame,keys[next].selected!=0) >= limit))
+            PreviewFrame(dragOffset, keys[next].frame, keys[next].selected != 0) >= limit))
             return;
     }
 }
 
 }  // namespace
 
-static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
+static void PaintTimelinePanel(MMDApp* app, bool refreshView, std::optional<bool> rangeSelection = {}) {
     RECT client{};
     GetClientRect(app->MainWindow(), &client);
     const auto layout = MainPanelLayout(app, client.bottom);
     const int sidebar = layout.DesignPixels(app->SidebarWidth());
+    const int iconLeft = layout.FrameOrigin() - 5;
+    const int listLeft = TimelineLabelRight(app);
     D3DRenderer* sub = app->Renderer();
     // (The 0x1D574 render wrapper's "list width/height" reads below are its
     // screenWidth/screenHeight fields, sub+0x1D4E4/0x1D4E8.)
@@ -194,7 +198,7 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
     // trails.
     HDC dc = CreateCompatibleDC(nullptr);
     SelectObject(dc, reinterpret_cast<HGDIOBJ>(app->state.bmpPanelSpare));
-    BitBlt(panel, kListLeft, 0, sidebar, listH, dc, kListLeft, 0, SRCCOPY);
+    BitBlt(panel, listLeft, 0, sidebar, listH, dc, listLeft, 0, SRCCOPY);
     DeleteDC(dc);
 
     // --- 2. band backgrounds (0x414696 / 0x414757) ------------------------
@@ -208,7 +212,7 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
     unsigned char* flags = app->PanelRowFlags() + 1;
     for (int y = 30; y < kBandLastY; y += kBandH * 2, flags += 2) {
         if (*flags)
-            Rectangle(panel, kListLeft, y, listW, y + kRowH);
+            Rectangle(panel, listLeft, y, listW, y + kRowH);
     }
     SelectObject(panel, oldPen);
     DeleteObject(pen);
@@ -225,7 +229,7 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
     flags = app->PanelRowFlags();
     for (int y = 16; y < kBandLastY; y += kBandH * 2, flags += 2) {
         if (*flags)
-            Rectangle(panel, kListLeft, y, listW, y + kRowH);
+            Rectangle(panel, listLeft, y, listW, y + kRowH);
     }
     SelectObject(panel, oldPen);
     DeleteObject(pen2);
@@ -254,13 +258,17 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
         };
 
         const int playbackFps = app->PlaybackTiming().playbackFps;
-        int x = kGridX0;
+        int x = kGridX0 + layout.NameColumnShift();
+        int cursor = app->CurrentFrame();
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        if (timeline_navigation::scrubOwner == app) cursor = timeline_navigation::scrubFrame;
+#endif
         for (int idx = 0; idx < rows; ++idx) {
             const auto wideFrame = std::int64_t(scroll) + idx;
             if (wideFrame > frame_limits::maximum) break;
             const auto n = static_cast<std::int32_t>(wideFrame);
             COLORREF color;
-            if (n == app->CurrentFrame()) {
+            if (n == cursor) {
                 color = app->state.themeColors[30];
                 drawLabel(n, x, color);
             } else if (timeline_ruler::IsSecond(n, playbackFps)) {
@@ -275,7 +283,7 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
             SetDCPenColor(panel, color);
             MoveToEx(panel, x, kGridTopY, nullptr);
             LineTo(panel, x, listH);
-            x += kRowH;
+            x += layout.FramePitch();
         }
         SetDCPenColor(panel, previousPenColor);
         SelectObject(panel, previousPen);
@@ -286,51 +294,19 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
     }
 
     // --- 4. clear the hit maps (0x414986 / 0x4149CB) -----------------------
-    // The three edit-mode maps are COLUMN-MAJOR: 200 ints per visible frame
-    // column, indexed [trackRow + 200*frameColumn] by the click handler and
-    // the paint chains.  Both originals clear rows x 200 entries per map
-    // (x86 0x414986: outer `rows` iterations of a 200-int sweep over
-    // 0x984/0x27A84/0x4EB84; x64 0x7FF7CB4814C0 identical), NOT just the
-    // first column - anything less leaves stale record indices in columns
-    // 1..N after a scroll, so clicks and box-sweeps toggle keys that are
-    // no longer under the cursor.
-    // Historic naming inversion: the old local name said "kMapIk", but
-    // 0x984 is pinned as rowHitBone (the bone row map).  Likewise the
-    // old "kMapBone" 0x4EB84 is pinned as rowHitIk exactly - NOT the
-    // BoneEditRowMap() rowHitIk+64 view, which matches x86 0x4EC84.
-    // Columns beyond the first land in the reserved tail behind each
-    // 200-int head (same situation as rowHitAcc, see app_layout.hpp).
-    if (rows > 0) {
-        std::int32_t* const ikMap = app->state.rowHitBone;
-        std::int32_t* const morphMap = app->state.rowHitMorph;
-        std::int32_t* const boneMap = app->state.rowHitIk;
-        for (int column = 0; column < rows; ++column) {
-            const std::size_t base =
-                static_cast<std::size_t>(column) * 200;
-            for (int index = 0; index < 200; ++index) {
-                const std::size_t slot = base +
-                    static_cast<std::size_t>(index);
-                ikMap[slot] = 0;
-                morphMap[slot] = 0;
-                boneMap[slot] = 0;
-            }
-        }
-    }
-    {
-        std::int32_t* const band0Map = app->state.rowHitBand0;
-        std::int32_t* const band1Map = app->state.rowHitBand1;
-        std::int32_t* const band2Map = app->state.rowHitBand2;
-        std::int32_t* const band3Map = app->state.rowHitBand3;
-        unsigned char* acc = reinterpret_cast<unsigned char*>(app->state.rowHitAcc);
-        for (int row = 0; row < 200; ++row) {
-            band0Map[row] = -1;
-            band1Map[row] = -1;
-            band2Map[row] = -1;
-            band3Map[row] = -1;
-            memset(acc, 0xFF, 0x320);
-            acc += 800;
-        }
-    }
+    // Hit maps are column-major. Only cells inside the published frame
+    // interval are addressable by the current gesture.
+    timeline_rows::detail::painted.app = nullptr;
+    timeline_rows::detail::folded.clear();
+    const auto cellCount = std::size_t(rows) * timeline_rows::RowCount;
+    std::fill_n(app->state.rowHitBone, cellCount, 0);
+    std::fill_n(app->state.rowHitMorph, cellCount, 0);
+    std::fill_n(app->state.rowHitIk, cellCount, 0);
+    std::fill_n(app->state.rowHitAcc, std::size(app->state.rowHitAcc), -1);
+    std::fill_n(app->state.rowHitBand0, timeline_rows::RowCount, -1);
+    std::fill_n(app->state.rowHitBand1, timeline_rows::RowCount, -1);
+    std::fill_n(app->state.rowHitBand2, timeline_rows::RowCount, -1);
+    std::fill_n(app->state.rowHitBand3, timeline_rows::RowCount, -1);
 
     // --- 5. icon DC over the icon sheet (0x414A1F) -------------------------
     HDC icons = CreateCompatibleDC(nullptr);
@@ -378,7 +354,7 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
             SelectObject(panel, box);
             int x2 = layout.DesignX(app->MouseX()) - 6;
             int y2 = layout.DesignY(app->MouseY()) - kTimelineGridTop;
-            if (x2 < kListLeft) x2 = kListLeft;
+            if (x2 < listLeft) x2 = listLeft;
             if (y2 < 17) y2 = 17;
             if (x2 > sidebar - 28) x2 = sidebar - 28;
             y2 = std::min(y2, layout.DesignPixels(layout.timelineBottom - layout.GridTop()) - 3);
@@ -405,21 +381,17 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
         InvalidateRect(static_cast<HWND>(app->Hwnd()), &rc, FALSE);
     };
 
+    const int dragOffset = negative_frames::NativeDragOffset(app);
+    timeline_rows::detail::PaintedHits hits{app, app->MainWindow(), app->SceneGeneration(), scroll, rows};
     if (app->state.optflag[0] != 0) {
         // --- 6a. display mode: four fixed bands + accessory bands ----------
         const std::int64_t limit = std::int64_t(scroll) + rows;
-        DrawBandList(app, panel, icons,
-                     app->CameraKeys(),
-                     17, app->state.rowHitBand0, rows);
-        DrawBandList(app, panel, icons,
-                     app->LightKeys(),
-                     31, app->state.rowHitBand1, rows);
-        DrawBandList(app, panel, icons,
-                     app->ShadowKeys(),
-                     45, app->state.rowHitBand2, rows);
-        DrawBandList(app, panel, icons,
-                     app->GravityKeys(),
-                     59, app->state.rowHitBand3, rows);
+        timeline_rows::VisitFixed(*app, (1u << timeline_rows::FixedRows) - 1,
+            [&](auto kind, auto* keys, auto& map) {
+                hits.pools[kind] = timeline_rows::detail::PoolOwner(keys);
+                DrawBandList(app, panel, icons, keys, 17 + int(kind) * kBandH, map, rows, dragOffset, iconLeft);
+                return true;
+            });
         // accessory bands (0x414DC7..0x414F17)
         // state.jointLineMap is the 0x9DA50 array: 0x414DB1
         // `lea eax,[esi+9DA50h]` reads the SAME 200-int array
@@ -432,7 +404,7 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
         int bandY = kAccY0;
         while (bandY < kAccLastY) {
             const int idx = idxArr[band];
-            if (idx < 0)
+            if (idx < 0 || idx >= int(std::size(app->state.accKeyTracks)))
                 break;
             mdl::AccessoryKey* list = app->AccessoryKeys(idx);
             if (list == nullptr)  // TEMP(build fix): see DrawBandList note
@@ -441,26 +413,21 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
             if (static_cast<std::int32_t>(list[0].frame) < limit) {
                 for (;;) {
                     const mdl::AccessoryKey& key = list[record];
-                    const auto row = PreviewFrame(app,key.frame,key.selected!=0) - scroll;
-                    if (row >= 0) {
-                        const int x = kRowH * row + kIconLeft;
+                    const auto row = PreviewFrame(dragOffset, key.frame, key.selected != 0) - scroll;
+                    if (row >= 0 && row < rows) {
+                        const int x = MainPanelVerticalLayout::FramePitch() * int(row) + iconLeft;
                         BitBlt(panel, x, bandY, kIcon, kIcon, icons, kSheetMaskX, 0,
                                SRCAND);
                         BitBlt(panel, x, bandY, kIcon, kIcon, icons,
                                key.selected ? kSheetOnX : kSheetOffX,
                                0, SRCPAINT);
-                        // NOTE: kept as raw - the index band+200*row reaches
-                        // beyond state.rowHitAcc[800] into the unnamed pad95
-                        // region (the x86 blob reserves 200 rows of 200 ints
-                        // here), and the x64 xlate carries element entries
-                        // only for the first 800 ints.
                         app->state.rowHitAcc[static_cast<unsigned>(band) +
                                              200u * row] = record;
                     }
                     const int next = static_cast<int>(key.next);
                     record = next;
                     if (next == 0 ||
-                        PreviewFrame(app,list[next].frame,list[next].selected!=0) >= limit)
+                        PreviewFrame(dragOffset, list[next].frame, list[next].selected != 0) >= limit)
                         break;
                 }
             }
@@ -469,6 +436,7 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
         }
         const std::uint32_t len =
             static_cast<std::uint32_t>(app->LastRegisteredFrame()) + 20;
+        timeline_rows::detail::painted = hits;
         FinishPanel(len, len);
     } else {
         // --- 6b. bone-edit mode: bone / morph / IK lists -------------------
@@ -477,35 +445,38 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
 
         // model display/IK list (model+0x26E8) - 0x414F6F..0x415122
         mdl::DisplayKey* displayKeys = mdl::DisplayKeys(model);
-        if (static_cast<std::int32_t>(displayKeys[0].frame) < limit) {
+        const int displayRow = mdl::Mdl(model)->boneListSelLine;
+        if (displayRow > 0 && displayRow < 200 &&
+            static_cast<std::int32_t>(displayKeys[0].frame) < limit) {
             int record = 0;
             for (;;) {
                 const mdl::DisplayKey& key = displayKeys[record];
                 const auto row =
-                    PreviewFrame(app,key.frame,key.allocated!=0) - scroll;
+                    PreviewFrame(dragOffset, key.frame, key.allocated != 0) - scroll;
                 if (row >= 0 && row < rows) {
-                    const int link = mdl::Mdl(model)->boneListSelLine;
-                    if (link > 0 && link < 200) {
-                        const int x = kRowH * row + kIconLeft;
-                        const int y = kBandH * link + 17;
-                        BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0, SRCAND);
-                        BitBlt(panel, x, y, kIcon, kIcon, icons,
-                               key.allocated ? kSheetOnX : kSheetOffX,
-                               0, SRCPAINT);
-                        app->state.rowHitIk[link + 200 * row] =
-                            record != 0 ? record : -10;
-                    }
+                    const int x = MainPanelVerticalLayout::FramePitch() * int(row) + iconLeft;
+                    const int y = kBandH * displayRow + 17;
+                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0, SRCAND);
+                    BitBlt(panel, x, y, kIcon, kIcon, icons,
+                           key.allocated ? kSheetOnX : kSheetOffX,
+                           0, SRCPAINT);
+                    app->state.rowHitIk[displayRow + 200 * row] =
+                        record != 0 ? record : -10;
                 }
                 const int next = static_cast<int>(key.next);
                 record = next;
                 if (next == 0 ||
-                    PreviewFrame(app,displayKeys[next].frame,displayKeys[next].allocated!=0) >= limit)
+                    PreviewFrame(dragOffset, displayKeys[next].frame, displayKeys[next].allocated != 0) >= limit)
                     break;
             }
         }
 
         // morph list (model+0x26E4, 20-byte records) - 0x415129..0x41557A
         mdl::ModelRecord* modelRecord = mdl::Mdl(model);
+        hits.model = modelRecord;
+        hits.slot = app->SelectedModelSlot();
+        hits.scroll = modelRecord->boneListPos;
+        hits.pools = timeline_rows::detail::ModelPools(*modelRecord);
         if (static_cast<std::int32_t>(modelRecord->morphCount) > 0) {
             mdl::MorphKey* morphList = mdl::MorphKeys(model);
             const morph_display::Rows morphRows(modelRecord);
@@ -513,78 +484,71 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
             const std::int32_t morphCnt =
                 static_cast<std::int32_t>(modelRecord->morphCount);
             for (int head = 0; head < morphCnt; ++head) {
-                if (static_cast<std::int32_t>(morphList[head].frame) >= limit)
+                if (static_cast<std::int32_t>(morphList[head].frame) >= limit ||
+                    !morphRows.Any(head, [](int) { return true; }))
                     continue;
                 int rec = head;
                 for (;;) {
                     mdl::MorphKey& key = morphList[rec];
                     const auto row =
-                        PreviewFrame(app,key.frame,key.allocated!=0) - scroll;
+                        PreviewFrame(dragOffset, key.frame, key.allocated != 0) - scroll;
                     if (row >= 0 && row < rows) {
-                        if (morphRows.Any(head, [](int) { return true; })) {
-                            // Resolve selection once for the shared key. A row
-                            // outside the box must not undo another row's hit.
-                            if (app->SelectionBoxDragging() != 0 &&
-                                app->TimelineSelectionChanged() == 0 &&
-                                (morphRows.HasMetadata() ||
-                                 morphRows.Any(head, [](int link) { return link < 0; }))) {
-                                if (app->TimelineRangeFirstOffset() <= row &&
-                                    row < app->TimelineRangeLastOffset() &&
-                                    morphRows.Any(head, [&](int link) {
-                                        const int trackRow = link < 0 ? -link : link;
-                                        return trackRow < app->TimelineRangeLastBase() &&
-                                            app->TimelineRangeFirstBase() <= trackRow;
-                                    })) {
-                                    key.allocated = static_cast<std::uint8_t>(
-                                        !app->CtrlModifierActive());
-                                } else if (!app->ShiftModifierActive()) {
-                                    key.allocated = 0;
-                                }
-                            }
-                            // row drawing (0x415231..0x4154B1)
-                            const int x = kRowH * row + kIconLeft;
-                            morphRows.ForEach(head, [&](int link) {
-                                if (key.allocated != 0) {
-                                    if (link >= 0) {
-                                        const int y = kBandH * link + 17;
-                                        BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0,
-                                               SRCAND);
-                                        BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetOnX, 0,
-                                               SRCPAINT);
-                                    } else {
-                                        const int y = 17 - kBandH * link;
-                                        BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0,
-                                               SRCAND);
-                                        BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetNegX, 0,
-                                               SRCPAINT);
-                                        mapMorph[200 * row - link] = -1;
-                                    }
-                                } else if (link >= 0) {
-                                    if (mapMorph[200 * row + link] >= 0) {
-                                        const int y = kBandH * link + 17;
-                                        BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0,
-                                               SRCAND);
-                                        BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetOffX, 0,
-                                               SRCPAINT);
-                                    }
-                                } else if (mapMorph[200 * row - link] >= 0) {
+                        // Resolve selection once for the shared key. A row
+                        // outside the box must not undo another row's hit.
+                        if (rangeSelection && app->TimelineRangeFirstOffset() <= row &&
+                            row < app->TimelineRangeLastOffset() &&
+                            morphRows.Any(head, [&](int link) {
+                                const int trackRow = link < 0 ? -link : link;
+                                return trackRow < app->TimelineRangeLastBase() &&
+                                    app->TimelineRangeFirstBase() <= trackRow;
+                            })) {
+                            key.allocated = static_cast<std::uint8_t>(*rangeSelection);
+                        }
+                        // row drawing (0x415231..0x4154B1)
+                        const int x = MainPanelVerticalLayout::FramePitch() * int(row) + iconLeft;
+                        morphRows.ForEach(head, [&](int link) {
+                            if (link < 0) timeline_rows::detail::folded.push_back(
+                                {std::uint32_t(rec), std::uint8_t(row), std::uint8_t(-link), false});
+                            if (key.allocated != 0) {
+                                if (link >= 0) {
+                                    const int y = kBandH * link + 17;
+                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0,
+                                           SRCAND);
+                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetOnX, 0,
+                                           SRCPAINT);
+                                } else {
                                     const int y = 17 - kBandH * link;
                                     BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0,
                                            SRCAND);
-                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetAltX, 0,
+                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetNegX, 0,
                                            SRCPAINT);
-                                    mapMorph[200 * row - link] = -2;
+                                    mapMorph[200 * row - link] = -1;
                                 }
-                                // final map write (0x4154CB)
-                                if (link >= 0)
-                                    mapMorph[200 * row + link] = rec != 0 ? rec : -10;
-                                });
-                        }
+                            } else if (link >= 0) {
+                                if (mapMorph[200 * row + link] >= 0) {
+                                    const int y = kBandH * link + 17;
+                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0,
+                                           SRCAND);
+                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetOffX, 0,
+                                           SRCPAINT);
+                                }
+                            } else if (mapMorph[200 * row - link] >= 0) {
+                                const int y = 17 - kBandH * link;
+                                BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, 0,
+                                       SRCAND);
+                                BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetAltX, 0,
+                                       SRCPAINT);
+                                mapMorph[200 * row - link] = -2;
+                            }
+                            // final map write (0x4154CB)
+                            if (link >= 0)
+                                mapMorph[200 * row + link] = rec != 0 ? rec : -10;
+                        });
                     }
                     const int next = static_cast<int>(key.next);
                     rec = next;
                     if (next == 0 ||
-                        PreviewFrame(app,morphList[next].frame,morphList[next].allocated!=0) >= limit)
+                        PreviewFrame(dragOffset, morphList[next].frame, morphList[next].allocated != 0) >= limit)
                         break;
                 }
             }
@@ -595,92 +559,63 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
             static_cast<std::int32_t>(mdl::Mdl(model)->boneCount);
         const std::uint32_t* ikLinks = mdl::Mdl(model)->boneKeyIndices;
         if (ikCnt > 0 && ikLinks) {
+            const timeline_rows::BoneRows boneRows(app, modelRecord);
+            std::array<int, timeline_rows::RowCount> links;
             mdl::BoneKey* ikList = mdl::BoneKeys(model);
             mdl::BoneRecord* bones = mdl::Bones(model);
             std::int32_t* mapIk = app->state.rowHitBone;  // old name kMapIk
             for (int head = 0; head < ikCnt; ++head) {    // chain-head index (x)
                 if (static_cast<std::int32_t>(ikList[head].frame) >= limit)
                     continue;
-                const auto link = static_cast<std::int32_t>(ikLinks[head]);
-                if (link <= -200 || link >= 200)
-                    continue;
+                // Collect at most one occurrence per visible row. Walk the
+                // key chain once and resolve the mark before drawing any copy.
+                unsigned count = 0;
+                bool inRange = false;
+                boneRows.ForEach(head, [&](int link) {
+                    links[count++] = link;
+                    const int line = link < 0 ? -link : link;
+                    if (rangeSelection && app->TimelineRangeFirstBase() <= line &&
+                        line < app->TimelineRangeLastBase()) inRange = true;
+                });
+                if (!count) continue;
                 int rec = head;
                 for (;;) {
                     mdl::BoneKey& key = ikList[rec];
-                    const auto row = PreviewFrame(app,key.frame,key.allocated!=0) - scroll;
+                    const auto row = PreviewFrame(dragOffset, key.frame, key.allocated != 0) - scroll;
                     if (row >= 0 && row < rows) {
-                        if (link != 0 ||
-                            head == mdl::Mdl(model)->displayRootBone) {
-                            // visibility flag (+56) maintenance (0x415631..0x4156CB)
-                            if (app->SelectionBoxDragging() != 0 &&
-                                app->TimelineSelectionChanged() == 0 &&
-                                link < 0) {
-                                const int neg = -link;
-                                if (neg < app->TimelineRangeLastBase() &&
-                                    row < app->TimelineRangeLastOffset() &&
-                                    app->TimelineRangeFirstBase() <= neg &&
-                                    app->TimelineRangeFirstOffset() <= row) {
-                                    key.allocated =
-                                        app->TimelineRangeApplyEnabled() != 0
-                                            ? 0
-                                            : static_cast<std::uint8_t>(
-                                                  !app->CtrlModifierActive());
-                                } else if (!app->ShiftModifierActive()) {
-                                    key.allocated = 0;
-                                }
+                        if (inRange && app->TimelineRangeFirstOffset() <= row &&
+                            row < app->TimelineRangeLastOffset())
+                            key.allocated = static_cast<std::uint8_t>(*rangeSelection);
+                        const int sheetY = key.physicsDisabled == 0 && bones[head].hasRigidBody ? kIcon : 0;
+                        const int x = MainPanelVerticalLayout::FramePitch() * int(row) + iconLeft;
+                        for (unsigned i = 0; i < count; ++i) {
+                            const int link = links[i], line = link < 0 ? -link : link;
+                            const int y = kBandH * line + 17;
+                            auto& hit = mapIk[200 * row + line];
+                            const bool selected = key.allocated != 0;
+                            const bool aggregate = link < 0;
+                            if (aggregate) timeline_rows::detail::folded.push_back(
+                                {std::uint32_t(rec), std::uint8_t(row), std::uint8_t(line), true});
+                            // A selected member takes precedence over later
+                            // unselected members sharing the same header.
+                            const bool marked = selected || (aggregate && hit == -1);
+                            // A mixed header has one icon but two independent
+                            // hit maps. Preserve the morph selection on screen.
+                            const bool highlight = marked || (aggregate && app->state.rowHitMorph[200 * row + line] == -1);
+                            if (aggregate || selected || hit >= 0) {
+                                const int icon = aggregate ? (highlight ? kSheetNegX : kSheetAltX)
+                                                           : (selected ? kSheetOnX : kSheetOffX);
+                                BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, sheetY, SRCAND);
+                                BitBlt(panel, x, y, kIcon, kIcon, icons, icon,
+                                       aggregate && highlight ? 0 : sheetY, SRCPAINT);
                             }
-                            // row drawing (0x4156D1..0x415B98)
-                            const bool mask =
-                                key.physicsDisabled == 0 && bones[head].hasRigidBody != 0;
-                            const int x = kRowH * row + kIconLeft;
-                            if (key.allocated != 0) {
-                                if (link >= 0) {
-                                    const int y = kBandH * link + 17;
-                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX,
-                                           mask ? kIcon : 0, SRCAND);
-                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetOnX,
-                                           mask ? kIcon : 0, SRCPAINT);
-                                } else {
-                                    const int y = 17 - kBandH * link;
-                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX,
-                                           mask ? kIcon : 0, SRCAND);
-                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetNegX, 0,
-                                           SRCPAINT);
-                                    mapIk[200 * row - link] = -1;
-                                }
-                            } else if (link >= 0) {
-                                if (mapIk[200 * row + link] >= 0) {
-                                    const int y = kBandH * link + 17;
-                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX,
-                                           mask ? kIcon : 0, SRCAND);
-                                    BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetOffX,
-                                           mask ? kIcon : 0, SRCPAINT);
-                                }
-                            } else if (mapIk[200 * row - link] == -1) {
-                                const int y = 17 - kBandH * link;
-                                BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX,
-                                       mask ? kIcon : 0, SRCAND);
-                                BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetNegX,
-                                       mask ? kIcon : 0, SRCPAINT);
-                            } else {
-                                const int y = 17 - kBandH * link;
-                                BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX,
-                                       mask ? kIcon : 0, SRCAND);
-                                // 0x415A35 and 0x415A5C feed the common BitBlt call
-                                // with source (11,11) and (11,0), respectively.
-                                BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetAltX,
-                                       mask ? kIcon : 0, SRCPAINT);
-                                mapIk[200 * row - link] = -2;
-                            }
-                            // final map write (LABEL_156, 0x415B98)
-                            if (link >= 0)
-                                mapIk[200 * row + link] = rec != 0 ? rec : -10;
+                            hit = aggregate ? (marked ? -1 : -2) : (rec ? rec : -10);
                         }
                     }
                     const int next = static_cast<int>(key.next);
                     rec = next;
                     if (next == 0 ||
-                        PreviewFrame(app,ikList[next].frame,ikList[next].allocated!=0) >= limit)
+                        PreviewFrame(dragOffset, ikList[next].frame, ikList[next].allocated != 0) >= limit)
                         break;
                 }
             }
@@ -689,12 +624,20 @@ static void PaintTimelinePanel(MMDApp* app, bool refreshView) {
             static_cast<std::uint32_t>(mdl::Mdl(model)->maxFrame) + 20;
         const std::uint32_t b =
             static_cast<std::uint32_t>(app->LastRegisteredFrame()) + 20;
+        timeline_rows::detail::painted = hits;
         FinishPanel(a, b);
     }
 }
 
-void PanelPaint(MMDApp* app) { PaintTimelinePanel(app, true); }
+void PanelPaint(MMDApp* app) {
+    interpolation_ui::RefreshInterval(app);
+    PaintTimelinePanel(app, true);
+}
 
 void PaintTimelineKeys(MMDApp* app) { PaintTimelinePanel(app, false); }
+
+void timeline_press::ApplyRangeAndPaint(MMDApp* app, bool select) {
+    PaintTimelinePanel(app, true, select);
+}
 
 }  // namespace mikumikustudio

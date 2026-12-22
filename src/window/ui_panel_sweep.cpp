@@ -59,10 +59,21 @@
 
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/key_pool.hpp"
+#include "timeline_rows.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "model_timeline_layout.hpp"
+#include "../plugins/native_morph_commands.hpp"
+#include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/bake_ui_lock.hpp"
+#include "curve_publication.hpp"
+#endif
+#include "../plugins/timeline_selection_signal.hpp"
 
 namespace mikumikustudio {
 
@@ -85,7 +96,7 @@ void DrawTimelineLabel(MMDApp* app, HDC dc, const wchar_t* text,
     SetTextAlign(dc, TA_LEFT | TA_TOP | TA_NOUPDATECP);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, color);
-    RECT cell{x, iconY - 1, 91, iconY + 13};
+    RECT cell{x, iconY - 1, TimelineLabelRight(app), iconY + 13};
     DrawTextW(dc, text, -1, &cell,
               DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     RestoreDC(dc, saved);
@@ -93,9 +104,6 @@ void DrawTimelineLabel(MMDApp* app, HDC dc, const wchar_t* text,
 }
 
 namespace {
-
-// --- panel layout constants --------------------------------------------------
-constexpr std::size_t kListLeft = 91;         // 0x5B  label column width
 
 // --- model display-tree offsets (model object, PMD/PMX chain) ---------------
 // The per-line bookkeeping lives in ModelRecord::boneListSelLine /
@@ -171,9 +179,158 @@ void DrawHeader(MMDApp* app, HDC hdc, const char* text, int y,
 }  // namespace
 
 void PanelPaint(MMDApp* app);  // VA 0x00414610 (defined in ui_panel_paint.cpp)
+void PaintTimelineKeys(MMDApp*);
 
-void PostLanguageSweep(MMDApp* app) {
+bool timeline_rows::ModelLayoutCurrent(MMDApp& app) {
+    const auto& state = detail::published;
+    if (app.CameraMode() || !Current(&app) || !state.model) return false;
+#if MMD_ORIGINAL_PROFILE
+    return true;
+#else
+    return state.layout && state.layout->Matches(*state.model);
+#endif
+}
+
+static void SweepTimelineRows(MMDApp* app, bool membersOnly) {
     auto& s = *app;
+    namespace rows = timeline_rows;
+    auto& published = rows::detail::published;
+    const bool previouslyReady = published.ready;
+    published.ready = false;
+    rows::detail::Publication next{};
+    next.owner = app;
+    next.window = s.MainWindow();
+    next.scene = s.SceneGeneration();
+    auto& view = next.view;
+    auto& owners = next.owners;
+    const auto paint = [&] {
+        // PanelPaint can refresh the view synchronously. Make the complete
+        // label mapping available before any such callbacks.
+        if (next.Matches(app)) {
+            next.OrderBoneLinks();
+            for (unsigned i = 0; i < rows::FixedRows; ++i)
+                next.globalRowMask |= unsigned(s.GlobalTrackSelected(static_cast<GlobalTimelineTrack>(i)) != 0) << i;
+            const auto nameAnchor = [&] {
+                return !next.model && s.selectionAnchor.mode == 1 ? s.selectionAnchor.nameRow : -1;
+            };
+            next.nameAnchor = nameAnchor();
+            const bool rowsChanged = published.globalRowMask != next.globalRowMask ||
+                published.nameAnchor != next.nameAnchor || published.accessoryMarks != next.accessoryMarks ||
+                published.selectedAccessory != next.selectedAccessory;
+#if !MMD_ORIGINAL_PROFILE
+            // A folded or offscreen member can change without moving a
+            // single label. The selection and worker view still expire.
+            if (next.model) {
+                if (previouslyReady && published.Matches(app) && published.layout &&
+                    published.layout->Matches(*next.model)) next.layout = published.layout;
+                else next.layout = rows::detail::ModelTrackLayout::Capture(*next.model);
+                if (next.layout) {
+                    next.display = rows::detail::ModelDisplayState::Capture(*next.model, next.layout->groups,
+                                                                           next.layout->faces, published.display);
+                    next.activeBone = next.model->selectedBone;
+                    // Some native deselections clear selectedBone before
+                    // entering the sweep. Remember focus as soon as it is published.
+                    if (next.activeBone >= 0 && (!previouslyReady || published.model != next.model ||
+                        published.scene != next.scene || published.activeBone != next.activeBone))
+                        plugins::RememberBoneFocus(next.model,next.activeBone);
+                    next.displayMark = next.model->displayKeyframesPresent;
+                    next.keyframeSlotCursor = next.model->searchCursor;
+                    std::copy_n(next.model->selectedMorphs,4,next.morphPanel.begin());
+                    const auto count = next.model->boneCount;
+                    const auto capture = [count](const uint8_t* bytes, const auto& previous, auto& result) {
+                        if (!bytes || !count) return;
+                        if (previous && rows::detail::ModelDisplayState::SameTable(*previous, bytes, count))
+                            result = previous;
+                        else result = std::make_shared<const std::vector<uint8_t>>(bytes, bytes + count);
+                    };
+                    capture(next.model->boneSelection, published.boneMarks, next.boneMarks);
+                    if (plugins::TrackingTimelineSnapshots(app))
+                        capture(next.model->bonePhysicsState, published.boneEdits, next.boneEdits);
+                }
+            }
+#endif
+            if (!previouslyReady || !published.Matches(app) ||
+                published.layout != next.layout ||
+                published.view.rows != view.rows || published.owners != owners ||
+                published.order.ranks != next.order.ranks ||
+                published.earlierBones != next.earlierBones) {
+#if !MMD_ORIGINAL_PROFILE
+                // Shift ranges follow the same owner through a scroll or
+                // reorder. Drop an anchor if its track is no longer visible.
+                auto& anchor = s.selectionAnchor;
+                const bool sameWindow = previouslyReady && published.owner == app &&
+                    published.scene == next.scene && published.window == next.window;
+                if (anchor.mode == 0) {
+                    if (!sameWindow || !next.layout || !published.layout || next.model != published.model ||
+                        anchor.model != s.SelectedModel() || published.view.modelSlot != view.modelSlot ||
+                        !(published.owners[0] == owners[0])) {
+                        anchor = {};
+                    } else {
+                        anchor.nameRow = next.layout->RemapVisibleRow(*published.layout, anchor.nameRow);
+                        anchor.timelineRow = next.layout->RemapVisibleRow(*published.layout, anchor.timelineRow);
+                    }
+                } else if (anchor.mode == 1) {
+                    if (!sameWindow || next.model || published.model) {
+                        anchor = {};
+                    } else {
+                        const auto remap = [&](int& index) {
+                            if (index < int(rows::FixedRows)) return;
+                            const int old = index;
+                            index = -1;
+                            if (old >= int(rows::RowCount)) return;
+                            const auto& track = published.view.rows[old];
+                            if (track.kind != rows::Accessory) return;
+                            for (unsigned i = rows::FixedRows; i < rows::RowCount; ++i) {
+                                if (view.rows[i] == track &&
+                                    owners[i-rows::FixedRows] == published.owners[old-rows::FixedRows]) {
+                                    index = int(i);
+                                    return;
+                                }
+                            }
+                        };
+                        remap(anchor.nameRow);
+                        remap(anchor.timelineRow);
+                    }
+                }
+#endif
+                view.revision = published.view.revision + 1;
+                if (!view.revision) ++view.revision;
+                next.nameAnchor = nameAnchor();
+                published = std::move(next);
+                plugins::NotifyModelSelectionChanged(app);
+                plugins::NotifyRowSelectionChanged(app);
+            } else if (published.display != next.display ||
+                       published.boneMarks != next.boneMarks || published.activeBone != next.activeBone ||
+                       published.displayMark != next.displayMark ||
+                       published.morphPanel != next.morphPanel ||
+                       rowsChanged) {
+                // A change of row marks preserves the geometry revision of
+                // a bound pointer gesture but must reach the next reader.
+                published.display = std::move(next.display);
+                published.boneMarks = std::move(next.boneMarks);
+                published.boneEdits = std::move(next.boneEdits);
+                published.activeBone = next.activeBone;
+                published.displayMark = next.displayMark;
+                published.keyframeSlotCursor = next.keyframeSlotCursor;
+                published.morphPanel = next.morphPanel;
+                published.accessoryMarks = next.accessoryMarks;
+                published.selectedAccessory = next.selectedAccessory;
+                published.globalRowMask = next.globalRowMask;
+                published.nameAnchor = next.nameAnchor;
+                if (published.model) plugins::NotifyModelSelectionChanged(app);
+                if (rowsChanged) plugins::NotifyRowSelectionChanged(app);
+            } else if (published.boneEdits != next.boneEdits ||
+                       published.keyframeSlotCursor != next.keyframeSlotCursor) {
+                // A pose or registration hint can change without a journal entry or selection event.
+                published.boneEdits = std::move(next.boneEdits);
+                published.keyframeSlotCursor = next.keyframeSlotCursor;
+                plugins::InvalidateTimelineSnapshot(app);
+            }
+            published.ready = true;
+        }
+        if (membersOnly) PaintTimelineKeys(app);
+        else PanelPaint(app);
+    };
     const bool english = UiUsesEnglishNames(s.EnglishUI());
     const std::size_t slotIdx = s.SelectedModelSlot();  // 2320
     HDC panel = s.PanelDC();                                       // 724
@@ -184,15 +341,21 @@ void PostLanguageSweep(MMDApp* app) {
     // --- 1. erase the label column from the panel bitmap (0x42F1F2) --------
     HDC dc = CreateCompatibleDC(nullptr);
     SelectObject(dc, reinterpret_cast<HGDIOBJ>(s.state.bmpPanelSpare));  // 732
-    BitBlt(panel, 0, 0, kListLeft, listH, dc, 0, 0, SRCCOPY);
+    BitBlt(panel, 0, 0, TimelineLabelRight(app), listH, dc, 0, 0, SRCCOPY);
     DeleteDC(dc);
 
     std::memset(s.PanelRowFlags(), 0, 0xC8);     // 200 flags
 
     if (s.state.optflag[0] == 0) {
         // === bone-edit mode: current model display tree (0x42F744) ========
+        if (slotIdx >= kModelSlotCount) return;
         unsigned char* model = CurrentModel(app, slotIdx);
         mdl::ModelRecord* const record = mdl::Mdl(model);
+        if (!record || record->displayRootBone >= record->boneCount) return;
+        next.model = record;
+        view.modelSlot = static_cast<std::uint32_t>(slotIdx);
+        view.listScroll = record->boneListPos;
+        owners[0] = {record, mdl::KeyPoolIdentity(record->displayKeys)};
         // All selection paths refresh this panel (list, viewport, box and
         // group selection). Keep the active edit target in the highlighted
         // set: deselecting it must not disable drags or leave numeric edits
@@ -200,6 +363,10 @@ void PostLanguageSweep(MMDApp* app) {
         const int active = record->selectedBone;
         if (active < 0 || static_cast<unsigned>(active) >= record->boneCount ||
             record->boneSelection[active] == 0) {
+#if !MMD_ORIGINAL_PROFILE
+            if (active >= 0 && unsigned(active) < record->boneCount)
+                plugins::RememberBoneFocus(record,active);
+#endif
             record->selectedBone = -1;
             for (std::uint32_t i = 0; i < record->boneCount; ++i) {
                 if (record->boneSelection[i] != 0) {
@@ -237,6 +404,7 @@ void PostLanguageSweep(MMDApp* app) {
             record->boneListRowRecord[line0] = -999;
         }
         record->boneListRowRecord[0] = rootIdx;
+        view.rows[0] = {rows::Bone, view.modelSlot, record->displayRootBone};
         record->boneListRows = 1;
 
         // --- display-frame iteration (0x42FA13..0x4304F7) -------------------
@@ -256,7 +424,7 @@ void PostLanguageSweep(MMDApp* app) {
         std::uint32_t frameType = 1;  // frame type carried onto the next line
         int line = 1;                // tree line counter
         if (mikumikustudio::mdl::DisplayGroupCount(*mikumikustudio::mdl::Mdl(model)) <= 1) {
-            PanelPaint(app);
+            paint();
             return;
         }
         for (;;) {
@@ -322,6 +490,8 @@ void PostLanguageSweep(MMDApp* app) {
                     }
                     // line type byte + morph/rigid back-links (0x42FE37)
                     mdl::SetDisplayRowType(*record, line, frameType);
+                    view.rows[line] = frameType == 1 ? rows::Row{rows::Display, view.modelSlot}
+                        : rows::Row{rows::Group, view.modelSlot, frameType, rows::Collapsed};
                     if (frameType == 1)
                         record->boneListSelLine = line;
                     for (std::uint32_t j = 0;
@@ -335,8 +505,10 @@ void PostLanguageSweep(MMDApp* app) {
                         for (unsigned int g = 0;
                              g < static_cast<unsigned int>(groupCnt); ++g) {
                             const mdl::FrameGroup& rigid = groups[g];
-                            if (mikumikustudio::mdl::FrameGroupIndex(rigid) == frameNo)
-                                boneLineByIndex[mikumikustudio::mdl::FrameTargetIndex(rigid)] = -line;
+                            if (mdl::FrameGroupIndex(rigid) == frameNo) {
+                                const auto target = mdl::FrameTargetIndex(rigid);
+                                next.LinkBone(target, boneLineByIndex[target], -line);
+                            }
                         }
                     }
                     frameIdx = frameType;
@@ -357,6 +529,8 @@ void PostLanguageSweep(MMDApp* app) {
                         DrawFrameName(app, frames[frameIdx], panel, 14 * line + 17,
                                       s.state.themeColors[33]);
                     }
+                    view.rows[line] = frameType == 1 ? rows::Row{rows::Display, view.modelSlot}
+                        : rows::Row{rows::Group, view.modelSlot, frameType};
                     mdl::SetDisplayRowType(*record, line++, frameType);
                     frameIdx = frameType;
                 }
@@ -378,9 +552,12 @@ void PostLanguageSweep(MMDApp* app) {
                                 s.state.themeColors[face.selected != 0 ? 34 : 33]);
                             if (face.selected != 0)  // LABEL_122 skip
                                 s.PanelRowFlags()[line] = 1;
-                            record->boneListRowRecord[recOff] =
-                                -1 - mikumikustudio::mdl::FrameTargetIndex(face);
-                            morphLineByIndex[mikumikustudio::mdl::FrameTargetIndex(face)] = line++;
+                            // The legacy -1-index encoding aliases morph 998
+                            // with an unused row. Preserve the actual target.
+                            const auto target = mdl::FrameTargetIndex(face);
+                            view.rows[recOff] = {rows::Morph, view.modelSlot, target};
+                            record->boneListRowRecord[recOff] = -1 - target;
+                            morphLineByIndex[target] = line++;
                             ++recOff;
                             rowY += 14;
                         }
@@ -405,9 +582,10 @@ void PostLanguageSweep(MMDApp* app) {
                                     DrawRecordName(app, *record, rigid, false, panel, rowY,
                                                    s.state.themeColors[33]);
                                 }
-                                record->boneListRowRecord[recOff] =
-                                    mikumikustudio::mdl::FrameTargetIndex(rigid);
-                                boneLineByIndex[mikumikustudio::mdl::FrameTargetIndex(rigid)] = line++;
+                                const auto target = mdl::FrameTargetIndex(rigid);
+                                view.rows[recOff] = {rows::Bone, view.modelSlot, target};
+                                record->boneListRowRecord[recOff] = target;
+                                next.LinkBone(target, boneLineByIndex[target], line++);
                                 ++recOff;
                                 rowY += 14;
                             }
@@ -420,7 +598,7 @@ void PostLanguageSweep(MMDApp* app) {
             // LABEL_140 advance: next display frame
             frameType = ++frameIdx;
             if (frameIdx >= mikumikustudio::mdl::DisplayGroupCount(*mikumikustudio::mdl::Mdl(model))) {
-                PanelPaint(app);
+                paint();
                 return;
             }
         }
@@ -428,6 +606,8 @@ void PostLanguageSweep(MMDApp* app) {
         // === display mode: fixed headers camera/light/shadow/gravity =======
         // (0x42F252..0x42F5F0). ChineseUiText uses English lookup keys for
         // these built-in captions; model names keep their own language rule.
+        for (std::uint32_t row = 0; row < rows::FixedRows; ++row)
+            view.rows[row] = rows::GlobalRow(row);
         if (s.EnglishUI() != 0) {
             if (s.GlobalTrackSelected(GlobalTimelineTrack::Camera)) {
                 DrawHeader(app, panel, "camera", 17, s.state.themeColors[34]);
@@ -481,47 +661,88 @@ void PostLanguageSweep(MMDApp* app) {
         }
     }
 
-    // === accessory list below the fixed bands (0x42F5F6..0x42F72A) ==========
-    // Walks the accessory slots grouped by their order byte 0..254 and
-    // appends one panel row per loaded accessory, recording slot -> row in
-    // jointLineMap for the click/hover handlers.
-    std::memset(s.state.jointLineMap, 0xFF, 0x320);  // 200 ints
-    s.DisplayObjectListMatchCount() = 1;
-    std::uint8_t order = 0;                        // accessory order byte 0..254
-    int ordinal = 0;                               // order counter (scroll gate)
-    int line = 0;                                  // row below the fixed bands
-    do {
-        int slot = 0;                              // accessory slot index
-        int rowY = 14 * line + 73;
-        std::int32_t* map = s.state.jointLineMap + line;
-        do {
-            mdl::AccessoryRecord* accessory =
-                static_cast<mdl::AccessoryRecord*>(s.ObjectSlot(slot));
-            if (accessory != nullptr && accessory->order == order) {
-                if (ordinal >= s.DisplayObjectListScrollPosition() &&
-                    line < 200) {
-                    if (accessory->rowSelected != 0) {
-                        DrawTimelineLabel(app, panel, text_encoding::Display(accessory->name).c_str(), 12, rowY,
-                                      s.state.themeColors[34]);
-                        s.PanelRowFlags()[4 + line] = 1;
-                    } else {
-                        DrawTimelineLabel(app, panel, text_encoding::Display(accessory->name).c_str(), 12, rowY,
-                                      s.state.themeColors[33]);
-                    }
-                    *map = slot;
-                    ++line;
-                    ++map;
-                    rowY += 14;
-                }
-                ++s.DisplayObjectListMatchCount();
-            }
-            ++slot;
-        } while (slot < 255);
-        ++ordinal;
-        ++order;
-    } while (order != 0xFF);
+    // The header count includes one sentinel. Clamp before publishing the
+    // first row, including when a deletion removed the old last row.
+    next.order.Capture(s);
+    for (int i = 0; i < next.order.count; ++i) {
+        const unsigned slot = next.order.slots[i];
+        if (slot == s.SelectedAccessorySlot()) next.selectedAccessory = slot;
+        if (s.AccessorySlot(slot)->rowSelected)
+            next.accessoryMarks[slot / 64] |= std::uint64_t{1} << (slot % 64);
+    }
+    s.DisplayObjectListMatchCount() = next.order.count + 1;
+    view.listScroll = s.DisplayObjectListScrollPosition() =
+        next.order.Clamp(s.DisplayObjectListScrollPosition());
+    std::fill_n(s.state.jointLineMap, rows::RowCount, -1);
+    for (int line = 0; line < int(rows::RowCount) && line + view.listScroll < next.order.count; ++line) {
+        const int slot = next.order.slots[line + view.listScroll];
+        const auto* accessory = s.AccessorySlot(slot);
+        const auto row = rows::FixedRows + line;
+        s.state.jointLineMap[line] = slot;
+        owners[line] = rows::detail::AccessoryOwner(s, slot);
+        if (row < view.rows.size()) {
+            view.rows[row] = {rows::Accessory, static_cast<std::uint32_t>(slot)};
+            if (accessory->rowSelected) s.PanelRowFlags()[row] = 1;
+        }
+        DrawTimelineLabel(app, panel, text_encoding::Display(accessory->name).c_str(), 12,
+                          14 * line + 73, s.state.themeColors[accessory->rowSelected ? 34 : 33]);
+    }
 
-    PanelPaint(app);  // 0x42F730 tail call (0x414610)
+    paint();  // 0x42F730 tail call (0x414610)
 }
+
+void PostLanguageSweep(MMDApp* app) { SweepTimelineRows(app,false); }
+
+#if !MMD_ORIGINAL_PROFILE
+void PublishMorphPanelChange(MMDApp* app, unsigned lane) noexcept {
+    // Stepping through the panel never changes row geometry or membership.
+    // Advance its cached target now so a later repaint does not publish twice.
+    auto& rows = timeline_rows::detail::published;
+    if (lane < rows.morphPanel.size() && rows.ready && rows.model && rows.Matches(app))
+        rows.morphPanel[lane] = rows.model->selectedMorphs[lane];
+    plugins::NotifyModelSelectionChanged(app);
+}
+
+void RefreshRowSelectionUi(MMDApp* app, bool activeChanged) {
+    bake::ScopedUiInputGate input;
+    SweepTimelineRows(app,true);
+    if (activeChanged && app->CameraMode()) {
+        const auto slot = app->SelectedAccessorySlot();
+        const auto* item = slot < 255 ? app->AccessorySlot(slot) : nullptr;
+        if (item) {
+            SendMessageW(GetDlgItem(app->MainWindow(),panel::kAccessoryCombo),CB_SETCURSEL,item->order,0);
+            SyncAccessoryEditPanel(app);
+        }
+    }
+    PostLanguageSweep2(app);
+}
+
+void RefreshModelMemberUi(MMDApp* app, bool activeBoneChanged, int morphLane, bool panelOnly) {
+    // Programmatic readout updates can synchronously send EN_CHANGE back
+    // through the main window. Keep them out of the scene command path.
+    bake::ScopedUiInputGate input;
+    if (!panelOnly) SweepTimelineRows(app,true);
+    if (morphLane >= 0 && morphLane < 4 && !app->CameraMode() && app->SelectedModelSlot() < kModelSlotCount) {
+        const auto* model = mdl::Mdl(app->SelectedModel());
+        if (model) {
+            const int target = model->selectedMorphs[morphLane];
+            const auto combo = GetDlgItem(app->MainWindow(),panel::kMorphCombo0 + morphLane * 5);
+            const auto count = combo ? SendMessageW(combo,CB_GETCOUNT,0,0) : 0;
+            for (int i = 0; i < count; ++i) {
+                if (SendMessageW(combo,CB_GETITEMDATA,i,0) != target) continue;
+                SendMessageW(combo,CB_SETCURSEL,i,0);
+                break;
+            }
+            plugins::RefreshBoundMorphReadout(*app);
+        }
+    }
+    if (panelOnly) return;
+    if (activeBoneChanged && !app->CameraMode() && app->SelectedModelSlot() < kModelSlotCount) {
+        interpolation_ui::RefreshInterval(app);
+        PostViewRefresh(app);
+    }
+    PostLanguageSweep2(app);
+}
+#endif
 
 }  // namespace mikumikustudio

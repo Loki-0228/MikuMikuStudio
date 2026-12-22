@@ -38,6 +38,7 @@
 namespace mikumikustudio {
 
 // Full-port callees defined in other TUs (local declarations).
+void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify);
 void RefreshAfterFrameApply(MMDApp* app);      // VA 0x432FA0 (ui_frame_step.cpp),
                                                 // was Sub432FA0
 void PushBoneEditUndo(MMDApp* app);                   // VA 0x42D6E0 (bone_edit_undo.cpp)
@@ -309,28 +310,8 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
         break;
     }
     case 0x22C: {                                                // 0x46289B
-        const bool on = SendMessageA(GetDlgItem(separate, panel::kSelfShadowCheckbox),
-                                     BM_GETCHECK, 0, 0) == 1;
-        const std::int32_t value = on ? 4096 : 2048;
-#if !MMD_ORIGINAL_PROFILE
-        app->ShadowResolutionLimit() = value;
-#endif
-        D3DRenderer* sub = s.Renderer();
-        sub->renderTargetWidth = value;   // 0x1D558
-        sub->renderTargetHeight = value;  // 0x1D55C
-        // kRelease[]{0x1D548, 0x1D554, 0x1D550}: release in this order
-        // (IUnknown::Release = vtable+8) and null each slot.
-        IUnknown* released[] = {sub->hdrTexture,          // 0x1D548
-                                sub->shadowDepthSurface,  // 0x1D554
-                                sub->shadowSurface};      // 0x1D550
-        for (IUnknown* com : released) {
-            if (com != nullptr) {
-                com->Release();
-            }
-        }
-        sub->hdrTexture = nullptr;
-        sub->shadowDepthSurface = nullptr;
-        sub->shadowSurface = nullptr;
+        // The same quality checkbox is reparented when the viewport floats.
+        CmdControl500(app, separate, panel::kSelfShadowCheckbox, BN_CLICKED);
         break;
     }
     case 0x22D: {                                                // 0x46269C

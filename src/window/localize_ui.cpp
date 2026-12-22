@@ -32,11 +32,13 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "interpolation_settings.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
 #include "mikumikustudio/bone_combo.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/runtime_log.hpp"
 #include "ui_controls.inc"
 
 namespace mikumikustudio {
@@ -356,9 +358,26 @@ std::wstring InterpAllChannelsCaption(unsigned char language) {
     return L"all";
 }
 
+#if !MMD_ORIGINAL_PROFILE
+namespace {
+// A host refill has an intermediate empty selection. Only the final
+// CB_SETCURSEL may feed back into the business state.
+thread_local const MMDApp* resettingList = nullptr;
+struct ChannelListReset {
+    const MMDApp* previous = resettingList;
+    explicit ChannelListReset(const MMDApp* app) { resettingList = app; }
+    ~ChannelListReset() { resettingList = previous; }
+};
+}
+bool curve_host::ResettingChannelList(const MMDApp& app) noexcept { return resettingList == &app; }
+#endif
+
 void EnsureInterpChannelCombo(MMDApp* app, bool force) {
     if (app == nullptr)
         return;
+#if !MMD_ORIGINAL_PROFILE
+    if (curve_host::ReconcileInterpolationMode(*app)) force = true;
+#endif
     HWND combo = Dlg(app, panel::kInterpCurveCombo);
     if (combo == nullptr)
         return;
@@ -372,7 +391,12 @@ void EnsureInterpChannelCombo(MMDApp* app, bool force) {
     if (cursor < 0 || cursor >= expected)
         cursor = 3;  // the original default: rotation
     const unsigned char language = app->EnglishUI();
-    SendMessageA(combo, CB_RESETCONTENT, 0, 0);
+    {
+#if !MMD_ORIGINAL_PROFILE
+        ChannelListReset reset(app);
+#endif
+        SendMessageA(combo, CB_RESETCONTENT, 0, 0);
+    }
     for (int channel = 0; channel < channels; ++channel) {
         const std::wstring caption =
             InterpChannelCaption(cameraPanel, channel, language);
@@ -382,6 +406,11 @@ void EnsureInterpChannelCombo(MMDApp* app, bool force) {
     const std::wstring all = InterpAllChannelsCaption(language);
     SendMessageW(combo, CB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(all.c_str()));
+#if !MMD_ORIGINAL_PROFILE
+    if (Dlg(app, panel::kInterpCurveCombo) != combo || bool(app->CameraMode()) != cameraPanel) return;
+    if (const auto* live = curve_host::Settings(*app))
+        cursor = live->Valid(cameraPanel) ? live->channel : -1;
+#endif
     SendMessageA(combo, CB_SETCURSEL, static_cast<WPARAM>(cursor), 0);
 }
 
@@ -488,6 +517,7 @@ void RefreshModelSelectorNames(MMDApp* app) {
 }
 
 void LocalizeUI(MMDApp* app) {
+    runtime_log::SetUiLanguage(app->EnglishUI());
     RefreshMenuLanguage(app);
     auto& s = *app;
     // Name language follows the shared rule; the CHS pass is not "English".
@@ -535,7 +565,11 @@ void LocalizeUI(MMDApp* app) {
             SetWindowTextW(Dlg(app, t.id), JpControlText(t.id));
         SetWindowTextW(Dlg(app, 536), JpControlText(536));
     }
+#if !MMD_ORIGINAL_PROFILE
+    curve_host::ResetInterpolationChannel(*app);
+#else
     SendMessageA(combo433, CB_SETCURSEL, 3, 0);
+#endif
 
     // model-slot language flag sweep (20 x 5 slots at this+1920); the x64
     // twin sub_7FF7CB438E0 sweeps all 255 slots (mov r8d, 0FFh ... dec r8
@@ -546,7 +580,7 @@ void LocalizeUI(MMDApp* app) {
             mdl::Mdl(slot)->physicsFlags = static_cast<unsigned char>(english);
     }
     if (s.Audio() != nullptr)
-        s.Audio()->englishUI = static_cast<unsigned char>(english);
+        s.Audio()->englishUI = s.EnglishUI();
 
     InvalidateRect(static_cast<HWND>(s.Hwnd()), nullptr, FALSE);
     // The viewport HUD atlas is painted with this language's font and strings

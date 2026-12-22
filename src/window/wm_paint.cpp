@@ -30,12 +30,17 @@
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/progress_dialog.hpp"
+#include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/plugin_runtime.hpp"
+#endif
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/ui_language.hpp"
 
@@ -204,6 +209,14 @@ void HandleWindowPaint(MMDApp* app) {
         updates::Exposed(app, hwnd, ps.rcPaint);
         return;
     }
+    // rcPaint is only a bounding box. Two disjoint UI invalidations can
+    // straddle the viewport without exposing a single pixel of it. Test the
+    // actual update clip before excluding the scene from the chrome DC.
+    // A retained resize preview can cover a different rectangle from the
+    // live presentation used by updates::Exposed.
+    const RECT presentation = retained && !app->FloatingWindow() ? FramePresentationRect(app) : frame;
+    const bool exposeViewport = !build_profile::original &&
+        (!paint || IsRectEmpty(&presentation) || RectVisible(paint, &presentation));
     if (!IsRectEmpty(&frame)) {
         ExcludeClipRect(paint, frame.left, frame.top, frame.right, frame.bottom);
     }
@@ -223,6 +236,9 @@ void HandleWindowPaint(MMDApp* app) {
     HGDIOBJ oldBrush = SelectObject(hdc, brush);
     const int side = app->SidebarWidth();
     const auto layout = MainPanelLayout(app, rc.bottom);
+    const bool hideSidebar = IsSidebarHidden(app);
+    const bool hideBottom = IsBottomHidden(app);
+    const int leftInset = ViewportLeftInset(app);
     const auto bottomTemplate = BottomTemplate(app, rc.bottom);
     const int bottomHeader = bottomTemplate.Y(rc.bottom - 157);
     const auto BottomLabel = [&](MMDApp* owner, const char* text, HDC dc, int size, int x, int y) {
@@ -233,20 +249,25 @@ void HandleWindowPaint(MMDApp* app) {
     };
     const auto S = [&](int units) { return layout.Pixels(units); };
 
+    if (!hideSidebar) {
     Rectangle(hdc, 0, 0, S(3), layout.bottomTop);
     Rectangle(hdc, 0, 0, side, S(3));
     Rectangle(hdc, 0, S(47), side, S(50));
     // Cover the strip between the scaled ruler edge and the viewport divider.
     Rectangle(hdc, side - S(4) + 1, 0, side + 9, layout.bottomTop);
-    FillPanelBottom(hdc, 0, layout.bottomTop, rc.right, rc.bottom,
-        app->ThemeColor(UiThemeColor::WindowFill),
-        app->ThemeColor(UiThemeColor::WindowBorder), 1);         // 0x40DF10
+    }
+    if (!hideBottom)
+        FillPanelBottom(hdc, 0, layout.bottomTop, rc.right, rc.bottom,
+            app->ThemeColor(UiThemeColor::WindowFill),
+            app->ThemeColor(UiThemeColor::WindowBorder), 1);     // 0x40DF10
     SelectObject(hdc, oldBrush);
     DeleteObject(brush);
     SelectObject(hdc, oldPen);
     DeleteObject(pen);
     HandlePaletteChanged(hdc);                                    // 0x42CEB0
 
+    const bool en = app->EnglishUI() != 0;
+    if (!hideSidebar) {
     HPEN black = CreatePen(0, 1, 0);
     SelectObject(hdc, black);
     MoveToEx(hdc, S(3), S(50), nullptr);
@@ -257,7 +278,6 @@ void HandleWindowPaint(MMDApp* app) {
     MoveToEx(hdc, side - S(4), layout.RulerTop(), nullptr);
     LineTo(hdc, side - S(4), layout.GridTop());
 
-    const bool en = app->EnglishUI() != 0;
     if (!build_profile::original) {
         SidebarTitle(app, hdc, en ? "frame manipulation" : kJpLblFrameManip, side / 2, S(51), S(12));
     } else {
@@ -269,26 +289,37 @@ void HandleWindowPaint(MMDApp* app) {
     } else {
         Lbl(app, kJpLblWave, hdc, S(12), side / 2 + S(52), layout.FooterY(198));
     }
+    HBRUSH gray = CreateSolidBrush(0x00DCDCDC);
+    SelectObject(hdc, gray);
+    Rectangle(hdc, side, 0, side + 6, layout.bottomTop + 1);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(gray);
+    SelectObject(hdc, oldPen);
+    DeleteObject(black);
+    HistoryPanelTitle(app, hdc, side / 2, layout);
+    }
 
-    if (!build_profile::original && !app->FloatingWindow() && IsRectEmpty(&frame)) {
+    const bool pauseViewportFill = !build_profile::original &&
+        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app));
+    if (!pauseViewportFill && !build_profile::original && !app->FloatingWindow() && IsRectEmpty(&frame)) {
         // The timeline owns the full area left of its divider even when the
         // scene rectangle has been cleared. Paint only the unused space.
-        const RECT unused{side + 9, 0, rc.right, layout.bottomTop};
+        const RECT unused{leftInset, 0, rc.right, layout.bottomTop};
         if (!IsRectEmpty(&unused))
             FillRect(hdc, &unused, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-    } else if (app->FloatingWindow() == nullptr) {
+    } else if (!pauseViewportFill && app->FloatingWindow() == nullptr) {
         HBRUSH blk = CreateSolidBrush(0);
         SelectObject(hdc, blk);
         const int top = app->state.hideTop;
         if (top <= rc.top + 25) {
-            Rectangle(hdc, side + 9, 0,
+            Rectangle(hdc, leftInset, 0,
                       app->state.hideRight,
                       layout.bottomTop);
             Rectangle(hdc, app->state.hideLeft, 0,
                       rc.right, layout.bottomTop);
         } else {
-            Rectangle(hdc, side + 9, 0, rc.right, top - 25);
-            Rectangle(hdc, side + 9,
+            Rectangle(hdc, leftInset, 0, rc.right, top - 25);
+            Rectangle(hdc, leftInset,
                       app->state.hideBottom + 32,
                       rc.right, layout.bottomTop);
         }
@@ -296,6 +327,7 @@ void HandleWindowPaint(MMDApp* app) {
         DeleteObject(blk);
     }
 
+    if (!hideBottom) {
     PanelTitle(app, hdc, "Interpolation curve", kJpLblInterpCurve,
         3, MMD_ORIGINAL_PROFILE ? 215 : 145, bottomHeader,
         MMD_ORIGINAL_PROFILE ? 60 : 19, MMD_ORIGINAL_PROFILE ? 70 : 29);
@@ -305,15 +337,7 @@ void HandleWindowPaint(MMDApp* app) {
         BottomLabel(app, kJpLblAutoSet, hdc, 12, 160, rc.bottom - 104);
     }
 
-    HBRUSH gray = CreateSolidBrush(0x00DCDCDC);
-    SelectObject(hdc, gray);
-    Rectangle(hdc, side, 0, side + 6, layout.bottomTop + 1);
-    SelectObject(hdc, oldPen);
-    DeleteObject(black);
-    SelectObject(hdc, oldBrush);
-    DeleteObject(gray);
 
-    HistoryPanelTitle(app, hdc, side / 2, layout);
 
     if (!build_profile::original && layout.heightBudget > 0) {
         const HBRUSH divider = CreateSolidBrush(app->ThemeColor(UiThemeColor::WindowBorder));
@@ -579,6 +603,7 @@ void HandleWindowPaint(MMDApp* app) {
     PanelTitle(app, hdc, "vol", kJpLblVolume,
         1014 - panelShift, 1042 - panelShift, bottomTemplate.ContentY(rc.bottom - 79),
         1021 - panelShift, 1016 - panelShift);
+    }
 
     if (app->FloatingWindow() == nullptr)
         HandlePaletteChanged2(hdc);                               // 0x42C140
@@ -594,17 +619,72 @@ void HandleWindowPaint(MMDApp* app) {
             if (oldMode) SetStretchBltMode(hdc, oldMode);
         }
     };
+    if (!hideSidebar) {
     const int availableRuler = std::min(layout.GridTop(), layout.timelineBottom) - layout.RulerTop();
     timelineBitmap(app->TimelineDC(), layout.RulerTop(), designSide - 10,
                    std::min(50, layout.DesignPixels(availableRuler)));
     const int panelHeight = layout.DesignPixels(layout.timelineBottom - layout.GridTop());
     timelineBitmap(app->PanelDC(), layout.GridTop(), designSide - 25, panelHeight);
+#if !MMD_ORIGINAL_PROFILE
+    // Hit boxes use rounded edges, while the panel bitmap uses a rounded
+    // extent. Restore any uncovered fringe before replay so removing a layer
+    // cannot reveal its previous pixels in the buffer's copy of the window.
+    const LONG panelRight = S(6) + S(designSide - 25);
+    const LONG panelBottom = layout.GridTop() + S(panelHeight);
+    if (ps.rcPaint.right > panelRight || ps.rcPaint.bottom > panelBottom) {
+        const auto hits = layout.TimelineHits(side);
+        const auto restoreFringe = [&](const RECT& hit, UiThemeColor color) {
+            RECT dirty{};
+            if (!IntersectRect(&dirty, &hit, &ps.rcPaint) ||
+                (dirty.right <= panelRight && dirty.bottom <= panelBottom)) return;
+            const auto previous = SetDCBrushColor(hdc, app->ThemeColor(color));
+            if (previous == CLR_INVALID) return;
+            const auto fill = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+            if (dirty.bottom > panelBottom) {
+                const RECT bottom{dirty.left, std::max(dirty.top, panelBottom), dirty.right, dirty.bottom};
+                FillRect(hdc, &bottom, fill);
+                dirty.bottom = panelBottom;
+            }
+            if (dirty.right > panelRight && dirty.bottom > dirty.top) {
+                dirty.left = std::max(dirty.left, panelRight);
+                FillRect(hdc, &dirty, fill);
+            }
+            SetDCBrushColor(hdc, previous);
+        };
+        restoreFringe(hits.ruler, UiThemeColor::HeaderBand);
+        restoreFringe(hits.tracks, UiThemeColor::HeaderBand);
+        restoreFringe(hits.grid, UiThemeColor::TimelineBase);
+    }
+    if (!mutatingScene) {
+        const auto hits = layout.TimelineHits(side);
+        const auto paintSlot = [&](const RECT& area, size_t slot) {
+            RECT clipped{};
+            if (IntersectRect(&clipped, &area, &rc))
+                plugins::PaintWorkspaceCanvas(app, hdc, ps.rcPaint, clipped, slot);
+        };
+        paintSlot(hits.grid, 1);
+        paintSlot(hits.ruler, 2);
+        paintSlot(hits.tracks, 3);
+    }
+#endif
+    }
+    if (!hideBottom) {
     const RECT curve = BottomCurveRect(app, rc.bottom);
-    if (curve.right - curve.left == 128 && curve.bottom - curve.top == 128)
-        BitBlt(hdc, curve.left, curve.top, 128, 128, app->CurveDC(), 0, 0, SRCCOPY);
-    else
-        StretchBlt(hdc, curve.left, curve.top, curve.right - curve.left, curve.bottom - curve.top,
-            app->CurveDC(), 0, 0, 128, 128, SRCCOPY);
+#if !MMD_ORIGINAL_PROFILE
+    if (mutatingScene || !plugins::PaintWorkspaceCanvas(app, hdc, ps.rcPaint, curve))
+#endif
+    {
+        if (curve.right - curve.left == 128 && curve.bottom - curve.top == 128)
+            BitBlt(hdc, curve.left, curve.top, 128, 128, app->CurveDC(), 0, 0, SRCCOPY);
+        else
+            StretchBlt(hdc, curve.left, curve.top, curve.right - curve.left, curve.bottom - curve.top,
+                app->CurveDC(), 0, 0, 128, 128, SRCCOPY);
+    }
+    }
+#if !MMD_ORIGINAL_PROFILE
+    // Replay after the native bitmaps, including the direct-DC fallback.
+    if (!mutatingScene) plugins::PaintUiLayers(app, hdc, ps.rcPaint);
+#endif
     };
     paintChrome(buffer.DrawingDC());
     // Allocation/copy-in failures draw directly from the start. If the final
@@ -612,7 +692,7 @@ void HandleWindowPaint(MMDApp* app) {
     if (!buffer.Present()) paintChrome(paint);
     EndPaint(hwnd, &ps);
 
-    if (!build_profile::original) updates::Exposed(app, hwnd, ps.rcPaint);
+    if (exposeViewport) updates::Exposed(app, hwnd, ps.rcPaint);
     // Scene mutations (such as project load prompts) can pump WM_PAINT while
     // models are half-replaced; keep the static chrome painted above, but do
     // not drive frames or read SelectedModel() until the mutation completes.

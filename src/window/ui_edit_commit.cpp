@@ -73,6 +73,7 @@
 
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "parameter_readout.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
@@ -351,7 +352,7 @@ int FindCameraNumber(HWND edit, HWND base) {
 }
 bool CommitBoundCameraNumber(MMDApp* app, HWND edit, HWND base) {
     const int field = FindCameraNumber(edit, base);
-    if (!app->CameraMode() || field < 0 || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
+    if (!app->CameraMode() || field < 0 || !plugins::BoneCommandHistory(app)) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char text[256]{}; GetWindowTextA(edit, text, sizeof(text)); char* end = nullptr;
@@ -377,7 +378,7 @@ int FindLightNumber(MMDApp* app, HWND edit) {
 }
 bool CommitBoundLightNumber(MMDApp* app, HWND edit) {
     const int field = FindLightNumber(app, edit);
-    if (field < 0 || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
+    if (field < 0 || !plugins::BoneCommandHistory(app)) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char full[256]{}; GetWindowTextA(edit, full, sizeof(full)); char* end = nullptr;
@@ -400,7 +401,7 @@ int FindAccessoryNumber(MMDApp* app, HWND edit) {
 }
 bool CommitBoundAccessoryNumber(MMDApp* app, HWND edit) {
     const int field = FindAccessoryNumber(app, edit);
-    if (field < 0 || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
+    if (field < 0 || !plugins::BoneCommandHistory(app)) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char full[256]{}; GetWindowTextA(edit, full, sizeof(full)); char* end = nullptr;
@@ -423,7 +424,7 @@ int FindMorphNumber(MMDApp* app,HWND edit) {
 }
 bool CommitBoundMorphNumber(MMDApp* app,HWND edit) {
     const int lane=FindMorphNumber(app,edit);
-    if(lane<0 || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app)))return false;
+    if(lane<0 || !plugins::BoneCommandHistory(app))return false;
     if(!SendMessageA(edit,EM_GETMODIFY,0,0))return true;
     SendMessageA(edit,EM_SETMODIFY,FALSE,0);
     char full[256]{};GetWindowTextA(edit,full,sizeof(full));char* end=nullptr;
@@ -448,7 +449,7 @@ bool CommitBoundMorphNumber(MMDApp* app,HWND edit) {
 }
 bool IsShadowNumber(MMDApp* app, HWND edit) { return edit && app->MainWindow() && edit == GetDlgItem(app->MainWindow(), panel::kSelfShadowRangeEdit); }
 bool CommitBoundShadowNumber(MMDApp* app, HWND edit) {
-    if (!IsShadowNumber(app, edit) || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
+    if (!IsShadowNumber(app, edit) || !plugins::BoneCommandHistory(app)) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char full[256]{}; GetWindowTextA(edit, full, sizeof(full)); char* end = nullptr;
@@ -467,7 +468,7 @@ bool CommitBoundShadowNumber(MMDApp* app, HWND edit) {
 }
 bool IsFovNumber(MMDApp* app, HWND edit) { return edit && app->MainWindow() && edit == GetDlgItem(app->MainWindow(), panel::kFovEdit); }
 bool CommitBoundFovNumber(MMDApp* app, HWND edit) {
-    if (!IsFovNumber(app,edit) || (!plugins::BoundNativePoseHistory(app) && !plugins::NativeHistory(app))) return false;
+    if (!IsFovNumber(app,edit) || !plugins::BoneCommandHistory(app)) return false;
     if (!SendMessageA(edit, EM_GETMODIFY, 0, 0)) return true;
     SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
     char full[256]{}; GetWindowTextA(edit, full, sizeof(full)); char* end = nullptr;
@@ -820,8 +821,12 @@ void CommitEditControl(MMDApp* app, HWND edit) {  // was Sub463640
         // Defect B1-01.
         s.ApplyTimelineLightState();
         s.Renderer()->device->SetLight(0, &s.SceneLight());
-        SendMessageA(GetDlgItem(main, 458 + (id - 464)), TBM_SETPOS, 1,
-                     static_cast<LPARAM>(static_cast<int>(v * 100.0)));
+#if MMD_ORIGINAL_PROFILE
+        const int tick = static_cast<int>(v * 100.0);
+#else
+        const int tick = ui::HundredthTick(s.LightDirection()[id - 464]);
+#endif
+        SendMessageA(GetDlgItem(main, 458 + (id - 464)), TBM_SETPOS, 1, tick);
         RefreshRequest(-2);
         CommitEditControlTail(app, edit);
         return;
@@ -932,8 +937,12 @@ void CommitEditControl(MMDApp* app, HWND edit) {  // was Sub463640
             if (mikumikustudio::mdl::Morphs(model) != nullptr && selector >= 0)
                 mikumikustudio::mdl::Morphs(model)[selector].value =
                     static_cast<float>(v);
-            SendMessageA(GetDlgItem(main, morphEdit - 1), TBM_SETPOS, 1,
-                         static_cast<LPARAM>(static_cast<int>(v * 100.0)));
+#if MMD_ORIGINAL_PROFILE
+            const int tick = static_cast<int>(v * 100.0);
+#else
+            const int tick = ui::HundredthTick(static_cast<float>(v));
+#endif
+            SendMessageA(GetDlgItem(main, morphEdit - 1), TBM_SETPOS, 1, tick);
             CommitEditControlTail(app, edit);
             return;
         }
@@ -1023,14 +1032,15 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
 #if !MMD_ORIGINAL_PROFILE
         HWND base=app->FloatingWindow()?app->FloatingWindow():app->MainWindow();
         int kind=-1,axis=-1;
-        boundPose=app->CameraMode() ? plugins::BoundNativePoseHistory(app) && FindCameraNumber(hWnd,base)>=0 :
-            plugins::BoneCommandHistory(app) && (FindPoseNumber(hWnd,base,kind,axis) ||
-            (rotation_edit::QuaternionInput() && hWnd == GetDlgItem(base, panel::kReadoutDistEdit)));
-        boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && FindLightNumber(app,hWnd)>=0);
-        boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && IsFovNumber(app,hWnd));
-        boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && IsShadowNumber(app,hWnd));
-        boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && FindMorphNumber(app,hWnd)>=0);
-        boundPose = boundPose || (plugins::BoundNativePoseHistory(app) && FindAccessoryNumber(app,hWnd)>=0);
+        // Ordinary startup and explicit bindings both use the numeric commit
+        // handlers. Leave EM_GETMODIFY intact until that handler consumes it.
+        if (plugins::BoneCommandHistory(app)) {
+            boundPose = app->CameraMode() ? FindCameraNumber(hWnd,base)>=0 :
+                FindPoseNumber(hWnd,base,kind,axis) ||
+                (rotation_edit::QuaternionInput() && hWnd == GetDlgItem(base, panel::kReadoutDistEdit));
+            boundPose = boundPose || FindLightNumber(app,hWnd)>=0 || IsFovNumber(app,hWnd) ||
+                IsShadowNumber(app,hWnd) || FindMorphNumber(app,hWnd)>=0 || FindAccessoryNumber(app,hWnd)>=0;
+        }
         boundPose = boundPose || FindBoneBatchNumber(*app, hWnd, base, kind, axis);
         // Without a bound history the legacy tail would rewrite the readout
         // text and push a bone undo. A bone field whose modify flag is already

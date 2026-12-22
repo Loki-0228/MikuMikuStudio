@@ -55,6 +55,9 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "interpolation_link_state.hpp"
+#include "../animation/negative_selection.hpp"
+#include "../plugins/timeline_selection_signal.hpp"
 
 namespace mikumikustudio {
 namespace {
@@ -680,10 +683,7 @@ int DeleteBoneCameraFrameLine(MMDApp* app) {
         // ---- bone mode
         unsigned char* model = ActiveModel(app);
         // Auto-interpolation rebuild gate: checkbox 0x212 (0x43AFF4).
-        const bool autoInterp =
-            SendMessageA(GetDlgItem(app->state.hwnd,
-                                    panel::kPhysicsFrameCheckbox),
-                         BM_GETCHECK, 0, 0) == 1;
+        const bool autoInterp = curve_host::LinkAdjacent(*app);
         const int changed = ShiftBoneKeysForFrameLineDelete(app, cur, autoInterp);
         if (changed == 0) {
             return 0;   // nothing to delete: no seek, no repaint
@@ -792,14 +792,11 @@ int DeleteFacialLightFrameLine(MMDApp* app) {
 }
 
 // ---- SelectFrameGroup -------------------------------------------------------
-// Dispatcher inline blocks 0x4831EA (0xD9) / 0x4832C8 (0xDA) / 0x483258
-// (0xDC): clear the used-flag of every record, then mark it selected with
-// a full dword store when it is a head record (index < track count, bone
-// and facial variants) or carries a key (frame != 0).  The 0xDA variant
-// additionally forces record 0's flag after the loop.
+// Selection owns only the mark byte. The adjacent bone physics flag is
+// authored data and must survive a selection-only command.
 void SelectFrameGroup(MMDApp* app, int group) {
     unsigned char* model = ActiveModel(app);
-
+    if (!model) return;
     if (group == 0) {
         // 0xD9: all bone frames (0x26E0 table, 0x3C x the runtime capacity)
         mdl::BoneKey* keys = mdl::BoneKeys(model);
@@ -808,26 +805,15 @@ void SelectFrameGroup(MMDApp* app, int group) {
             mdl::BoneKeyCapacity(*mdl::Mdl(model)));
         for (int i = 0; i < boneKeyCapacity; ++i) {
             mdl::BoneKey& key = keys[i];
-            key.allocated = 0;
-            if (i < boneCount || key.frame != 0) {
-                key.allocated = 1;
-                key.physicsDisabled = 0;
-                std::memset(key.reserved, 0, sizeof(key.reserved));
-            }
+            key.allocated = i < boneCount || key.frame != 0;
         }
     } else if (group == 1) {
         // 0xDA: all disp/IK/OP frames (0x26E8 table, 0x1C x 1000)
         mdl::DisplayKey* frames = mdl::DisplayKeys(model);
         for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(frames); i < capacity; ++i) {
             mdl::DisplayKey& key = frames[i];
-            key.allocated = 0;
-            if (key.frame != 0) {
-                key.allocated = 1;
-                std::memset(key.reserved1, 0, sizeof(key.reserved1));
-            }
+            key.allocated = i == 0 || key.frame != 0;
         }
-        frames[0].allocated = 1;
-        std::memset(frames[0].reserved1, 0, sizeof(frames[0].reserved1));
     } else {
         // 0xDC: all facial frames (0x26E4 table, 0x14 x 20000)
         mdl::MorphKey* frames = mdl::MorphKeys(model);
@@ -835,14 +821,14 @@ void SelectFrameGroup(MMDApp* app, int group) {
         const auto morphCapacity3 = mdl::MorphKeyCapacity(mdl::MorphKeys(model));
         for (int i = 0; i < morphCapacity3; ++i) {
             mdl::MorphKey& key = frames[i];
-            key.allocated = 0;
-            if (i < morphCount || key.frame != 0) {
-                key.allocated = 1;
-                std::memset(key.reserved, 0, sizeof(key.reserved));
-            }
+            key.allocated = i < morphCount || key.frame != 0;
         }
     }
-
+#if !MMD_ORIGINAL_PROFILE
+    negative_frames::SelectTimelineFamily(*app, group == 0 ? MMS_TIMELINE_BONE :
+        group == 1 ? MMS_TIMELINE_DISPLAY : MMS_TIMELINE_MORPH);
+#endif
+    plugins::NotifyTimelineSelectionChanged(app);
     PanelPaint(app);
     SelectionReeval(app);
 }

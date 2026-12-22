@@ -138,6 +138,7 @@ struct ButtonScope {
     MMDApp* previewApp = nullptr;
     HWND dialog = nullptr;
     HWND previewChild = nullptr;
+    UINT flags = MB_OK;
 };
 thread_local ButtonScope* active = nullptr;
 
@@ -364,16 +365,16 @@ INT_PTR CALLBACK MissingEffectDialogProc(HWND dialog, UINT message, WPARAM wp, L
     return FALSE;
 }
 
-LRESULT CALLBACK TranslateButtons(int code, WPARAM wp, LPARAM lp) {
-    // Scope only the message box opened by ShowUiMessage, never plugin dialogs.
-    if (code == HCBT_ACTIVATE && active && !active->translated) {
-        HWND dialog = reinterpret_cast<HWND>(wp);
+void TranslateMessageBox(HWND dialog) {
+    // Scope only the message box opened by these helpers, never plugin dialogs.
+    if (active && (!active->translated || active->dialog == dialog)) {
         wchar_t cls[32]{};
         GetClassNameW(dialog, cls, 32);
         if (std::wcscmp(cls, L"#32770") == 0 && GetWindow(dialog, GW_OWNER) == active->owner) {
+            const bool first = !active->translated;
             active->translated = true;
             active->dialog = dialog;
-            if (auto* app = active->previewApp) {
+            if (auto* app = first ? active->previewApp : nullptr) {
                 // WS_CLIPCHILDREN keeps damage to a GPU child out of the
                 // editor's WM_PAINT. Listen to the visible presentation surface.
                 const HWND parent = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
@@ -393,14 +394,61 @@ LRESULT CALLBACK TranslateButtons(int code, WPARAM wp, LPARAM lp) {
                 {IDCANCEL, {L"キャンセル", L"Cancel", L"取消"}},
                 {IDYES, {L"はい(&Y)", L"Yes", L"是(&Y)"}},
                 {IDNO, {L"いいえ(&N)", L"No", L"否(&N)"}},
+                {IDABORT, {L"中止(&A)", L"Abort", L"中止(&A)"}},
+                {IDRETRY, {L"再試行(&R)", L"Retry", L"重试(&R)"}},
+                {IDIGNORE, {L"無視(&I)", L"Ignore", L"忽略(&I)"}},
+                {IDTRYAGAIN, {L"再実行(&T)", L"Try Again", L"重试(&T)"}},
+                {IDCONTINUE, {L"続行(&C)", L"Continue", L"继续(&C)"}},
+                {IDHELP, {L"ヘルプ(&H)", L"Help", L"帮助(&H)"}},
             };
             for (const auto& button : buttons)
                 if (HWND control = GetDlgItem(dialog, button.id))
-                    SetWindowTextW(control, button.text[active->language]);
+                    // Windows may use IDCANCEL internally for the sole OK
+                    // button so Escape closes it; the native result stays IDOK.
+                    SetWindowTextW(control, button.id == IDCANCEL && (active->flags & MB_TYPEMASK) == MB_OK
+                        ? buttons[0].text[active->language] : button.text[active->language]);
         }
+    }
+}
+
+LRESULT CALLBACK TranslateButtons(int code, WPARAM wp, LPARAM lp) {
+    if (code == HCBT_ACTIVATE) TranslateMessageBox(reinterpret_cast<HWND>(wp));
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+LRESULT CALLBACK TranslateInitializedButtons(int code, WPARAM wp, LPARAM lp) {
+    // An inactive desktop may never activate a modal window.
+    if (code >= 0) {
+        const auto& message = *reinterpret_cast<const CWPRETSTRUCT*>(lp);
+        if (message.message == WM_INITDIALOG || (message.message == WM_SHOWWINDOW && message.wParam))
+            TranslateMessageBox(message.hwnd);
     }
     return CallNextHookEx(nullptr, code, wp, lp);
 }
+
+int ShowMessageBox(ButtonScope& scope, const wchar_t* body, const wchar_t* caption, UINT flags) {
+    // MessageBox promotes a child owner to its top-level window.
+    if (scope.owner) scope.owner = GetAncestor(scope.owner, GA_ROOT);
+    scope.flags = flags;
+    active = &scope;
+    HHOOK hook = SetWindowsHookExW(WH_CBT, TranslateButtons, nullptr, GetCurrentThreadId());
+    HHOOK initialized = SetWindowsHookExW(WH_CALLWNDPROCRET, TranslateInitializedButtons, nullptr, GetCurrentThreadId());
+    const int result = MessageBoxW(scope.owner, body, caption, flags);
+    if (scope.previewChild)
+        RemoveWindowSubclass(scope.previewChild, DeleteViewportPaint, reinterpret_cast<UINT_PTR>(&scope));
+    if (hook) UnhookWindowsHookEx(hook);
+    if (initialized) UnhookWindowsHookEx(initialized);
+    active = scope.previous;
+    return result;
+}
+}
+
+int ShowUiMessageBox(MMDApp* app, HWND owner, const wchar_t* body,
+                     const wchar_t* caption, UINT flags) {
+    const unsigned char language = app && app->EnglishUI() <= kUiChinese
+        ? app->EnglishUI() : kUiEnglish;
+    ButtonScope scope{owner, language, false, active};
+    return ShowMessageBox(scope, body, caption, flags);
 }
 
 INT_PTR ShowProjectModelDialog(MMDApp* app, HINSTANCE instance, HWND owner,
@@ -472,13 +520,6 @@ int ShowUiMessage(MMDApp* app, HWND owner, UiMessage message, UINT flags,
     if (message == UiMessage::DeleteModel || message == UiMessage::DeleteModelWithHistory ||
         message == UiMessage::DeleteAccessory || message == UiMessage::DeleteAccessoryWithHistory)
         scope.previewApp = app;
-    active = &scope;
-    HHOOK hook = SetWindowsHookExW(WH_CBT, TranslateButtons, nullptr, GetCurrentThreadId());
-    const int result = MessageBoxW(owner, body.c_str(), text.title, flags);
-    if (scope.previewChild)
-        RemoveWindowSubclass(scope.previewChild, DeleteViewportPaint, reinterpret_cast<UINT_PTR>(&scope));
-    if (hook) UnhookWindowsHookEx(hook);
-    active = scope.previous;
-    return result;
+    return ShowMessageBox(scope, body.c_str(), text.title, flags);
 }
 }

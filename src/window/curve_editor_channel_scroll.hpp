@@ -147,6 +147,17 @@ inline LRESULT CALLBACK TreeProc(HWND tree,UINT message,WPARAM wp,LPARAM lp,UINT
     if(message==WM_NCDESTROY){Retire(state,tree);return DefSubclassProc(tree,message,wp,lp);}
     if(!Current(state))return state.initializing&&!state.retired&&
         curve_editor_control_lifetime::Exact(tree,TreeProc,kSubclass,&state)?DefSubclassProc(tree,message,wp,lp):0;
+    if(message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL){
+        // Keyboard focus can stay on the tree over the canvas range bars.
+        // Hit testing may call back into either window through WM_NCHITTEST.
+        if(GetCapture())return 0;
+        POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        HWND hit=WindowFromPoint(point);
+        if(!Current(state)||GetCapture())return 0;
+        if(!hit&&ScreenToClient(state.parent,&point))
+            hit=ChildWindowFromPointEx(state.parent,point,CWP_SKIPINVISIBLE|CWP_SKIPDISABLED|CWP_SKIPTRANSPARENT);
+        if(hit!=tree&&hit!=state.bar)return DefWindowProcW(tree,message,wp,lp);
+    }
     if(message==TVM_INSERTITEMW||message==TVM_INSERTITEMA||message==TVM_DELETEITEM)++state.content;
     const LRESULT result=DefSubclassProc(tree,message,wp,lp);
     if(!Current(state))return result;
@@ -163,6 +174,7 @@ inline LRESULT CALLBACK BarProc(HWND bar,UINT message,WPARAM wp,LPARAM lp,UINT_P
     auto& state=*reinterpret_cast<State*>(data);Scope scope(state);
     if(message==WM_NCDESTROY){Retire(state,bar);return DefSubclassProc(bar,message,wp,lp);}
     if(!Current(state))return 0;
+    if((message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL)&&GetCapture())return 0;
     switch(message){
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{
@@ -207,10 +219,10 @@ inline LRESULT CALLBACK BarProc(HWND bar,UINT message,WPARAM wp,LPARAM lp,UINT_P
             const auto ticket=state.interaction;
             if(!Interaction(state,ticket))return 0;
             if(GetCapture()!=bar||state.repeat<0){CancelInteraction(state);return 0;}
-            POINT point{};GetCursorPos(&point);ScreenToClient(bar,&point);
+            POINT point{};const bool hasPoint=GetCursorPos(&point)&&ScreenToClient(bar,&point);
             const auto m=Measure(bar,state);if(!Interaction(state,ticket))return 0;
             if(GetCapture()!=bar||state.repeat<0){CancelInteraction(state);return 0;}
-            if(PtInRect(&m.bounds,point)&&
+            if(hasPoint&&PtInRect(&m.bounds,point)&&
                ((state.repeat==SB_LINEUP&&point.y<m.arrow)||
                 (state.repeat==SB_LINEDOWN&&point.y>=m.bounds.bottom-m.arrow)||
                 (state.repeat==SB_PAGEUP&&point.y>=m.arrow&&point.y<m.thumb.top)||

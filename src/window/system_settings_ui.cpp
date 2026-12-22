@@ -1,14 +1,17 @@
 #include "mikumikustudio/system_settings_ui.hpp"
 #include "mikumikustudio/system_settings.hpp"
+#include "mikumikustudio/progress_dialog.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "../plugins/history_runtime.hpp"
 #include "../plugins/json.hpp"
 #include "../plugins/shared_history.hpp"
+#include "../plugins/localization_service.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/background_picture_policy.hpp"
 #include "mikumikustudio/background_picture_source.hpp"
 #endif
 #include <Windows.h>
+#include <shellapi.h>
 #include <algorithm>
 #include "settings_center.inc"
 #include <stdexcept>
@@ -17,6 +20,21 @@ namespace mikumikustudio::system_settings_ui {
 namespace {
 const wchar_t* Text(MMDApp* app,const wchar_t* zh,const wchar_t* en,const wchar_t* ja) {
     return app->EnglishUI()==2?zh:app->EnglishUI()?en:ja;
+}
+bool ReadCacheEnabledPref() noexcept {
+    try {
+        std::string bytes;
+        if (system_settings::ReadSection("cache", bytes) != system_settings::Result::Ok) return true;
+        const auto section = plugins::Json::Parse(bytes);
+        const auto field = section.object.find("enabled");
+        if (field == section.object.end() || field->second.kind != plugins::Json::Boolean) return true;
+        return field->second.text == "true";
+    } catch (...) {
+        return true;
+    }
+}
+void ApplyCacheEnvVar(bool enabled) noexcept {
+    SetEnvironmentVariableW(L"MMS_DISABLE_DISK_CACHE", enabled ? nullptr : L"1");
 }
 using Mode=plugins::SharedHistory::RecordingMode;
 struct State {
@@ -76,6 +94,16 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
             L"16～4096。置換中は新旧を合算します。上限を下げても既存画像は保持します。"),0,-1,16,190,252,18);
         buttonY = 216;
 #endif
+        Control(dialog,L"BUTTON",Text(app,L"进度条与缓存",L"Progress & Cache",L"進捗とキャッシュ"),BS_GROUPBOX,-1,8,buttonY-2,268,42);
+        Control(dialog,L"BUTTON",Text(app,L"进度条置顶悬浮（显示在所有窗口上方）",L"Float progress bar above all windows",L"進捗ウィンドウを常に手前に表示"),
+            BS_AUTOCHECKBOX|WS_TABSTOP,107,16,buttonY+10,252,12);
+        Control(dialog,L"BUTTON",Text(app,L"启用全部缓存加速启动（关闭可避免占用磁盘）",L"Enable all startup caches (uncheck to save disk)",L"起動高速化キャッシュを有効にする"),
+            BS_AUTOCHECKBOX|WS_TABSTOP,108,16,buttonY+24,252,12);
+        CheckDlgButton(dialog,107,progress_dialog::DefaultTopmost()?BST_CHECKED:BST_UNCHECKED);
+        CheckDlgButton(dialog,108,ReadCacheEnabledPref()?BST_CHECKED:BST_UNCHECKED);
+        buttonY += 46;
+        Control(dialog,L"BUTTON",Text(app,L"语言包 / 一键翻译…",L"Language Packs / Translate…",L"言語パック / 一括翻訳…"),
+            BS_PUSHBUTTON|WS_TABSTOP,109,8,buttonY,148,16);
         Control(dialog,L"BUTTON",Text(app,L"保存",L"Save",L"保存"),BS_DEFPUSHBUTTON|WS_TABSTOP,IDOK,166,buttonY,52,16);
         Control(dialog,L"BUTTON",Text(app,L"取消",L"Cancel",L"キャンセル"),BS_PUSHBUTTON|WS_TABSTOP,IDCANCEL,224,buttonY,52,16);
         CheckRadioButton(dialog,101,102,state->preference.recordAdjustments?101:102);return TRUE;
@@ -83,6 +111,27 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
     if(!state)return FALSE;
     if(message==WM_CLOSE){EndDialog(dialog,IDCANCEL);return TRUE;}
     if(message==WM_COMMAND&&LOWORD(wp)==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
+    if(message==WM_COMMAND&&LOWORD(wp)==109) {
+        const auto count = plugins::GlobalLocalizationService().CurrentLanguage();
+        wchar_t exeDir[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exeDir, MAX_PATH);
+        std::wstring langDir(exeDir);
+        const auto slash = langDir.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) langDir.resize(slash + 1);
+        langDir += L"languages";
+        CreateDirectoryW(langDir.c_str(), nullptr);
+        std::wstring msg = Text(state->app,
+            L"当前语言：", L"Current language: ", L"現在の言語: ");
+        msg += std::wstring(count.begin(), count.end());
+        msg += Text(state->app,
+            L"\n语言包目录已打开（支持 .ods / JSON 语言包）。\n如需大模型一键翻译，请启用 llm_translator 插件。",
+            L"\nOpened language pack folder (.ods / JSON).\nEnable the llm_translator plugin for one-click LLM translation.",
+            L"\n言語パックフォルダを開きました（.ods / JSON 対応）。\n一括翻訳を使う場合は llm_translator プラグインを有効にしてください。");
+        ShellExecuteW(dialog, L"open", langDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        MessageBoxW(dialog, msg.c_str(),
+            Text(state->app, L"语言包管理", L"Language Packs", L"言語パック管理"), MB_OK|MB_ICONINFORMATION);
+        return TRUE;
+    }
     if(message==WM_COMMAND&&LOWORD(wp)==105) {
         MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);
         const unsigned budget=GlobalMemoryStatusEx(&memory)?unsigned(std::clamp<ULONGLONG>(memory.ullAvailPhys/(16ull*1024*1024),16,256)):64;
@@ -116,10 +165,15 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
             // sections share one lock and file replacement; no half-save.
             auto& budget=media::GlobalPictureSourceBudget();
             const auto sections=std::string("{\"history\":")+body+",\"resources\":{\"backgroundPictureSourcesMiB\":"+
-                std::to_string(pictureMiB)+"}}";
+                std::to_string(pictureMiB)+"},\"progress\":{\"topmost\":"+
+                (IsDlgButtonChecked(dialog,107)==BST_CHECKED?"true":"false")+
+                "},\"cache\":{\"enabled\":"+
+                (IsDlgButtonChecked(dialog,108)==BST_CHECKED?"true":"false")+"}}";
             const auto persist=[&]()->MmsResult {
                 if(system_settings::WriteSections(sections)!=system_settings::Result::Ok)return MMS_E_FAILED;
                 budget.Configure(std::uint64_t(pictureMiB)*1024*1024);
+                progress_dialog::SetDefaultTopmost(IsDlgButtonChecked(dialog,107)==BST_CHECKED);
+                ApplyCacheEnvVar(IsDlgButtonChecked(dialog,108)==BST_CHECKED);
                 return MMS_OK;
             };
 #else
@@ -162,11 +216,29 @@ HistoryPreferences HistoryPreference() noexcept {
     return preference;
 }
 bool RecordAdjustmentsPreference() noexcept {return HistoryPreference().recordAdjustments;}
+static void RefreshLanguageShortcut(HMENU popup) {
+    const auto next = plugins::GlobalLocalizationService().NextLanguage();
+    if (next.code.empty()) return;
+    std::wstring name;
+    try { name = plugins::Wide(next.displayName); }
+    catch (const std::invalid_argument&) { name.assign(next.code.begin(), next.code.end()); }
+    // Win32 interprets '&' as a mnemonic and tabs as a shortcut column.
+    std::wstring caption;
+    for (const wchar_t c : name) {
+        if (c == L'&') caption += L'&';
+        caption += c < L' ' ? L' ' : c;
+    }
+    MENUITEMINFOW item{sizeof item};
+    item.fMask = MIIM_STRING;
+    item.dwTypeData = caption.data();
+    SetMenuItemInfoW(popup, 260, FALSE, &item);
+}
 void EnsureItem(MMDApp* app) {
     if(!app||!app->MainWindow())return;
     const auto bar=GetMenu(app->MainWindow());if(!bar)return;
     for(int i=0;i<GetMenuItemCount(bar);++i) {
         const auto popup=GetSubMenu(bar,i);if(!popup||GetMenuState(popup,201,MF_BYCOMMAND)==UINT(-1))continue;
+        RefreshLanguageShortcut(popup);
         const auto label=Text(app,L"系统设置…",L"System settings…",L"システム設定…");
         if(GetMenuState(popup,kCommand,MF_BYCOMMAND)==UINT(-1))InsertMenuW(popup,201,MF_BYCOMMAND|MF_STRING,kCommand,label);
         else ModifyMenuW(popup,kCommand,MF_BYCOMMAND|MF_STRING,kCommand,label);

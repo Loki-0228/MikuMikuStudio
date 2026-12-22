@@ -1430,6 +1430,32 @@ void PickPivotBone(HWND hDlg) {  // was Sub420DC0, VA 0x00420DC0
 // the physical/bone radio + bone-alignment checkbox.  idx == -1 disables
 // and clears the whole body group instead.
 // ---------------------------------------------------------------------------
+static void OnPhysicsBoneViewportPicked(void* user, int boneIndex) {
+    HWND hDlg = static_cast<HWND>(user);
+    if (!g_Block || !hDlg || !IsWindow(hDlg)) return;
+    if (!LiveBodySlot(g_Block->state.selectedRigidIndex)) return;
+    const HWND combo = GetDlgItem(hDlg, kBoneCombo);
+    const int count = static_cast<int>(SendMessageA(combo, CB_GETCOUNT, 0, 0));
+    const int row = boneIndex + 1;
+    if (row >= 1 && row < count) {
+        SendMessageA(combo, CB_SETCURSEL, row, 0);
+        EditBodies()[g_Block->state.selectedRigidIndex].boneIndex = boneIndex;
+    }
+}
+static void SyncPhysicsExternalBonePick(MMDApp* app, HWND hDlg, int boneIndex) {
+    if (!app) return;
+    unsigned char* model = app->SelectedModel();
+    if (!model) {
+        app->externalBonePick.clear(hDlg);
+        return;
+    }
+    app->externalBonePick.model = model;
+    app->externalBonePick.selectedBone = boneIndex;
+    app->externalBonePick.owner = hDlg;
+    app->externalBonePick.user = hDlg;
+    app->externalBonePick.onPicked = &OnPhysicsBoneViewportPicked;
+}
+
 void ApplyBodyRecordToEdits(HWND hDlg, int idx) {  // was Sub43CCD0, VA 0x0043CCD0
     MMDApp* app = g_Block;
     Rigid* bodies = EditBodies();
@@ -1454,6 +1480,7 @@ void ApplyBodyRecordToEdits(HWND hDlg, int idx) {  // was Sub43CCD0, VA 0x0043CC
         EnableWindow(GetDlgItem(hDlg, id), TRUE);
     SetPhysicsNameEdit(GetDlgItem(hDlg, kBodyNameEdit), rb);
     SendMessageA(GetDlgItem(hDlg, kBoneCombo), CB_SETCURSEL, rb.boneIndex + 1, 0);
+    SyncPhysicsExternalBonePick(app, hDlg, rb.boneIndex);
     SendMessageA(GetDlgItem(hDlg, kGroupCombo), CB_SETCURSEL, rb.group, 0);
     UpdateShapeControls(hDlg, rb.shape, idx);
 
@@ -2169,6 +2196,7 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
         const auto row = SendMessageA(GetDlgItem(hDlg, kBoneCombo), CB_GETCURSEL, 0, 0);
         if (row < 0) return 0;
         bodies[app->state.selectedRigidIndex].boneIndex = static_cast<int>(row) - 1;
+        SyncPhysicsExternalBonePick(app, hDlg, static_cast<int>(row) - 1);
         return 0;
     }
     if (hCtrl == GetDlgItem(hDlg, kGroupCombo)) {
@@ -2424,6 +2452,7 @@ INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM 
             RetirePhysicsDraftPreview(*s); return 0;
         }
         if (msg == WM_DESTROY) {
+            s->app.externalBonePick.clear(hDlg);
             s->closing = true; FinishPhysicsDraftInteraction(&s->app);
             RetirePhysicsDraftPreview(*s); return 0;
         }

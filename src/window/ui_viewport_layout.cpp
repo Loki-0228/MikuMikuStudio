@@ -30,6 +30,7 @@
 #include <map>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
@@ -117,7 +118,7 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
     } else {
         base = s.MainWindow();                                    // 657080
         GetClientRect(base, &rc);
-        inset = s.SidebarWidth() + 9;                             // 657096
+        inset = ViewportLeftInset(app);                           // 657096
     }
     const int right = rc.right;
     if (const HWND label = GetDlgItem(base, 570))

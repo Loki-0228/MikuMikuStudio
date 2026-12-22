@@ -15,12 +15,16 @@
 #include "mikumikustudio/system_settings_ui.hpp"
 #include "mikumikustudio/audio_menu.hpp"
 #include "mikumikustudio/model_duplicate.hpp"
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+#include "../app/viewport_gestures.hpp"
+#endif
 #include "mikumikustudio/picture_menu.hpp"
 #include "../plugins/native_picture_history.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_audio_history.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
+#include "bottom_panel_control_paint.hpp"
 #include <algorithm>
 #include <cmath>
 #endif
@@ -78,14 +82,19 @@
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "interpolation_link_state.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/error_dialogs.hpp"
 #include "mikumikustudio/skinning_menu.hpp"
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "interpolation_curve_handles.hpp"
+#include "curve_publication.hpp"
 #include "viewport_corner_menu.hpp"
 #include "../plugins/native_viewport_history.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "viewport_pick_input.hpp"
+#endif
 
 namespace mikumikustudio {
 
@@ -128,6 +137,20 @@ void LatchPressPosition(MMDApp& s, LPARAM lParam) {
         s.MouseY() = clickY > 0xEA60 ? clickY - 0x10000 : clickY;
     }
 }
+
+#if !MMD_ORIGINAL_PROFILE
+// Ctrl-drag on the audio strip takes precedence at the edge it shares
+// with the clickable frame ruler. Zero is outside the strip's design range.
+int AudioStripPress(MMDApp& app, HWND window, LPARAM pos) noexcept {
+    if (!app.WaveEnabled() || app.PlaybackActive() || GetKeyState(VK_CONTROL) >= 0) return 0;
+    RECT client{};
+    GetClientRect(window, &client);
+    const auto layout = MainPanelLayout(&app, client.bottom);
+    const int x = layout.DesignPixels(static_cast<short>(LOWORD(pos)));
+    const int y = layout.DesignPixels(static_cast<short>(HIWORD(pos)));
+    return x >= 6 && x <= layout.DesignPixels(app.SidebarWidth()) - 3 && y >= 95 && y <= 146 ? x : 0;
+}
+#endif
 
 // A PMM load that already replaced the native scene can fail its recovery
 // reset; the half-loaded scene then stays quarantined (see
@@ -210,7 +233,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (msg == WM_PAINT || msg == WM_SIZE)
             return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
-    updates::MessageScope dispatchScope;
+    updates::MessageScope dispatchScope(hwnd, msg, wParam);
     MMDApp* app = g_Block;
     auto& s = *app;
 #if !MMD_ORIGINAL_PROFILE && defined(_M_X64)
@@ -249,6 +272,38 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     const bool finishingRecording = recording_state::Stopping(app);
     const bool startingRecording = recording_state::Guard::Active(app, recording_state::Operation::Start);
     const bool drainingRecording = recording_state::Guard::Active(s.Recorder(), recording_state::Operation::GraphTeardown);
+#if !MMD_ORIGINAL_PROFILE
+    if (msg == WM_NCHITTEST && s.shellActive) {
+        LRESULT shellHit = 0;
+        if (plugins::HandleShellNcHitTest(app, hwnd, lParam, shellHit)) return shellHit;
+    }
+    // Deliver cancellation and the remainder of a claimed sequence before
+    // recovery or a modal operation can swallow its last move/release.
+    const bool routedGesture = plugins::UiPointerActive(app);
+    const bool press = msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if (msg == WM_POINTERDOWN || msg == WM_POINTERUPDATE || msg == WM_POINTERUP || msg == WM_POINTERCAPTURECHANGED) {
+        const bool available = !finishingRecording && !drainingRecording && !startingRecording &&
+            !s.sceneRecoveryPending && !bake::UiLocked() && !SceneSaveBlocksEdits();
+        if (plugins::HandleUiPointer(app, hwnd, msg, wParam, lParam, available)) return 0;
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+#endif
+    if (routedGesture || msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED) {
+        const bool available = !finishingRecording && !drainingRecording && !startingRecording &&
+            !s.sceneRecoveryPending && !bake::UiLocked() && !SceneSaveBlocksEdits();
+        if (plugins::HandleUiPointer(app, hwnd, msg, wParam, lParam, available)) return 0;
+        if (s.PendingTimelineSelectionRow() != TimelineSelectionRow::None && curve_host::MainRoutesCurvePress(s)) {
+            const POINT point{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+            if (!available || (msg == WM_MOUSEMOVE && !(wParam & MK_LBUTTON))) {
+                curve_host::CancelNativeCurveDrag(s);
+                return 0;
+            }
+            if (msg == WM_MOUSEMOVE && interpolation_ui::MoveRateDraft(s, point)) return 0;
+            if (msg == WM_LBUTTONUP && interpolation_ui::ReleaseRateDraft(s, point)) return 0;
+        }
+    }
+#endif
     // A quarantined scene must not take an edit or start a gesture.  This runs
     // before HandleBoundViewportMessage can latch a viewport/HUD gesture and
     // write the mouse modifiers it carries, and before the mouse-modifier
@@ -260,8 +315,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 #if !MMD_ORIGINAL_PROFILE
+    // Windows can also address the focused parent directly. Do not turn
+    // a wheel over a parameter into an unrelated viewport adjustment.
+    if (msg == WM_MOUSEWHEEL && ui::BlockMainWheel(s, hwnd, lParam)) return 0;
+    if (s.shellActive && plugins::ShellBlocksViewportInput(app, hwnd, msg, wParam, lParam)) return 0;
+    static thread_local ViewportPickInput pickInput;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if (!routedGesture && msg >= WM_RBUTTONDOWN && msg <= WM_MOUSEHWHEEL) {
+        const bool available = !finishingRecording && !drainingRecording && !startingRecording &&
+            !bake::UiLocked() && !SceneSaveBlocksEdits();
+        if (plugins::HandleUiPointer(app, hwnd, msg, wParam, lParam, available)) {
+            if (GetCapture() == hwnd && (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK ||
+                msg == WM_MBUTTONDOWN || msg == WM_MBUTTONDBLCLK)) pickInput.ConsumeCurrentAltRelease();
+            return 0;
+        }
+    }
+#endif
     if (!finishingRecording && !drainingRecording && !startingRecording &&
-        plugins::HandleBoundViewportMessage(s, hwnd, msg, wParam, lParam)) return 0;
+        pickInput.Route(s, hwnd, msg, wParam, lParam)) return 0;
 #endif
     // EnableWindow prevents new user input; queued commands and accelerators
     // still need to be rejected while a bake's message loop is pumping.
@@ -316,6 +387,35 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     if (antialias::HandleMessage(app, msg, wParam, lParam)) return 0;
     if (nvidia_antialias_menu::HandleMessage(app, msg, wParam, lParam)) return 0;
     if (HandleBottomPanelResize(app, msg, wParam, lParam)) return msg == WM_SETCURSOR ? TRUE : 0;
+#if !MMD_ORIGINAL_PROFILE
+    if (msg == WM_SETCURSOR && model_duplicate::IsViewportModelPickPending() &&
+        reinterpret_cast<HWND>(wParam) == hwnd && LOWORD(lParam) == HTCLIENT) {
+        SetCursor(LoadCursorA(nullptr, IDC_CROSS));
+        return TRUE;
+    }
+#endif
+#if !MMD_ORIGINAL_PROFILE
+    // Fresh presses are offered only after native modal and resize gates.
+    // A handled UI action must not reach ObserveMessage's scene-input latch.
+    const int audioPress = msg == WM_LBUTTONDOWN ? AudioStripPress(s, hwnd, lParam) : 0;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if (!routedGesture && msg == WM_KEYDOWN && wParam == VK_ESCAPE && !GetCapture() &&
+        !s.FullscreenMode() && !s.shellActive && !s.PlaybackActive() && !s.ViewportLockedByPlugin() &&
+        !model_duplicate::IsViewportModelPickPending() && ResetViewportObservation(app)) return 0;
+#endif
+    if (press && !routedGesture) {
+        if (plugins::HandleUiPointer(app, hwnd, msg, wParam, lParam, !audioPress)) {
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+            if (GetCapture() == hwnd && PtInRect(&s.ViewportRect(),
+                {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))}))
+                pickInput.ConsumeCurrentAltRelease();
+#endif
+            return 0;
+        }
+        if (!audioPress && curve_host::HandleCurvePress(s, msg, wParam, lParam)) return 0;
+        if (!audioPress && pickInput.BeginLeft(s, hwnd, wParam, lParam)) return 0;
+    }
+#endif
     if (msg == WM_INITMENU) { plugin_menu::Refresh(app); plugins::Refresh(app); }
     // Opening a submenu of the displayed Help popup must leave that popup as it
     // was drawn. Restoring its parked settings rows here re-lays the visible
@@ -385,7 +485,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                             wParam);  // 0x47E8A0
             return 0;
         }
-        switch (msg) {
+    #if !MMD_ORIGINAL_PROFILE
+    switch (msg) {
+#else
+    switch (msg) {
+#endif
         case WM_SYSKEYDOWN:
             if (wParam == VK_RETURN && (lParam & (LPARAM(1) << 29)) != 0) {
                 if ((lParam & (LPARAM(1) << 30)) == 0 && s.FrameStepPlayback() == 0) {
@@ -410,7 +514,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             if (wParam == VK_ESCAPE && (s.SidebarResizeDragging()
 #if !MMD_ORIGINAL_PROFILE
-                || s.sidebarSizing.preparing
+                || s.sidebarSizing.preparing || s.timelineNameResizeDragging
 #endif
                 )) {
 #if !MMD_ORIGINAL_PROFILE
@@ -460,6 +564,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_CREATE:
             if (!CreateUIControls(app, hwnd))                     // 0x466D20
                 runtime_log::ExitOnWindowInitFailure();
+#if !MMD_ORIGINAL_PROFILE
+            curve_host::RouteCurvePressThroughMain(s);
+#endif
             return 0;
 
         case WM_DESTROY: {
@@ -470,8 +577,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             runtime_log::Trace("WM_DESTROY updates stopped");
             plugins::Shutdown();
             runtime_log::Trace("WM_DESTROY native plugins stopped");
-            autosave::Shutdown();
-            runtime_log::Trace("WM_DESTROY autosave stopped");
             runtime_log::Write("WM_DESTROY begin (window is closing)");
             WINDOWPLACEMENT wndpl;
             wndpl.length = sizeof(wndpl);
@@ -512,8 +617,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 fprintf(f, "%d\n", s.SeparateWindowY());
                 fprintf(f, "%d\n", s.SeparateWindowWidth());
                 fprintf(f, "%d\n", s.SeparateWindowHeight());
-                HWND dlg530 = GetDlgItem(hwnd, panel::kPhysicsFrameCheckbox);
-                fprintf(f, SendMessageA(dlg530, BM_GETCHECK, 0, 0) == 1 ? "1\n" : "0\n");
+                fprintf(f, curve_host::LinkAdjacent(s) ? "1\n" : "0\n");
                 fprintf(f, "1\n");
                 fwprintf(f, L"%s\n", app->DirModel());
                 fwprintf(f, L"%s\n", app->DirAccs());
@@ -623,6 +727,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 
+#if !MMD_ORIGINAL_PROFILE
+    if (press && model_duplicate::IsViewportModelPickPending()) {
+        if (s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 ||
+            s.bottomPanelSizing.preparing) return 0;
+        const POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        if (!s.FloatingWindow() && PtInRect(&s.ViewportRect(), pt)) {
+            model_duplicate::HandleViewportModelPickClick(app, hwnd, pt.x, pt.y);
+            return 0;
+        }
+        model_duplicate::CancelViewportModelPick();
+    }
+#endif
     switch (msg) {
     case WM_TIMER:
         if (wParam == 100) {
@@ -666,7 +782,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             GetClientRect(hwnd, &client);
             const auto layout = MainPanelLayout(app, client.bottom);
             const int curDesignX = layout.DesignPixels(static_cast<short>(LOWORD(lParam)));
-            const std::int64_t delta = static_cast<std::int64_t>(std::lround(double(curDesignX - s.audioTimelineDrag.startDesignX) / 13.0));
+            const std::int64_t delta = static_cast<std::int64_t>(std::lround(double(curDesignX - s.audioTimelineDrag.startDesignX) / layout.FramePitch()));
             const std::int64_t next = (std::clamp)(static_cast<std::int64_t>(s.audioTimelineDrag.originFrame) + delta,
                 static_cast<std::int64_t>(frame_limits::minimum), static_cast<std::int64_t>(frame_limits::maximum));
             if (s.AudioStartFrame() != static_cast<std::int32_t>(next)) {
@@ -720,18 +836,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         // position instead).
         LatchPressPosition(s, lParam);
 #if !MMD_ORIGINAL_PROFILE
-        if (s.WaveEnabled() != 0 && !s.PlaybackActive() && GetKeyState(VK_CONTROL) < 0) {
-            RECT client{};
-            GetClientRect(hwnd, &client);
-            const auto layout = MainPanelLayout(app, client.bottom);
-            const int designX = layout.DesignPixels(static_cast<short>(LOWORD(lParam)));
-            const int designY = layout.DesignPixels(static_cast<short>(HIWORD(lParam)));
-            const int stripRight = layout.DesignPixels(s.SidebarWidth()) - 3;
-            if (designX >= 6 && designX <= stripRight && designY >= 95 && designY <= 146) {
-                s.audioTimelineDrag = {true, designX, s.AudioStartFrame()};
-                SetCapture(hwnd);
-                return 0;
-            }
+        if (audioPress) {
+            s.audioTimelineDrag = {true, audioPress, s.AudioStartFrame()};
+            SetCapture(hwnd);
+            return 0;
         }
 #endif
         SetCapture(static_cast<HWND>(s.Hwnd()));
@@ -746,7 +854,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing) return 0;
 #endif
         if (BeginInterpolationControlDrag(app, {s.MouseX(), s.MouseY()})) return 0;
-        if (s.FloatingWindow() == nullptr && HandleViewportToolPress(app)) return 0;
+        if (s.FloatingWindow() == nullptr && !s.externalBonePick.active() && HandleViewportToolPress(app)) return 0;
         HandleLButtonDown(app);                                   // 0x446A70
 #if !MMD_ORIGINAL_PROFILE
         // A divider press owns the click, including failed/cancelled takeover.
@@ -759,6 +867,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
     case WM_LBUTTONUP: {
 #if !MMD_ORIGINAL_PROFILE
+        if (interpolation_ui::ReleaseRateDraft(s,
+                {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))})) return 0;
         if (s.audioTimelineDrag.active) {
             const std::int32_t finalFrame = s.AudioStartFrame();
             const std::int32_t originFrame = s.audioTimelineDrag.originFrame;
@@ -825,7 +935,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         // time is delivered as this message, never as WM_LBUTTONDOWN.
         // The coordinate strip is a toggle and must handle both clicks;
         // every other tool keeps the handling below.
-        if (s.FloatingWindow() == nullptr && HandleCoordinateStripPress(app))
+        if (s.FloatingWindow() == nullptr && !s.externalBonePick.active() && HandleCoordinateStripPress(app))
             return 0;
         if (s.FloatingWindow() == nullptr)
             HandleViewportBonePress(app, (wParam & MK_SHIFT) != 0);
@@ -837,10 +947,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (s.FloatingWindow() == nullptr) HandleViewportRightDoubleClick(app);
         return 0;
     case WM_RBUTTONDOWN:
+        SetCapture(static_cast<HWND>(s.Hwnd()));
+        return 0;
     case WM_MBUTTONDOWN:
         SetCapture(static_cast<HWND>(s.Hwnd()));
         return 0;
     case WM_RBUTTONUP:
+        if (GetCapture() == hwnd) ReleaseCapture();
+        return 0;
     case WM_MBUTTONUP:
         ReleaseCapture();
         return 0;
