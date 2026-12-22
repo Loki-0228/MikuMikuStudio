@@ -37,6 +37,8 @@
 
 实现前先确定各格式实际支持版本和损失报告，再准备完整候选；依赖 FMT-01 导入协议、CMP-02 绑定与参数轨道和 EDIT-02 生产事务。发布失败、取消、缺插件或未知版本均保留原文件和当前工程。验收须有真实格式样本、成功保存重开和拒绝前后内容对照，不能只验证序列化字节或旧 DLL 的通知。
 
+当前阶段进展：已新增跨平台头文件 [legacy_config_import.hpp](../../src/io/legacy_config_import.hpp) 与 `mms.formats` 1.0 提供者适配 [legacy_config_format_provider.hpp](../../src/io/legacy_config_format_provider.hpp)（均不改动宿主 ABI 或现有 `CMakeLists.txt`），复用 `legacy_mme_assignment_text.hpp` 实现 `.emm`/`.emd` 显式只读探测、候选解析、`[Info]`/`Default`/`[Effect@<RT>]`、损益标记及 `probe`/`prepare`/`commit`/`cancel` 生命周期（提交失败保留候选供重试或取消）；`.vmm`/`.vem` 显式返回 `UnsupportedVersion` 并完整保留 `preservedSource` 原始字节。验证：单测 [legacy_config_import_tests.cpp](../../tests/legacy_config_import_tests.cpp) 71 项通过；扫描 `D:/MMD-Next/tests` 全部 19 份真实 `.emm`/`.emd` 夹具（含 246 KB `all3.emm`）结果 `total=19 ok=19 partial=0 failed=0`；提供者生命周期 `provider_lifecycle_tests.cpp` 25 项通过（均位于 `build/cfg01-check/`，`/W4` 零警告）。尚未接入真实 `.vmm`/`.vem` 版本映射、生产宿主自动注册及 `mms.edit` 事务发布。
+
 ### MMV等价能力与目标对应
 
 以下覆盖技术路线的十行等价能力要求，不表示这些目标已验收：
