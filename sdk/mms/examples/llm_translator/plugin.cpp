@@ -267,11 +267,202 @@ struct ExportSummary {
     std::string error;
 };
 
+struct UiStrings {
+    const wchar_t* dlgTitle;
+    const wchar_t* targetLang;
+    const wchar_t* scopeFilter;
+    const wchar_t* groupExport;
+    const wchar_t* incReplace;
+    const wchar_t* incHook;
+    const wchar_t* incExisting;
+    const wchar_t* enableLlm;
+    const wchar_t* groupLlm;
+    const wchar_t* provider;
+    const wchar_t* provDeepSeek;
+    const wchar_t* provOpenAi;
+    const wchar_t* provClaude;
+    const wchar_t* baseUrl;
+    const wchar_t* apiKey;
+    const wchar_t* model;
+    const wchar_t* fetchModels;
+    const wchar_t* stylePrompt;
+    const wchar_t* outputOds;
+    const wchar_t* browse;
+    const wchar_t* statusReady;
+    const wchar_t* btnExport;
+    const wchar_t* btnClose;
+    const wchar_t* statusNeedKey;
+    const wchar_t* statusFetching;
+    const wchar_t* statusFetchedFmt;
+    const wchar_t* statusFetchedSuffix;
+    const wchar_t* statusFetchFail;
+    const wchar_t* statusTranslating;
+    const wchar_t* statusExporting;
+    const wchar_t* statusDone;
+    const wchar_t* msgBoxTitle;
+    const wchar_t* msgExportOk;
+    const wchar_t* msgCollected;
+    const wchar_t* msgReplaceRows;
+    const wchar_t* msgHookRows;
+    const wchar_t* msgSkipped;
+    const wchar_t* msgLlmTranslated;
+    const wchar_t* msgNote;
+    const wchar_t* msgExportFailTitle;
+    const wchar_t* fileFilter;
+    const char* menuLabel;
+    const char* menuDesc;
+};
+
+constexpr UiStrings kStringsEn{
+    L"Language Pack Export & LLM Translator (mms.localization 1.0)",
+    L"Target Language (BCP-47):",
+    L"Scope Filter (empty=All):",
+    L"Export Settings",
+    L"Include ReplaceTable sheet (rule table)",
+    L"Include HookTextTable sheet (visible UI text)",
+    L"Include entries already translated in target language",
+    L"Auto-translate missing entries via LLM before export",
+    L"LLM API (Optional — External Plugin Only)",
+    L"Provider:",
+    L"DeepSeek (Default)",
+    L"OpenAI Compatible",
+    L"Claude (Anthropic)",
+    L"Base URL:",
+    L"API Key:",
+    L"Model:",
+    L"Fetch Models",
+    L"Style Prompt (default: 3D Animation Terminology):",
+    L"Output .ods:",
+    L"Browse…",
+    L"Ready. Select options and click Export (.ods).",
+    L"Export (.ods)",
+    L"Close",
+    L"Enter an API Key before fetching models.",
+    L"Fetching models…",
+    L"Fetched ",
+    L" models.",
+    L"Fetch models failed (HTTP ",
+    L"Translating via LLM and exporting .ods…",
+    L"Exporting .ods…",
+    L"Export complete.",
+    L"LLM Translator (mms.localization 1.0)",
+    L"Exported .ods successfully:\n",
+    L"\n\nCollected visible texts: ",
+    L"\nReplaceTable rows: ",
+    L"\nHookTextTable rows: ",
+    L"\nSkipped (already translated): ",
+    L"\nLLM translated: ",
+    L"\n\nNote: ",
+    L"Export Failed",
+    L"OpenDocument Spreadsheet (*.ods)\0*.ods\0All Files (*.*)\0*.*\0",
+    "Export Language Pack (.ods)…",
+    "Open language pack export & LLM translation settings dialog.",
+};
+
+constexpr UiStrings kStringsZh{
+    L"语言包导出与 LLM 翻译工具 (mms.localization 1.0)",
+    L"目标语言 (BCP-47)：",
+    L"作用域筛选（留空=全部）：",
+    L"导出设置",
+    L"包含 ReplaceTable 工作表（替换规则表）",
+    L"包含 HookTextTable 工作表（可见界面文本）",
+    L"包含目标语言已翻译的条目",
+    L"导出前通过 LLM 自动翻译缺失条目",
+    L"LLM API（可选 — 仅外部插件使用）",
+    L"服务商：",
+    L"DeepSeek（默认）",
+    L"OpenAI 兼容接口",
+    L"Claude (Anthropic)",
+    L"接口地址：",
+    L"API 密钥：",
+    L"模型：",
+    L"获取模型",
+    L"风格提示词（默认：3D 动画专业术语）：",
+    L"输出 .ods：",
+    L"浏览…",
+    L"就绪。选择选项后点击“导出 (.ods)”。",
+    L"导出 (.ods)",
+    L"关闭",
+    L"请先填写 API 密钥再获取模型列表。",
+    L"正在获取模型列表…",
+    L"已获取 ",
+    L" 个模型。",
+    L"获取模型失败（HTTP ",
+    L"正在通过 LLM 翻译并导出 .ods…",
+    L"正在导出 .ods…",
+    L"导出完成。",
+    L"LLM 翻译工具 (mms.localization 1.0)",
+    L"成功导出 .ods 文件：\n",
+    L"\n\n采集可见文本数：",
+    L"\nReplaceTable 行数：",
+    L"\nHookTextTable 行数：",
+    L"\n跳过（已有翻译）：",
+    L"\nLLM 翻译条数：",
+    L"\n\n备注：",
+    L"导出失败",
+    L"OpenDocument 电子表格 (*.ods)\0*.ods\0所有文件 (*.*)\0*.*\0",
+    "导出语言包 (.ods)…",
+    "打开语言包导出与 LLM 翻译设置对话框。",
+};
+
+constexpr UiStrings kStringsJa{
+    L"言語パック出力・LLM 翻訳ツール (mms.localization 1.0)",
+    L"対象言語 (BCP-47)：",
+    L"スコープ絞込（空=すべて）：",
+    L"出力設定",
+    L"ReplaceTable シートを含める（置換ルール表）",
+    L"HookTextTable シートを含める（表示 UI テキスト）",
+    L"対象言語で翻訳済みの項目を含める",
+    L"出力前に LLM で未翻訳項目を自動翻訳する",
+    L"LLM API（任意 — 外部プラグイン専用）",
+    L"プロバイダ：",
+    L"DeepSeek（既定）",
+    L"OpenAI 互換",
+    L"Claude (Anthropic)",
+    L"ベース URL：",
+    L"API キー：",
+    L"モデル：",
+    L"モデル取得",
+    L"スタイルプロンプト（既定：3D アニメ専門用語）：",
+    L"出力 .ods：",
+    L"参照…",
+    L"準備完了。オプションを選択して「出力 (.ods)」をクリックしてください。",
+    L"出力 (.ods)",
+    L"閉じる",
+    L"モデル一覧を取得する前に API キーを入力してください。",
+    L"モデル一覧を取得中…",
+    L"",
+    L" 件のモデルを取得しました。",
+    L"モデル取得に失敗しました（HTTP ",
+    L"LLM で翻訳して .ods を出力中…",
+    L".ods を出力中…",
+    L"出力が完了しました。",
+    L"LLM 翻訳ツール (mms.localization 1.0)",
+    L".ods ファイルを出力しました：\n",
+    L"\n\n収集した表示テキスト数：",
+    L"\nReplaceTable 行数：",
+    L"\nHookTextTable 行数：",
+    L"\nスキップ（翻訳済み）：",
+    L"\nLLM 翻訳件数：",
+    L"\n\n備考：",
+    L"出力失敗",
+    L"OpenDocument スプレッドシート (*.ods)\0*.ods\0すべてのファイル (*.*)\0*.*\0",
+    "言語パックを出力 (.ods)…",
+    "言語パック出力と LLM 翻訳設定ダイアログを開きます。",
+};
+
+const UiStrings& GetStrings(const std::string& langCode) {
+    if (langCode.size() >= 2 && langCode[0] == 'z' && langCode[1] == 'h') return kStringsZh;
+    if (langCode.size() >= 2 && langCode[0] == 'j' && langCode[1] == 'a') return kStringsJa;
+    return kStringsEn;
+}
+
 struct TranslatorPlugin {
     MmsHostV1 host{};
     mms::sdk::CommandUi controls;
     MmsLocalizationApiV1 i18n{};
     MmsHandle langSub = 0;
+    MmsHandle langTables[3]{};
     std::string currentLang = "en";
     ExportOptions lastOptions;
 
@@ -308,7 +499,7 @@ struct TranslatorPlugin {
         std::vector<std::string> results(sources.size());
         if (sources.empty()) return results;
         if (opts.apiKey.empty()) {
-            outErr = "API Key is empty.";
+            outErr = ToUtf8(GetStrings(currentLang).statusNeedKey);
             return {};
         }
         const std::string base = TrimTrailingSlash(opts.baseUrl);
@@ -344,14 +535,23 @@ struct TranslatorPlugin {
         std::string response;
         DWORD status = 0;
         if (!HttpRequest(url, L"POST", headers, body, response, status)) {
-            outErr = "HTTP request failed (status " + std::to_string(status) + ").";
+            if (currentLang.size() >= 2 && currentLang[0] == 'z' && currentLang[1] == 'h')
+                outErr = "HTTP 请求失败（状态码 " + std::to_string(status) + "）。";
+            else if (currentLang.size() >= 2 && currentLang[0] == 'j' && currentLang[1] == 'a')
+                outErr = "HTTP リクエストに失敗しました（ステータス " + std::to_string(status) + "）。";
+            else
+                outErr = "HTTP request failed (status " + std::to_string(status) + ").";
             return {};
         }
         const std::string content = ExtractAssistantContent(opts.mode, response);
         const auto parsed = ParseJsonStringArray(content);
         if (parsed.size() != sources.size()) {
-            outErr = "LLM returned " + std::to_string(parsed.size()) +
-                     " items (expected " + std::to_string(sources.size()) + ").";
+            if (currentLang.size() >= 2 && currentLang[0] == 'z' && currentLang[1] == 'h')
+                outErr = "LLM 返回了 " + std::to_string(parsed.size()) + " 条结果（预期 " + std::to_string(sources.size()) + " 条）。";
+            else if (currentLang.size() >= 2 && currentLang[0] == 'j' && currentLang[1] == 'a')
+                outErr = "LLM が " + std::to_string(parsed.size()) + " 件返しました（期待値 " + std::to_string(sources.size()) + " 件）。";
+            else
+                outErr = "LLM returned " + std::to_string(parsed.size()) + " items (expected " + std::to_string(sources.size()) + ").";
             return {};
         }
         return parsed;
@@ -360,7 +560,12 @@ struct TranslatorPlugin {
     ExportSummary RunExport(const ExportOptions& opts) {
         ExportSummary sum;
         if (!i18n.collectVisibleTexts) {
-            sum.error = "mms.localization collectVisibleTexts is unavailable.";
+            if (currentLang.size() >= 2 && currentLang[0] == 'z' && currentLang[1] == 'h')
+                sum.error = "mms.localization 的 collectVisibleTexts 不可用。";
+            else if (currentLang.size() >= 2 && currentLang[0] == 'j' && currentLang[1] == 'a')
+                sum.error = "mms.localization の collectVisibleTexts が利用できません。";
+            else
+                sum.error = "mms.localization collectVisibleTexts is unavailable.";
             return sum;
         }
         const auto slash = opts.outputPath.find_last_of(L"\\/");
@@ -478,12 +683,22 @@ struct TranslatorPlugin {
         }
 
         if (sheets.empty()) {
-            sum.error = "Select at least one sheet to export.";
+            if (currentLang.size() >= 2 && currentLang[0] == 'z' && currentLang[1] == 'h')
+                sum.error = "请至少选择一个要导出的工作表。";
+            else if (currentLang.size() >= 2 && currentLang[0] == 'j' && currentLang[1] == 'a')
+                sum.error = "出力するシートを少なくとも 1 つ選択してください。";
+            else
+                sum.error = "Select at least one sheet to export.";
             return sum;
         }
         sum.ok = llm_translator::WriteOdsFile(opts.outputPath.c_str(), sheets);
         if (!sum.ok && sum.error.empty()) {
-            sum.error = "Failed to write .ods file (is it open in Excel?).";
+            if (currentLang.size() >= 2 && currentLang[0] == 'z' && currentLang[1] == 'h')
+                sum.error = "写入 .ods 文件失败（是否已在 Excel 中打开？）。";
+            else if (currentLang.size() >= 2 && currentLang[0] == 'j' && currentLang[1] == 'a')
+                sum.error = ".ods ファイルの書き込みに失敗しました（Excel 等で開いていませんか？）。";
+            else
+                sum.error = "Failed to write .ods file (is it open in Excel?).";
         }
         return sum;
     }
@@ -519,8 +734,9 @@ void ApplyProviderDefaultUrl(HWND dlg, ApiMode mode) {
 
 void FillDialogControls(HWND dlg, TranslatorPlugin& p) {
     const auto& o = p.lastOptions;
-    AddCtrl(dlg, L"STATIC", L"Target Language (BCP-47):", 0, -1, 14, 14, 150, 18);
-    HWND langCombo = AddCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, IDC_TARGET_LANG, 170, 10, 140, 160);
+    const auto& s = GetStrings(p.currentLang);
+    AddCtrl(dlg, L"STATIC", s.targetLang, 0, -1, 14, 14, 168, 20);
+    HWND langCombo = AddCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, IDC_TARGET_LANG, 186, 10, 118, 160);
     if (p.i18n.listLanguages) {
         uint32_t count = 0;
         p.i18n.listLanguages(p.i18n.context, nullptr, 0, &count);
@@ -535,49 +751,49 @@ void FillDialogControls(HWND dlg, TranslatorPlugin& p) {
     }
     SetWindowTextW(langCombo, ToWide(o.targetLang).c_str());
 
-    AddCtrl(dlg, L"STATIC", L"Scope Filter (empty=All):", 0, -1, 326, 14, 140, 18);
-    AddCtrl(dlg, L"EDIT", ToWide(o.scopeFilter).c_str(), ES_AUTOHSCROLL | WS_TABSTOP, IDC_SCOPE_FILTER, 470, 10, 160, 22, WS_EX_CLIENTEDGE);
+    AddCtrl(dlg, L"STATIC", s.scopeFilter, 0, -1, 322, 14, 176, 20);
+    AddCtrl(dlg, L"EDIT", ToWide(o.scopeFilter).c_str(), ES_AUTOHSCROLL | WS_TABSTOP, IDC_SCOPE_FILTER, 502, 10, 190, 22, WS_EX_CLIENTEDGE);
 
-    AddCtrl(dlg, L"BUTTON", L"Export Settings", BS_GROUPBOX, -1, 12, 40, 618, 72);
-    AddCtrl(dlg, L"BUTTON", L"Include ReplaceTable sheet (rule table)", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_INC_REPLACE, 22, 58, 290, 18);
-    AddCtrl(dlg, L"BUTTON", L"Include HookTextTable sheet (visible UI text)", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_INC_HOOK, 322, 58, 298, 18);
-    AddCtrl(dlg, L"BUTTON", L"Include entries already translated in target language", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_INC_EXISTING, 22, 82, 300, 18);
-    AddCtrl(dlg, L"BUTTON", L"Auto-translate missing entries via LLM before export", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_ENABLE_LLM, 322, 82, 298, 18);
+    AddCtrl(dlg, L"BUTTON", s.groupExport, BS_GROUPBOX, -1, 12, 40, 680, 76);
+    AddCtrl(dlg, L"BUTTON", s.incReplace, BS_AUTOCHECKBOX | WS_TABSTOP, IDC_INC_REPLACE, 22, 58, 326, 20);
+    AddCtrl(dlg, L"BUTTON", s.incHook, BS_AUTOCHECKBOX | WS_TABSTOP, IDC_INC_HOOK, 356, 58, 326, 20);
+    AddCtrl(dlg, L"BUTTON", s.incExisting, BS_AUTOCHECKBOX | WS_TABSTOP, IDC_INC_EXISTING, 22, 84, 326, 20);
+    AddCtrl(dlg, L"BUTTON", s.enableLlm, BS_AUTOCHECKBOX | WS_TABSTOP, IDC_ENABLE_LLM, 356, 84, 326, 20);
     CheckDlgButton(dlg, IDC_INC_REPLACE, o.includeReplaceTable ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, IDC_INC_HOOK, o.includeHookTable ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, IDC_INC_EXISTING, o.includeExisting ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, IDC_ENABLE_LLM, o.enableLlm ? BST_CHECKED : BST_UNCHECKED);
 
-    AddCtrl(dlg, L"BUTTON", L"LLM API (Optional — External Plugin Only)", BS_GROUPBOX, -1, 12, 120, 618, 178);
-    AddCtrl(dlg, L"STATIC", L"Provider:", 0, -1, 22, 142, 70, 18);
-    HWND prov = AddCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, IDC_PROVIDER, 96, 138, 180, 120);
-    SendMessageW(prov, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"DeepSeek (Default)"));
-    SendMessageW(prov, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"OpenAI Compatible"));
-    SendMessageW(prov, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Claude (Anthropic)"));
+    AddCtrl(dlg, L"BUTTON", s.groupLlm, BS_GROUPBOX, -1, 12, 126, 680, 184);
+    AddCtrl(dlg, L"STATIC", s.provider, 0, -1, 22, 148, 76, 20);
+    HWND prov = AddCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, IDC_PROVIDER, 102, 144, 196, 120);
+    SendMessageW(prov, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s.provDeepSeek));
+    SendMessageW(prov, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s.provOpenAi));
+    SendMessageW(prov, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s.provClaude));
     SendMessageW(prov, CB_SETCURSEL, static_cast<WPARAM>(o.mode), 0);
 
-    AddCtrl(dlg, L"STATIC", L"Base URL:", 0, -1, 292, 142, 68, 18);
-    AddCtrl(dlg, L"EDIT", ToWide(o.baseUrl).c_str(), ES_AUTOHSCROLL | WS_TABSTOP, IDC_BASE_URL, 362, 138, 256, 22, WS_EX_CLIENTEDGE);
+    AddCtrl(dlg, L"STATIC", s.baseUrl, 0, -1, 312, 148, 78, 20);
+    AddCtrl(dlg, L"EDIT", ToWide(o.baseUrl).c_str(), ES_AUTOHSCROLL | WS_TABSTOP, IDC_BASE_URL, 394, 144, 286, 22, WS_EX_CLIENTEDGE);
 
-    AddCtrl(dlg, L"STATIC", L"API Key:", 0, -1, 22, 172, 70, 18);
-    AddCtrl(dlg, L"EDIT", ToWide(o.apiKey).c_str(), ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, IDC_API_KEY, 96, 168, 210, 22, WS_EX_CLIENTEDGE);
+    AddCtrl(dlg, L"STATIC", s.apiKey, 0, -1, 22, 178, 76, 20);
+    AddCtrl(dlg, L"EDIT", ToWide(o.apiKey).c_str(), ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, IDC_API_KEY, 102, 174, 196, 22, WS_EX_CLIENTEDGE);
 
-    AddCtrl(dlg, L"STATIC", L"Model:", 0, -1, 320, 172, 42, 18);
-    HWND modelCombo = AddCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, IDC_MODEL, 362, 168, 168, 180);
+    AddCtrl(dlg, L"STATIC", s.model, 0, -1, 312, 178, 78, 20);
+    HWND modelCombo = AddCtrl(dlg, L"COMBOBOX", L"", CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, IDC_MODEL, 394, 174, 180, 180);
     SetWindowTextW(modelCombo, ToWide(o.model).c_str());
-    AddCtrl(dlg, L"BUTTON", L"Fetch Models", BS_PUSHBUTTON | WS_TABSTOP, IDC_FETCH_MODELS, 536, 167, 82, 24);
+    AddCtrl(dlg, L"BUTTON", s.fetchModels, BS_PUSHBUTTON | WS_TABSTOP, IDC_FETCH_MODELS, 582, 173, 98, 24);
 
-    AddCtrl(dlg, L"STATIC", L"Style Prompt (default: 3D Animation Terminology):", 0, -1, 22, 200, 320, 18);
+    AddCtrl(dlg, L"STATIC", s.stylePrompt, 0, -1, 22, 206, 420, 20);
     AddCtrl(dlg, L"EDIT", ToWide(o.stylePrompt).c_str(),
-            ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, IDC_STYLE_PROMPT, 22, 220, 596, 68, WS_EX_CLIENTEDGE);
+            ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, IDC_STYLE_PROMPT, 22, 228, 658, 70, WS_EX_CLIENTEDGE);
 
-    AddCtrl(dlg, L"STATIC", L"Output .ods:", 0, -1, 14, 312, 80, 18);
-    AddCtrl(dlg, L"EDIT", o.outputPath.c_str(), ES_AUTOHSCROLL | WS_TABSTOP, IDC_OUTPUT_PATH, 96, 308, 444, 22, WS_EX_CLIENTEDGE);
-    AddCtrl(dlg, L"BUTTON", L"Browse…", BS_PUSHBUTTON | WS_TABSTOP, IDC_BROWSE_OUT, 548, 307, 82, 24);
+    AddCtrl(dlg, L"STATIC", s.outputOds, 0, -1, 14, 326, 86, 20);
+    AddCtrl(dlg, L"EDIT", o.outputPath.c_str(), ES_AUTOHSCROLL | WS_TABSTOP, IDC_OUTPUT_PATH, 104, 322, 482, 22, WS_EX_CLIENTEDGE);
+    AddCtrl(dlg, L"BUTTON", s.browse, BS_PUSHBUTTON | WS_TABSTOP, IDC_BROWSE_OUT, 594, 321, 98, 24);
 
-    AddCtrl(dlg, L"STATIC", L"Ready. Select options and click Export (.ods).", 0, IDC_STATUS_LABEL, 14, 346, 420, 20);
-    AddCtrl(dlg, L"BUTTON", L"Export (.ods)", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 442, 342, 94, 26);
-    AddCtrl(dlg, L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL, 544, 342, 86, 26);
+    AddCtrl(dlg, L"STATIC", s.statusReady, 0, IDC_STATUS_LABEL, 14, 362, 466, 20);
+    AddCtrl(dlg, L"BUTTON", s.btnExport, BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 488, 358, 106, 26);
+    AddCtrl(dlg, L"BUTTON", s.btnClose, BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL, 602, 358, 90, 26);
 }
 
 ExportOptions ReadOptions(HWND dlg) {
@@ -617,13 +833,14 @@ LRESULT CALLBACK ExportWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (id == IDC_BROWSE_OUT) {
+            const auto& s = GetStrings(st->plugin->currentLang);
             wchar_t fileBuf[MAX_PATH]{};
             std::wstring cur = ToWide(GetControlUtf8(hwnd, IDC_OUTPUT_PATH));
             wcsncpy_s(fileBuf, cur.c_str(), _TRUNCATE);
             OPENFILENAMEW ofn{};
             ofn.lStructSize = sizeof(ofn);
             ofn.hwndOwner = hwnd;
-            ofn.lpstrFilter = L"OpenDocument Spreadsheet (*.ods)\0*.ods\0All Files (*.*)\0*.*\0";
+            ofn.lpstrFilter = s.fileFilter;
             ofn.lpstrFile = fileBuf;
             ofn.nMaxFile = MAX_PATH;
             ofn.lpstrDefExt = L"ods";
@@ -634,12 +851,13 @@ LRESULT CALLBACK ExportWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (id == IDC_FETCH_MODELS) {
+            const auto& s = GetStrings(st->plugin->currentLang);
             const auto opts = ReadOptions(hwnd);
             if (opts.apiKey.empty()) {
-                SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Enter an API Key before fetching models.");
+                SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, s.statusNeedKey);
                 return 0;
             }
-            SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Fetching models…");
+            SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, s.statusFetching);
             UpdateWindow(hwnd);
             const std::string url = TrimTrailingSlash(opts.baseUrl) + "/models";
             const std::wstring headers = (opts.mode == ApiMode::Claude)
@@ -656,33 +874,34 @@ LRESULT CALLBACK ExportWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 if (!ids.empty()) SetWindowTextW(modelCombo, ToWide(ids[0]).c_str());
                 SetDlgItemTextW(hwnd, IDC_STATUS_LABEL,
-                    (L"Fetched " + std::to_wstring(ids.size()) + L" models.").c_str());
+                    (std::wstring(s.statusFetchedFmt) + std::to_wstring(ids.size()) + s.statusFetchedSuffix).c_str());
             } else {
                 SetDlgItemTextW(hwnd, IDC_STATUS_LABEL,
-                    (L"Fetch models failed (HTTP " + std::to_wstring(status) + L").").c_str());
+                    (std::wstring(s.statusFetchFail) + std::to_wstring(status) + L").").c_str());
             }
             return 0;
         }
         if (id == IDOK) {
+            const auto& s = GetStrings(st->plugin->currentLang);
             const auto opts = ReadOptions(hwnd);
             st->plugin->lastOptions = opts;
             SetDlgItemTextW(hwnd, IDC_STATUS_LABEL,
-                opts.enableLlm ? L"Translating via LLM and exporting .ods…" : L"Exporting .ods…");
+                opts.enableLlm ? s.statusTranslating : s.statusExporting);
             UpdateWindow(hwnd);
             const auto sum = st->plugin->RunExport(opts);
             if (sum.ok) {
-                std::wstring msg = L"Exported .ods successfully:\n" + opts.outputPath +
-                    L"\n\nCollected visible texts: " + std::to_wstring(sum.totalCollected) +
-                    L"\nReplaceTable rows: " + std::to_wstring(sum.exportedReplaceRows) +
-                    L"\nHookTextTable rows: " + std::to_wstring(sum.exportedHookRows) +
-                    L"\nSkipped (already translated): " + std::to_wstring(sum.skippedExisting) +
-                    L"\nLLM translated: " + std::to_wstring(sum.llmTranslated);
-                if (!sum.error.empty()) msg += L"\n\nNote: " + ToWide(sum.error);
-                SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Export complete.");
-                MessageBoxW(hwnd, msg.c_str(), L"LLM Translator (mms.localization 1.0)", MB_OK | MB_ICONINFORMATION);
+                std::wstring msg = std::wstring(s.msgExportOk) + opts.outputPath +
+                    s.msgCollected + std::to_wstring(sum.totalCollected) +
+                    s.msgReplaceRows + std::to_wstring(sum.exportedReplaceRows) +
+                    s.msgHookRows + std::to_wstring(sum.exportedHookRows) +
+                    s.msgSkipped + std::to_wstring(sum.skippedExisting) +
+                    s.msgLlmTranslated + std::to_wstring(sum.llmTranslated);
+                if (!sum.error.empty()) msg += std::wstring(s.msgNote) + ToWide(sum.error);
+                SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, s.statusDone);
+                MessageBoxW(hwnd, msg.c_str(), s.msgBoxTitle, MB_OK | MB_ICONINFORMATION);
             } else {
                 SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, ToWide(sum.error).c_str());
-                MessageBoxW(hwnd, ToWide(sum.error).c_str(), L"Export Failed", MB_OK | MB_ICONERROR);
+                MessageBoxW(hwnd, ToWide(sum.error).c_str(), s.msgExportFailTitle, MB_OK | MB_ICONERROR);
             }
             return 0;
         }
@@ -711,14 +930,26 @@ void ShowExportDialog(TranslatorPlugin& plugin) {
     RegisterClassW(&wc);
 
     DialogState state{&plugin, true};
-    const int width = 656;
-    const int height = 416;
-    const int x = (GetSystemMetrics(SM_CXSCREEN) - width) / 2;
-    const int y = (GetSystemMetrics(SM_CYSCREEN) - height) / 2;
+    if (plugin.i18n.getCurrentLanguage) {
+        char buf[64]{};
+        uint32_t bytes = 0;
+        if (plugin.i18n.getCurrentLanguage(plugin.i18n.context, buf, sizeof(buf), &bytes) == MMS_OK && bytes > 0) {
+            plugin.currentLang.assign(buf, bytes);
+        }
+    }
+    const auto& s = GetStrings(plugin.currentLang);
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    const DWORD exStyle = WS_EX_DLGMODALFRAME;
+    RECT rc{0, 0, 704, 396};
+    AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+    const int width = rc.right - rc.left;
+    const int height = rc.bottom - rc.top;
+    const int x = (std::max)(0, (GetSystemMetrics(SM_CXSCREEN) - width) / 2);
+    const int y = (std::max)(0, (GetSystemMetrics(SM_CYSCREEN) - height) / 2);
     HWND hwnd = CreateWindowExW(
-        WS_EX_DLGMODALFRAME, kClassName,
-        L"Language Pack Export & LLM Translator (mms.localization 1.0)",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        exStyle, kClassName,
+        s.dlgTitle,
+        style,
         x, y, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), &state);
     if (!hwnd) return;
     MSG msg{};
@@ -773,10 +1004,43 @@ static MmsResult MMS_CALL create(const MmsHostV1* host, const MmsCreateInfoV1* i
     return MMS_OK;
 }
 
+static void RegisterTranslatorTables(TranslatorPlugin& p) noexcept {
+    if (!p.i18n.registerTable) return;
+    auto rule = [](const char* scopeId, const char* src, const char* tgt) {
+        MmsI18nRuleV1 r{Header<MmsI18nRuleV1>()};
+        r.matchMode = MMS_I18N_MATCH_EXACT;
+        r.scopeKind = MMS_I18N_SCOPE_PLUGIN_MOD;
+        r.readKind = MMS_I18N_KIND_STATIC_UI;
+        r.scopeId = Text(scopeId);
+        r.source = Text(src);
+        r.target = Text(tgt);
+        return r;
+    };
+    const MmsI18nRuleV1 enRules[] = {
+        rule(kModuleMenu, "Export Language Pack (.ods)…", kStringsEn.menuLabel),
+    };
+    const MmsI18nRuleV1 jaRules[] = {
+        rule(kModuleMenu, "Export Language Pack (.ods)…", kStringsJa.menuLabel),
+    };
+    const MmsI18nRuleV1 zhRules[] = {
+        rule(kModuleMenu, "Export Language Pack (.ods)…", kStringsZh.menuLabel),
+    };
+    p.i18n.registerTable(p.i18n.context, Text("en"), enRules, 1, &p.langTables[0]);
+    p.i18n.registerTable(p.i18n.context, Text("ja"), jaRules, 1, &p.langTables[1]);
+    p.i18n.registerTable(p.i18n.context, Text("zh-CN"), zhRules, 1, &p.langTables[2]);
+}
+
 static MmsResult MMS_CALL start(void* instance) noexcept {
     auto* p = static_cast<TranslatorPlugin*>(instance);
     if (!p) return MMS_E_ARGUMENT;
 
+    if (p->i18n.getCurrentLanguage) {
+        char buf[64]{};
+        uint32_t bytes = 0;
+        if (p->i18n.getCurrentLanguage(p->i18n.context, buf, sizeof(buf), &bytes) == MMS_OK && bytes > 0) {
+            p->currentLang.assign(buf, bytes);
+        }
+    }
     if (p->i18n.registerModule) {
         MmsI18nModuleDescV1 rootMod{Header<MmsI18nModuleDescV1>(), MMS_I18N_SCOPE_PLUGIN, 0,
                                     Text(kModuleRoot), Text("LLM Translator")};
@@ -785,6 +1049,7 @@ static MmsResult MMS_CALL start(void* instance) noexcept {
                                     Text(kModuleMenu), Text("LLM Translator Menu")};
         p->i18n.registerModule(p->i18n.context, &menuMod);
     }
+    RegisterTranslatorTables(*p);
     if (p->i18n.subscribeLanguageChanged) {
         p->i18n.subscribeLanguageChanged(p->i18n.context, onLanguageChanged, p, &p->langSub);
     }
@@ -794,11 +1059,12 @@ static MmsResult MMS_CALL start(void* instance) noexcept {
                                   Text("Export Language Pack (.ods)…"));
     }
 
+    const auto& s = GetStrings(p->currentLang);
     mms::sdk::CommandUiSpec spec;
     spec.id = "org.example.llm_translator.export_ods";
     spec.owner = kModuleRoot;
-    spec.label = "Export Language Pack (.ods)…";
-    spec.description = "Open language pack export & LLM translation settings dialog.";
+    spec.label = s.menuLabel;
+    spec.description = s.menuDesc;
     spec.context = p;
     spec.getState = getState;
     spec.invoke = invokeExport;
@@ -812,6 +1078,11 @@ static void MMS_CALL onEvent(void*, const MmsEventV1*) noexcept {}
 static MmsResult MMS_CALL stop(void* instance) noexcept {
     auto* p = static_cast<TranslatorPlugin*>(instance);
     if (!p) return MMS_OK;
+    if (p->i18n.unregisterTable) {
+        for (auto& tbl : p->langTables) {
+            if (tbl) { p->i18n.unregisterTable(p->i18n.context, tbl); tbl = 0; }
+        }
+    }
     if (p->langSub && p->i18n.unsubscribeLanguageChanged) {
         p->i18n.unsubscribeLanguageChanged(p->i18n.context, p->langSub);
         p->langSub = 0;

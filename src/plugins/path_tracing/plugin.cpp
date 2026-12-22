@@ -1,3 +1,4 @@
+#include <mms/cpp/localization.hpp>
 #include <mms/cpp/ui.hpp>
 #include <mms/dx12_viewport.h>
 
@@ -1358,6 +1359,9 @@ struct Plugin {
     MmsDx12ViewportApiV1 viewport;
     mms::sdk::RegistrationBundle menu;
     mms::sdk::CommandUi ui, layerUi, settingsUi;
+    mms::sdk::LocalizationClient localization;
+    MmsLocalizationApiV1 locApi{};
+    MmsHandle locTables[3]{};
     std::shared_ptr<const EnvironmentImage> defaultEnvironment;
     std::filesystem::path package;
     ProjectSettings defaults, project;
@@ -1999,10 +2003,108 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1* info, vo
     return MMS_OK;
 }
 
+namespace {
+struct PathTracingLabels {
+    const char* submenu;
+    const char* previewLabel;
+    const char* previewDesc;
+    const char* layerLabel;
+    const char* layerDesc;
+    const char* settingsLabel;
+    const char* settingsDesc;
+};
+
+constexpr PathTracingLabels kPtLabelsZh{
+    "路径追踪",
+    "路径追踪预览（DXR）",
+    "切换 DX12 主视口的路径追踪预览",
+    "路径追踪命名层叠加（协同模式）",
+    "叠加路径追踪成图，或接管间接光并让 FX 着色参与反弹，可选接管主灯与场景灯直接光",
+    "路径追踪设置…",
+    "编辑当前工程的渲染参数和材质",
+};
+constexpr PathTracingLabels kPtLabelsEn{
+    "Path Tracing",
+    "Path Tracing Preview (DXR)",
+    "Toggle DXR path-tracing preview on the main DX12 viewport",
+    "Path Tracing Named Layer Overlay (Co-op)",
+    "Overlay path-traced output, or take over indirect lighting with FX bounce and optional direct lighting",
+    "Path Tracing Settings…",
+    "Edit rendering parameters and materials for the current project",
+};
+constexpr PathTracingLabels kPtLabelsJa{
+    "パストレーシング",
+    "パストレーシングプレビュー（DXR）",
+    "DX12 メインビューポートのパストレーシングプレビューを切替",
+    "パストレーシング名前付きレイヤー合成（協調モード）",
+    "パストレーシング結果を合成、または FX バウンス付きの間接光・任意の直接光を引き継ぎます",
+    "パストレーシング設定…",
+    "現在のプロジェクトの描画パラメータと材質を編集します",
+};
+
+const PathTracingLabels& PtLabelsForLang(const std::string& lang) {
+    if (lang.size() >= 2 && lang[0] == 'z' && lang[1] == 'h') return kPtLabelsZh;
+    if (lang.size() >= 2 && lang[0] == 'j' && lang[1] == 'a') return kPtLabelsJa;
+    return kPtLabelsEn;
+}
+
+void RegisterPathTracingTables(Plugin& plugin) noexcept {
+    if (!plugin.locApi.registerTable) return;
+    auto rule = [](const char* src, const char* tgt) {
+        MmsI18nRuleV1 r{Header<MmsI18nRuleV1>()};
+        r.matchMode = MMS_I18N_MATCH_EXACT;
+        r.scopeKind = MMS_I18N_SCOPE_PLUGIN_MOD;
+        r.readKind = MMS_I18N_KIND_STATIC_UI;
+        r.scopeId = Text("org.path_tracing.menu");
+        r.source = Text(src);
+        r.target = Text(tgt);
+        return r;
+    };
+    const MmsI18nRuleV1 zhRules[] = {
+        rule(kPtLabelsZh.submenu, kPtLabelsZh.submenu),
+        rule(kPtLabelsZh.previewLabel, kPtLabelsZh.previewLabel),
+        rule(kPtLabelsZh.layerLabel, kPtLabelsZh.layerLabel),
+        rule(kPtLabelsZh.settingsLabel, kPtLabelsZh.settingsLabel),
+    };
+    const MmsI18nRuleV1 enRules[] = {
+        rule(kPtLabelsZh.submenu, kPtLabelsEn.submenu),
+        rule(kPtLabelsZh.previewLabel, kPtLabelsEn.previewLabel),
+        rule(kPtLabelsZh.layerLabel, kPtLabelsEn.layerLabel),
+        rule(kPtLabelsZh.settingsLabel, kPtLabelsEn.settingsLabel),
+    };
+    const MmsI18nRuleV1 jaRules[] = {
+        rule(kPtLabelsZh.submenu, kPtLabelsJa.submenu),
+        rule(kPtLabelsZh.previewLabel, kPtLabelsJa.previewLabel),
+        rule(kPtLabelsZh.layerLabel, kPtLabelsJa.layerLabel),
+        rule(kPtLabelsZh.settingsLabel, kPtLabelsJa.settingsLabel),
+    };
+    plugin.locApi.registerTable(plugin.locApi.context, Text("zh-CN"), zhRules, 4, &plugin.locTables[0]);
+    plugin.locApi.registerTable(plugin.locApi.context, Text("en"), enRules, 4, &plugin.locTables[1]);
+    plugin.locApi.registerTable(plugin.locApi.context, Text("ja"), jaRules, 4, &plugin.locTables[2]);
+}
+} // namespace
+
 MmsResult MMS_CALL Start(void* context) noexcept {
     auto& plugin = *static_cast<Plugin*>(context);
     const auto registered = RegisterProjectSettings(plugin);
     if (registered != MMS_OK) return registered;
+    plugin.localization.Attach(plugin.host, "org.path_tracing", "Path Tracing");
+    plugin.localization.RegisterModule(MMS_I18N_SCOPE_PLUGIN_MOD, "org.path_tracing.menu", "Path Tracing Menu");
+    if (plugin.host.queryService &&
+        plugin.host.queryService(plugin.host.context, Text(MMS_LOCALIZATION_SERVICE), 1, 0,
+                                 sizeof(plugin.locApi), &plugin.locApi) == MMS_OK) {
+        RegisterPathTracingTables(plugin);
+    }
+    plugin.localization.ReportVisible(MMS_I18N_SCOPE_PLUGIN_MOD, "org.path_tracing.menu",
+                                      MMS_I18N_KIND_STATIC_UI, "menu.root", kPtLabelsZh.submenu);
+    plugin.localization.ReportVisible(MMS_I18N_SCOPE_PLUGIN_MOD, "org.path_tracing.menu",
+                                      MMS_I18N_KIND_STATIC_UI, "menu.preview", kPtLabelsZh.previewLabel);
+    plugin.localization.ReportVisible(MMS_I18N_SCOPE_PLUGIN_MOD, "org.path_tracing.menu",
+                                      MMS_I18N_KIND_STATIC_UI, "menu.layer", kPtLabelsZh.layerLabel);
+    plugin.localization.ReportVisible(MMS_I18N_SCOPE_PLUGIN_MOD, "org.path_tracing.menu",
+                                      MMS_I18N_KIND_STATIC_UI, "menu.settings", kPtLabelsZh.settingsLabel);
+    const auto& labels = PtLabelsForLang(plugin.localization.CurrentLanguage());
+
     constexpr char owner[] = "org.mmd-next.path-tracing";
     constexpr char submenuId[] = "org.mmd-next.path-tracing.submenu";
     MmsUiElementV1 submenu{};
@@ -2010,7 +2112,7 @@ MmsResult MMS_CALL Start(void* context) noexcept {
     submenu.id = Text(submenuId);
     submenu.ownerPlugin = Text(owner);
     submenu.parentId = Text("mms.menu.plugins");
-    submenu.label = Text("路径追踪");
+    submenu.label = Text(labels.submenu);
     submenu.kind = MMS_UI_MENU;
     submenu.capabilities = MMS_UI_CONTAINER | MMS_UI_MOVE | MMS_UI_HIDE;
     if (const auto result = plugin.menu.AddElement(submenu)) return result;
@@ -2018,8 +2120,8 @@ MmsResult MMS_CALL Start(void* context) noexcept {
     mms::sdk::CommandUiSpec menu;
     menu.id = "org.mmd-next.path-tracing.toggle";
     menu.owner = owner;
-    menu.label = "路径追踪预览（DXR）";
-    menu.description = "切换 DX12 主视口的路径追踪预览";
+    menu.label = labels.previewLabel;
+    menu.description = labels.previewDesc;
     menu.context = &plugin;
     menu.getState = GetState;
     menu.invoke = Toggle;
@@ -2028,15 +2130,15 @@ MmsResult MMS_CALL Start(void* context) noexcept {
     const auto result = plugin.ui.Register(menu);
     if (result != MMS_OK) return result;
     menu.id = "org.mmd-next.path-tracing.layer-toggle";
-    menu.label = "路径追踪命名层叠加（协同模式）";
-    menu.description = "叠加路径追踪成图，或接管间接光并让 FX 着色参与反弹，可选接管主灯与场景灯直接光";
+    menu.label = labels.layerLabel;
+    menu.description = labels.layerDesc;
     menu.getState = GetLayerState;
     menu.invoke = ToggleLayer;
     menu.menu.id = "org.mmd-next.path-tracing.layer.menu";
     if (const auto layerRes = plugin.layerUi.Register(menu)) return layerRes;
     menu.id = "org.mmd-next.path-tracing.settings";
-    menu.label = "路径追踪设置…";
-    menu.description = "编辑当前工程的渲染参数和材质";
+    menu.label = labels.settingsLabel;
+    menu.description = labels.settingsDesc;
     menu.getState = GetSettingsState;
     menu.invoke = OpenSettings;
     menu.menu.id = "org.mmd-next.path-tracing.settings.menu";
@@ -2049,6 +2151,12 @@ MmsResult MMS_CALL Start(void* context) noexcept {
 void MMS_CALL OnEvent(void*, const MmsEventV1*) noexcept {}
 MmsResult MMS_CALL Stop(void* context) noexcept {
     auto& plugin = *static_cast<Plugin*>(context);
+    if (plugin.locApi.unregisterTable) {
+        for (auto& tbl : plugin.locTables) {
+            if (tbl) { plugin.locApi.unregisterTable(plugin.locApi.context, tbl); tbl = 0; }
+        }
+    }
+    plugin.localization.Detach();
     if (plugin.viewport.setFramePrepare)
         plugin.viewport.setFramePrepare(plugin.viewport.context, nullptr, nullptr);
     plugin.fxKey.Reset();
