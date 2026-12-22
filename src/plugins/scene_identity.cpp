@@ -107,6 +107,7 @@ bool SceneIdentity::Presence::Publish() noexcept {
     if (!IsCurrent()) return false;
     auto& entry = owner_->entries_.find(token_)->second;
     entry.object.generation = next_;
+    entry.focusedBone = -1;
     entry.present = afterPresent_; entry.published = entry.published || afterPresent_;
     owner_ = nullptr; return true;
 }
@@ -124,6 +125,7 @@ void SceneIdentity::Replace(const std::vector<Restore>& objects) {
         if (!object.token || Empty(object.entry.object.id) || !ids.insert(object.entry.object.id).second || !generation)
             throw std::invalid_argument("invalid restored object identity");
         auto entry = object.entry; entry.object.generation = generation++; entry.present = entry.published = true;
+        entry.focusedBone = -1;
         for (const auto& value : entry.elements)
             if (Empty(value.second) || !ids.insert(value.second).second) throw std::invalid_argument("duplicate element identity");
         if (!object.restoreElements) entry.elements.clear();

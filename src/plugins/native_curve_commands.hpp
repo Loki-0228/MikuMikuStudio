@@ -2,6 +2,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve_host.hpp"
+namespace mikumikustudio::negative_frames { struct ValueSource; }
 namespace mikumikustudio::plugins {
 struct BoneCurveEdit;
 struct DisplayCurveRow;
@@ -13,5 +14,10 @@ bool WriteBoundMorphCurves(MMDApp&, unsigned modelSlot,
 bool WriteBoundBoneCurves(MMDApp&, unsigned modelSlot,
     const std::vector<BoneCurveEdit>&, const std::vector<DisplayCurveRow>* displayRows,
     std::wstring& error) noexcept;
+// The caller has released native capture and revalidated the displayed selection.
+bool CommitSignedValue(MMDApp&, const negative_frames::ValueSource&,
+                       const animation_curve::Track&, std::wstring& error) noexcept;
+bool CommitRateHandle(MMDApp&, bool camera, unsigned modelSlot, unsigned channel, unsigned handle,
+                      bool link, unsigned x, unsigned y, std::wstring& error) noexcept;
 }
 #endif

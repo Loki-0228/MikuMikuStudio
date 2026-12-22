@@ -6,6 +6,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ui_control_readout.hpp"
+#include "../window/parameter_readout.hpp"
 #include <CommCtrl.h>
 #include <algorithm>
 #include <cmath>
@@ -57,26 +58,17 @@ void FloatingGlobalControls(MMDApp& app, HWND floating) noexcept {
         if (!std::isfinite(color) || !std::isfinite(direction)) continue;
         std::snprintf(text, sizeof(text), "%3d", BoundedInteger(color));
         Text(floating, 461 + int(axis), text);
-        std::snprintf(text, sizeof(text), "%+.1f", direction);
+        ui::FormatLightDirection(text, sizeof(text), direction);
         Text(floating, 464 + int(axis), text);
         Slider(floating, 455 + int(axis), BoundedInteger(color));
-        const auto slider = GetDlgItem(floating, 458 + int(axis));
-        if (slider) {
-            const auto current = SendMessageW(slider, TBM_GETPOS, 0, 0);
-            if (static_cast<float>(double(current) / 100.0) != app.LightDirection()[axis]) {
-                const int nearest = BoundedInteger(std::round(direction * 100.0));
-                Slider(floating, 458 + int(axis),
-                    static_cast<float>(double(nearest) / 100.0) == app.LightDirection()[axis]
-                        ? nearest : BoundedInteger(direction * 100.0));
-            }
-        }
+        Slider(floating, 458 + int(axis), ui::HundredthTick(static_cast<float>(direction)));
     }
     const double shadow = 10000.0 - double(app.ShadowDistance()) * 100000.0;
     if (std::isfinite(shadow) && shadow >= double((std::numeric_limits<int>::min)()) + .5 &&
         shadow <= double((std::numeric_limits<int>::max)()) - .5) {
         // Match full-profile ShadowSliderPosition, including out-of-range
         // readout text. The native trackbar clamps only its displayed thumb.
-        const int position = static_cast<int>(std::lround(shadow));
+        const int position = ui::ShadowDistanceTick(app.ShadowDistance());
         std::snprintf(text, sizeof(text), "%d", position);
         Text(floating, panel::kSelfShadowRangeEdit, text);
         Slider(floating, panel::kSelfShadowRangeSlider, position);
@@ -95,7 +87,7 @@ void GravityControls(MMDApp& app) noexcept {
         std::snprintf(text, sizeof(text), "%3.2f", double(values[field]));
         Text(dialog, panel::kGravityAccelEdit + int(field), text);
         if (field) Slider(dialog, panel::kGravityDirXSlider + int(field) - 1,
-            BoundedInteger(double(values[field]) * 100.0));
+            ui::HundredthTick(values[field]));
     }
     std::snprintf(text, sizeof(text), "%d", app.GravityNoise());
     Text(dialog, panel::kGravityNoiseEdit, text);

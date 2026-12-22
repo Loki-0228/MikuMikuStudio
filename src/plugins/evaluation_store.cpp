@@ -1,4 +1,6 @@
 #include "evaluation_store.hpp"
+#include <mms/bone_motion_curve.h>
+#include "../animation/negative_key_sampling.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "physics_simulation.hpp"
 #endif
@@ -328,13 +330,10 @@ MmsResult SampleCameraKeys(const CameraMotionData& records, SignedCameraTime tim
         [](int32_t frame, const auto& row) { return frame < row.frame; });
     const auto& left = upper == keys.begin() ? keys.front() : *std::prev(upper);
     const bool interval = upper != keys.begin() && upper != keys.end() && (time.floor != left.frame || time.remainder);
+    const CameraSamplePoint point{left, interval ? *upper : left, time.floor, time.remainder, time.denominator};
     if (records.sampleAuthors) {
-        const double floor = time.floor;
-        const double frame = (std::min)(floor + double(time.remainder) / double(time.denominator),
-            std::nextafter(floor + 1.0, floor));
         MmsCameraMotionSampleV1 authored{};
-        const auto status = records.sampleAuthors(left.frame, interval ? upper->frame : left.frame,
-            frame, time.floor, authored);
+        const auto status = records.sampleAuthors(point, authored);
         if (status != MMS_E_NOT_FOUND) {
             if (status == MMS_OK) {
                 authored.h = Header<MmsCameraMotionSampleV1>();
@@ -343,6 +342,16 @@ MmsResult SampleCameraKeys(const CameraMotionData& records, SignedCameraTime tim
             return status;
         }
     }
+    return point.SampleRegistered(out);
+}
+} // namespace
+
+double CameraSamplePoint::Frame() const noexcept {
+    const double base = floor;
+    return (std::min)(base + double(remainder) / double(denominator), std::nextafter(base + 1.0, base));
+}
+
+MmsResult CameraSamplePoint::SampleRegistered(MmsCameraMotionSampleV1& out) const noexcept {
     MmsCameraMotionSampleV1 result{};
     result.h = Header<MmsCameraMotionSampleV1>();
     result.orthographic = left.orthographic;
@@ -362,21 +371,21 @@ MmsResult SampleCameraKeys(const CameraMotionData& records, SignedCameraTime tim
     }
     result.distance = channelValue(left.distance);
     result.fovDegrees = channelValue(left.fovDegrees);
-    if (interval) {
+    if (left.frame != right.frame) {
         // Frame zero is an endpoint of the negative track, not an incoming
         // native control row. Adjacent original/native keys hold the left pose.
-        const bool native = upper->frame != 0 && (upper->flags & MMS_MOTION_KEY_NATIVE_CONTROLS);
-        const auto span = int64_t(upper->frame) - left.frame;
+        const bool native = right.frame != 0 && (right.flags & MMS_MOTION_KEY_NATIVE_CONTROLS);
+        const auto span = int64_t(right.frame) - left.frame;
         if (!native || span > 1) {
-            const double t = (double(int64_t(time.floor) - left.frame) +
-                double(time.remainder) / double(time.denominator)) / double(span);
+            const double t = (double(int64_t(floor) - left.frame) +
+                double(remainder) / double(denominator)) / double(span);
             double fraction[6]{};
             for (unsigned lane = 0; lane < 6; ++lane) {
                 fraction[lane] = t;
                 if (!native) continue;
                 std::array<double, 4> controls{};
                 for (unsigned point = 0; point < 4; ++point) {
-                    const auto v = upper->interpolation[point][lane];
+                    const auto v = right.interpolation[point][lane];
                     // Old positive PMM data can carry high bits. The native
                     // player interprets those control bytes as signed.
                     controls[point] = v > 127 ? int(v) - 256 : int(v);
@@ -387,11 +396,11 @@ MmsResult SampleCameraKeys(const CameraMotionData& records, SignedCameraTime tim
                 return channelValue(a + fraction[lane] * (b - a));
             };
             for (unsigned axis = 0; axis < 3; ++axis) {
-                result.position[axis] = lerp(left.position[axis], upper->position[axis], axis);
-                result.rotationRadians[axis] = lerp(left.rotation[axis], upper->rotation[axis], 3);
+                result.position[axis] = lerp(left.position[axis], right.position[axis], axis);
+                result.rotationRadians[axis] = lerp(left.rotation[axis], right.rotation[axis], 3);
             }
-            result.distance = lerp(left.distance, upper->distance, 4);
-            result.fovDegrees = lerp(left.fovDegrees, upper->fovDegrees, 5);
+            result.distance = lerp(left.distance, right.distance, 4);
+            result.fovDegrees = lerp(left.fovDegrees, right.fovDegrees, 5);
         }
     }
     for (unsigned axis = 0; axis < 3; ++axis)
@@ -400,6 +409,8 @@ MmsResult SampleCameraKeys(const CameraMotionData& records, SignedCameraTime tim
     out = result;
     return MMS_OK;
 }
+
+namespace {
 // Produce one canonical parent state from whichever host sampler is present.
 // The store's newer callback already reports kind and leaves identities empty
 // outside MODEL. The legacy callback only knows active/inactive, and its
@@ -474,6 +485,8 @@ struct EvaluationStore::Payload {
     bool signedScene = false;
 };
 
+#include "evaluation_samples.inc"
+
 struct EvaluationStore::MeshJob {
     Client* owner = nullptr;
     MmsHandle id = 0;
@@ -502,7 +515,8 @@ EvaluationStore::EvaluationStore(CaptureChannels captureChannels, uint32_t suppo
     ReplacePositiveAccessoryCurves replacePositiveAccessoryCurves, ReplaceAccessoryTail replaceAccessoryTail,
     ReplaceBoneMotionBatch replaceBoneMotionBatch, OpenAlembic openAlembic, OpenAlembic openProjectCache,
     CacheRevision cacheRevision, PublishProjectCache publishProjectCache, bool accessoryMesh,
-    OpenAccessoryCache openAccessoryCache, SamplePlaybackCache samplePlaybackCache, StageMotionBatch stageMotionBatch)
+    OpenAccessoryCache openAccessoryCache, SamplePlaybackCache samplePlaybackCache, StageMotionBatch stageMotionBatch,
+    BoneCurveEditor boneCurveEditor)
     : captureChannels_(std::move(captureChannels)), captureScene_(std::move(scene)),
       captureMeshScene_(std::move(meshScene)), captureMaterialScene_(std::move(materialScene)),
       captureReferenceScene_(std::move(referenceScene)), captureSignedScene_(std::move(signedScene)),
@@ -518,6 +532,7 @@ EvaluationStore::EvaluationStore(CaptureChannels captureChannels, uint32_t suppo
       replacePositiveAccessoryCurves_(std::move(replacePositiveAccessoryCurves)),
       replaceAccessoryTail_(std::move(replaceAccessoryTail)),
       replaceBoneMotionBatch_(std::move(replaceBoneMotionBatch)), stageMotionBatch_(std::move(stageMotionBatch)),
+      boneCurveEditor_(std::move(boneCurveEditor)),
       openAlembic_(openAlembic), openProjectCache_(openProjectCache), openAccessoryCache_(openAccessoryCache),
       samplePlaybackCache_(std::move(samplePlaybackCache)),
       cacheRevision_(cacheRevision),
@@ -529,13 +544,15 @@ EvaluationStore::EvaluationStore(CaptureChannels captureChannels, uint32_t suppo
     if (!supportedChannels_ || (supportedChannels_ & ~known)) throw std::invalid_argument("invalid supported channels");
 }
 EvaluationStore::~EvaluationStore() {
-    if (!meshWorker_.joinable()) return;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         meshStopping_ = true;
+        sampleStopping_ = true;
     }
     meshWake_.notify_all();
-    meshWorker_.join();
+    sampleWake_.notify_all();
+    if (sampleWorker_.joinable()) sampleWorker_.join();
+    if (meshWorker_.joinable()) meshWorker_.join();
 }
 
 MmsResult MMS_CALL EvaluationStore::UnifiedCapabilities(void* context, MmsEvaluationCapsV1* out) {
@@ -1143,6 +1160,24 @@ MmsEvaluationApiV1 EvaluationStore::Api(Client& client) {
             return c && c->owner ? c->owner->QueryData(*c, handle, objectIndex, dataId, outStruct, outSize) : MMS_E_ARGUMENT;
         });
     };
+    api.sampleCapabilities = [](void* ctx, MmsSampleCapsV1* out) {
+        return WithSampleClient(ctx, [&](auto& c) { return c.owner->SampleCapabilities(c, out); });
+    };
+    api.requestSamples = [](void* ctx, const MmsSampleRequestV1* request, MmsHandle* out) {
+        return WithSampleClient(ctx, [&](auto& c) { return c.owner->RequestSamples(c, request, out); });
+    };
+    api.querySamples = [](void* ctx, MmsHandle job, MmsSampleJobInfoV1* out) {
+        return WithSampleClient(ctx, [&](auto& c) { return c.owner->QuerySamples(c, job, out); });
+    };
+    api.readSample = [](void* ctx, MmsHandle job, uint32_t index, MmsSampleResultV1* out) {
+        return WithSampleClient(ctx, [&](auto& c) { return c.owner->ReadSample(c, job, index, out); });
+    };
+    api.cancelSamples = [](void* ctx, MmsHandle job) {
+        return WithSampleClient(ctx, [&](auto& c) { return c.owner->StopSamples(c, job, false); });
+    };
+    api.releaseSamples = [](void* ctx, MmsHandle job) {
+        return WithSampleClient(ctx, [&](auto& c) { return c.owner->StopSamples(c, job, true); });
+    };
     return api;
 }
 
@@ -1155,8 +1190,14 @@ template<class Write> MmsResult EvaluationStore::WriteMotion(Client& client, Mms
         if (acquiring_) return MMS_E_BUSY;
         const auto found = sources_.find(handle);
         if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
-        if (found->second.data->kind != Payload::Kind::Channels || found->second.data->flags != channel)
-            return MMS_E_UNSUPPORTED;
+        const auto& candidate = *found->second.data;
+        if (candidate.kind != Payload::Kind::Channels) return MMS_E_UNSUPPORTED;
+        // A sampling lease may freeze morph and display channels alongside
+        // bones. Registration sources still require an exact kind match.
+        if (channel == MMS_EVALUATION_CAP_BONE_CHANNELS) {
+            if ((candidate.flags & ~kSampleChannels) || !(candidate.flags & channel))
+                return MMS_E_UNSUPPORTED;
+        } else if (candidate.flags != channel) return MMS_E_UNSUPPORTED;
         payload = found->second.data;
         acquiring_ = true;
         ++client.active;
@@ -1168,6 +1209,44 @@ template<class Write> MmsResult EvaluationStore::WriteMotion(Client& client, Mms
         acquiring_ = false;
     }
     return result;
+}
+
+MmsResult EvaluationStore::EditBoneCurve(Client& client, MmsHandle source, const MmsBoneCurveHandleV1* input,
+    MmsBoneCurvePreviewV1& preview, std::shared_ptr<HistoryChange>* change) {
+    if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
+    if (!input || input->h.size != sizeof(*input)) return MMS_E_ARGUMENT;
+    if (input->h.major != 1 || input->h.minor) return MMS_E_VERSION;
+    const auto request = *input;
+    if (Empty(request.model.id) || !request.model.generation || Empty(request.bone) ||
+        request.axis >= MMS_BONE_CURVE_AXIS_COUNT ||
+        (request.handle != MMS_BONE_CURVE_OUTGOING && request.handle != MMS_BONE_CURVE_INCOMING) ||
+        request.firstFrame < 0 || request.firstFrame >= request.lastFrame || request.lastFrame > frame_limits::maximum ||
+        !std::isfinite(request.frame) || request.frame < request.firstFrame || request.frame > request.lastFrame ||
+        !std::isfinite(request.value)) return MMS_E_ARGUMENT;
+    return WriteMotion(client, source, MMS_EVALUATION_CAP_BONE_CHANNELS, [&](const Payload& captured) {
+        if (!boneCurveEditor_ || !captured.data->boneCurves) return MMS_E_UNSUPPORTED;
+        if (!Same(captured.object, request.model)) return MMS_E_STALE;
+        const auto row = captured.index.find(request.bone);
+        if (row == captured.index.end()) return MMS_E_NOT_FOUND;
+        return boneCurveEditor_(*captured.data, row->second, request, preview, change);
+    });
+}
+
+MmsResult EvaluationStore::PreviewBoneCurve(Client& client, MmsHandle source, const MmsBoneCurveHandleV1* input,
+    MmsBoneCurvePreviewV1* out) {
+    if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
+    if (!out || out->h.size != sizeof(*out)) return MMS_E_ARGUMENT;
+    if (out->h.major != 1 || out->h.minor) return MMS_E_VERSION;
+    MmsBoneCurvePreviewV1 preview{Header<MmsBoneCurvePreviewV1>()};
+    if (const auto status = EditBoneCurve(client, source, input, preview, nullptr)) return status;
+    *out = preview;
+    return MMS_OK;
+}
+
+MmsResult EvaluationStore::StageBoneCurve(Client& client, MmsHandle source, const MmsBoneCurveHandleV1* input,
+    std::shared_ptr<HistoryChange>& out) {
+    MmsBoneCurvePreviewV1 preview{Header<MmsBoneCurvePreviewV1>()};
+    return EditBoneCurve(client, source, input, preview, &out);
 }
 
 MmsResult EvaluationStore::ReplaceMotion(Client& client, MmsHandle handle, const MmsBoneMotionReplaceV1* edit,
@@ -1441,6 +1520,7 @@ void EvaluationStore::Retire(Client& client) noexcept {
         {
             std::unique_lock<std::mutex> lock(mutex_);
             client.retired = true;
+            RetireSamples(client, lock);
             if (client.meshJob) {
                 const auto active = meshJobs_.find(client.meshJob);
                 if (active->second->info.state == MMS_MESH_EXPORT_QUEUED) {
@@ -1465,7 +1545,7 @@ bool EvaluationStore::HasLeases(Client& client) const {
     std::lock_guard<std::mutex> lock(mutex_);
     // A capture or sample in flight keeps the client alive after its source
     // handle is gone.
-    return client.handles != 0 || client.active != 0 || client.meshJob != 0;
+    return client.handles != 0 || client.active != 0 || client.meshJob != 0 || client.sampleJobs != 0;
 }
 
 MmsResult EvaluationStore::Capabilities(Client& client, MmsEvaluationCapsV1* out, uint32_t extra) {
@@ -1555,7 +1635,7 @@ MmsResult EvaluationStore::CreateChannels(Client& client, const MmsEvaluationSou
             data->ik.size() > UINT32_MAX || data->selectors.size() > UINT32_MAX) return MMS_E_ARGUMENT;
         // An unselected channel may not carry records or a callback, while a
         // selected channel must supply its sampler even when it froze nothing.
-        if (!bones && (!data->bones.empty() || data->sample)) return MMS_E_ARGUMENT;
+        if (!bones && (!data->bones.empty() || data->sample || data->boneCurves)) return MMS_E_ARGUMENT;
         if (!morphs && (!data->morphs.empty() || data->sampleMorph)) return MMS_E_ARGUMENT;
         if (!display && (!data->ik.empty() || !data->selectors.empty() ||
             data->sampleVisibility || data->sampleIk || data->sampleParent ||
@@ -1581,7 +1661,7 @@ MmsResult EvaluationStore::CreateChannels(Client& client, const MmsEvaluationSou
         for (std::size_t n = 0; n < data->morphs.size(); ++n) {
             const auto& morph = data->morphs[n];
             if (!Valid(&morph) || Empty(morph.id)) return MMS_E_ARGUMENT;
-            if (morph.kind > MMS_MORPH_MATERIAL) return MMS_E_ARGUMENT;
+            if (morph.kind > MMS_MORPH_IMPULSE) return MMS_E_ARGUMENT;
             if (!ValidMorphFlags(morph.flags)) return MMS_E_ARGUMENT;
             if (index.find(morph.id) != index.end()) return MMS_E_ARGUMENT;
             if (!morphIndex.emplace(morph.id, static_cast<uint32_t>(n)).second) return MMS_E_ARGUMENT;
@@ -1614,6 +1694,7 @@ MmsResult EvaluationStore::CreateChannels(Client& client, const MmsEvaluationSou
             if (!AddBytes(charge, 1, sizeof(BoneMotionData) + 64) ||
                 !AddBytes(charge, records.tracks.capacity(), sizeof(MmsBoneMotionTrackV1)) ||
                 !AddBytes(charge, records.keys.capacity(), sizeof(MmsBoneMotionKeyV1)) ||
+                !AddBytes(charge, records.negativeAuthors.capacity(), sizeof(BoneMotionData::SignedAuthor)) ||
                 !AddBytes(charge, records.ik.capacity(), sizeof(MmsBoneMotionIkV1))) return MMS_E_MEMORY;
         }
         if (data->morphMotion) {
@@ -3565,8 +3646,8 @@ MmsResult EvaluationStore::SceneBoneAt(Client& client, MmsHandle source, uint32_
 }
 
 MmsResult EvaluationStore::EvaluateFrame(Client& client, const MmsEvaluationFrameQueryV1* query, MmsHandle* out,
-    bool signedScene, const physics_simulation::PoseInputs* physics) {
-    if (!out || !Valid(query)) return MMS_E_ARGUMENT;
+    bool signedScene, const physics_simulation::PoseInputs* physics, SampleJob* batch) {
+    if ((!out && !batch) || !Valid(query)) return MMS_E_ARGUMENT;
     const auto request = *query;
     if (request.flags || request.reserved || request.maxRetainedBytes > kMaxSourceBytes ||
         request.maxWorkspaceBytes > kMaxWorkspaceBytes) return MMS_E_ARGUMENT;
@@ -3581,13 +3662,15 @@ MmsResult EvaluationStore::EvaluateFrame(Client& client, const MmsEvaluationFram
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (client.retired) return MMS_E_NOT_READY;
-        const auto found = sources_.find(request.source);
-        if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
-        if (found->second.data->kind != Payload::Kind::SceneSource ||
-            (signedScene && !found->second.data->signedScene)) return MMS_E_UNSUPPORTED;
+        const auto found = batch ? sources_.end() : sources_.find(request.source);
+        if (!batch && (found == sources_.end() || found->second.owner != &client)) return MMS_E_NOT_FOUND;
+        if (batch && batch->info.state == MMS_SAMPLE_CANCELLED) return MMS_E_CANCELLED;
+        const auto& input = batch ? batch->source : found->second.data;
+        if (input->kind != Payload::Kind::SceneSource || (signedScene && !input->signedScene))
+            return MMS_E_UNSUPPORTED;
         if (physics) {
 #if !MMD_ORIGINAL_PROFILE
-            const auto& captured = *found->second.data->sceneSource;
+            const auto& captured = *input->sceneSource;
             if (!captured.evaluatePhysics) return MMS_E_UNSUPPORTED;
             if (captured.sceneGeneration != physics->sceneGeneration ||
                 captured.sceneRevision != physics->sceneRevision) return MMS_E_STALE;
@@ -3597,11 +3680,11 @@ MmsResult EvaluationStore::EvaluateFrame(Client& client, const MmsEvaluationFram
             return MMS_E_UNSUPPORTED;
 #endif
         }
-        if (client.handles >= kMaxHandlesPerClient || sources_.size() >= kMaxTotalHandles ||
-            next_ >= kHandleLimit || !captureId_) return MMS_E_BUSY;
+        if ((!batch && (client.handles >= kMaxHandlesPerClient || sources_.size() >= kMaxTotalHandles ||
+            next_ >= kHandleLimit)) || !captureId_) return MMS_E_BUSY;
         if (client.workspaceBytes > kMaxClientWorkspaceBytes - workspace ||
             totalWorkspaceBytes_ > kMaxTotalWorkspaceBytes - workspace) return MMS_E_MEMORY;
-        source = found->second.data;
+        source = input;
         client.workspaceBytes += workspace;
         totalWorkspaceBytes_ += workspace;
         ++client.active;
@@ -3664,21 +3747,27 @@ MmsResult EvaluationStore::EvaluateFrame(Client& client, const MmsEvaluationFram
 
         std::lock_guard<std::mutex> lock(mutex_);
         if (client.retired) return MMS_E_NOT_READY;
-        if (client.handles >= kMaxHandlesPerClient || sources_.size() >= kMaxTotalHandles ||
-            next_ >= kHandleLimit || !captureId_) return MMS_E_BUSY;
+        if (batch && batch->info.state == MMS_SAMPLE_CANCELLED) return MMS_E_CANCELLED;
+        if ((!batch && (client.handles >= kMaxHandlesPerClient || sources_.size() >= kMaxTotalHandles ||
+            next_ >= kHandleLimit)) || !captureId_) return MMS_E_BUSY;
         if (charge > kMaxClientBytes || client.bytes > kMaxClientBytes - charge ||
             charge > kMaxTotalBytes || totalBytes_ > kMaxTotalBytes - charge) return MMS_E_MEMORY;
-        const auto handle = next_;
         payload->frameId = captureId_;
-        if (!sources_.emplace(handle, Entry{&client, payload}).second) return MMS_E_FAILED;
-        ++next_;
+        if (batch) {
+            // Private references never occupy public handle slots. Each one
+            // holds a pin until DestroySamples retires it through FinishMeshRead.
+            batch->items[batch->info.completed].frame = payload;
+            ++client.active;
+        } else {
+            if (!sources_.emplace(next_, Entry{&client, payload}).second) return MMS_E_FAILED;
+            *out = next_++;
+            ++client.handles;
+        }
         ++captureId_;
-        ++client.handles;
         client.bytes += charge;
         totalBytes_ += charge;
         payload.reset();
         data.reset();
-        *out = handle;
         return MMS_OK;
     });
     // Unpublished candidates can own host closures. Destroy them outside the
@@ -3950,7 +4039,120 @@ MmsResult EvaluationStore::SampleMorphs(Client& client, MmsHandle source, const 
     return result;
 }
 
-MmsResult EvaluationStore::QueryData(Client& client, MmsHandle handle, uint32_t /*objectIndex*/,
+bool CopyBoneCurveKey(const animation_curve::Key& key, MmsBoneCurveKeyV1& out) noexcept {
+    // The internal Step and Linear enumerators have the opposite order.
+    switch (key.interpolation) {
+    case animation_curve::Interpolation::Linear: out.interpolation = MMS_BONE_CURVE_LINEAR; break;
+    case animation_curve::Interpolation::Step: out.interpolation = MMS_BONE_CURVE_STEP; break;
+    case animation_curve::Interpolation::Bezier: out.interpolation = MMS_BONE_CURVE_BEZIER; break;
+    default: return false;
+    }
+    switch (key.tangent) {
+    case animation_curve::Tangent::Free: out.tangent = MMS_BONE_TANGENT_FREE; break;
+    case animation_curve::Tangent::Aligned: out.tangent = MMS_BONE_TANGENT_ALIGNED; break;
+    case animation_curve::Tangent::Flat: out.tangent = MMS_BONE_TANGENT_FLAT; break;
+    case animation_curve::Tangent::Linear: out.tangent = MMS_BONE_TANGENT_LINEAR; break;
+    case animation_curve::Tangent::Automatic: out.tangent = MMS_BONE_TANGENT_AUTOMATIC; break;
+    default: return false;
+    }
+    if (key.frame < 0 || key.frame > frame_limits::maximum ||
+        !std::isfinite(key.value) || !std::isfinite(key.inSlope) || !std::isfinite(key.outSlope) ||
+        !(key.inWeight >= .0001 && key.inWeight <= .9999 && key.outWeight >= .0001 && key.outWeight <= .9999))
+        return false;
+    out.frame = key.frame;
+    out.value = key.value;
+    out.inSlope = key.inSlope;
+    out.outSlope = key.outSlope;
+    out.inWeight = key.inWeight;
+    out.outWeight = key.outWeight;
+    return true;
+}
+
+namespace {
+MmsResult ReadBoneCurves(const EvaluationData& data, uint32_t index, bool page, void* out) {
+    const auto bone = data.bones[index].id;
+    bool quaternion = false;
+    const auto* tracks = data.boneCurves(index, quaternion);
+    if (!page) {
+        MmsBoneCurveInfoV1 info{Header<MmsBoneCurveInfoV1>(), bone};
+        if (tracks) {
+            info.flags = MMS_BONE_CURVE_AUTHORED | (quaternion ? MMS_BONE_CURVE_QUATERNION : 0u);
+            for (unsigned i = 0; i < tracks->size(); ++i) {
+                const auto& lane = (*tracks)[i];
+                if (lane.keys.empty() || lane.keys.front().frame || lane.keys.size() > INT32_MAX)
+                    return MMS_E_FAILED;
+                if (lane.discrete) info.flags |= 1u << (MMS_BONE_CURVE_DISCRETE_SHIFT + i);
+                info.keyCounts[i] = static_cast<uint32_t>(lane.keys.size());
+            }
+        }
+        if (out) std::memcpy(out, &info, sizeof(info));
+        return MMS_OK;
+    }
+    if (!tracks) return MMS_E_UNSUPPORTED;
+    if (!out) return MMS_OK;
+    MmsBoneCurvePageV1 result{};
+    std::memcpy(&result, out, offsetof(MmsBoneCurvePageV1, keyCount));
+    if (Empty(result.bone) || result.axis >= tracks->size()) return MMS_E_ARGUMENT;
+    if (!Same(result.bone, bone)) return MMS_E_STALE;
+    const auto& lane = (*tracks)[result.axis];
+    const auto& keys = lane.keys;
+    if (keys.empty() || keys.front().frame || keys.size() > INT32_MAX) return MMS_E_FAILED;
+    if (result.firstKey > keys.size()) return MMS_E_ARGUMENT;
+    result.totalKeys = static_cast<uint32_t>(keys.size());
+    result.keyCount = (std::min)(result.totalKeys - result.firstKey, MMS_BONE_CURVE_PAGE_SIZE);
+    for (uint32_t i = 0; i < result.keyCount; ++i) {
+        const auto at = result.firstKey + i;
+        if (!CopyBoneCurveKey(keys[at], result.keys[i])) return MMS_E_FAILED;
+        if (at && (keys[at - 1].frame >= keys[at].frame ||
+            !(keys[at - 1].outWeight + keys[at].inWeight <= .9999))) return MMS_E_FAILED;
+    }
+    std::memcpy(out, &result, sizeof(result));
+    return MMS_OK;
+}
+
+MmsResult ReadSignedBoneValues(const BoneMotionData& motion, uint32_t index, void* out) {
+    if (index >= motion.keys.size()) return MMS_E_NOT_FOUND;
+    const auto& key = motion.keys[index];
+    if (key.frame >= 0) return MMS_E_UNSUPPORTED;
+    const auto next = std::upper_bound(motion.tracks.begin(), motion.tracks.end(), index,
+        [](uint32_t i, const auto& track) { return i < track.firstKey; });
+    if (next == motion.tracks.begin()) return MMS_E_FAILED;
+    const auto& track = *std::prev(next);
+    if (index - track.firstKey >= track.keyCount) return MMS_E_FAILED;
+
+    const auto& authors = motion.negativeAuthors;
+    const auto it = std::lower_bound(authors.begin(), authors.end(), index,
+        [](const auto& entry, uint32_t i) { return entry.keyIndex < i; });
+    const auto* curves = it != authors.end() && it->keyIndex == index ? it->data->Author().get() : nullptr;
+    if (curves && !curves->Data().valueOverrides) return MMS_E_UNSUPPORTED;
+    if (!out) return MMS_OK;
+
+    MmsSignedBoneValuesV1 result{{sizeof(MmsSignedBoneValuesV1), 1, 0}, track.bone, index, key.frame};
+    if (curves) {
+        // Never borrow the last key of the preceding bone. A retained author
+        // can still exist after a paste or after deleting its predecessor.
+        const auto* left = index > track.firstKey ? &motion.keys[index - 1] : nullptr;
+        negative_frames::sampling::Values a{}, b{};
+        if (left) std::copy_n(left->position, 3, a.begin());
+        std::copy_n(key.position, 3, b.begin());
+        for (const auto& lane : curves->Data().lanes) {
+            if (lane.index >= 3 || lane.track.keys.size() != 2) return MMS_E_FAILED;
+            const auto& first = lane.track.keys.front();
+            const auto& last = lane.track.keys.back();
+            result.axes[lane.index] = {first.frame, last.frame, first.value, last.value,
+                first.outWeight, first.outSlope, last.inWeight, last.inSlope};
+            result.storedAxes |= 1u << lane.index;
+            if (left && negative_frames::sampling::detail::MatchesInterval(
+                    *curves, lane, left->frame, key.frame, a, b))
+                result.activeAxes |= 1u << lane.index;
+        }
+    }
+    std::memcpy(out, &result, sizeof(result));
+    return MMS_OK;
+}
+} // namespace
+
+MmsResult EvaluationStore::QueryData(Client& client, MmsHandle handle, uint32_t objectIndex,
     MmsString dataId, void* outStruct, uint32_t outSize) {
     if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
     if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
@@ -3961,12 +4163,36 @@ MmsResult EvaluationStore::QueryData(Client& client, MmsHandle handle, uint32_t 
         if (header.size != outSize) return MMS_E_ARGUMENT;
         if (header.major != 1 || header.minor != 0) return MMS_E_VERSION;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (client.retired) return MMS_E_NOT_READY;
-    const auto found = sources_.find(handle);
-    if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
-    // Extensible namespace dispatch point; unknown or unprovided dataIds return MMS_E_UNSUPPORTED.
-    return MMS_E_UNSUPPORTED;
+    const auto matches = [&](const auto& name) {
+        return dataId.bytes == sizeof(name) - 1 && !std::memcmp(dataId.data, name, sizeof(name) - 1);
+    };
+    const bool page = matches(MMS_EVALUATION_DATA_BONE_CURVE_KEYS);
+    std::shared_ptr<const Payload> payload;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (client.retired) return MMS_E_NOT_READY;
+        const auto found = sources_.find(handle);
+        if (found == sources_.end() || found->second.owner != &client) return MMS_E_NOT_FOUND;
+        const auto& source = found->second.data;
+        if (source->kind != Payload::Kind::Channels) return MMS_E_UNSUPPORTED;
+        if (matches(MMS_EVALUATION_DATA_SIGNED_BONE_VALUES)) {
+            if (source->flags != kEvaluationBoneMotion) return MMS_E_UNSUPPORTED;
+            if (outStruct && outSize != sizeof(MmsSignedBoneValuesV1)) return MMS_E_ARGUMENT;
+            return ReadSignedBoneValues(*source->data->motion, objectIndex, outStruct);
+        }
+        if ((!page && !matches(MMS_EVALUATION_DATA_BONE_CURVES)) ||
+            !(source->flags & MMS_EVALUATION_CAP_BONE_CHANNELS) || !source->data->boneCurves)
+            return MMS_E_UNSUPPORTED;
+        if (objectIndex >= source->boneCount) return MMS_E_NOT_FOUND;
+        if (outStruct && outSize != (page ? sizeof(MmsBoneCurvePageV1) : sizeof(MmsBoneCurveInfoV1)))
+            return MMS_E_ARGUMENT;
+        payload = source;
+        ++client.active;
+    }
+    // The host callback and page conversion must not serialize other clients.
+    const auto result = Gateway([&] { return ReadBoneCurves(*payload->data, objectIndex, page, outStruct); });
+    FinishMeshRead(payload, client, 0);
+    return result;
 }
 
 MmsResult EvaluationStore::FrameImpulse(Client& client, MmsHandle frame, uint32_t model, uint32_t index,

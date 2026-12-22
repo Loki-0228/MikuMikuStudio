@@ -11,6 +11,7 @@
 #include "scene_resource_budget.hpp"
 #include "scene_object_history.hpp"
 #include "../animation/negative_history.hpp"
+#include "../animation/negative_selection.hpp"
 #include "../model/keyframe_common.hpp"
 #include "native_global_commands.hpp"
 #include "native_history_commands.hpp"
@@ -24,6 +25,8 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "../window/interpolation_link_state.hpp"
+#include "../window/interpolation_settings.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include <cerrno>
 #include <cctype>
@@ -140,15 +143,34 @@ bool TryRegisterAllBoundMorphs(MMDApp* app) noexcept { return TryRegister(app, R
 bool TryRegisterBoundDisplay(MMDApp* app) noexcept { return TryRegister(app, Registration::Display); }
 bool TryApplyBoundInterpolation(MMDApp* app, HWND window, bool reset) noexcept {
     if (!app) return false;
-    auto* history = BoundNativePoseHistory(app);
-    if (!history) return false;
+    auto* bound = BoundNativePoseHistory(app);
     const bool camera = app->state.optflag[0] != 0;
+    const auto slot = camera ? UINT32_MAX : unsigned(app->SelectedModelSlot());
+    if (!bound && ((!camera && (slot >= kModelSlotCount || !app->ModelSlot(slot))) ||
+        !negative_frames::HasSelectedInterpolationKey(*app, camera ? nullptr : app->ModelSlot(slot)))) return false;
+    auto* history = bound ? bound : NativeHistory(app);
+    if (!history || (!bound && (!OrdinaryPluginSceneEditReady(*app) || !CameraInterpolationReady(*app)))) return true;
     if (!(camera ? CameraInterpolationReady(*app) : ModelReady(*app)) || history->Enter() != MMS_OK) return true;
     history->Leave();
+    const auto binding = BoundNativePoseGeneration(app);
+    const auto generation = app->SceneGeneration();
+    const auto revision = app->SceneRevision();
+    const auto* model = camera ? nullptr : app->ModelSlot(slot);
     Boundary([&]() -> MmsResult {
         const auto combo = GetDlgItem(window, panel::kInterpCurveCombo);
         if (!combo) return MMS_E_ARGUMENT;
-        const auto channel = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        // A live editor owns its channel. Avoid dispatching a window message
+        // between target validation and planning the selected tracks.
+        const auto* editor = curve_host::Settings(*app);
+        if (editor && !editor->Valid(camera)) return MMS_E_NOT_READY;
+        const auto channel = editor ? editor->channel : SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        if (GetDlgItem(window, panel::kInterpCurveCombo) != combo || camera != bool(app->CameraMode()) ||
+            generation != app->SceneGeneration() || revision != app->SceneRevision() ||
+            (!camera && (slot != app->SelectedModelSlot() || model != app->ModelSlot(slot))) ||
+            binding != BoundNativePoseGeneration(app) || bound != BoundNativePoseHistory(app) ||
+            (!bound && (history != NativeHistory(app) || !OrdinaryPluginSceneEditReady(*app) ||
+                        !CameraInterpolationReady(*app)))) return MMS_E_STALE;
+        std::shared_ptr<HistoryChange> change;
         if (camera) {
             if (channel < 0 || channel > 6) return MMS_E_ARGUMENT;
             CameraInterpolationOptions options;
@@ -159,32 +181,34 @@ bool TryApplyBoundInterpolation(MMDApp* app, HWND window, bool reset) noexcept {
                     std::array<std::uint8_t, 4>{app->state.lightA[lane], app->state.lightB[lane],
                         app->state.lightC[lane], app->state.lightD[lane]};
             }
-            std::shared_ptr<HistoryChange> change;
             if (auto result = PlanCameraInterpolationEdit(*app, options, change)) return result;
-            if (!change) return MMS_OK;
-            std::unique_ptr<SharedHistory::NativeTransaction> transaction;
-            if (auto result = history->PrepareNative(reset ? "Reset camera interpolation" : "Apply camera interpolation",
-                std::move(change), transaction)) return result;
-            if (auto result = history->CommitNative(std::move(transaction))) return result;
-            PublishBoundPoseEdit(*app, *history, false);
-            curve_host::NotifyRegistered(app, curve_host::Kind::Camera);
-            SelectionReeval(app);
-            SetFocus(window);
-            return MMS_OK;
+        } else {
+            if (channel < 0 || channel > bone_scale::kInterpBoneAll) return MMS_E_ARGUMENT;
+            BoneInterpolationOptions options;
+            options.channels = channel == bone_scale::kInterpBoneAll ? 31u : std::uint8_t(1u << channel);
+            for (unsigned lane = 0; lane < options.values.size(); ++lane) {
+                if (!(options.channels & (1u << lane))) continue;
+                options.values[lane] = reset ? bone_scale::LinearCurve() : bone_scale::Curve{
+                    app->state.lightA[lane], app->state.lightB[lane], app->state.lightC[lane], app->state.lightD[lane]};
+            }
+            if (auto result = PlanBoneInterpolationEdit(*app, slot, options, change)) return result;
         }
-        if (channel < 0 || channel > bone_scale::kInterpBoneAll) return MMS_E_ARGUMENT;
-        BoneInterpolationOptions options;
-        options.channels = channel == bone_scale::kInterpBoneAll ? 31u : std::uint8_t(1u << channel);
-        for (unsigned lane = 0; lane < options.values.size(); ++lane) {
-            if (!(options.channels & (1u << lane))) continue;
-            options.values[lane] = reset ? bone_scale::LinearCurve() : bone_scale::Curve{
-                app->state.lightA[lane], app->state.lightB[lane], app->state.lightC[lane], app->state.lightD[lane]};
-        }
-        std::shared_ptr<HistoryChange> change;
-        if (auto result = PlanBoneInterpolationEdit(*app, app->SelectedModelSlot(), options, change)) return result;
         if (!change) return MMS_OK;
-        if (auto result = CommitKeyChange(*app, *history, std::move(change),
-            reset ? "Reset bone interpolation" : "Apply bone interpolation", false, false)) return result;
+        const int timeline = camera ? -1 : int(slot);
+        if (!bound) {
+            if (auto r = GuardOrdinaryTimelineChange(*app, *history, timeline, change)) return r;
+        }
+        const auto label = camera ? (reset ? "Reset camera interpolation" : "Apply camera interpolation") :
+                                    (reset ? "Reset bone interpolation" : "Apply bone interpolation");
+        const auto kind = camera ? HistoryKind::GlobalKeys : HistoryKind::ModelKeys;
+        std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+        if (auto r = history->PrepareNative({label, kind}, std::move(change), transaction,
+                SharedHistory::NativeIntent::ExplicitCommit)) return r;
+        if (auto r = history->CommitNative(std::move(transaction))) return r;
+        if (!bound) DiscardOrdinaryTimelineRedo(*app, timeline);
+        PublishBoundPoseEdit(*app, *history, false);
+        if (camera) curve_host::NotifyRegistered(app, curve_host::Kind::Camera);
+        else curve_host::NotifyModelRegistered(app, false);
         // Win32 messages and optional editor callbacks run after publication.
         SelectionReeval(app);
         SetFocus(window);
@@ -201,7 +225,7 @@ bool TryDeleteTimelineKeys(MMDApp* app, bool selectedAtCurrentFrame) noexcept {
         history = NativeHistory(app);
     if (!history) return false;
     Boundary([&]() -> MmsResult {
-        const bool automatic = !global && IsDlgButtonChecked(app->MainWindow(), panel::kPhysicsFrameCheckbox) == BST_CHECKED;
+        const bool automatic = !global && curve_host::LinkAdjacent(*app);
         std::shared_ptr<HistoryChange> change;
         if (auto result = PlanSignedKeyDeletion(*app, *history, automatic, selectedAtCurrentFrame, change)) return result;
         if (!change) return MMS_OK;
@@ -244,7 +268,7 @@ bool TryDeleteUnusedBoundKeys(MMDApp* app, std::uint32_t& deleted, MmsResult& re
     if ((result = history->CheckNativeEdit()) != MMS_OK) return true;
     result = Boundary([&]() -> MmsResult {
         bake::ScopedUiInputGate gate;
-        const bool automatic = IsDlgButtonChecked(app->MainWindow(), panel::kPhysicsFrameCheckbox) == BST_CHECKED;
+        const bool automatic = curve_host::LinkAdjacent(*app);
         std::shared_ptr<HistoryChange> change; std::uint32_t count = 0;
         if (auto r = PlanUnusedModelKeyDeletion(*app, app->SelectedModelSlot(), automatic, change, count)) return r;
         if (!change) return MMS_OK;
@@ -277,7 +301,7 @@ bool TryScaleBoundBoneRange(MMDApp* app, HWND dialog) noexcept {
             std::floor(start) != start || std::floor(end) != end) return MMS_E_ARGUMENT;
         options.start = static_cast<std::uint32_t>(start);
         options.end = static_cast<std::uint32_t>(end);
-        options.automaticInterpolation = IsDlgButtonChecked(app->MainWindow(), panel::kPhysicsFrameCheckbox) == BST_CHECKED;
+        options.automaticInterpolation = curve_host::LinkAdjacent(*app);
         std::shared_ptr<HistoryChange> change;
         if (auto result = PlanModelRangeScale(*app, app->SelectedModelSlot(), options, change)) return result;
         const bool changed = bool(change);

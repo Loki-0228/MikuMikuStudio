@@ -1,6 +1,7 @@
 #include "physics_solver_registry.hpp"
 #include "common.hpp"
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -12,6 +13,7 @@ struct Registration {
     MmsPhysicsSolverV1 api;
     uint64_t capabilities = 0;
     std::wstring name;
+    std::string appliedSettings;
     std::vector<std::weak_ptr<World>> worlds;
 
     void Retire() noexcept {
@@ -32,6 +34,12 @@ thread_local bool drainingRetirements = false;
 thread_local World* firstRetired = nullptr;
 thread_local World* lastRetired = nullptr;
 thread_local MmsHandle next = 1, active = 0;
+thread_local std::uint64_t routingRevision = 0;
+void InvalidateRouting() noexcept {
+    // A world can be handed to a worker with a different thread-local registry.
+    static std::atomic<std::uint64_t> nextRevision{1};
+    routingRevision = nextRevision.fetch_add(1, std::memory_order_relaxed);
+}
 thread_local std::map<MmsHandle, std::shared_ptr<Registration>> registrations;
 
 template<class Callback> MmsResult Invoke(Callback call) noexcept {
@@ -111,6 +119,7 @@ MmsResult Register(const void* owner, const MmsPhysicsSolverV1* table, MmsHandle
         entry->name = name;
         registrations.emplace(next, std::move(entry));
         *out = next++;
+        InvalidateRouting();
         return MMS_OK;
     } catch (...) { return MMS_E_MEMORY; }
 }
@@ -135,6 +144,7 @@ MmsResult SelectFromHost(MmsHandle handle) noexcept {
     if (active == handle) return MMS_OK;
     const auto previous = active;
     active = handle;
+    InvalidateRouting();
     if (previous) registrations.find(previous)->second->Retire();
     return MMS_OK;
 }
@@ -145,6 +155,7 @@ MmsResult Unregister(const void* owner, MmsHandle handle) noexcept {
     if (active == handle) active = 0;
     registration->Retire();
     registrations.erase(handle);
+    InvalidateRouting();
     return MMS_OK;
 }
 bool RevokeOwner(const void* owner) noexcept {
@@ -155,11 +166,13 @@ bool RevokeOwner(const void* owner) noexcept {
         if (active == item->first) active = 0;
         entry->Retire();
         item = registrations.erase(item);
+        InvalidateRouting();
     }
     return true;
 }
 bool Busy() noexcept { return busy; }
 MmsHandle Active() noexcept { return active; }
+std::uint64_t RoutingRevision() noexcept { return routingRevision; }
 bool HasStatelessSoftSolver() noexcept {
     return false;
 }
@@ -209,15 +222,26 @@ MmsResult ApplyEngineSettings(MmsHandle handle, std::string_view json) noexcept 
     const auto registration = found->second;
     try {
         std::string text(json);
-        return Invoke([&] {
+        const auto result = Invoke([&] {
             return registration->api.applySettings(registration->api.user, text.empty() ? nullptr : text.c_str());
         });
+        if (result == MMS_OK) registration->appliedSettings.swap(text);
+        return result;
     } catch (...) { return MMS_E_FAILED; }
+}
+std::string AppliedEngineSettings(MmsHandle handle) {
+    const auto found = registrations.find(handle);
+    return found != registrations.end() ? found->second->appliedSettings : std::string{};
 }
 bool WantsMeshHulls(MmsHandle handle) noexcept {
     const auto found = registrations.find(handle);
     return !busy && found != registrations.end() &&
         (found->second->capabilities & MMS_PHYSICS_CAP_MESH_HULLS) != 0;
+}
+bool SupportsIncrementalSync(MmsHandle handle) noexcept {
+    const auto found = registrations.find(handle);
+    return !busy && found != registrations.end() &&
+        (found->second->capabilities & MMS_PHYSICS_CAP_INCREMENTAL_SYNC) != 0;
 }
 bool IsRegistered(MmsHandle handle) noexcept {
     return handle && registrations.find(handle) != registrations.end();

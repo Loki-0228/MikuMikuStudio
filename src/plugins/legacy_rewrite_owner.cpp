@@ -164,6 +164,9 @@ LegacyRewriteOwner::Target LegacyRewriteOwner::Capture(const Lease& request, voi
 LegacyRewriteOwner::Execution::Execution(std::shared_ptr<State> owner, std::shared_ptr<State> codeOwner,
         std::shared_ptr<void> storage, void* function)
     : owner_(std::move(owner)), codeOwner_(std::move(codeOwner)), storage_(std::move(storage)), function_(function) {}
+bool LegacyRewriteOwner::Target::Uses(const void* context) const noexcept {
+    return data_ && (data_->owner->context == context || data_->codeOwner->context == context);
+}
 LegacyRewriteOwner::Execution LegacyRewriteOwner::Target::Enter() const noexcept {
     if (!data_) return {};
     const SavedError error;

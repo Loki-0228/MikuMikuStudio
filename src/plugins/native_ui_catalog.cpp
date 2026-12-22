@@ -68,7 +68,7 @@ bool OwnedWindow(HWND window, DWORD thread) noexcept {
     return GetWindowThreadProcessId(window, &process) == thread && process == GetCurrentProcessId();
 }
 
-MmsResult Bounds(HWND window, HWND main, std::uint32_t dpi, MmsUiDirtyRectV1& out) noexcept {
+MmsResult Bounds(HWND window, HWND main, std::uint32_t dpi, HostUiCatalogEntry& entry) noexcept {
     const WindowDpiScope scope(main);
     RECT rectangle{};
     if (!GetWindowRect(window, &rectangle)) return MMS_E_FAILED;
@@ -77,7 +77,12 @@ MmsResult Bounds(HWND window, HWND main, std::uint32_t dpi, MmsUiDirtyRectV1& ou
         GetLastError() != ERROR_SUCCESS) return MMS_E_FAILED;
     if (rectangle.right < rectangle.left || rectangle.bottom < rectangle.top) return MMS_E_FAILED;
     const double scale = 96.0 / dpi;
-    out = {float(double(rectangle.left) * scale), float(double(rectangle.top) * scale),
+    entry.pixelBounds = true;
+    entry.leftPx = rectangle.left;
+    entry.topPx = rectangle.top;
+    entry.rightPx = rectangle.right;
+    entry.bottomPx = rectangle.bottom;
+    entry.bounds = {float(double(rectangle.left) * scale), float(double(rectangle.top) * scale),
         float((double(rectangle.right) - rectangle.left) * scale),
         float((double(rectangle.bottom) - rectangle.top) * scale)};
     return MMS_OK;
@@ -246,7 +251,14 @@ struct ControlSemantics {
     const char* label = nullptr;
     const char* commandId = nullptr;
     const char* propertyId = nullptr;
+    bool preferLabel = false;
 };
+
+// An arrow, a +/- glyph or a shared register caption does not identify the
+// destination. Publish the action label without changing the native caption.
+constexpr ControlSemantics ActionLabel(const char* label, const char* command) noexcept {
+    return {label, command, nullptr, true};
+}
 
 ControlSemantics SemanticMetadata(int id) noexcept {
     switch (id) {
@@ -311,34 +323,35 @@ ControlSemantics SemanticMetadata(int id) noexcept {
     case panel::kPhysicsCheckbox: return {"Model physics", nullptr, "mms.property.model.physics_enabled"};
     case panel::kRegisterFrameButton: return {"Register bone keyframe", "mms.command.model.bone_register", nullptr};
     case panel::kSelectUnregisteredButton: return {"Select unregistered bones", "mms.command.model.bone_select_unregistered", nullptr};
-    case 502: return {"Previous bone keyframe", "mms.command.model.bone_prev_keyframe", nullptr};
-    case 503: return {"Next bone keyframe", "mms.command.model.bone_next_keyframe", nullptr};
-    case panel::kMorphCombo0: return {"Eye morph selector", nullptr, "mms.property.model.morph_lane_0.target"};
-    case panel::kMorphSlider0: return {"Eye morph slider", nullptr, "mms.property.model.morph_lane_0.weight"};
-    case panel::kMorphEdit0: return {"Eye morph weight", nullptr, "mms.property.model.morph_lane_0.weight"};
-    case 507: return {"Previous eye morph keyframe", "mms.command.model.morph_lane_0.prev_keyframe", nullptr};
-    case 508: return {"Next eye morph keyframe", "mms.command.model.morph_lane_0.next_keyframe", nullptr};
-    case panel::kMorphCombo1: return {"Eyebrow morph selector", nullptr, "mms.property.model.morph_lane_1.target"};
-    case panel::kMorphSlider1: return {"Eyebrow morph slider", nullptr, "mms.property.model.morph_lane_1.weight"};
-    case panel::kMorphEdit1: return {"Eyebrow morph weight", nullptr, "mms.property.model.morph_lane_1.weight"};
-    case 512: return {"Previous eyebrow morph keyframe", "mms.command.model.morph_lane_1.prev_keyframe", nullptr};
-    case 513: return {"Next eyebrow morph keyframe", "mms.command.model.morph_lane_1.next_keyframe", nullptr};
+    case 502: return ActionLabel("Collapse bone panel", "mms.command.model.bone_panel.collapse");
+    case 503: return ActionLabel("Expand bone panel", "mms.command.model.bone_panel.expand");
+    // Match selectedMorphs[] and the four combo rows, independent of screen order.
+    case panel::kMorphCombo0: return {"Eyebrow morph selector", nullptr, "mms.property.model.morph_lane_0.target"};
+    case panel::kMorphSlider0: return {"Eyebrow morph slider", nullptr, "mms.property.model.morph_lane_0.weight"};
+    case panel::kMorphEdit0: return {"Eyebrow morph weight", nullptr, "mms.property.model.morph_lane_0.weight"};
+    case 507: return ActionLabel("Previous eyebrow morph", "mms.command.model.morph_lane_0.prev_target");
+    case 508: return ActionLabel("Next eyebrow morph", "mms.command.model.morph_lane_0.next_target");
+    case panel::kMorphCombo1: return {"Eye morph selector", nullptr, "mms.property.model.morph_lane_1.target"};
+    case panel::kMorphSlider1: return {"Eye morph slider", nullptr, "mms.property.model.morph_lane_1.weight"};
+    case panel::kMorphEdit1: return {"Eye morph weight", nullptr, "mms.property.model.morph_lane_1.weight"};
+    case 512: return ActionLabel("Previous eye morph", "mms.command.model.morph_lane_1.prev_target");
+    case 513: return ActionLabel("Next eye morph", "mms.command.model.morph_lane_1.next_target");
     case panel::kMorphCombo2: return {"Mouth morph selector", nullptr, "mms.property.model.morph_lane_2.target"};
     case panel::kMorphSlider2: return {"Mouth morph slider", nullptr, "mms.property.model.morph_lane_2.weight"};
     case panel::kMorphEdit2: return {"Mouth morph weight", nullptr, "mms.property.model.morph_lane_2.weight"};
-    case 517: return {"Previous mouth morph keyframe", "mms.command.model.morph_lane_2.prev_keyframe", nullptr};
-    case 518: return {"Next mouth morph keyframe", "mms.command.model.morph_lane_2.next_keyframe", nullptr};
+    case 517: return ActionLabel("Previous mouth morph", "mms.command.model.morph_lane_2.prev_target");
+    case 518: return ActionLabel("Next mouth morph", "mms.command.model.morph_lane_2.next_target");
     case panel::kMorphCombo3: return {"Other morph selector", nullptr, "mms.property.model.morph_lane_3.target"};
     case panel::kMorphSlider3: return {"Other morph slider", nullptr, "mms.property.model.morph_lane_3.weight"};
     case panel::kMorphEdit3: return {"Other morph weight", nullptr, "mms.property.model.morph_lane_3.weight"};
-    case 522: return {"Previous other morph keyframe", "mms.command.model.morph_lane_3.prev_keyframe", nullptr};
-    case 523: return {"Next other morph keyframe", "mms.command.model.morph_lane_3.next_keyframe", nullptr};
-    case 524: return {"Register eyebrow morph keyframe", "mms.command.model.morph_lane_1.register", nullptr};
-    case 525: return {"Register eye morph keyframe", "mms.command.model.morph_lane_0.register", nullptr};
-    case 526: return {"Register other morph keyframe", "mms.command.model.morph_lane_3.register", nullptr};
-    case 527: return {"Register mouth morph keyframe", "mms.command.model.morph_lane_2.register", nullptr};
-    case 528: return {"Previous morph keyframe", "mms.command.model.morph_prev_keyframe", nullptr};
-    case 529: return {"Next morph keyframe", "mms.command.model.morph_next_keyframe", nullptr};
+    case 522: return ActionLabel("Previous other morph", "mms.command.model.morph_lane_3.prev_target");
+    case 523: return ActionLabel("Next other morph", "mms.command.model.morph_lane_3.next_target");
+    case 524: return ActionLabel("Register eye morph keyframe", "mms.command.model.morph_lane_1.register");
+    case 525: return ActionLabel("Register eyebrow morph keyframe", "mms.command.model.morph_lane_0.register");
+    case 526: return ActionLabel("Register other morph keyframe", "mms.command.model.morph_lane_3.register");
+    case 527: return ActionLabel("Register mouth morph keyframe", "mms.command.model.morph_lane_2.register");
+    case 528: return ActionLabel("Collapse morph panel", "mms.command.model.morph_panel.collapse");
+    case 529: return ActionLabel("Expand morph panel", "mms.command.model.morph_panel.expand");
     case panel::kPhysicsFrameCheckbox: return {"Physics frame link", nullptr, "mms.property.model.physics_frame_link"};
     case int(curve_editor::kMorphCurve): return {"Eyebrow curve editor", "mms.command.model.open_morph_curve_editor_eyebrow", nullptr};
     case 32904: return {"Eye curve editor", "mms.command.model.open_morph_curve_editor_eye", nullptr};
@@ -362,8 +375,8 @@ ControlSemantics SemanticMetadata(int id) noexcept {
     case panel::kBoneRegisterCombo: return {"Camera parent bone", nullptr, "mms.property.camera.parent_bone"};
     case 451: return {"Reset camera", "mms.command.camera.reset", nullptr};
     case 452: return {"Register camera keyframe", "mms.command.camera.register", nullptr};
-    case 453: return {"Previous camera keyframe", "mms.command.camera.prev_keyframe", nullptr};
-    case 454: return {"Next camera keyframe", "mms.command.camera.next_keyframe", nullptr};
+    case 453: return ActionLabel("Collapse camera panel", "mms.command.camera.panel.collapse");
+    case 454: return ActionLabel("Expand camera panel", "mms.command.camera.panel.expand");
     case panel::kCameraRefBoneCheckbox: return {"Camera reference bone", nullptr, "mms.property.camera.ref_bone"};
     case panel::kFollowCameraCheckbox: return {"Camera follow", nullptr, "mms.property.camera.follow"};
     case panel::kPanOrbitCheckbox: return {"Camera pan orbit", nullptr, "mms.property.camera.pan_orbit"};
@@ -377,15 +390,15 @@ ControlSemantics SemanticMetadata(int id) noexcept {
     case panel::kLightDirSliderZ: case panel::kLightDirEditZ: return {"Light direction Z", nullptr, "mms.property.light.direction.z"};
     case 467: return {"Reset light", "mms.command.light.reset", nullptr};
     case 468: return {"Register light keyframe", "mms.command.light.register", nullptr};
-    case 469: return {"Previous light keyframe", "mms.command.light.prev_keyframe", nullptr};
-    case 470: return {"Next light keyframe", "mms.command.light.next_keyframe", nullptr};
+    case 469: return ActionLabel("Collapse light panel", "mms.command.light.panel.collapse");
+    case 470: return ActionLabel("Expand light panel", "mms.command.light.panel.expand");
     case panel::kSelfShadowRangeSlider: case panel::kSelfShadowRangeEdit: return {"Self-shadow range", nullptr, "mms.property.light.self_shadow_range"};
     case panel::kEditOffCheckbox: return {"Self-shadow off", "mms.command.light.self_shadow_off", nullptr};
     case panel::kEditMode1Checkbox: return {"Self-shadow mode 1", "mms.command.light.self_shadow_mode1", nullptr};
     case panel::kEditMode2Checkbox: return {"Self-shadow mode 2", "mms.command.light.self_shadow_mode2", nullptr};
     case 565: return {"Register self-shadow keyframe", "mms.command.light.self_shadow_register", nullptr};
-    case 566: return {"Previous self-shadow keyframe", "mms.command.light.self_shadow_prev_keyframe", nullptr};
-    case 567: return {"Next self-shadow keyframe", "mms.command.light.self_shadow_next_keyframe", nullptr};
+    case 566: return ActionLabel("Collapse self-shadow panel", "mms.command.light.self_shadow_panel.collapse");
+    case 567: return ActionLabel("Expand self-shadow panel", "mms.command.light.self_shadow_panel.expand");
     case panel::kAdaptiveShadowCheckbox: return {"Adaptive shadow resolution", nullptr, "mms.property.light.adaptive_shadow_resolution"};
     case panel::kShadowFilterCheckbox: return {"Shadow filtering", nullptr, "mms.property.light.shadow_filtering"};
 
@@ -407,8 +420,8 @@ ControlSemantics SemanticMetadata(int id) noexcept {
     case panel::kAccScaleYEdit: return {"Accessory opacity", nullptr, "mms.property.accessory.opacity"};
     case panel::kAccessoryShadowCheckbox: return {"Accessory shadow", nullptr, "mms.property.accessory.shadow"};
     case 487: return {"Register accessory keyframe", "mms.command.accessory.register", nullptr};
-    case 488: return {"Previous accessory keyframe", "mms.command.accessory.prev_keyframe", nullptr};
-    case 489: return {"Next accessory keyframe", "mms.command.accessory.next_keyframe", nullptr};
+    case 488: return ActionLabel("Collapse accessory panel", "mms.command.accessory.panel.collapse");
+    case 489: return ActionLabel("Expand accessory panel", "mms.command.accessory.panel.expand");
     case int(curve_editor::kAccessoryCurve): return {"Accessory curve editor", "mms.command.accessory.open_curve_editor", nullptr};
 
     // Viewport toolbar region
@@ -505,6 +518,7 @@ struct NativeUiCatalog::Impl {
                 self->installed = false; self->window = nullptr;
                 if (self->owner && self->main) {
                     self->owner->main = nullptr;
+                    self->owner->registry.Paint().Bind(nullptr);
                     self->owner->registry.Catalog().Suspend();
                 } else if (self->owner) self->owner->registry.Catalog().RetireInstance(self->instance);
                 if (!self->owner) {
@@ -520,6 +534,7 @@ struct NativeUiCatalog::Impl {
     UiRegistry& registry;
     const DWORD thread = GetCurrentThreadId();
     HWND main;
+    NativeEditorLayout editorLayout;
     std::shared_ptr<Observer> mainObserver;
     std::map<int, std::shared_ptr<Observer>> controls;
     std::map<std::string, std::shared_ptr<Observer>> windows;
@@ -528,16 +543,19 @@ struct NativeUiCatalog::Impl {
     std::uint64_t menuStructure = 0;
     std::vector<std::uint64_t> menuInstances;
 
-    Impl(UiRegistry& value, HWND window) : registry(value), main(window) {
+    Impl(UiRegistry& value, HWND window, NativeEditorLayout layout)
+        : registry(value), main(window), editorLayout(std::move(layout)) {
         if (!OwnedWindow(main, thread)) throw std::invalid_argument("native catalog owner window/thread");
         mainObserver = Observer::Create(*this, main, registry.NewPresentationInstance(), true);
         if (mainObserver->Install() != MMS_OK) throw std::runtime_error("native catalog owner lifetime observer");
+        registry.Paint().Bind(main);
     }
     ~Impl() {
         // The owning NativeUi adapter creates and destroys this module on its
         // UI thread. Detach observers before invalidating the published data.
         windows.clear(); controls.clear(); mainObserver.reset();
         registry.Catalog().Suspend();
+        registry.Paint().Bind(nullptr);
     }
 
     HostUiCatalogEntry Root(const char* id, const char* label, std::uint32_t scope) const {
@@ -585,7 +603,7 @@ struct NativeUiCatalog::Impl {
                 if (SendMessageW(window, BM_GETCHECK, 0, 0) == BST_CHECKED)
                     entry.state |= MMS_UI_CATALOG_STATE_CHECKED;
             }
-            if (const auto result = Bounds(window, main, dpi, entry.bounds)) return result;
+            if (const auto result = Bounds(window, main, dpi, entry)) return result;
             if (!observer->Current() || GetDlgItem(main, id) != window) return MMS_E_STALE;
             candidate.emplace(id, std::move(observer));
             publication.entries.push_back(std::move(entry));
@@ -593,7 +611,7 @@ struct NativeUiCatalog::Impl {
         };
         for (const auto& spec : ui::kControls) {
             const auto semantics = SemanticMetadata(spec.id);
-            std::string label = StaticLabel(spec);
+            std::string label = semantics.preferLabel ? std::string{} : StaticLabel(spec);
             if (label.empty() && semantics.label) label = semantics.label;
             if (const auto result = add(spec.id, std::move(label), semantics.commandId, semantics.propertyId)) return result;
         }
@@ -712,7 +730,7 @@ struct NativeUiCatalog::Impl {
                 MMS_UI_CATALOG_PRESENTATION | MMS_UI_CATALOG_BOUNDS;
             if (IsWindowEnabled(hwnd)) entry.state |= MMS_UI_CATALOG_STATE_ENABLED;
             if (IsWindowVisible(hwnd)) entry.state |= MMS_UI_CATALOG_STATE_VISIBLE;
-            if (const auto result = Bounds(hwnd, main, mainDpi, entry.bounds)) return result;
+            if (const auto result = Bounds(hwnd, main, mainDpi, entry)) return result;
             if (!observer->Current()) return MMS_E_STALE;
             if (id == kFloatingViewportId) {
                 floatingWindow = hwnd;
@@ -743,7 +761,8 @@ struct NativeUiCatalog::Impl {
         std::uint32_t ordinal = 0;
         const auto emit = [&](const char* id, const char* parentId, const char* label,
             const char* commandId, const char* propertyId, std::uint64_t instance,
-            const MmsUiDirtyRectV1& bounds, bool visible, bool enabled) {
+            const MmsUiDirtyRectV1& bounds, bool visible, bool enabled, const RECT* pixels = nullptr,
+            bool pointerInput = false, bool paintLayer = false) {
             HostUiCatalogEntry entry;
             entry.id = id;
             entry.parentId = parentId;
@@ -752,6 +771,18 @@ struct NativeUiCatalog::Impl {
             if (propertyId) entry.propertyId = propertyId;
             entry.instance = instance;
             entry.bounds = bounds;
+            // Floating HUD positions are relative to the floating client.
+            // Its local coordinates cannot be treated as main-client DIPs.
+            entry.localSpaceOnly = instance != mainObserver->instance;
+            entry.pointerInput = pointerInput;
+            entry.paintLayer = paintLayer;
+            if (pixels) {
+                entry.pixelBounds = true;
+                entry.leftPx = pixels->left;
+                entry.topPx = pixels->top;
+                entry.rightPx = pixels->right;
+                entry.bottomPx = pixels->bottom;
+            }
             entry.scope = MMS_UI_CATALOG_MAIN_CONTROLS;
             entry.kind = MMS_UI_BUTTON;
             entry.role = MMS_UI_CATALOG_ROLE_BUTTON;
@@ -765,26 +796,52 @@ struct NativeUiCatalog::Impl {
 
         const bool mainEnabled = IsWindowEnabled(main) != FALSE;
         const bool mainVisible = IsWindowVisible(main) != FALSE;
+        if (editorLayout) {
+            RECT client{};
+            if (!GetClientRect(main, &client)) return MMS_E_STALE;
+            const auto regions = editorLayout(client);
+            const bool shown = regions.visible && mainVisible && !IsIconic(main);
+            const auto editor = [&](const char* id, const char* label, const char* command,
+                                    const char* property, const RECT& rect, bool enabled, uint32_t part = 0) {
+                // Keep the original local origin even when the client clips a region.
+                RECT intersection{};
+                const bool visible = shown && IntersectRect(&intersection, &client, &rect);
+                emit(id, kHotspotsRoot, label, command, property, mainObserver->instance,
+                    toDipRect(float(rect.left), float(rect.top), float(rect.right), float(rect.bottom), mainDpi),
+                    visible, mainEnabled && enabled, &rect, true, true);
+                if (part) {
+                    auto axes = std::make_shared<HostTimelinePart>();
+                    axes->part = part;
+                    // Native timeline regions start inside the client. The
+                    // minimum sidebar can extend past a narrow window.
+                    axes->rightPx = visible ? intersection.right : rect.right;
+                    axes->bottomPx = visible ? intersection.bottom : rect.bottom;
+                    if (part != MMS_UI_TIMELINE_TRACKS)
+                        axes->columns.assign(regions.columns.begin(),
+                            std::lower_bound(regions.columns.begin(), regions.columns.end(), axes->rightPx));
+                    if (part != MMS_UI_TIMELINE_RULER)
+                        axes->rows.assign(regions.rows.begin(),
+                            std::lower_bound(regions.rows.begin(), regions.rows.end(), axes->bottomPx));
+                    publication.entries.back().timeline = std::move(axes);
+                }
+            };
+            editor("mms.catalog.main.hotspot.timeline.ruler", "Timeline ruler",
+                "mms.command.timeline.scrub_playhead", "mms.property.timeline.current_frame",
+                regions.ruler, regions.interactive, MMS_UI_TIMELINE_RULER);
+            editor("mms.catalog.main.hotspot.timeline.grid", "Timeline keyframe grid",
+                "mms.command.timeline.select_keyframe", nullptr, regions.grid, regions.interactive, MMS_UI_TIMELINE_GRID);
+            editor("mms.catalog.main.hotspot.timeline.tracks", "Timeline track list",
+                "mms.command.timeline.select_track", nullptr, regions.tracks, regions.interactive, MMS_UI_TIMELINE_TRACKS);
+            editor("mms.catalog.main.hotspot.interpolation.curve", "Interpolation curve",
+                "mms.command.bottom.edit_interpolation_curve", nullptr, regions.curve, regions.curveEditable);
+            auto& curve = publication.entries.back();
+            curve.curve = HostCurveClip{(std::min)(curve.rightPx, int32_t(client.right)),
+                                        (std::min)(curve.bottomPx, int32_t(client.bottom))};
+        }
         RECT vRect{}, hRect{};
         const bool haveTimeline = clientRectOf(GetDlgItem(main, panel::kTimelineVScroll), vRect) &&
             clientRectOf(GetDlgItem(main, panel::kTimelineHScroll), hRect);
         if (haveTimeline) {
-            const float rulerTop = float(vRect.top > 22 ? vRect.top - 22 : 0);
-            emit("mms.catalog.main.hotspot.timeline.ruler", kHotspotsRoot, "Timeline ruler",
-                "mms.command.timeline.scrub_playhead", "mms.property.timeline.current_frame",
-                mainObserver->instance,
-                toDipRect(float(hRect.left), rulerTop, float(hRect.right), float(vRect.top), mainDpi),
-                mainVisible, mainEnabled);
-            emit("mms.catalog.main.hotspot.timeline.grid", kHotspotsRoot, "Timeline keyframe grid",
-                "mms.command.timeline.select_keyframe", nullptr,
-                mainObserver->instance,
-                toDipRect(float(hRect.left), float(vRect.top), float(hRect.right), float(hRect.top), mainDpi),
-                mainVisible, mainEnabled);
-            emit("mms.catalog.main.hotspot.timeline.tracks", kHotspotsRoot, "Timeline track list",
-                "mms.command.timeline.select_track", nullptr,
-                mainObserver->instance,
-                toDipRect(0.0f, float(vRect.top), float(hRect.left), float(hRect.top), mainDpi),
-                mainVisible, mainEnabled);
             emit("mms.catalog.main.hotspot.layout.sidebar_divider", kHotspotsRoot, "Sidebar divider",
                 "mms.command.layout.resize_sidebar", nullptr,
                 mainObserver->instance,
@@ -938,6 +995,7 @@ struct NativeUiCatalog::Impl {
             publication.entries.push_back(std::move(entry));
         }
         const std::uint32_t mainDpi = WindowDpi(main);
+        publication.coordinateDpi = mainDpi;
         std::map<int, std::shared_ptr<Observer>> controlCandidate;
         if (const auto result = CaptureControls(publication, controlCandidate, mainDpi)) return result;
         std::map<std::string, std::shared_ptr<Observer>> windowCandidate;
@@ -955,12 +1013,14 @@ struct NativeUiCatalog::Impl {
         // backend publication. These swaps cannot fail or invoke providers.
         menu = std::move(captured); haveMenu = true; menuStructure = structure;
         menuInstances.swap(instances); controls.swap(controlCandidate); windows.swap(windowCandidate);
+        // Damage retired pixels only after the new catalog is fully live.
+        registry.Paint().Validate();
         return MMS_OK;
     }
 };
 
-NativeUiCatalog::NativeUiCatalog(UiRegistry& registry, HWND main)
-    : impl_(std::make_unique<Impl>(registry, main)) {}
+NativeUiCatalog::NativeUiCatalog(UiRegistry& registry, HWND main, NativeEditorLayout editorLayout)
+    : impl_(std::make_unique<Impl>(registry, main, std::move(editorLayout))) {}
 NativeUiCatalog::~NativeUiCatalog() = default;
 MmsResult NativeUiCatalog::Observe(const std::vector<NativeCatalogMenuAlias>& aliases) noexcept {
     return Boundary([&] { return impl_->Observe(aliases); });

@@ -159,6 +159,7 @@ struct NativeModelSourcePlan::State final : HistoryChange, std::enable_shared_fr
                 std::terminate();
             const ModelPath& expected = forward ? state->after : state->before;
             std::memcpy(mdl::Mdl(state->object)->path, expected.data(), sizeof(expected));
+            InvalidateSceneBind(state->object, MMS_CHANNEL_DRAW_ORDER);
             state->applied = forward; state->published = true; ++state->serial; consumed = true;
         }
 

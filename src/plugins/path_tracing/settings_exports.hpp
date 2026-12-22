@@ -83,6 +83,13 @@ inline void Materials(std::ostream& out, const std::vector<MaterialGroup>& model
             out << ",\n          \"toon\": " << (styles & UseToon ? "true" : "false")
                 << ",\n          \"sphereTexture\": " << (styles & UseSphere ? "true" : "false")
                 << ",\n          \"sphereMode\": " << material.sphereMode;
+            if (found != overrides.end() && found->second.HasLightingOverride()) {
+                for (const auto& field : takeoverFields) {
+                    out << ",\n          ";
+                    String(out, field.key);
+                    out << ": " << found->second.*field.field;
+                }
+            }
             if (found == overrides.end() || found->second.mode == Original) {
                 out << ",\n          \"mode\": \"original\"\n        }";
                 continue;

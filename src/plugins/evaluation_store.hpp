@@ -2,11 +2,14 @@
 #include "scene_store.hpp"
 #include "mesh_export_writer.hpp"
 #include <mms/edit.h>
+#include <mms/bone_curve_edit.h>
+#include "mikumikustudio/animation_curve.hpp"
 #include "mikumikustudio/evaluation_time.hpp"
 #include <array>
 #include <condition_variable>
 #include <thread>
 namespace mikumikustudio::bone_curve { class AuthoringState; }
+namespace mikumikustudio::negative_frames::authoring { class KeyData; }
 namespace mikumikustudio { struct BoneScenePhysicsSeed; }
 namespace mikumikustudio::physics_simulation { class Store; struct PoseInputs; }
 
@@ -25,6 +28,16 @@ struct CameraAuthorParent {
     uint32_t kind = MMS_CAMERA_MOTION_PARENT_UNRESOLVED;
 };
 using CameraAuthorParents = std::map<std::pair<int, int>, CameraAuthorParent>;
+// Both references belong to the frozen source. They name the same row for
+// exact and clamped samples. Only sparse authors need the registered pose.
+struct CameraSamplePoint {
+    const MmsCameraMotionKeyV1& left;
+    const MmsCameraMotionKeyV1& right;
+    int32_t floor;
+    uint64_t remainder, denominator;
+    double Frame() const noexcept;
+    MmsResult SampleRegistered(MmsCameraMotionSampleV1&) const noexcept;
+};
 struct CameraMotionData {
     MmsCameraMotionInfoV1 info{};
     std::vector<MmsCameraMotionKeyV1> keys;
@@ -37,8 +50,7 @@ struct CameraMotionData {
     std::shared_ptr<const CameraAuthorParents> authorParents;
     // Owns only detached curve/identity data. NOT_FOUND means use the registered
     // kernel for this interval; other errors must not fall back silently.
-    std::function<MmsResult(int32_t leftFrame, int32_t rightFrame, double frame, int32_t floor,
-        MmsCameraMotionSampleV1&)> sampleAuthors;
+    std::function<MmsResult(const CameraSamplePoint&, MmsCameraMotionSampleV1&)> sampleAuthors;
 };
 using EnvironmentKeys = std::array<std::vector<MmsEnvironmentMotionKeyV1>, 3>;
 struct FrozenEnvironmentTracks;
@@ -78,7 +90,16 @@ struct BoneMotionData {
     std::vector<MmsBoneMotionKeyV1> keys;
     std::vector<MmsBoneMotionIkV1> ik;
     std::shared_ptr<const bone_curve::AuthoringState> authored;
-    std::vector<std::shared_ptr<const void>> negativeAuthors;
+    // Sorted flat indices. Legacy linear rows have no owner. Keep the same
+    // immutable author for both stale-write checks and worker reads.
+    struct SignedAuthor {
+        uint32_t keyIndex;
+        std::shared_ptr<const negative_frames::authoring::KeyData> data;
+        bool operator==(const SignedAuthor& other) const noexcept {
+            return keyIndex == other.keyIndex && data == other.data;
+        }
+    };
+    std::vector<SignedAuthor> negativeAuthors;
 };
 struct MorphMotionBatchInput {
     MmsObjectRef object;
@@ -90,14 +111,18 @@ struct BoneMotionBatchInput {
     const BoneMotionData* motion;
     const MmsBoneMotionReplaceV1* range;
 };
+bool CopyBoneCurveKey(const animation_curve::Key&, MmsBoneCurveKeyV1&) noexcept;
 // Built only by a trusted UI-thread host. The callback owns immutable sampling
 // data; it must never capture a live model, plugin code or caller-owned memory.
 struct EvaluationData {
     MmsObjectRef object{};
-    uint64_t hostRevision = 0, retainedBytes = 0;
+    uint64_t hostRevision = 0, retainedBytes = 0, boneSceneRevision = 0;
     uint32_t channels = MMS_EVALUATION_CAP_BONE_CHANNELS;
     std::vector<MmsEvaluationBoneV1> bones;
     std::function<MmsResult(uint32_t index, double frame, MmsBoneChannelsV1&)> sample;
+    // Shares sample's immutable snapshot. This internal view is borrowed only
+    // while the source is pinned; callers receive copied scalar keys.
+    std::function<const std::array<animation_curve::Track, 9>*(uint32_t, bool&)> boneCurves;
     std::vector<MmsEvaluationMorphV1> morphs;
     std::function<MmsResult(uint32_t index, double frame, MmsMorphWeightV1&)> sampleMorph;
     std::vector<MmsEvaluationIkV1> ik;
@@ -169,6 +194,7 @@ public:
         uint64_t workspaceBytes = 0;
         bool exportingMesh = false;
         MmsHandle meshJob = 0;
+        uint32_t sampleJobs = 0;
         Client() = default;
         Client(const Client&) = delete;
         Client& operator=(const Client&) = delete;
@@ -188,6 +214,8 @@ public:
         std::shared_ptr<HistoryChange>*)>;
     using StageMotionBatch = std::function<MmsResult(const std::vector<BoneMotionBatchInput>&,
         const std::vector<MorphMotionBatchInput>&, std::shared_ptr<HistoryChange>&)>;
+    using BoneCurveEditor = std::function<MmsResult(const EvaluationData&, uint32_t,
+        const MmsBoneCurveHandleV1&, MmsBoneCurvePreviewV1&, std::shared_ptr<HistoryChange>*)>;
     using OpenAlembic = decltype(&CreateAlembicWriter);
     using OpenAccessoryCache = decltype(&CreateAccessoryProjectCacheWriter);
     using SamplePlaybackCache = std::function<MmsResult(const MmsPlaybackProjectMeshCacheRequestV1&,
@@ -219,7 +247,7 @@ public:
         ReplaceBoneMotionBatch replaceBoneMotionBatch = {}, OpenAlembic openAlembic = nullptr,
         OpenAlembic openProjectCache = nullptr, CacheRevision cacheRevision = nullptr, PublishProjectCache publishProjectCache = {},
         bool accessoryMesh = false, OpenAccessoryCache openAccessoryCache = nullptr, SamplePlaybackCache samplePlaybackCache = {},
-        StageMotionBatch stageMotionBatch = {});
+        StageMotionBatch stageMotionBatch = {}, BoneCurveEditor boneCurveEditor = {});
     ~EvaluationStore();
     EvaluationStore(const EvaluationStore&) = delete;
     EvaluationStore& operator=(const EvaluationStore&) = delete;
@@ -264,6 +292,9 @@ public:
         return SupportsPositiveEnvironmentCurveWrite() && bool(replaceEnvironmentTail_);
     }
     bool SupportsMotionWrite() const noexcept { return bool(replaceMotion_); }
+    bool SupportsBoneCurveEdit() const noexcept { return bool(boneCurveEditor_); }
+    MmsResult PreviewBoneCurve(Client&, MmsHandle, const MmsBoneCurveHandleV1*, MmsBoneCurvePreviewV1*);
+    MmsResult StageBoneCurve(Client&, MmsHandle, const MmsBoneCurveHandleV1*, std::shared_ptr<HistoryChange>&);
     bool SupportsMorphMotionWrite() const noexcept { return bool(replaceMorphMotion_); }
     bool SupportsMotionBatch() const noexcept { return bool(stageMotionBatch_); }
     MmsResult StageCombinedMotion(Client&, const MmsMotionBatchV1*, std::shared_ptr<HistoryChange>&);
@@ -287,6 +318,7 @@ public:
 private:
     struct Payload;
     struct MeshJob;
+    struct SampleJob;
     struct Entry { Client* owner; std::shared_ptr<const Payload> data; };
     Capture capture_;
     CaptureChannels captureChannels_;
@@ -310,6 +342,9 @@ private:
     ReplaceAccessoryTail replaceAccessoryTail_;
     ReplaceBoneMotionBatch replaceBoneMotionBatch_;
     StageMotionBatch stageMotionBatch_;
+    BoneCurveEditor boneCurveEditor_;
+    MmsResult EditBoneCurve(Client&, MmsHandle, const MmsBoneCurveHandleV1*, MmsBoneCurvePreviewV1&,
+        std::shared_ptr<HistoryChange>*);
     OpenAlembic openAlembic_ = nullptr;
     OpenAlembic openProjectCache_ = nullptr;
     OpenAccessoryCache openAccessoryCache_ = nullptr;
@@ -325,6 +360,10 @@ private:
     std::condition_variable meshWake_;
     std::thread meshWorker_;
     bool meshStopping_ = false;
+    std::map<MmsHandle, std::unique_ptr<SampleJob>> sampleJobs_;
+    std::condition_variable sampleWake_;
+    std::thread sampleWorker_;
+    bool sampleStopping_ = false;
     uint64_t next_ = (uint64_t(1) << 62) | 1u, captureId_ = 1, totalBytes_ = 0;
     uint64_t totalWorkspaceBytes_ = 0;
     bool acquiring_ = false;
@@ -415,7 +454,16 @@ private:
     MmsResult SceneModelAt(Client&, MmsHandle, uint32_t, MmsEvaluationSceneModelV1*);
     MmsResult SceneBoneAt(Client&, MmsHandle, uint32_t, uint32_t, MmsEvaluationSceneBoneV1*);
     MmsResult EvaluateFrame(Client&, const MmsEvaluationFrameQueryV1*, MmsHandle*, bool signedScene = false,
-        const physics_simulation::PoseInputs* physics = nullptr);
+        const physics_simulation::PoseInputs* physics = nullptr, SampleJob* batch = nullptr);
+    MmsResult SampleCapabilities(Client&, MmsSampleCapsV1*);
+    MmsResult RequestSamples(Client&, const MmsSampleRequestV1*, MmsHandle*);
+    MmsResult QuerySamples(Client&, MmsHandle, MmsSampleJobInfoV1*);
+    MmsResult ReadSample(Client&, MmsHandle, uint32_t, MmsSampleResultV1*);
+    MmsResult StopSamples(Client&, MmsHandle, bool release);
+    SampleJob* FindSamples(Client&, MmsHandle);
+    void SampleWorker();
+    void DestroySamples(std::unique_ptr<SampleJob>);
+    void RetireSamples(Client&, std::unique_lock<std::mutex>&);
     MmsResult InspectPhysicsBakeSource(Client&, MmsHandle, uint64_t generation, uint64_t revision,
         bool needsSigned, std::shared_ptr<const EvaluationSceneModels>&);
     MmsResult DescribeFrame(Client&, MmsHandle, MmsEvaluationFrameInfoV1*);

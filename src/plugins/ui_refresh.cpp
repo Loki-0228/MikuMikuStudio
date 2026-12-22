@@ -77,10 +77,44 @@ MmsResult Invalidate(const RefreshPresentation& target, bool whole, const std::v
     return !any || InvalidateRgn(target.window, region, FALSE) ? MMS_OK : MMS_E_FAILED;
 }
 }
+// Native layers already carry an authorized, transformed, pixel-exact target.
+// Keep them out of the plugin registration tree. The window manager merges
+// disjoint damage without invalidating the viewport between the two boxes.
+MmsResult UiRefreshQueue::PaintDamage(HWND main, const RECT& previous, const RECT& next) const noexcept {
+    if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
+    if (!main) return MMS_E_NOT_READY;
+    // A moving marker usually shifts along one axis. Coalesce only when
+    // the exact union is a rectangle, never across an undamaged gap.
+    if (!IsRectEmpty(&previous)) {
+        if ((previous.top == next.top && previous.bottom == next.bottom &&
+             previous.right >= next.left && next.right >= previous.left) ||
+            (previous.left == next.left && previous.right == next.right &&
+             previous.bottom >= next.top && next.bottom >= previous.top)) {
+            RECT combined{};
+            UnionRect(&combined, &previous, &next);
+            return InvalidateRect(main, &combined, FALSE) ? MMS_OK : MMS_E_FAILED;
+        }
+        if (!InvalidateRect(main, &previous, FALSE)) return MMS_E_FAILED;
+    }
+    if (!IsRectEmpty(&next) && !InvalidateRect(main, &next, FALSE)) return MMS_E_FAILED;
+    return MMS_OK;
+}
+
 struct UiRefreshQueue::Target {
     RefreshPresentation presentation;
+    Registration registration;
+    bool OwnedBy(const RefreshClient& source) const noexcept { return registration.Allows(source, presentation.owner); }
     std::uint64_t generation = 0, geometry = 0, stateProviderRevision = 0;
     bool suspended = false;
+    bool panelGeometryChanged = false;
+    void CopyGeometry(MmsUiGeometrySnapshotV1& snapshot) const noexcept {
+        snapshot.geometryRevision = geometry;
+        snapshot.originPx = {Origin(presentation, false), Origin(presentation, true)};
+        snapshot.widthDip = presentation.width;
+        snapshot.heightDip = presentation.height;
+        snapshot.targetDpi = presentation.dpi;
+        snapshot.clientDpi = presentation.coordinateDpi;
+    }
     bool Ready() const noexcept { return !suspended && (MenuTarget(presentation) ?
         presentation.menu && presentation.menuCookie && presentation.menuItem : presentation.window &&
         (presentation.container || (presentation.width > 0 && presentation.height > 0))); }
@@ -199,7 +233,7 @@ UiRefreshQueue::UiRefreshQueue(UiRegistry& registry) : registry_(registry),
             const auto found = targets_.find(ref.element);
             if (ref.projectEpoch != epoch_ || found == targets_.end() || found->second.generation != ref.instanceGeneration) return MMS_E_STALE;
             const auto& p = found->second.presentation;
-            if (client.owner == "mms" || p.owner != client.owner) return MMS_E_ARGUMENT;
+            if (!found->second.OwnedBy(client)) return MMS_E_ARGUMENT;
             if (p.container || MenuTarget(p)) return MMS_E_UNSUPPORTED;
             if (!IsWindow(p.window)) return MMS_E_STALE;
             const uint32_t supported = MMS_UI_REFRESH_DATA | MMS_UI_REFRESH_REPAINT |
@@ -214,7 +248,7 @@ UiRefreshQueue::UiRefreshQueue(UiRegistry& registry) : registry_(registry),
             const auto target = targets_.find(ref.element);
             if (ref.projectEpoch != epoch_ || target == targets_.end() || target->second.generation != ref.instanceGeneration) return MMS_E_STALE;
             const auto& t = target->second;
-            if (client.owner == "mms" || t.presentation.owner != client.owner) return MMS_E_ARGUMENT;
+            if (!t.OwnedBy(client)) return MMS_E_ARGUMENT;
             if (t.suspended || (!MenuTarget(t.presentation) && !t.presentation.window)) return MMS_E_NOT_READY;
             if (!MenuTarget(t.presentation) && !IsWindow(t.presentation.window)) return MMS_E_STALE;
             if (MenuTarget(t.presentation) && (!t.Ready() || scope == MMS_UI_REFRESH_SUBTREE)) return MMS_E_UNSUPPORTED;
@@ -326,7 +360,7 @@ MmsResult UiRefreshQueue::CheckPropertyRefreshTarget(RefreshClient& client, cons
     if (ref.projectEpoch != epoch_ || found == targets_.end() || found->second.generation != ref.instanceGeneration) return MMS_E_STALE;
     const auto& target = found->second; const auto& p = target.presentation;
     if (!property || property->owner != ui || p.propertyRecord != property || !registry_.IsPropertyInputTargetCurrent(ref.element, property.get())) return MMS_E_ARGUMENT;
-    if (p.owner != client.owner) return MMS_E_ARGUMENT;
+    if (!target.OwnedBy(client)) return MMS_E_ARGUMENT;
     if (!IsWindow(p.window)) return MMS_E_STALE;
     if (!p.propertyDataRefresh || !propertyData_ || p.container || p.kind != MMS_UI_INPUT) return MMS_E_UNSUPPORTED;
     const uint32_t supported = MMS_UI_REFRESH_DATA | MMS_UI_REFRESH_REPAINT |
@@ -398,7 +432,7 @@ MmsResult UiRefreshQueue::CollectScopedTargetsLocked(RefreshClient& client, cons
     std::vector<MmsUiTargetRefV1>& members, uint64_t& dependencyRevision, uint32_t& blocked) const {
     const auto seed = targets_.find(ref.element);
     if (ref.projectEpoch != epoch_ || seed == targets_.end() || seed->second.generation != ref.instanceGeneration ||
-        seed->second.presentation.owner != client.owner || (!MenuTarget(seed->second.presentation) && !IsWindow(seed->second.presentation.window))) return MMS_E_STALE;
+        !seed->second.OwnedBy(client) || (!MenuTarget(seed->second.presentation) && !IsWindow(seed->second.presentation.window))) return MMS_E_STALE;
     if (!topologyReady_ || seed->second.suspended) blocked |= MMS_UI_REFRESH_SUBSCRIPTION_WAIT_TARGET;
     if (scope == MMS_UI_REFRESH_DEPENDENTS) {
         const auto result = dependencies_->Capture(client, ref, members, dependencyRevision);
@@ -415,9 +449,9 @@ MmsResult UiRefreshQueue::CollectScopedTargetsLocked(RefreshClient& client, cons
     }
     for (const auto& member : members) {
         const auto target = targets_.find(member.element); const auto node = tree_.find(member.element);
-        if (node == tree_.end() || node->second.owner != client.owner) { blocked |= MMS_UI_REFRESH_SUBSCRIPTION_WAIT_GRAPH; continue; }
+        if (node == tree_.end() || !node->second.OwnedBy(client)) { blocked |= MMS_UI_REFRESH_SUBSCRIPTION_WAIT_GRAPH; continue; }
         if (scope == MMS_UI_REFRESH_SUBTREE && node->second.kind == MMS_UI_GROUP) continue;
-        if (target == targets_.end() || target->second.suspended || (!MenuTarget(target->second.presentation) && !IsWindow(target->second.presentation.window))) blocked |= MMS_UI_REFRESH_SUBSCRIPTION_WAIT_TARGET;
+        if (target == targets_.end() || !target->second.OwnedBy(client) || target->second.suspended || (!MenuTarget(target->second.presentation) && !IsWindow(target->second.presentation.window))) blocked |= MMS_UI_REFRESH_SUBSCRIPTION_WAIT_TARGET;
     }
     return MMS_OK;
 }
@@ -449,7 +483,7 @@ MmsResult UiRefreshQueue::CheckPropertyScopedSeed(RefreshClient& client, const M
     const auto found = targets_.find(ref.element);
     if (ref.projectEpoch != epoch_ || found == targets_.end() || found->second.generation != ref.instanceGeneration) return MMS_E_STALE;
     const auto& target = found->second; const auto& p = target.presentation;
-    if (client.owner == "mms" || p.owner != client.owner) return MMS_E_ARGUMENT;
+    if (!target.OwnedBy(client)) return MMS_E_ARGUMENT;
     if (target.suspended || (!MenuTarget(p) && !p.window)) return MMS_E_NOT_READY;
     if (!MenuTarget(p) && !IsWindow(p.window)) return MMS_E_STALE;
     if (MenuTarget(p) && (!target.Ready() || scope == MMS_UI_REFRESH_SUBTREE)) return MMS_E_UNSUPPORTED;
@@ -505,14 +539,14 @@ void UiRefreshQueue::SetPropertyData(std::function<MmsResult(MmsHandle, const st
     if (PendingSubscriptionsLocked()) SignalSubscriptionWakeLocked();
 }
 bool UiRefreshQueue::HasStateContent() const { std::lock_guard<std::mutex> lock(mutex_); return bool(stateContent_); }
-MmsResult UiRefreshQueue::CheckStateContentTarget(const std::string& owner, const MmsUiTargetRefV1& ref) const {
+MmsResult UiRefreshQueue::CheckStateContentTarget(const UiClient& owner, const MmsUiTargetRefV1& ref) const {
     if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
     if (!Valid(&ref) || !ref.element || !ref.instanceGeneration || !ref.projectEpoch) return MMS_E_ARGUMENT;
     std::lock_guard<std::mutex> lock(mutex_);
     const auto found = targets_.find(ref.element);
     if (ref.projectEpoch != epoch_ || found == targets_.end() || found->second.generation != ref.instanceGeneration) return MMS_E_STALE;
     const auto& target = found->second;
-    if (owner == "mms" || owner != target.presentation.owner) return MMS_E_ARGUMENT;
+    if (target.registration.client != &owner || owner.id != target.presentation.owner || owner.id == "mms") return MMS_E_ARGUMENT;
     if (!stateContent_ || !target.presentation.stateRefresh) return MMS_E_UNSUPPORTED;
     if (!MenuTarget(target.presentation) && !IsWindow(target.presentation.window)) return MMS_E_STALE;
     return target.ReadyFor(MMS_UI_REFRESH_STATE | MMS_UI_REFRESH_LAYOUT) ? MMS_OK : MMS_E_NOT_READY;
@@ -594,7 +628,7 @@ MmsResult UiRefreshQueue::RegisterDependency(RefreshClient& client, const MmsUiR
         const auto target = targets_.find(ref.element);
         if (ref.projectEpoch != epoch_ || target == targets_.end() || target->second.generation != ref.instanceGeneration) return MMS_E_STALE;
         const auto& t = target->second;
-        if (t.presentation.owner != client.owner) return MMS_E_ARGUMENT;
+        if (!t.OwnedBy(client)) return MMS_E_ARGUMENT;
         // Zero-sized retained layout targets are valid endpoints. No query or
         // registration mounts a surface or bypasses an in-progress layout.
         if (t.suspended || (!MenuTarget(t.presentation) && !t.presentation.window)) return MMS_E_NOT_READY;
@@ -654,7 +688,7 @@ MmsResult UiRefreshQueue::Capabilities(RefreshClient& client, MmsUiRefreshCapabi
     return MMS_OK;
 }
 bool UiRefreshQueue::CatalogTarget(MmsHandle handle, MmsUiTargetRefV1& ref,
-    MmsUiDirtyRectV1& bounds, bool& visible, bool& menu) const {
+    MmsUiDirtyRectV1& bounds, bool& visible, bool& menu, MmsUiGeometrySnapshotV1* geometry) const {
     if (GetCurrentThreadId() != thread_) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     const auto found = targets_.find(handle);
@@ -663,7 +697,27 @@ bool UiRefreshQueue::CatalogTarget(MmsHandle handle, MmsUiTargetRefV1& ref,
     const auto& p = target.presentation;
     ref = {Header<MmsUiTargetRefV1>(), handle, target.generation, epoch_};
     bounds = {p.x, p.y, p.width, p.height}; visible = p.visible; menu = MenuTarget(p);
+    if (geometry && !menu) target.CopyGeometry(*geometry);
     return true;
+}
+MmsResult UiRefreshQueue::PanelGeometry(const MmsUiTargetRefV1& ref, const UiClient& owner,
+    HWND root, uint64_t instance, MmsUiGeometrySnapshotV1& out, HWND& host) const {
+    if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (ref.projectEpoch != epoch_) return MMS_E_STALE;
+    const auto found = targets_.find(ref.element);
+    if (found == targets_.end()) return MMS_E_NOT_READY;
+    const auto& target = found->second;
+    const auto& p = target.presentation;
+    if (target.generation != ref.instanceGeneration || p.instance != instance || p.window != root)
+        return MMS_E_STALE;
+    if (p.kind != MMS_UI_PANEL || target.registration.client != &owner || p.owner != owner.id || p.container) return MMS_E_UNSUPPORTED;
+    if (!target.Ready() || !p.visible || !p.coordinateWindow || !p.pixelOrigin) return MMS_E_NOT_READY;
+    out.h = Header<MmsUiGeometrySnapshotV1>();
+    out.target = {Header<MmsUiTargetRefV1>(), ref.element, target.generation, epoch_};
+    target.CopyGeometry(out);
+    host = p.coordinateWindow;
+    return MMS_OK;
 }
 MmsResult UiRefreshQueue::GetTarget(RefreshClient& client, MmsHandle handle, MmsUiRefreshTargetV1* out) {
     if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
@@ -672,14 +726,14 @@ MmsResult UiRefreshQueue::GetTarget(RefreshClient& client, MmsHandle handle, Mms
     const ElementRecord* element = nullptr;
     for (const auto& entry : registry_.elements) if (entry.second.handle == handle) { element = &entry.second; break; }
     if (!element) return MMS_E_STALE;
-    if (String(element->desc.ownerPlugin) != client.owner || client.owner == "mms") return MMS_E_ARGUMENT;
+    if (!Registration{element->owner, element->layoutGroup}.Allows(client, String(element->desc.ownerPlugin))) return MMS_E_ARGUMENT;
     if (element->desc.kind != MMS_UI_BUTTON && element->desc.kind != MMS_UI_PANEL &&
         element->desc.kind != MMS_UI_GROUP && element->desc.kind != MMS_UI_SEPARATOR && element->desc.kind != MMS_UI_INPUT &&
         element->desc.kind != MMS_UI_MENU && element->desc.kind != MMS_UI_MENU_ITEM) return MMS_E_UNSUPPORTED;
     std::lock_guard<std::mutex> lock(mutex_);
     const auto found = targets_.find(handle); if (found == targets_.end()) return MMS_E_NOT_READY;
     const auto& t = found->second;
-    if (t.presentation.owner != client.owner) return MMS_E_STALE;
+    if (!t.OwnedBy(client)) return MMS_E_STALE;
     const MmsUiTargetRefV1 ref{Header<MmsUiTargetRefV1>(), handle, t.generation, epoch_};
     uint32_t kinds = 0;
     auto handles = topologyReady_ && tree_.count(handle) ? SubtreeLocked(handle) : std::vector<MmsHandle>{handle};
@@ -692,7 +746,7 @@ MmsResult UiRefreshQueue::GetTarget(RefreshClient& client, MmsHandle handle, Mms
     }
     for (const auto member : handles) {
         const auto current = targets_.find(member);
-        if (current == targets_.end() || current->second.presentation.owner != client.owner || current->second.presentation.container) continue;
+        if (current == targets_.end() || !current->second.OwnedBy(client) || current->second.presentation.container) continue;
         const auto& p = current->second.presentation;
         if (MenuTarget(p)) { kinds |= p.stateRefresh ? MMS_UI_REFRESH_STATE : 0; continue; }
         const MmsUiTargetRefV1 memberRef{Header<MmsUiTargetRefV1>(), member, current->second.generation, epoch_};
@@ -760,7 +814,7 @@ MmsResult UiRefreshQueue::Request(RefreshClient& client, const MmsUiRefreshReque
     if (ticket.target.projectEpoch != epoch_) return MMS_E_STALE;
     const auto target = targets_.find(ticket.target.element);
     if (target == targets_.end() || target->second.generation != ticket.target.instanceGeneration) return MMS_E_STALE;
-    if (target->second.presentation.owner != client.owner || client.owner == "mms") return MMS_E_ARGUMENT;
+    if (!target->second.OwnedBy(client)) return MMS_E_ARGUMENT;
     if (ticket.scope != MMS_UI_REFRESH_DEPENDENTS && MenuTarget(target->second.presentation) &&
         (ticket.kinds != MMS_UI_REFRESH_STATE || ticket.expectedGeometry || !ticket.rects.empty())) return MMS_E_UNSUPPORTED;
     if (ticket.scope == MMS_UI_REFRESH_SELF) {
@@ -805,7 +859,7 @@ MmsResult UiRefreshQueue::Request(RefreshClient& client, const MmsUiRefreshReque
         for (const auto handle : handles) {
             const auto node = tree_.find(handle);
             if (node == tree_.end()) return MMS_E_STALE;
-            if (node->second.owner != client.owner) return MMS_E_ARGUMENT;
+            if (!node->second.OwnedBy(client)) return MMS_E_ARGUMENT;
             const auto kind = node->second.kind;
             if (kind != MMS_UI_BUTTON && kind != MMS_UI_PANEL && kind != MMS_UI_SEPARATOR && kind != MMS_UI_INPUT && kind != MMS_UI_MENU && kind != MMS_UI_MENU_ITEM &&
                 !(ticket.scope == MMS_UI_REFRESH_DEPENDENTS && kind == MMS_UI_GROUP)) continue;
@@ -818,7 +872,7 @@ MmsResult UiRefreshQueue::Request(RefreshClient& client, const MmsUiRefreshReque
                 continue; // An unmounted target cannot have a valid DATA binding.
             }
             const auto& t = current->second; const auto& p = t.presentation;
-            if (p.owner != client.owner || (p.container && ticket.scope != MMS_UI_REFRESH_DEPENDENTS)) return MMS_E_STALE;
+            if (!t.OwnedBy(client) || (p.container && ticket.scope != MMS_UI_REFRESH_DEPENDENTS)) return MMS_E_STALE;
             if (!ticket.whole && !SameCoordinateSpace(target->second.presentation, p)) return MMS_E_NOT_READY;
             const MmsUiTargetRefV1 ref{Header<MmsUiTargetRefV1>(), handle, t.generation, epoch_};
             if (ticket.scope == MMS_UI_REFRESH_DEPENDENTS) {
@@ -972,7 +1026,7 @@ void UiRefreshQueue::SyncTopology() noexcept {
             if (element.nativeObserved) continue;
             const auto parent = registry_.elements.find(String(registry_.EffectiveParent(element)));
             candidate.emplace(element.handle, TreeNode{parent == registry_.elements.end() ? 0 : parent->second.handle,
-                String(element.desc.ownerPlugin), element.desc.kind});
+                String(element.desc.ownerPlugin), element.desc.kind, {element.owner, element.layoutGroup}});
         }
         std::lock_guard<std::mutex> lock(mutex_);
         if (!topologyReady_ || candidate != tree_) {
@@ -981,7 +1035,8 @@ void UiRefreshQueue::SyncTopology() noexcept {
             const bool committed = candidate != tree_;
             for (const auto& prior : tree_) {
                 const auto current = candidate.find(prior.first);
-                if (current == candidate.end() || current->second.owner != prior.second.owner || current->second.kind != prior.second.kind)
+                if (current == candidate.end() || current->second.owner != prior.second.owner || current->second.kind != prior.second.kind ||
+                    !(current->second.registration == prior.second.registration))
                     dependencies_->InvalidateTarget(prior.first);
             }
             tree_.swap(candidate); ++topologyRevision_; topologyReady_ = true;
@@ -1058,6 +1113,7 @@ void UiRefreshQueue::SyncTargets(const std::vector<RefreshPresentation>& present
     if (presentations.size() > 8192) throw std::bad_alloc();
     SyncTopology();
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!topologyReady_) throw std::bad_alloc();
     std::map<MmsHandle, Target> candidate;
     for (const auto& item : targets_) if (MenuTarget(item.second.presentation) != menus) candidate.emplace(item);
     for (const auto& p : presentations) {
@@ -1068,13 +1124,17 @@ void UiRefreshQueue::SyncTargets(const std::vector<RefreshPresentation>& present
             p.width < 0 || p.height < 0 || p.width > 1048576 || p.height > 1048576) throw std::invalid_argument("refresh presentation");
         const auto old = targets_.find(p.element);
         Target target; target.presentation = p;
+        const auto node = tree_.find(p.element);
+        if (node != tree_.end() && node->second.owner == p.owner) target.registration = node->second.registration;
         const bool sameInstance = old != targets_.end() && old->second.presentation.owner == p.owner &&
+            old->second.registration == target.registration &&
             old->second.presentation.instance == p.instance && old->second.presentation.window == p.window &&
             old->second.presentation.menu == p.menu && old->second.presentation.menuCookie == p.menuCookie && old->second.presentation.menuItem == p.menuItem;
         if (!nextGeneration_ || !nextGeometry_) throw std::bad_alloc();
         target.generation = sameInstance ? old->second.generation : nextGeneration_++;
         target.stateProviderRevision = sameInstance ? old->second.stateProviderRevision : 0;
-        const bool sameGeometry = sameInstance && RectangleGeometry(old->second.presentation).Same(p) && old->second.presentation.visible == p.visible;
+        const bool sameGeometry = sameInstance && !old->second.panelGeometryChanged &&
+            RectangleGeometry(old->second.presentation).Same(p) && old->second.presentation.visible == p.visible;
         target.geometry = menus ? 0 : sameGeometry ? old->second.geometry : nextGeometry_++;
         if (!candidate.emplace(p.element, std::move(target)).second) throw std::invalid_argument("duplicate refresh target");
     }
@@ -1109,6 +1169,34 @@ void UiRefreshQueue::SyncTargets(const std::vector<RefreshPresentation>& present
         if (entry.second.Ready()) bindings_->ScopedTargetPublished(entry.first, providerChanged);
     }
     if (PendingSubscriptionsLocked()) SignalSubscriptionWakeLocked();
+}
+MmsResult UiRefreshQueue::AdvancePanelMapping(const MmsUiTargetRefV1& ref, uint64_t instance, uint64_t revision) noexcept {
+    if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = targets_.find(ref.element);
+    if (ref.projectEpoch != epoch_ || it == targets_.end()) return MMS_E_STALE;
+    auto& target = it->second;
+    if (target.generation != ref.instanceGeneration || target.presentation.instance != instance ||
+        target.geometry != revision) return MMS_E_STALE;
+    if (!target.Ready() || !target.presentation.visible) return MMS_E_NOT_READY;
+    if (!nextGeometry_) return MMS_E_MEMORY;
+    target.geometry = nextGeometry_++;
+    return MMS_OK;
+}
+bool UiRefreshQueue::SuspendPanelGeometry(MmsHandle element, uint64_t instance, bool managedHide) noexcept {
+    if (GetCurrentThreadId() != thread_) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = targets_.find(element);
+    if (it == targets_.end() || it->second.presentation.instance != instance) return false;
+    auto& target = it->second;
+    // Remember a real transition even if layout fails and restores the
+    // previous rectangle. An ordinary no-op layout only suspends targets.
+    target.panelGeometryChanged = true;
+    // A state-only visibility transaction validates its old ticket until
+    // PublishVisibility advances the revision. It already owns the hide.
+    if (target.suspended || managedHide) return false;
+    target.suspended = true;
+    return true;
 }
 void UiRefreshQueue::InvalidateTarget(MmsHandle element) noexcept {
     std::lock_guard<std::mutex> lock(mutex_); targets_.erase(element);
@@ -1461,7 +1549,10 @@ void UiRefreshQueue::Drain() {
                         auto& target = targets_.at(group.ref.element);
                         const auto result = registry_.PublishVisibility(group.ref.element, shown);
                         if (result) { target.suspended = true; return result; }
-                        if (target.presentation.visible != shown) target.geometry = nextGeometry_++;
+                        if (target.presentation.visible != shown) {
+                            target.geometry = nextGeometry_++;
+                            target.panelGeometryChanged = false;
+                        }
                         target.presentation.visible = shown; target.presentation.stateVisible = state.visible != 0;
                         group.target.geometry = target.geometry;
                         group.target.presentation.visible = shown; group.target.presentation.stateVisible = state.visible != 0;
@@ -1558,10 +1649,10 @@ bool UiRefreshQueue::ReadOnlyCause() const {
 }
 bool UiRefreshQueue::ReadOnlyCauseLocked(const RefreshClient& client) const noexcept {
     if (client.queue != this) return false;
-    const auto sameOwner = [&](const RefreshClient* cause) { return cause && cause->owner == client.owner; };
+    const auto sameOwner = [&](const RefreshClient* cause) { return cause && (cause == &client || (client.ui && cause->ui == client.ui)); };
     return sameOwner(evaluatingStateOwner_) || sameOwner(evaluatingDataOwner_) || sameOwner(evaluatingLayoutOwner_) ||
-        sameOwner(inheritedReadOnlyCause_) || (evaluatingStateProvider_ && evaluatingStateProvider_->id == client.owner) ||
-        (evaluatingLayoutProvider_ && evaluatingLayoutProvider_->id == client.owner);
+        sameOwner(inheritedReadOnlyCause_) || (client.ui &&
+            (evaluatingStateProvider_ == client.ui || evaluatingLayoutProvider_ == client.ui));
 }
 bool UiRefreshQueue::ReadOnlyCause(const RefreshClient& client) const {
     std::lock_guard<std::mutex> lock(mutex_);

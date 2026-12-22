@@ -292,8 +292,7 @@ MmsResult RotationTarget(MMDApp& app, int axis, NativePoseAxisSource source,
 
 MmsResult ScaleTarget(MMDApp& app, unsigned char* model, int bone, int axis,
                       bone_scale::Matrix& target, float desired = 1.0f) {
-    // Resolve view-axis D3DX calls and the scale readout before capture. The
-    // readout may rebuild derived matrices, but does not author a pose.
+    // Resolve view-axis D3DX calls and the scale readout before capture.
     float values[3]{};
     if (!BoneScaleReadoutAt(&app, bone, values) ||
         !std::isfinite(values[axis]) || values[axis] <= 1.0e-8f)
@@ -340,6 +339,14 @@ MmsResult ScaleTarget(MMDApp& app, unsigned char* model, int bone, int axis,
 // transaction even when the authored value already equals the target: the
 // dirty 0 -> 1 change is the edit, so undo restores the physical readout.
 // Callers have already validated the bone table, marker table and index.
+// The editor's explicit position reset authors the frame even at zero.
+// A numeric assignment and a detached value-only transaction keep their
+// no-op semantics. Rigid bodies use the separate takeover rule below.
+bool MarkPositionReset(MMDApp& app, SharedHistory* history, const mdl::ModelRecord& model,
+                       unsigned bone) noexcept {
+    return history && !model.bonePhysicsState[bone] && !model.boneTable[bone].hasRigidBody &&
+        history == NativeHistory(&app);
+}
 bool PhysicsResetTakeover(MMDApp& app, const mdl::ModelRecord& native,
                           int bone) noexcept {
     return app.PlaybackPhysicsMode() == 3 && native.boneTable[bone].hasRigidBody != 0 &&
@@ -368,7 +375,7 @@ MmsResult ResetAxis(MMDApp& app, SharedHistory& history, NativePoseAxisKind kind
     float quaternion[4]{};
     bone_scale::Matrix scale;
     if (kind == NativePoseAxisKind::Position) {
-        if (!takeover && pose.trans[axis] == 0.0f) return MMS_OK;
+        if (!takeover && pose.trans[axis] == 0.0f && !MarkPositionReset(app,&history,*record,bone)) return MMS_OK;
     } else if (kind == NativePoseAxisKind::Rotation) {
         if (const auto result = readout.Prepare(app, history, 1u << axis)) return result;
         const float degrees[3] = {app.BoneRotationEditDegreesX(),
@@ -573,7 +580,8 @@ MmsResult ApplyBoneBatch(MMDApp& app, const BoneBatchInput& input) noexcept {
                     const float value = input.resetPosition ? 0.f :
                         *input.position[axis];
                     if (!std::isfinite(value)) return MMS_E_ARGUMENT;
-                    changed |= value != target.position[axis] || PhysicsResetTakeover(app, model, i);
+                    changed |= value != target.position[axis] || PhysicsResetTakeover(app, model, i) ||
+                               (input.resetPosition && MarkPositionReset(app,history,model,i));
                     target.position[axis] = value;
                 }
             }

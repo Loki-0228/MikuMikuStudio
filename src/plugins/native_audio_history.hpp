@@ -7,6 +7,7 @@ namespace mikumikustudio::plugins {
 class NativeAudioPlan {
     struct State;std::shared_ptr<State> state_;
 public:
+    SharedHistory::BudgetExceeded budget{};
     MmsResult Begin(MMDApp&) noexcept;
     MmsResult Read(const wchar_t* source) noexcept;
     MmsResult Clear() noexcept;

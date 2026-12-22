@@ -1,7 +1,9 @@
 #pragma once
 
 #include <mms/dx12_viewport.h>
+#include <mms/win32_trackbar.hpp>
 #include <commctrl.h>
+#pragma comment(lib, "comctl32.lib")
 #include <commdlg.h>
 #include <uxtheme.h>
 #include <vsstyle.h>
@@ -49,14 +51,21 @@ inline bool UpdateMaterialCatalog(std::vector<EditableMaterial>& catalog,
 }
 
 class SettingsDialog {
+public:
     enum { Tabs = 100, ModelMaterial, Mode, Reset, Skin, ModelObject, Light = 200, Quality = 220, Accumulation = 230, Material = 240,
+           Takeover = 250, ApplyObjectLighting = 252,
            LightList = 260, AddLight, DeleteLight, LightType, LightEnabled, ImportIes, ExportController, UnlinkController,
            IesName, ControllerName, ExportOneLight, ExportAllLights, ExportOneMaterial, ExportModel, ExportModels,
            ScatteringSwatch, PickScatteringColor, ToonStyle, SphereStyle, StyleStatus, PreviewDenoiserChoice, PreviewDenoiserStatus,
+           ImportEnvironment, ClearEnvironment, EnvironmentStatus,
            LightPosition = 300, LightRotation = 303, LightColor = 306, LightValue = 310,
            LayerBlendMode = 400, LayerOpacity, LayerOrder, LayerAutoComposite, LayerTransparentBg,
-           LayerPublishDirect, LayerModelList, LayerSelectAll, LayerInvertSelection,
+           LayerPublishDirect, LayerModelList, LayerSelectAll, LayerInvertSelection, LayerTakeover, LayerSceneDirect,
+           LayerEnvironmentBackground,
            SliderOffset = 1000 };
+    enum { PreviewTimer = 1, CatalogTimer = 2 };
+
+private:
     struct LightField { const wchar_t* label; float SceneLight::*value; float min, max; };
     static constexpr LightField lightParameters[] = {
         {L"强度", &SceneLight::intensity, 0, 100000}, {L"范围（0 为不限）", &SceneLight::range, 0, 100000},
@@ -64,7 +73,6 @@ class SettingsDialog {
         {L"内锥半角（度）", &SceneLight::innerAngle, 0, 179}, {L"外锥半角（度）", &SceneLight::outerAngle, .1f, 179},
         {L"轮廓指数", &SceneLight::rimPower, .1f, 16},
     };
-    enum { PreviewTimer = 1, CatalogTimer = 2 };
     struct NumberControl {
         HWND slider;
         float min, max;
@@ -142,7 +150,8 @@ class SettingsDialog {
                 };
                 apply(UseToon, batch.toon);
                 apply(UseSphere, batch.sphere);
-                if (value.mode != Original || value.styles) overrides.insert_or_assign(material.key, value);
+                if (value.mode != Original || value.styles || value.HasLightingOverride())
+                    overrides.insert_or_assign(material.key, value);
                 else if (found != overrides.end()) overrides.erase(found);
             }
         }
@@ -152,6 +161,26 @@ class SettingsDialog {
         }
         draft.materials.swap(overrides);
         LoadSelectedMaterial();
+        QueuePreview();
+    }
+
+    void ApplyLightingToObject() {
+        if (objects_.empty() || !StoreMaterial()) return;
+        const auto& object = objects_[selectedObject_];
+        const auto selected = draft.materials.find(object.materials[object.selected].key);
+        const auto source = selected == draft.materials.end() ? MaterialSettings{} : selected->second;
+        auto overrides = draft.materials;
+        for (const auto& item : object.materials) {
+            auto& value = overrides[item.key];
+            value.shadowStrength = source.shadowStrength;
+            value.indirectStrength = source.indirectStrength;
+            if (value.mode == Original && !value.styles && !value.HasLightingOverride()) overrides.erase(item.key);
+        }
+        if (overrides.size() > maxMaterials) {
+            MessageBoxW(window_, L"工程材质覆盖数量已达上限。", L"接管间接光", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        draft.materials.swap(overrides);
         QueuePreview();
     }
 
@@ -212,6 +241,8 @@ class SettingsDialog {
             rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, window_,
             reinterpret_cast<HMENU>(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr);
         if (!control) throw std::runtime_error("Settings control creation failed");
+        if (_wcsicmp(type, WC_COMBOBOXW) == 0 && !mms::win32::GuardTrackbarSelector(control))
+            throw std::runtime_error("selector input");
         SendMessageW(control, WM_SETFONT, SendMessageW(window_, WM_GETFONT, 0, 0), FALSE);
         if (page >= 0) pages_[page].push_back(control);
         return control;
@@ -222,11 +253,28 @@ class SettingsDialog {
         Add(L"STATIC", label, 0, -1, x, y, width, 11, page);
         HWND slider = Add(TRACKBAR_CLASSW, L"", TBS_NOTICKS | WS_TABSTOP, SliderOffset + id,
                           x, y + 11, width - editWidth - 4, 14, page);
+        if (!mms::win32::GuardTrackbarWheel(slider)) throw std::runtime_error("slider input");
         const NumberControl number{slider, float(min), float(max), std::is_integral_v<T>};
         numbers_.emplace(id, number);
         SendMessageW(slider, TBM_SETRANGEMAX, FALSE, number.Ticks());
         SendMessageW(slider, TBM_SETLINESIZE, 0, number.integer ? 1 : 10);
         Add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, id, x + width - editWidth, y + 11, editWidth, 14, page);
+    }
+
+    // Page controls are siblings of the tab. Match the pane even when Windows
+    // repaints a single control after its enabled state or text changes.
+    bool PaintTabBackground(HWND control, HDC dc) const {
+        const HWND tabs = GetDlgItem(window_, Tabs);
+        const HTHEME theme = OpenThemeData(tabs, L"TAB");
+        if (!theme) return false;
+        RECT pane{}, client{};
+        GetClientRect(control, &client);
+        GetClientRect(tabs, &pane);
+        TabCtrl_AdjustRect(tabs, FALSE, &pane);
+        MapWindowPoints(tabs, control, reinterpret_cast<POINT*>(&pane), 2);
+        const auto result = DrawThemeBackground(theme, dc, TABP_PANE, 0, &pane, &client);
+        CloseThemeData(theme);
+        return SUCCEEDED(result);
     }
 
     LRESULT DrawSlider(const NMCUSTOMDRAW& draw) const {
@@ -242,17 +290,7 @@ class SettingsDialog {
         const bool enabled = IsWindowEnabled(draw.hdr.hwndFrom) != FALSE;
         RECT rect = draw.rc;
         if (draw.dwItemSpec == TBCD_CHANNEL) {
-            // These sliders are siblings of the tab control, so paint the pane behind them.
-            const HWND tabs = GetDlgItem(window_, Tabs);
-            if (const HTHEME theme = OpenThemeData(tabs, L"TAB")) {
-                RECT pane{}, client{};
-                GetClientRect(draw.hdr.hwndFrom, &client);
-                GetClientRect(tabs, &pane);
-                TabCtrl_AdjustRect(tabs, FALSE, &pane);
-                MapWindowPoints(tabs, draw.hdr.hwndFrom, reinterpret_cast<POINT*>(&pane), 2);
-                DrawThemeBackground(theme, draw.hdc, TABP_PANE, 0, &pane, &client);
-                CloseThemeData(theme);
-            }
+            PaintTabBackground(draw.hdr.hwndFrom, draw.hdc);
             const LONG center = rect.top + (rect.bottom - rect.top) / 2;
             const LONG halfHeight = std::max(1L, (rect.bottom - rect.top) / 4);
             rect.top = center - halfHeight;
@@ -340,7 +378,48 @@ class SettingsDialog {
         return false;
     }
 
+    void ShowEnvironment() const {
+        const auto& map = draft.environment;
+        std::wstring label = L"默认环境（建议导入 2:1 全景图）";
+        if (!map.path.empty()) {
+            label = map.image ? std::to_wstring(map.image->width) + L" × " + std::to_wstring(map.image->height)
+                              : L"无法读取，已用默认环境";
+            label += L"  " + std::filesystem::path(map.path).filename().wstring();
+        }
+        SetDlgItemTextW(window_, EnvironmentStatus, label.c_str());
+        EnableWindow(GetDlgItem(window_, ClearEnvironment), !map.path.empty());
+    }
+
+    void PickEnvironment() {
+        std::vector<wchar_t> path(32768);
+        OPENFILENAMEW picker{sizeof(picker)};
+        picker.hwndOwner = window_;
+        picker.lpstrTitle = L"导入 HDR、EXR 或普通环境贴图";
+        picker.lpstrFilter =
+            L"环境贴图\0*.hdr;*.exr;*.rgbe;*.pfm;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.webp;*.jxr;*.wdp\0"
+            L"浮点环境贴图 (*.hdr;*.exr;*.rgbe;*.pfm)\0*.hdr;*.exr;*.rgbe;*.pfm\0"
+            L"常用图片\0*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.webp;*.jxr;*.wdp\0"
+            L"所有文件 (*.*)\0*.*\0";
+        picker.lpstrFile = path.data();
+        picker.nMaxFile = DWORD(path.size());
+        picker.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+        if (!GetOpenFileNameW(&picker)) return;
+        try {
+            EnvironmentMap next;
+            next.path = path.data();
+            next.Load();
+            draft.environment = std::move(next);
+        } catch (const std::exception&) {
+            MessageBoxW(window_, L"无法读取这张环境贴图，已保留原设置。\n请检查图片是否完整、尺寸是否过大或系统是否支持该格式。",
+                        L"导入环境贴图", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        ShowEnvironment();
+        QueuePreview();
+    }
+
     void LoadRender() {
+        ShowEnvironment();
         int id = Light;
         for (const auto& field : lightFields) SetNumber(id++, draft.render.lighting.*field.field);
         id = Quality;
@@ -373,6 +452,11 @@ class SettingsDialog {
             EnableWindow(GetDlgItem(window_, Material + i), enabled);
             EnableWindow(numbers_.at(Material + i).slider, enabled);
         }
+        for (int i = 0; i < int(std::size(takeoverFields)); ++i) {
+            EnableWindow(GetDlgItem(window_, Takeover + i), !objects_.empty());
+            EnableWindow(numbers_.at(Takeover + i).slider, !objects_.empty());
+        }
+        EnableWindow(GetDlgItem(window_, ApplyObjectLighting), !objects_.empty());
         const bool sss = !objects_.empty() && mode == Subsurface;
         const HWND swatch = GetDlgItem(window_, ScatteringSwatch);
         EnableWindow(swatch, sss);
@@ -408,6 +492,8 @@ class SettingsDialog {
         scatteringColor_ = value.scatteringColor;
         int id = Material;
         for (const auto& field : materialFields) SetNumber(id++, value.*field.field);
+        id = Takeover;
+        for (const auto& field : takeoverFields) SetNumber(id++, value.*field.field);
         SendDlgItemMessageW(window_, Mode, CB_SETCURSEL, value.mode, 0);
         CheckDlgButton(window_, ToonStyle, value.styles & UseToon ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(window_, SphereStyle, value.styles & UseSphere ? BST_CHECKED : BST_UNCHECKED);
@@ -433,6 +519,13 @@ class SettingsDialog {
         SetDlgItemTextW(window_, StyleStatus, status);
     }
 
+    bool ReadLighting(MaterialSettings& value, bool report = true) {
+        int id = Takeover;
+        for (const auto& field : takeoverFields)
+            if (!ReadNumber(id++, field.min, field.max, value.*field.field, report)) return false;
+        return true;
+    }
+
     bool StoreMaterial(bool report = true) {
         if (objects_.empty()) return true;
         MaterialSettings value;
@@ -440,7 +533,11 @@ class SettingsDialog {
         const auto& object = objects_[selectedObject_];
         const auto& key = object.materials[object.selected].key;
         value.styles = ReadMaterialStyles();
-        if (value.mode == Original && !value.styles) { draft.materials.erase(key); return true; }
+        if (!ReadLighting(value, report)) return false;
+        if (value.mode == Original && !value.styles && !value.HasLightingOverride()) {
+            draft.materials.erase(key);
+            return true;
+        }
         value.scatteringColor = scatteringColor_;
         int id = Material;
         for (const auto& field : materialFields) {
@@ -615,7 +712,7 @@ class SettingsDialog {
             item.mask = LVIF_TEXT;
             item.iItem = int(i);
             item.pszText = const_cast<wchar_t*>(obj.label.c_str());
-            ListView_InsertItem(list, &item);
+            SendMessageW(list, LVM_INSERTITEMW, 0, LPARAM(&item));
             const auto& [path, slot, unusedIdx] = obj.materials.front().key;
             (void)unusedIdx;
             const bool included = !draft.layer.IsModelExcluded(path, slot);
@@ -624,8 +721,22 @@ class SettingsDialog {
         loadingLayer_ = false;
     }
 
+    void UpdateLayerControls() {
+        const bool composite = IsDlgButtonChecked(window_, LayerTakeover) != BST_CHECKED;
+        EnableWindow(GetDlgItem(window_, LayerSceneDirect), !composite);
+        EnableWindow(GetDlgItem(window_, LayerTransparentBg),
+                     composite && IsDlgButtonChecked(window_, LayerEnvironmentBackground) != BST_CHECKED);
+        for (int id : {LayerBlendMode, LayerAutoComposite, LayerPublishDirect,
+                       LayerOpacity, LayerOrder})
+            EnableWindow(GetDlgItem(window_, id), composite);
+        for (int id : {LayerOpacity, LayerOrder}) EnableWindow(numbers_.at(id).slider, composite);
+    }
+
     void LoadLayer() {
         loadingLayer_ = true;
+        CheckDlgButton(window_, LayerTakeover, draft.layer.lightingTakeover ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(window_, LayerSceneDirect, draft.layer.sceneDirect ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(window_, LayerEnvironmentBackground, draft.layer.showEnvironmentBackground ? BST_CHECKED : BST_UNCHECKED);
         const int blendSel = std::clamp(int(draft.layer.blendMode) - 1, 0, 4);
         SendDlgItemMessageW(window_, LayerBlendMode, CB_SETCURSEL, blendSel, 0);
         SetNumber(LayerOpacity, draft.layer.opacity);
@@ -633,15 +744,21 @@ class SettingsDialog {
         CheckDlgButton(window_, LayerAutoComposite, draft.layer.autoComposite ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(window_, LayerTransparentBg, draft.layer.transparentBackground ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(window_, LayerPublishDirect, draft.layer.publishDirectAov ? BST_CHECKED : BST_UNCHECKED);
+        UpdateLayerControls();
         loadingLayer_ = false;
         PopulateLayerModels();
     }
 
     bool StoreLayer(bool report = true) {
+        draft.layer.lightingTakeover = IsDlgButtonChecked(window_, LayerTakeover) == BST_CHECKED;
+        draft.layer.sceneDirect = IsDlgButtonChecked(window_, LayerSceneDirect) == BST_CHECKED;
+        draft.layer.showEnvironmentBackground = IsDlgButtonChecked(window_, LayerEnvironmentBackground) == BST_CHECKED;
+        // Preserve the most recent valid compositing options even when switching modes mid-edit.
+        const bool required = !draft.layer.lightingTakeover;
         float opacity = draft.layer.opacity;
         int32_t order = draft.layer.order;
-        if (!ReadNumber(LayerOpacity, 0.f, 1.f, opacity, report)) return false;
-        if (!ReadNumber(LayerOrder, -100, 100, order, report)) return false;
+        if (!ReadNumber(LayerOpacity, 0.f, 1.f, opacity, report && required) && required) return false;
+        if (!ReadNumber(LayerOrder, -100, 100, order, report && required) && required) return false;
         const LRESULT sel = SendDlgItemMessageW(window_, LayerBlendMode, CB_GETCURSEL, 0, 0);
         if (sel >= 0 && sel <= 4) draft.layer.blendMode = uint32_t(sel) + 1u;
         draft.layer.opacity = opacity;
@@ -649,7 +766,7 @@ class SettingsDialog {
         draft.layer.autoComposite = IsDlgButtonChecked(window_, LayerAutoComposite) == BST_CHECKED;
         draft.layer.transparentBackground = IsDlgButtonChecked(window_, LayerTransparentBg) == BST_CHECKED;
         draft.layer.publishDirectAov = IsDlgButtonChecked(window_, LayerPublishDirect) == BST_CHECKED;
-        if (const HWND list = GetDlgItem(window_, LayerModelList)) {
+        if (const HWND list = GetDlgItem(window_, LayerModelList); list && !objects_.empty()) {
             std::vector<ModelFilterKey> excluded;
             for (size_t i = 0; i < objects_.size(); ++i) {
                 if (!ListView_GetCheckState(list, int(i))) {
@@ -664,19 +781,22 @@ class SettingsDialog {
     }
 
     void InitializeLayerPage() {
-        Add(L"STATIC", L"混合模式（dxr.beauty）", 0, -1, 21, 40, 145, 12, 3);
+        Add(L"BUTTON", L"接管间接光", BS_AUTOCHECKBOX | WS_TABSTOP, LayerTakeover, 21, 38, 167, 15, 3);
+        Add(L"BUTTON", L"接管直接光（MMS 主灯与场景灯）", BS_AUTOCHECKBOX | WS_TABSTOP,
+            LayerSceneDirect, 21, 55, 171, 15, 3);
+        Add(L"BUTTON", L"显示 HDR 环境背景", BS_AUTOCHECKBOX | WS_TABSTOP, LayerEnvironmentBackground, 21, 72, 167, 15, 3);
+        Add(L"STATIC", L"混合模式（dxr.beauty）", 0, -1, 21, 88, 145, 12, 3);
         const HWND blend = Add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-                               LayerBlendMode, 21, 54, 152, 120, 3);
+                               LayerBlendMode, 21, 101, 152, 120, 3);
         for (const wchar_t* label : {L"正常（Normal）", L"叠加（Add）", L"正片叠底（Multiply）",
                                      L"滤色（Screen）", L"深度合成（Depth）"})
             SendMessageW(blend, CB_ADDSTRING, 0, LPARAM(label));
-        AddNumber(L"不透明度", LayerOpacity, 3, 21, 76, 0.f, 1.f);
-        AddNumber(L"叠加顺序", LayerOrder, 3, 21, 104, -100, 100);
-        Add(L"BUTTON", L"自动合成到主视口", BS_AUTOCHECKBOX | WS_TABSTOP, LayerAutoComposite, 21, 138, 155, 15, 3);
-        Add(L"BUTTON", L"透明背景（仅抠出已选模型）", BS_AUTOCHECKBOX | WS_TABSTOP, LayerTransparentBg, 21, 158, 165, 15, 3);
-        Add(L"BUTTON", L"同时发布直接光层（dxr.direct）", BS_AUTOCHECKBOX | WS_TABSTOP, LayerPublishDirect, 21, 178, 165, 15, 3);
-        Add(L"STATIC", L"在「路径追踪 → 命名层叠加」\r\n启用后与光栅 / DXFX12 同帧叠加",
-            0, -1, 21, 204, 165, 34, 3);
+        AddNumber(L"不透明度", LayerOpacity, 3, 21, 122, 0.f, 1.f);
+        AddNumber(L"叠加顺序", LayerOrder, 3, 21, 150, -100, 100);
+        Add(L"BUTTON", L"自动合成到主视口", BS_AUTOCHECKBOX | WS_TABSTOP, LayerAutoComposite, 21, 181, 155, 15, 3);
+        Add(L"BUTTON", L"透明背景（仅抠出已选模型）", BS_AUTOCHECKBOX | WS_TABSTOP, LayerTransparentBg, 21, 199, 165, 15, 3);
+        Add(L"BUTTON", L"同时发布直接光层（dxr.direct）", BS_AUTOCHECKBOX | WS_TABSTOP, LayerPublishDirect, 21, 217, 165, 15, 3);
+        Add(L"STATIC", L"请在菜单中启用「命名层叠加」。\r\n阴影和间接光强度可在「材质」页调整。", 0, -1, 21, 242, 174, 30, 3);
 
         Add(L"STATIC", L"参与 DXR 渲染的模型 / 附件", 0, -1, 198, 40, 165, 12, 3);
         const HWND list = Add(WC_LISTVIEWW, L"",
@@ -720,6 +840,9 @@ class SettingsDialog {
         for (const auto* name : {L"现有降噪（默认）", L"DLSS RR"})
             SendMessageW(denoiser, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
         Add(L"STATIC", L"RR 需要 NVIDIA RTX 和运行库", SS_NOPREFIX, PreviewDenoiserStatus, 198, 237, 167, 12, 0);
+        Add(L"BUTTON", L"导入 HDR / EXR / 图片…", WS_TABSTOP, ImportEnvironment, 21, 255, 108, 17, 0);
+        Add(L"BUTTON", L"清除", WS_TABSTOP, ClearEnvironment, 134, 255, 39, 17, 0);
+        Add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, EnvironmentStatus, 180, 258, 185, 14, 0);
 
         Add(L"STATIC", L"物体", 0, -1, 21, 43, 42, 12, 1);
         Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ModelObject, 66, 40, 299, 125, 1);
@@ -729,25 +852,29 @@ class SettingsDialog {
         auto mode = Add(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_TABSTOP, Mode, 66, 76, 145, 80, 1);
         for (auto label : {L"原材质", L"PBR", L"SSS 次表面散射"}) SendMessageW(mode, CB_ADDSTRING, 0, LPARAM(label));
         Add(L"BUTTON", L"皮肤预设", WS_TABSTOP, Skin, 285, 75, 80, 16, 1);
-        constexpr int materialOrder[] = {0, 1, 2, 6, 7, 3, 4, 5, 8, 9};
-        for (int i = 0; i < int(std::size(materialOrder)); ++i) {
-            const int index = materialOrder[i];
-            const auto& field = materialFields[index];
-            AddNumber(field.label, Material + index, 1, i < 5 ? 21 : 198, 100 + (i % 5) * 26, field.min, field.max);
+        for (int i = 0; i < int(std::size(materialFields)); ++i) {
+            const auto& field = materialFields[i];
+            AddNumber(field.label, Material + i, 1, 21 + i % 3 * 118, 100 + i / 3 * 26,
+                      field.min, field.max, 108, 36);
         }
-        Add(L"STATIC", L"SSS 散射颜色", 0, -1, 198, 236, 58, 12, 1);
-        Add(L"STATIC", L"", SS_OWNERDRAW | SS_NOTIFY, ScatteringSwatch, 258, 232, 22, 17, 1);
-        Add(L"BUTTON", L"选择颜色…", WS_TABSTOP, PickScatteringColor, 286, 232, 79, 17, 1);
+        Add(L"STATIC", L"SSS 散射颜色", 0, -1, 139, 185, 70, 12, 1);
+        Add(L"STATIC", L"", SS_OWNERDRAW | SS_NOTIFY, ScatteringSwatch, 215, 181, 32, 17, 1);
+        Add(L"BUTTON", L"选择颜色…", WS_TABSTOP, PickScatteringColor, 257, 181, 108, 17, 1);
+        for (int i = 0; i < int(std::size(takeoverFields)); ++i) {
+            const auto& field = takeoverFields[i];
+            AddNumber(field.label, Takeover + i, 1, 21 + i * 118, 204, field.min, field.max, 108, 36);
+        }
+        Add(L"BUTTON", L"将强度应用到全部子材质", WS_TABSTOP, ApplyObjectLighting, 257, 211, 108, 17, 1);
         Add(L"BUTTON", L"Toon", BS_AUTOCHECKBOX | WS_TABSTOP, ToonStyle, 21, 233, 48, 16, 1);
         Add(L"BUTTON", L"球面贴图 / 副 Tex", BS_AUTOCHECKBOX | WS_TABSTOP, SphereStyle, 76, 233, 108, 16, 1);
         Add(L"BUTTON", L"导出当前材质…", WS_TABSTOP, ExportOneMaterial, 21, 257, 104, 16, 1);
         Add(L"BUTTON", L"导出当前物体…", WS_TABSTOP, ExportModel, 133, 257, 104, 16, 1);
         Add(L"BUTTON", L"模型批量设置 / 导出…", WS_TABSTOP, ExportModels, 245, 257, 120, 16, 1);
-        Add(L"STATIC", L"", SS_NOPREFIX, StyleStatus, 21, 275, 344, 12, 1);
+        Add(L"STATIC", L"", SS_NOPREFIX, StyleStatus, 190, 235, 175, 15, 1);
         InitializeLights();
         InitializeLayerPage();
 
-        Add(L"STATIC", L"实时预览，按确定保留", 0, -1, 8, 291, 180, 15);
+        Add(L"STATIC", L"按确定保留设置", 0, -1, 8, 291, 180, 15);
         Add(L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK, 269, 289, 51, 17);
         Add(L"BUTTON", L"取消", WS_TABSTOP, IDCANCEL, 327, 289, 51, 17);
         LoadRender();
@@ -760,7 +887,7 @@ class SettingsDialog {
         const HWND selector = GetDlgItem(window_, ModelObject);
         SendMessageW(selector, CB_RESETCONTENT, 0, 0);
         for (const auto& object : objects_) SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(object.label.c_str()));
-        if (objects_.empty()) SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(L"先启用 DXR 预览并加载模型"));
+        if (objects_.empty()) SendMessageW(selector, CB_ADDSTRING, 0, LPARAM(L"当前 DX12 视口暂无可编辑的模型或附件"));
         SendMessageW(selector, CB_SETCURSEL, selectedObject_, 0);
         PopulateLayerModels();
         for (int id : {ModelObject, ModelMaterial, Mode, Skin, ExportOneMaterial, ExportModel})
@@ -860,6 +987,7 @@ class SettingsDialog {
             if (!self) return FALSE;
             if (message == WM_CLOSE) { self->Finish(false); return TRUE; }
             if (message == WM_NCDESTROY) {
+                self->draft.environment.image.reset();
                 self->window_ = nullptr;
                 return FALSE;
             }
@@ -880,9 +1008,18 @@ class SettingsDialog {
                     self->preview_(self->context_, self->draft);
                 return TRUE;
             }
-            if (message == WM_CTLCOLORSTATIC && GetDlgCtrlID(reinterpret_cast<HWND>(data)) == -1) {
-                SetBkMode(reinterpret_cast<HDC>(command), TRANSPARENT);
-                return INT_PTR(GetStockObject(HOLLOW_BRUSH));
+            if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORBTN) {
+                const auto control = reinterpret_cast<HWND>(data);
+                const auto dc = reinterpret_cast<HDC>(command);
+                const int id = GetDlgCtrlID(control);
+                const bool pageText = id == StyleStatus || id == PreviewDenoiserStatus || id == EnvironmentStatus ||
+                    id == IesName || id == ControllerName || id == ToonStyle || id == SphereStyle ||
+                    id == LightEnabled || id == LayerTakeover || id == LayerSceneDirect || id == LayerEnvironmentBackground ||
+                    id == LayerAutoComposite || id == LayerTransparentBg || id == LayerPublishDirect;
+                if (id == -1 || (pageText && self->PaintTabBackground(control, dc))) {
+                    SetBkMode(dc, TRANSPARENT);
+                    return INT_PTR(GetStockObject(HOLLOW_BRUSH));
+                }
             }
             if (message == WM_DRAWITEM && command == ScatteringSwatch && data) {
                 self->DrawScatteringColor(*reinterpret_cast<const DRAWITEMSTRUCT*>(data));
@@ -916,6 +1053,8 @@ class SettingsDialog {
                     self->sliderEdit_ = id;
                     self->SetNumber(id, found->second.Value(int(SendMessageW(slider, TBM_GETPOS, 0, 0))));
                     self->sliderEdit_ = 0;
+                    if (const auto edit = GetDlgItem(window, id); edit && IsWindowVisible(edit))
+                        UpdateWindow(edit);
                     return TRUE;
                 }
             }
@@ -929,8 +1068,15 @@ class SettingsDialog {
                     self->Finish(true);
                     return TRUE;
                 case IDCANCEL: self->Finish(false); return TRUE;
+                case ImportEnvironment: self->PickEnvironment(); return TRUE;
+                case ClearEnvironment:
+                    self->draft.environment = {};
+                    self->ShowEnvironment();
+                    self->QueuePreview();
+                    return TRUE;
                 case Reset:
                     self->draft.render = self->defaults_.render;
+                    self->draft.environment = self->defaults_.environment;
                     self->draft.accumulationFrames = self->defaults_.accumulationFrames;
                     self->draft.previewDenoiser = SpatialDenoiser;
                     self->draft.layer = self->defaults_.layer;
@@ -941,8 +1087,14 @@ class SettingsDialog {
                 case LayerBlendMode:
                     if (HIWORD(command) == CBN_SELCHANGE && !self->loadingLayer_) self->QueuePreview();
                     return TRUE;
+                case LayerTakeover:
+                case LayerEnvironmentBackground:
+                    self->UpdateLayerControls();
+                    self->QueuePreview();
+                    return TRUE;
                 case LayerAutoComposite:
                 case LayerTransparentBg:
+                case LayerSceneDirect:
                 case LayerPublishDirect:
                     if (!self->loadingLayer_) self->QueuePreview();
                     return TRUE;
@@ -965,6 +1117,7 @@ class SettingsDialog {
                     return TRUE;
                 case Skin: {
                     MaterialSettings skin;
+                    if (!self->ReadLighting(skin)) return TRUE;
                     skin.mode = Subsurface;
                     skin.roughness = .48f;
                     skin.ior = 1.4f;
@@ -1036,6 +1189,7 @@ class SettingsDialog {
                     return TRUE;
                 case ImportIes: self->PickLightFile(false); return TRUE;
                 case ExportController: self->PickLightFile(true); return TRUE;
+                case ApplyObjectLighting: self->ApplyLightingToObject(); return TRUE;
                 case ExportOneMaterial: self->ExportMaterials(settings_export::MaterialScope::Material); return TRUE;
                 case ExportModel: self->ExportMaterials(settings_export::MaterialScope::Model); return TRUE;
                 case ExportModels: self->ExportMaterials(settings_export::MaterialScope::Models); return TRUE;
@@ -1084,7 +1238,7 @@ public:
         DestroyWindow(window_);
     }
 
-    HWND Show(HWND owner) {
+    HWND Show(HWND owner, int showCommand = SW_SHOW) {
         struct alignas(DWORD) Template {
             DLGTEMPLATE dialog;
             WORD menu, className, title, pointSize;
@@ -1095,7 +1249,7 @@ public:
             return nullptr;
         if (!window_) return nullptr;
         ready_ = true;
-        ShowWindow(window_, SW_SHOW);
+        ShowWindow(window_, showCommand);
         return window_;
     }
 };

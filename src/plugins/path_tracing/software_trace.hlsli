@@ -1,5 +1,13 @@
 #include "software_bvh_common.hlsli"
 
+// Inlining every leaf test at every visibility call site overwhelms WARP's
+// first-dispatch JIT. Hardware compute benefits from the unrolled loop.
+#ifdef WARP_TRACE
+#define BVH_LEAF_LOOP [loop]
+#else
+#define BVH_LEAF_LOOP [unroll]
+#endif
+
 StructuredBuffer<BvhBounds> softwareNodes : register(t2, space1);
 StructuredBuffer<BvhTriangle> softwareTriangles : register(t3, space1);
 
@@ -76,7 +84,7 @@ bool TraceBvh(float3 origin, float3 direction, float nearest, float length, uint
         }
 
         uint first = (node - leafBase) * bvhLeafSize;
-        [unroll] for (uint i = 0; i < bvhLeafSize; ++i)
+        BVH_LEAF_LOOP for (uint i = 0; i < bvhLeafSize; ++i)
         {
             BvhTriangle tri = softwareTriangles[first + i];
             if (tri.primitive == 0xffffffffu ||
@@ -134,7 +142,7 @@ void TraceBvhLayers(float3 origin, float3 direction, float length, CoplanarRefer
             continue;
         }
         uint first = (node - leafBase) * bvhLeafSize;
-        [unroll] for (uint i = 0; i < bvhLeafSize; ++i)
+        BVH_LEAF_LOOP for (uint i = 0; i < bvhLeafSize; ++i)
         {
             BvhTriangle tri = softwareTriangles[first + i];
             if (tri.primitive == 0xffffffffu || !ShareCameraLayers(reference.material, tri.material)) continue;
@@ -149,3 +157,5 @@ void TraceBvhLayers(float3 origin, float3 direction, float length, CoplanarRefer
         node = NextSubtree(node);
     }
 }
+
+#undef BVH_LEAF_LOOP

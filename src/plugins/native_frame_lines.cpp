@@ -18,7 +18,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/negative_frames.hpp"
-#include "mikumikustudio/panel_controls.hpp"
+#include "../window/interpolation_link_state.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include <algorithm>
@@ -377,7 +377,7 @@ bool TryTimelineFrameLineCommand(MMDApp* app, unsigned command, int& affected) n
             result = boneOrCamera ? PlanCameraFrameLine(*app, frame, insert, change)
                                   : PlanLightFrameLine(*app, frame, insert, change);
         } else if (boneOrCamera) {
-            const bool smooth = IsDlgButtonChecked(app->MainWindow(), panel::kPhysicsFrameCheckbox) == BST_CHECKED;
+            const bool smooth = curve_host::LinkAdjacent(*app);
             result = PlanBoneFrameLine(*app, slot, frame, insert, smooth, change);
         } else {
             result = PlanMorphFrameLine(*app, slot, frame, insert, change);

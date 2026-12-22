@@ -1,5 +1,6 @@
 #pragma once
 #include "ui_registry.hpp"
+#include "native_ui_catalog.hpp"
 
 namespace mikumikustudio::plugins {
 struct LayoutReservations {
@@ -9,7 +10,7 @@ class NativeUi {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 public:
-    NativeUi(UiRegistry&, HWND main, Log);
+    NativeUi(UiRegistry&, HWND main, Log, NativeEditorLayout = {});
     ~NativeUi();
     void Refresh();
     // Compares the live command states with the last observation and reports a

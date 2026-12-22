@@ -10,10 +10,12 @@
 #include <cwchar>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <vector>
+#include "environment.hpp"
 #include "scene_lights.hpp"
 
 struct Lighting {
@@ -40,7 +42,7 @@ constexpr uint32_t maxAccumulationFrames = 32;
 constexpr uint32_t maxAccumulatedSamples = 128;
 constexpr float maxScatteringRadius = 8.f;
 constexpr uint32_t maxMaterials = 10000;
-constexpr uint32_t projectSchema = 6;
+constexpr uint32_t projectSchema = 10;
 
 enum MaterialMode : uint32_t { Original, Pbr, Subsurface };
 enum MaterialStyle : uint32_t { UseToon = 1, UseSphere = 2 };
@@ -54,6 +56,9 @@ struct MaterialSettings {
     float scattering = .5f, radius = .25f;
     COLORREF scatteringColor = RGB(255, 255, 255);
     uint32_t styles = 0;
+    float shadowStrength = 1.f, indirectStrength = 1.f;
+
+    bool HasLightingOverride() const { return shadowStrength != 1.f || indirectStrength != 1.f; }
 };
 
 template<class T, class Value> struct SettingField {
@@ -96,6 +101,11 @@ inline constexpr SettingField<MaterialSettings, float> materialFields[] = {
     {L"opacity", L"不透明度倍率", &MaterialSettings::opacity, 0, 1},
     {L"scattering", L"SSS 散射权重", &MaterialSettings::scattering, 0, 1},
     {L"radius", L"SSS 散射距离（模型单位）", &MaterialSettings::radius, .005f, maxScatteringRadius, 100},
+};
+
+inline constexpr SettingField<MaterialSettings, float> takeoverFields[] = {
+    {L"shadowStrength", L"阴影接管强度", &MaterialSettings::shadowStrength, 0, 1},
+    {L"indirectStrength", L"间接光强度", &MaterialSettings::indirectStrength, 0, 4},
 };
 
 inline uint32_t AccumulationLimit(uint32_t samplesPerPixel) {
@@ -141,12 +151,15 @@ struct LayerSettings {
     bool autoComposite = true;
     bool transparentBackground = true;
     bool publishDirectAov = false;
+    bool lightingTakeover = false;
+    bool sceneDirect = false;
+    bool showEnvironmentBackground = false;
     std::vector<ModelFilterKey> excludedModels;
 
     bool IsDefault() const {
         return blendMode == 1 && opacity == 1.0f && order == 0 &&
                autoComposite && transparentBackground && !publishDirectAov &&
-               excludedModels.empty();
+               !lightingTakeover && !sceneDirect && !showEnvironmentBackground && excludedModels.empty();
     }
 
     bool IsModelExcluded(std::wstring_view path, uint32_t slot) const {
@@ -160,6 +173,18 @@ struct LayerSettings {
     }
 };
 
+struct EnvironmentMap {
+    std::wstring path;
+    // Draft, preview and committed settings share immutable pixels. Only the path is saved.
+    std::shared_ptr<const EnvironmentImage> image;
+
+    void Load() {
+        auto decoded = LoadEnvironment(path);
+        if (decoded.pixels.empty()) throw std::runtime_error("Environment image unavailable");
+        image = std::make_shared<const EnvironmentImage>(std::move(decoded));
+    }
+};
+
 struct ProjectSettings {
     Settings render;
     uint32_t accumulationFrames = defaultAccumulationFrames;
@@ -167,10 +192,16 @@ struct ProjectSettings {
     MaterialOverrides materials;
     std::vector<SceneLight> lights;
     LayerSettings layer;
+    EnvironmentMap environment;
 };
 
 inline uint32_t ProjectSchemaFor(const ProjectSettings& project) {
-    if (!project.layer.IsDefault()) return projectSchema;
+    if (project.layer.showEnvironmentBackground) return 10;
+    if (!project.environment.path.empty()) return 9;
+    if (project.layer.sceneDirect) return 8;
+    if (project.layer.lightingTakeover || std::any_of(project.materials.begin(), project.materials.end(),
+            [](const auto& item) { return item.second.HasLightingOverride(); })) return 7;
+    if (!project.layer.IsDefault()) return 6;
     if (project.previewDenoiser != SpatialDenoiser) return 5;
     return 4;
 }
@@ -196,6 +227,7 @@ inline ProjectSettings LoadDefaults(const std::filesystem::path& file) {
 
 inline std::vector<uint8_t> EncodeProject(const ProjectSettings& project) {
     std::vector<uint8_t> output;
+    const uint32_t targetSchema = ProjectSchemaFor(project);
     const auto write = [&](auto value) {
         const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
         output.insert(output.end(), bytes, bytes + sizeof(value));
@@ -214,6 +246,8 @@ inline std::vector<uint8_t> EncodeProject(const ProjectSettings& project) {
         for (const auto& field : materialFields) write(material.*field.field);
         write(material.scatteringColor);
         write(material.styles);
+        if (targetSchema >= 7)
+            for (const auto& field : takeoverFields) write(material.*field.field);
     }
     write(uint32_t(project.lights.size()));
     const auto writeString = [&](const std::wstring& text) {
@@ -233,7 +267,6 @@ inline std::vector<uint8_t> EncodeProject(const ProjectSettings& project) {
         write(uint32_t(bool(light.ies)));
         if (light.ies) for (float v : *light.ies) write(v);
     }
-    const uint32_t targetSchema = ProjectSchemaFor(project);
     if (targetSchema >= 5) write(project.previewDenoiser);
     if (targetSchema >= 6) {
         write(project.layer.blendMode);
@@ -241,7 +274,10 @@ inline std::vector<uint8_t> EncodeProject(const ProjectSettings& project) {
         write(project.layer.order);
         const uint32_t flags = (project.layer.autoComposite ? 1u : 0u) |
                                (project.layer.transparentBackground ? 2u : 0u) |
-                               (project.layer.publishDirectAov ? 4u : 0u);
+                               (project.layer.publishDirectAov ? 4u : 0u) |
+                               (project.layer.lightingTakeover ? 8u : 0u) |
+                               (project.layer.sceneDirect ? 16u : 0u) |
+                               (project.layer.showEnvironmentBackground ? 32u : 0u);
         write(flags);
         write(uint32_t(project.layer.excludedModels.size()));
         for (const auto& [path, slot] : project.layer.excludedModels) {
@@ -249,11 +285,15 @@ inline std::vector<uint8_t> EncodeProject(const ProjectSettings& project) {
             write(slot);
         }
     }
+    if (targetSchema >= 9) writeString(project.environment.path);
     return output;
 }
 
 inline bool DecodeProject(MmsBytes bytes, ProjectSettings& project, uint32_t schema = projectSchema) {
     if (!bytes.data) return false;
+    project.environment = {};
+    project.layer.showEnvironmentBackground = false;
+    if (schema < 6) project.layer.sceneDirect = false;
     const auto* next = static_cast<const uint8_t*>(bytes.data);
     auto remaining = bytes.bytes;
     const auto read = [&](auto& value) {
@@ -293,6 +333,12 @@ inline bool DecodeProject(MmsBytes bytes, ProjectSettings& project, uint32_t sch
         }
         if (schema >= 3 && (!read(material.scatteringColor) || material.scatteringColor > 0x00ffffffu)) return false;
         if (schema >= 4 && (!read(material.styles) || (material.styles & ~(UseToon | UseSphere)))) return false;
+        if (schema >= 7) {
+            for (const auto& field : takeoverFields) {
+                auto& value = material.*field.field;
+                if (!read(value) || !field.Valid(value)) return false;
+            }
+        }
         if (!project.materials.emplace(MaterialKey{std::move(path), slot, index}, material).second) return false;
     }
     if (schema == 1) return remaining == 0;
@@ -335,16 +381,21 @@ inline bool DecodeProject(MmsBytes bytes, ProjectSettings& project, uint32_t sch
         project.lights.push_back(std::move(light));
     }
     if (schema >= 5 && (!read(project.previewDenoiser) || project.previewDenoiser > RrQuality)) return false;
+    uint32_t flags = 0;
     if (schema >= 6) {
-        uint32_t flags = 0, excludedCount = 0;
+        uint32_t excludedCount = 0;
+        const uint32_t allowedFlags = schema >= 10 ? 127u : schema >= 8 ? 31u : schema >= 7 ? 15u : 7u;
         if (!read(project.layer.blendMode) || project.layer.blendMode > 5u ||
             !bounded(project.layer.opacity, 0.f, 1.f) ||
             !read(project.layer.order) || project.layer.order < -100 || project.layer.order > 100 ||
-            !read(flags) || (flags & ~7u) ||
+            !read(flags) || (flags & ~allowedFlags) ||
             !read(excludedCount) || excludedCount > maxMaterials) return false;
         project.layer.autoComposite = (flags & 1u) != 0;
         project.layer.transparentBackground = (flags & 2u) != 0;
         project.layer.publishDirectAov = (flags & 4u) != 0;
+        project.layer.lightingTakeover = (flags & 8u) != 0;
+        project.layer.sceneDirect = (flags & 16u) != 0;
+        project.layer.showEnvironmentBackground = (flags & 32u) != 0;
         project.layer.excludedModels.clear();
         project.layer.excludedModels.reserve(excludedCount);
         for (uint32_t i = 0; i < excludedCount; ++i) {
@@ -354,5 +405,8 @@ inline bool DecodeProject(MmsBytes bytes, ProjectSettings& project, uint32_t sch
             project.layer.excludedModels.emplace_back(std::move(path), slot);
         }
     }
+    // Older v10 projects could omit the panorama solely because the retired Toon flag was set.
+    if (schema >= 9 && (!readString(project.environment.path) ||
+        (project.environment.path.empty() && !project.layer.showEnvironmentBackground && !(flags & 64u)))) return false;
     return remaining == 0;
 }

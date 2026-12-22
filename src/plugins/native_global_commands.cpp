@@ -17,6 +17,8 @@
 #include "mikumikustudio/ui_control_readout.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
+#include "../window/interpolation_link_state.hpp"
+#include "../window/parameter_readout.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
@@ -122,17 +124,12 @@ void RefreshShadowAmbientReadout(MMDApp& app,bool replacePending=false,int slide
     const auto value=app.ProjectedShadowAmbientIntensity();if(!std::isfinite(value))return;
     const auto edit=GetDlgItem(dialog,panel::kGroundShadowEdit);
     if(edit && (replacePending || !SendMessageW(edit,EM_GETMODIFY,0,0))){
-        char text[64]{};sprintf_s(text,"%3.2f",double(value));SetWindowTextA(edit,text);SendMessageW(edit,EM_SETMODIFY,FALSE,0);
+        char text[64]{};sprintf_s(text,"%3.2f",double(value));
+        ui::SetReadoutTextIfChangedA(edit,text);
+        if (replacePending) SendMessageW(edit,EM_SETMODIFY,FALSE,0);
     }
-    // Text commit used float multiplication in the old subclass. Do not
-    // replace it with double and move values such as 0.53 to another tick.
     const auto slider=GetDlgItem(dialog,panel::kGroundShadowSlider);
-    if(slider){
-        const auto current=SendMessageW(slider,TBM_GETPOS,0,0);
-        const bool matchingTick=!replacePending && current>=0 && current<=200 && static_cast<float>(double(current)/100.0)==value;
-        const auto tick=sliderPosition>=0?sliderPosition:(matchingTick?current:static_cast<LPARAM>(std::clamp(value,0.f,2.f)*100.f));
-        if(current!=tick)SendMessageW(slider,TBM_SETPOS,TRUE,tick);
-    }
+    ui::SetTrackbarPositionIfChanged(slider, sliderPosition >= 0 ? sliderPosition : ui::HundredthTick(value));
 }
 struct ShadowAmbientChange final : HistoryChange, std::enable_shared_from_this<ShadowAmbientChange> {
     MMDApp& app;const std::uint64_t pool;const AmbientValues before,after;
@@ -788,6 +785,37 @@ struct LastSliderRelease {
 thread_local GlobalSliderDrag g_sliderDrag;
 thread_local LastSliderRelease g_lastSliderRelease;
 
+void ApplyPendingProjection(MMDApp& app) noexcept {
+    if (app.cameraProjectionRefreshPending && app.Renderer() && app.Renderer()->device) {
+        // Consume current-state work at the UI boundary. A zero/tiny
+        // orthographic distance must not install infinities on the device.
+        float aspect = app.Renderer()->aspectRatio; if (!(aspect > 0)) aspect = 4.0f / 3.0f;
+        const bool usableDistance = !app.CameraPerspective() || (std::isfinite(app.CameraDistance()) && app.CameraDistance() != 0);
+        const double scale = app.CameraPerspective() && usableDistance ? -2.0 / double(app.CameraDistance()) : 0;
+        if (usableDistance && std::isfinite(app.CameraFov()) && (!app.CameraPerspective() ||
+            (std::isfinite(scale) && std::fabs(scale) <= (std::numeric_limits<float>::max)() &&
+             std::isfinite(aspect * scale) && std::fabs(aspect * scale) <= (std::numeric_limits<float>::max)()))) ApplyFrameCameraProjection(&app);
+        app.cameraProjectionRefreshPending = false;
+    }
+}
+
+// TB_THUMBTRACK already moved the source thumb. Do not walk unrelated
+// controls or publish an edit while showing an intermediate sample.
+void PreviewSliderNumber(MMDApp& app, int editId, int sliderId, int tick, const char* text) noexcept {
+    bake::ScopedUiInputGate input;
+    const auto show = [&](HWND owner) {
+        const HWND edit = GetDlgItem(owner, editId);
+        if (!edit || SendMessageW(edit, EM_GETMODIFY, 0, 0)) return;
+        ui::SetReadoutTextIfChangedA(edit, text);
+        ui::PaintPendingReadout(edit);
+    };
+    show(app.MainWindow());
+    if (const HWND floating = app.FloatingWindow(); floating && floating != app.MainWindow()) {
+        show(floating);
+        ui::SetTrackbarPositionIfChanged(GetDlgItem(floating, sliderId), tick);
+    }
+}
+
 bool ConsumeTrailingEndTrack(UINT scrollCode, MMDApp& app, HWND slider, int tick) noexcept {
     if (scrollCode == TB_ENDTRACK && g_lastSliderRelease.slider == slider &&
         g_lastSliderRelease.sceneGeneration == app.SceneGeneration() &&
@@ -833,10 +861,12 @@ bool TryCommitBoundProjectedShadowSlider(MMDApp* app,HWND dialog,UINT scrollCode
             }
             if(!MatchesGlobalDrag(GlobalSliderDrag::Kind::ProjectedShadow,*app,slider,history)){
                 const auto before=ShadowAmbientValues(*app);
-                g_sliderDrag={GlobalSliderDrag::Kind::ProjectedShadow,app,slider,history,app->SceneGeneration(),app->CurrentFrame(),0,int(std::lround(double(before[0])*100.0)),before[0],before};
+                g_sliderDrag={GlobalSliderDrag::Kind::ProjectedShadow,app,slider,history,app->SceneGeneration(),app->CurrentFrame(),0,
+                    std::clamp(ui::HundredthTick(before[0]),0,200),before[0],before};
             }
             app->SetProjectedShadowAmbient(value);
             RefreshShadowAmbientReadout(*app,true,int(position));
+            ui::PaintPendingReadout(GetDlgItem(dialog, panel::kGroundShadowEdit));
             updates::RequestViewport(app,false);
             return MMS_OK;
         }
@@ -962,7 +992,10 @@ bool TryCommitBoundCameraFovSlider(MMDApp* app, HWND slider, UINT scrollCode) no
             }
             app->CameraFov() = fov;
             app->cameraProjectionRefreshPending = true;
-            RefreshBoundGlobalReadout(*app);
+            char text[32]{};
+            std::snprintf(text, sizeof(text), "%d", int(fov));
+            PreviewSliderNumber(*app, panel::kFovEdit, panel::kFovSlider, int(fov), text);
+            ApplyPendingProjection(*app);
             updates::RequestViewport(app, false);
             return MMS_OK;
         }
@@ -1048,10 +1081,12 @@ bool TryCommitBoundShadowSlider(MMDApp* app, HWND slider, UINT scrollCode) noexc
             }
             if (!MatchesGlobalDrag(GlobalSliderDrag::Kind::Shadow, *app, slider, history)) {
                 g_sliderDrag = {GlobalSliderDrag::Kind::Shadow, app, slider, history, app->SceneGeneration(), app->CurrentFrame(), 0,
-                    static_cast<int>(std::clamp(10000.0 - double(app->ShadowDistance()) * 100000.0, 0.0, 9999.0)), app->ShadowDistance(), {}};
+                    std::clamp(ui::ShadowDistanceTick(app->ShadowDistance()), 0, 9999), app->ShadowDistance(), {}};
             }
             app->ShadowDistance() = distance;
-            RefreshBoundGlobalReadout(*app);
+            char text[32]{};
+            std::snprintf(text, sizeof(text), "%d", position);
+            PreviewSliderNumber(*app, panel::kSelfShadowRangeEdit, panel::kSelfShadowRangeSlider, position, text);
             updates::RequestViewport(app, false);
             return MMS_OK;
         }
@@ -1224,11 +1259,17 @@ bool TryCommitBoundLightSlider(MMDApp* app, HWND slider, UINT scrollCode) noexce
                 return MMS_E_NOT_READY;
             }
             if (!MatchesGlobalDrag(GlobalSliderDrag::Kind::Light, *app, slider, history, field)) {
-                const int originTick = static_cast<int>(field < 3 ? double(current[field]) * 256.0 : double(current[field]) * 100.0);
+                const int originTick = field < 3 ? static_cast<int>(std::clamp(double(current[field])*256., 0., 255.)) :
+                    std::clamp(ui::HundredthTick(current[field]), -100, 100);
                 g_sliderDrag = {GlobalSliderDrag::Kind::Light, app, slider, history, app->SceneGeneration(), app->CurrentFrame(), field, originTick, current[field], {}};
             }
             WriteLightFieldRaw(*app, field, value);
-            RefreshBoundLightReadout(*app);
+            char text[32]{};
+            if (field < 3) std::snprintf(text, sizeof(text), "%3d", int(position));
+            else ui::FormatLightDirection(text, sizeof(text), value);
+            PreviewSliderNumber(*app, panel::kLightColorEditR + int(field), id, int(position), text);
+            if (app->Renderer() && app->Renderer()->device)
+                app->Renderer()->device->SetLight(0, &app->SceneLight());
             updates::RequestViewport(app, false);
             return MMS_OK;
         }
@@ -1249,10 +1290,9 @@ bool TryCommitBoundLightSlider(MMDApp* app, HWND slider, UINT scrollCode) noexce
     });
     return true;
 }
-bool TryRegisterBoundCamera(MMDApp* app, HWND window) noexcept {
-    return Register(app, curve_host::Kind::Camera, [window](MMDApp& host, std::shared_ptr<HistoryChange>& out) {
-        const bool reset = SendMessageW(GetDlgItem(window, panel::kPhysicsFrameCheckbox), BM_GETCHECK, 0, 0) == BST_CHECKED;
-        return PlanCameraRegistration(host, host.CurrentFrame(), reset, out);
+bool TryRegisterBoundCamera(MMDApp* app, HWND) noexcept {
+    return Register(app, curve_host::Kind::Camera, [](MMDApp& host, std::shared_ptr<HistoryChange>& out) {
+        return PlanCameraRegistration(host, host.CurrentFrame(), curve_host::LinkAdjacent(host), out);
     });
 }
 bool TryRegisterBoundLight(MMDApp* app, HWND) noexcept {
@@ -1305,21 +1345,15 @@ void RefreshBoundLightReadout(MMDApp& app) noexcept {
             const auto colorEdit = GetDlgItem(app.MainWindow(), 461 + int(axis));
             if (!SendMessageW(colorEdit, EM_GETMODIFY, 0, 0))
                 ui::SetReadoutTextIfChangedA(colorEdit, text);
-            std::snprintf(text, sizeof(text), "%+.1f", direction);
+            ui::FormatLightDirection(text, sizeof(text), direction);
             const auto directionEdit = GetDlgItem(app.MainWindow(), 464 + int(axis));
             if (!SendMessageW(directionEdit, EM_GETMODIFY, 0, 0))
                 ui::SetReadoutTextIfChangedA(directionEdit, text);
             ui::SetTrackbarPositionIfChanged(GetDlgItem(app.MainWindow(), 455 + int(axis)), bounded(color));
             const auto directionSlider = GetDlgItem(app.MainWindow(), 458 + int(axis));
-            const auto currentTick = SendMessageW(directionSlider, TBM_GETPOS, 0, 0);
-            // The authored float may not multiply back to its original integer
-            // tick. Keep a matching live position rather than quantizing it.
-            if (static_cast<float>(double(currentTick) / 100.0) != app.LightDirection()[axis]) {
-                const int nearest=bounded(std::round(direction * 100.0));
-                const int restored=static_cast<float>(double(nearest)/100.0)==app.LightDirection()[axis]?
-                    nearest:bounded(direction * 100.0);
-                ui::SetTrackbarPositionIfChanged(directionSlider, restored);
-            }
+            const int target = ui::HundredthTick(static_cast<float>(direction));
+            if (SendMessageW(directionSlider, TBM_GETPOS, 0, 0) != target)
+                ui::SetTrackbarPositionIfChanged(directionSlider, target);
         }
         return MMS_OK;
     });
@@ -1332,17 +1366,7 @@ void RefreshBoundGlobalReadout(MMDApp& app) noexcept {
         RefreshBoundPhysicsModeReadout(app);
         RefreshBoundFloorReadout(app);
         RefreshShadowAmbientReadout(app);
-        if (app.cameraProjectionRefreshPending && app.Renderer() && app.Renderer()->device) {
-            // Consume current-state work at the UI boundary. A zero/tiny
-            // orthographic distance must not install infinities on the device.
-            float aspect = app.Renderer()->aspectRatio; if (!(aspect > 0)) aspect = 4.0f / 3.0f;
-            const bool usableDistance = !app.CameraPerspective() || (std::isfinite(app.CameraDistance()) && app.CameraDistance() != 0);
-            const double scale = app.CameraPerspective() && usableDistance ? -2.0 / double(app.CameraDistance()) : 0;
-            if (usableDistance && std::isfinite(app.CameraFov()) && (!app.CameraPerspective() ||
-                (std::isfinite(scale) && std::fabs(scale) <= (std::numeric_limits<float>::max)() &&
-                 std::isfinite(aspect * scale) && std::fabs(aspect * scale) <= (std::numeric_limits<float>::max)()))) ApplyFrameCameraProjection(&app);
-            app.cameraProjectionRefreshPending = false;
-        }
+        ApplyPendingProjection(app);
         const auto perspectiveButton = GetDlgItem(app.MainWindow(), panel::kPerspectiveCheckbox);
         const WPARAM checked = app.CameraPerspective() == 0 ? BST_CHECKED : BST_UNCHECKED;
         if (perspectiveButton && SendMessageW(perspectiveButton, BM_GETCHECK, 0, 0) != checked) {

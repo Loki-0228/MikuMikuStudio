@@ -2,6 +2,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include "legacy_mmd_layout.hpp"
 #include <Windows.h>
 #include <memory>
 #include <functional>
@@ -18,9 +19,17 @@ class LegacyMainDataBinding {
     struct State;
     std::shared_ptr<State> state_;
     static HMODULE WINAPI ModuleHandle(LPCWSTR, void*, const void*);
+    static HMODULE WINAPI ModuleHandleA(LPCSTR, void*, const void*);
 public:
+    // A wrapper may read the scene through the base used for its version
+    // check. Ordinary callbacks must not acquire a scene on a version probe.
+    enum class VersionRead { Isolated, WithOwnerScene };
+    // Bounded owner-thread diagnostic, once per call site and outcome.
+    using QueryLog = std::function<void(const char*)>;
     explicit LegacyMainDataBinding(HMODULE plugin, bool allowMissingImport = false,
-                                   bool redirectProviderName = false);
+                                   bool redirectProviderName = false,
+                                   LegacyMmdVersion version = LegacyMmdVersion::V932,
+                                   VersionRead versionRead = VersionRead::Isolated, QueryLog log = {});
     ~LegacyMainDataBinding();
     LegacyMainDataBinding(const LegacyMainDataBinding&) = delete;
     LegacyMainDataBinding& operator=(const LegacyMainDataBinding&) = delete;
@@ -32,8 +41,8 @@ public:
     // Publication is confined to the constructing (scene-owner) thread.
     // Root and all published allocations must outlive their publication. A
     // null root closes access before a scene replacement or plugin teardown.
-    // A worker sees a null root unless its current Effect callback explicitly
-    // supplies a private view for this module.
+    // Workers need a private Effect scope or an explicitly registered
+    // event-loop resolver. Neither exposes the owner-thread publication.
     void Publish(void* root);
     // Lazy acquisition runs only for a recognized getter on the owner thread,
     // outside the import registry lock. The returned owner keeps the published
@@ -45,6 +54,10 @@ public:
     // not synchronize cached plugin pointers, validate writes, or commit them.
     using Resolver = std::function<std::shared_ptr<void>()>;
     void SetResolver(Resolver);
+    // Optional entry-module listener. The resolver owns lifetime and admission
+    // and must keep the detached view alive on its calling thread.
+    using Listener = std::function<void*()>;
+    void SetListener(Listener);
     // Expose only the current package's imports while an Effect callback
     // owns its worker projection. Nested scopes restore the previous grants.
     class WorkerScope {

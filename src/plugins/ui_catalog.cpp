@@ -1,7 +1,10 @@
 #include "ui_registry.hpp"
 #include "common.hpp"
+#include "mikumikustudio/frame_limits.hpp"
+#include "../window/curve_coordinates.hpp"
 
 #include <cmath>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -120,18 +123,41 @@ struct PublishedEntry {
     MmsHandle parentHandle = 0;
     std::vector<PublishedAncestor> ancestors;
     std::uint64_t instance = 0;
+    std::uint64_t geometryRevision = 0;
+    std::uint32_t coordinateDpi = 0;
+    bool localSpaceOnly = false, pixelBounds = false, pointerInput = false, paintLayer = false;
+    std::shared_ptr<const HostTimelinePart> timeline;
+    std::optional<HostCurveClip> curve;
+    std::array<std::int32_t, 4> pixels{};
     MmsUiDirtyRectV1 bounds{};
     std::uint32_t kind = MMS_UI_GROUP;
     std::uint32_t role = MMS_UI_CATALOG_ROLE_UNKNOWN;
     std::uint32_t scope = 0, knownFields = 0, state = 0, ordinal = 0;
 };
 
+bool SameTimeline(const HostTimelinePart* a, const HostTimelinePart* b) noexcept {
+    return a == b || (a && b && a->part == b->part && a->rightPx == b->rightPx &&
+        a->bottomPx == b->bottomPx && a->columns == b->columns && a->rows == b->rows);
+}
+
+bool SameGeometry(const PublishedEntry& a, const PublishedEntry& b) noexcept {
+    constexpr auto presence = MMS_UI_CATALOG_VISIBLE | MMS_UI_CATALOG_BOUNDS | MMS_UI_CATALOG_PRESENTATION;
+    return a.handle == b.handle && a.instance == b.instance && a.parentHandle == b.parentHandle &&
+        a.coordinateDpi == b.coordinateDpi && a.localSpaceOnly == b.localSpaceOnly &&
+        a.pointerInput == b.pointerInput && a.paintLayer == b.paintLayer &&
+        SameTimeline(a.timeline.get(), b.timeline.get()) &&
+        a.curve == b.curve &&
+        a.pixelBounds == b.pixelBounds && a.pixels == b.pixels && SameBounds(a.bounds, b.bounds) &&
+        ((a.knownFields ^ b.knownFields) & presence) == 0 &&
+        ((a.state ^ b.state) & MMS_UI_CATALOG_STATE_VISIBLE) == 0;
+}
+
 bool SamePublished(const PublishedEntry& a, const PublishedEntry& b) noexcept {
     if (!(a.handle == b.handle && a.observation == b.observation && a.alias == b.alias &&
         a.id == b.id && a.parentId == b.parentId && a.label == b.label &&
         a.commandId == b.commandId && a.propertyId == b.propertyId &&
         a.parentHandle == b.parentHandle && a.instance == b.instance &&
-        SameBounds(a.bounds, b.bounds) && a.kind == b.kind && a.role == b.role &&
+        SameGeometry(a, b) && a.kind == b.kind && a.role == b.role &&
         a.scope == b.scope && a.knownFields == b.knownFields && a.state == b.state &&
         a.ordinal == b.ordinal && a.ancestors.size() == b.ancestors.size()))
         return false;
@@ -168,6 +194,9 @@ struct Lease {
     UiClient* owner = nullptr;
     std::string ownerId;
     bool entryOnly = false;
+    MmsUiGeometrySnapshotV1 geometry{};
+    std::string geometryId;
+    bool geometryStale = false;
     std::uint64_t charge = 0;
     MmsUiCatalogSnapshotV1 snapshot{};
     std::vector<MmsUiCatalogEntryV1> elements;
@@ -183,6 +212,7 @@ struct Usage {
 std::uint64_t LeaseCharge(const Lease& lease) noexcept {
     std::uint64_t charge = sizeof(Lease) + kLeaseBookkeeping;
     if (!AddBytes(charge, lease.ownerId.capacity())) return std::numeric_limits<std::uint64_t>::max();
+    if (!AddBytes(charge, lease.geometryId.capacity())) return std::numeric_limits<std::uint64_t>::max();
     if (!AddProduct(charge, lease.elements.capacity(), sizeof(MmsUiCatalogEntryV1)))
         return std::numeric_limits<std::uint64_t>::max();
     if (!AddProduct(charge, lease.registrations.capacity(), sizeof(MmsUiCatalogRegistrationV1)))
@@ -282,6 +312,35 @@ void ValidatePublicationEntry(const HostUiCatalogEntry& entry) {
     if (entry.knownFields & ~kKnownFields) throw std::invalid_argument("catalog known fields");
     if (entry.state & ~kStateFields) throw std::invalid_argument("catalog state");
     if (!FiniteBounds(entry.bounds)) throw std::invalid_argument("catalog bounds");
+    constexpr auto pointerFields = MMS_UI_CATALOG_ENABLED | MMS_UI_CATALOG_VISIBLE |
+                                   MMS_UI_CATALOG_PRESENTATION | MMS_UI_CATALOG_BOUNDS;
+    if (entry.pointerInput && (entry.reuseElement || entry.localSpaceOnly ||
+            entry.scope != MMS_UI_CATALOG_MAIN_CONTROLS || (entry.knownFields & pointerFields) != pointerFields))
+        throw std::invalid_argument("input requires published native main-client geometry and state");
+    constexpr auto paintFields = MMS_UI_CATALOG_VISIBLE | MMS_UI_CATALOG_PRESENTATION | MMS_UI_CATALOG_BOUNDS;
+    if (entry.paintLayer && (entry.reuseElement || entry.localSpaceOnly || !entry.pixelBounds ||
+            entry.scope != MMS_UI_CATALOG_MAIN_CONTROLS || (entry.knownFields & paintFields) != paintFields))
+        throw std::invalid_argument("painting requires published native main-client pixels");
+    if (entry.curve && (!entry.paintLayer || entry.timeline ||
+        entry.curve->rightPx > entry.rightPx || entry.curve->bottomPx > entry.bottomPx ||
+        ((entry.state & MMS_UI_CATALOG_STATE_VISIBLE) &&
+         (entry.curve->rightPx <= entry.leftPx || entry.curve->bottomPx <= entry.topPx))))
+        throw std::invalid_argument("invalid curve clip or target");
+    if (entry.timeline) {
+        const auto& t = *entry.timeline;
+        const auto ordered = [](const auto& edges, int low, int high) {
+            return edges.empty() || (edges.size() < 200 && edges.front() > low && edges.back() < high &&
+                std::adjacent_find(edges.begin(), edges.end(), std::greater_equal<>()) == edges.end());
+        };
+        if (!entry.paintLayer || t.part < MMS_UI_TIMELINE_RULER || t.part > MMS_UI_TIMELINE_TRACKS ||
+            (t.part == MMS_UI_TIMELINE_RULER && !t.rows.empty()) ||
+            (t.part == MMS_UI_TIMELINE_TRACKS && !t.columns.empty()) ||
+            t.rightPx > entry.rightPx || t.bottomPx > entry.bottomPx ||
+            ((entry.state & MMS_UI_CATALOG_STATE_VISIBLE) &&
+                (t.rightPx <= entry.leftPx || t.bottomPx <= entry.topPx)) ||
+            !ordered(t.columns, entry.leftPx, t.rightPx) || !ordered(t.rows, entry.topPx, t.bottomPx))
+            throw std::invalid_argument("invalid timeline part or separators");
+    }
     if ((entry.knownFields & MMS_UI_CATALOG_BOUNDS) &&
         (entry.scope & MMS_UI_CATALOG_MAIN_MENU))
         throw std::invalid_argument("menu bounds");
@@ -307,6 +366,14 @@ struct UiCatalog::Impl {
     };
 
     UiRegistry& registry_;
+    bool editorGeometryPending_ = false;
+    HostTimelineSource timelineSource_;
+    HostCurveSource curveSource_;
+    HostCurveRateSource curveRateSource_;
+    HostPointerSource pointerSource_;
+    HostViewportLockSink viewportLockSink_;
+    std::map<MmsHandle, UiClient*> viewportLocks_;
+    MmsHandle nextViewportLock_ = 1;
     std::uint64_t revision_ = 1;
     std::uint64_t description_ = 1;
     std::uint32_t availableScopes_ = 0;
@@ -743,13 +810,256 @@ struct UiCatalog::Impl {
         return MMS_OK;
     }
 
-    MmsResult ReleaseLease(UiClient& client, MmsHandle handle) {
+    // Registry lookups are owner-thread only. Native observations and plugin
+    // views both use their published target identity, never an HWND lookup.
+    MmsResult Geometry(const ElementRecord& record, MmsUiGeometrySnapshotV1& value,
+                       const MmsUiTargetRefV1* expected) const {
+        const auto epoch = registry_.Refresh().ProjectEpoch();
+        if (!epoch || (expected && (record.handle != expected->element || epoch != expected->projectEpoch)))
+            return MMS_E_STALE;
+        value.h = Header<MmsUiGeometrySnapshotV1>();
+        bool visible = false;
+        if (record.nativeObserved) {
+            const auto found = publication_.find(record.handle);
+            if (found == publication_.end() || !NativeBranchValid(found->second)) return MMS_E_STALE;
+            const auto& p = found->second;
+            if ((p.pointerInput || p.paintLayer) && editorGeometryPending_) return MMS_E_NOT_READY;
+            if (expected && p.instance != expected->instanceGeneration) return MMS_E_STALE;
+            if ((p.scope & MMS_UI_CATALOG_MAIN_MENU) || p.localSpaceOnly) return MMS_E_UNSUPPORTED;
+            if (!p.instance || !(p.knownFields & MMS_UI_CATALOG_BOUNDS)) return MMS_E_NOT_READY;
+            value.target = {Header<MmsUiTargetRefV1>(), p.handle, p.instance, epoch};
+            value.geometryRevision = p.geometryRevision;
+            value.targetDpi = value.clientDpi = p.coordinateDpi;
+            const double scale = p.coordinateDpi / 96.0;
+            if (p.pixelBounds) {
+                value.originPx = {double(p.pixels[0]), double(p.pixels[1])};
+                value.widthDip = (double(p.pixels[2]) - p.pixels[0]) / scale;
+                value.heightDip = (double(p.pixels[3]) - p.pixels[1]) / scale;
+            } else {
+                value.originPx = {p.bounds.x * scale, p.bounds.y * scale};
+                value.widthDip = p.bounds.width;
+                value.heightDip = p.bounds.height;
+            }
+            visible = (p.knownFields & MMS_UI_CATALOG_VISIBLE) && (p.state & MMS_UI_CATALOG_STATE_VISIBLE);
+        } else {
+            if (record.desc.kind == MMS_UI_MENU || record.desc.kind == MMS_UI_MENU_ITEM) return MMS_E_UNSUPPORTED;
+            MmsUiDirtyRectV1 bounds{};
+            bool menu = false;
+            if (!registry_.Refresh().CatalogTarget(record.handle, value.target, bounds, visible, menu, &value))
+                return MMS_E_NOT_READY;
+            if (menu) return MMS_E_UNSUPPORTED;
+            if (expected && value.target.instanceGeneration != expected->instanceGeneration) return MMS_E_STALE;
+        }
+        // A hidden instance can still be resolved, but cannot be acquired.
+        if (expected && (!visible || !value.geometryRevision || value.widthDip <= 0 || value.heightDip <= 0))
+            return MMS_E_NOT_READY;
+        return MMS_OK;
+    }
+
+    MmsResult ResolveGeometry(UiClient& client, MmsString id, MmsUiTargetRefV1* out) {
+        if (auto result = CheckClient(client, false)) return result;
+        if (!Valid(out) || !id.data || !id.bytes || id.bytes > 128) return MMS_E_ARGUMENT;
+        const auto name = String(id);
+        if (!ValidId(name)) return MMS_E_ARGUMENT;
+        const auto found = registry_.elements.find(name);
+        if (found == registry_.elements.end()) return MMS_E_NOT_FOUND;
+        MmsUiGeometrySnapshotV1 value{};
+        if (auto result = Geometry(found->second, value, nullptr)) return result;
+        *out = value.target;
+        return MMS_OK;
+    }
+
+    MmsResult AcquireGeometry(UiClient& client, const MmsUiTargetRefV1* expected,
+                              std::uint64_t revision, MmsUiGeometrySnapshotV1* out) {
+        if (auto result = CheckClient(client, false)) return result;
+        if (!Valid(expected) || !expected->element || !expected->instanceGeneration ||
+            !expected->projectEpoch || !Valid(out)) return MMS_E_ARGUMENT;
+        const auto published = publication_.find(expected->element);
+        const ElementRecord* record = nullptr;
+        if (published != publication_.end()) {
+            const auto found = registry_.elements.find(published->second.id);
+            if (found != registry_.elements.end()) record = &found->second;
+        } else record = FindElement(expected->element);
+        if (!record) return MMS_E_STALE;
+        MmsUiGeometrySnapshotV1 value{};
+        if (auto result = Geometry(*record, value, expected)) return result;
+        if (revision && revision != value.geometryRevision) return MMS_E_STALE;
+        auto lease = std::make_unique<Lease>();
+        lease->owner = &client;
+        lease->ownerId = client.id;
+        lease->geometryId = String(record->desc.id);
+        lease->charge = LeaseCharge(*lease);
+        std::map<std::string, Usage>::iterator usage;
+        if (auto result = CheckLeaseBudget(client, lease->charge, usage)) return result;
+        if (auto result = ReserveSharedHandle(value.handle)) return result;
+        lease->geometry = value;
+        const auto inserted = leases_.emplace(value.handle, std::move(lease));
+        if (!inserted.second) return MMS_E_NOT_READY;
+        AddLeaseUsage(usage, inserted.first->second->charge);
+        *out = value;
+        return MMS_OK;
+    }
+
+    MmsResult MapPoints(UiClient& client, MmsHandle handle, std::uint32_t from, std::uint32_t to,
+                        const MmsUiGeometryPointV1* points, std::uint32_t count, MmsUiGeometryPointV1* out) {
+        if (auto result = CheckClient(client, false)) return result;
+        const auto space = [](std::uint32_t id) {
+            return id == MMS_UI_GEOMETRY_LOCAL_DIP || id == MMS_UI_GEOMETRY_CLIENT_DIP ||
+                   id == MMS_UI_GEOMETRY_CLIENT_PX || id == MMS_UI_GEOMETRY_SCREEN_PX;
+        };
+        if (!space(from) || !space(to) || !handle || !count || count > MMS_UI_GEOMETRY_MAX_POINTS ||
+            !points || !out) return MMS_E_ARGUMENT;
+        const auto a = reinterpret_cast<std::uintptr_t>(points);
+        const auto b = reinterpret_cast<std::uintptr_t>(out);
+        const auto bytes = count * sizeof(*points);
+        if (a > UINTPTR_MAX - bytes || b > UINTPTR_MAX - bytes ||
+            (a != b && a < b + bytes && b < a + bytes)) return MMS_E_ARGUMENT;
+        const auto found = leases_.find(handle);
+        if (found == leases_.end() || !found->second->geometry.handle) return MMS_E_NOT_FOUND;
+        Lease& lease = *found->second;
+        if (lease.owner != &client) return MMS_E_ARGUMENT;
+        if (lease.geometryStale) return MMS_E_STALE;
+        const auto& snapshot = lease.geometry;
+        const auto record = registry_.elements.find(lease.geometryId);
+        MmsUiGeometrySnapshotV1 current{};
+        if (record == registry_.elements.end() || Geometry(record->second, current, &snapshot.target) ||
+            current.geometryRevision != snapshot.geometryRevision) {
+            // Once an input operation has observed a failed publication, it
+            // must reacquire even if the same HWND and dimensions return.
+            lease.geometryStale = true;
+            return MMS_E_STALE;
+        }
+
+        const bool usesScreen = (from == MMS_UI_GEOMETRY_SCREEN_PX) != (to == MMS_UI_GEOMETRY_SCREEN_PX);
+        POINT screenOrigin{0, 0};
+        if (usesScreen) {
+            const HWND hwnd = registry_.Paint().Window();
+            if (!hwnd || !ClientToScreen(hwnd, &screenOrigin)) return MMS_E_NOT_READY;
+        }
+        const auto scale = [&](std::uint32_t id) {
+            return id == MMS_UI_GEOMETRY_LOCAL_DIP ? snapshot.targetDpi / 96.0 :
+                   id == MMS_UI_GEOMETRY_CLIENT_DIP ? snapshot.clientDpi / 96.0 : 1.0;
+        };
+        const auto localOffset = (from == MMS_UI_GEOMETRY_LOCAL_DIP) - (to == MMS_UI_GEOMETRY_LOCAL_DIP);
+        const auto screenOffset = (to == MMS_UI_GEOMETRY_SCREEN_PX) - (from == MMS_UI_GEOMETRY_SCREEN_PX);
+        const double source = scale(from), destination = scale(to);
+        const auto convert = [&](MmsUiGeometryPointV1 p) -> MmsUiGeometryPointV1 {
+            if (from == to) return p;
+            return {(p.x * source + localOffset * snapshot.originPx.x + screenOffset * screenOrigin.x) / destination,
+                    (p.y * source + localOffset * snapshot.originPx.y + screenOffset * screenOrigin.y) / destination};
+        };
+        // Stage ordinary pointer/rectangle batches on the stack. Validate a
+        // large batch in full before writing even one in-place result.
+        MmsUiGeometryPointV1 small[8];
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto point = convert(points[i]);
+            if (!std::isfinite(point.x) || !std::isfinite(point.y)) return MMS_E_ARGUMENT;
+            if (count <= 8) small[i] = point;
+        }
+        if (count <= 8) std::memcpy(out, small, bytes);
+        else for (std::uint32_t i = 0; i < count; ++i) out[i] = convert(points[i]);
+        return MMS_OK;
+    }
+
+    struct TimelineAxis {
+        const std::vector<int32_t>& dividers;
+        double origin, scale, size;
+
+        double Local(int32_t px) const { return (px - origin) / scale; }
+        uint32_t Hit(double dip) const {
+            // Compare in DIP, exactly as in the pointer event and inverse
+            // bounds. Multiplying back and truncating can lose a pixel.
+            return uint32_t(std::upper_bound(dividers.begin(), dividers.end(), dip,
+                [&](double value, int32_t px) { return value < Local(px); }) - dividers.begin());
+        }
+        void Bounds(uint32_t index, double& low, double& high) const {
+            low = index ? Local(dividers[index - 1]) : 0.0;
+            high = index < dividers.size() ? Local(dividers[index]) : size;
+        }
+    };
+
+    struct TimelineQuery {
+        const MmsUiTimelineViewV1* expected;
+        MmsUiTimelineCellV1* out = nullptr;
+        const MmsUiGeometryPointV1* point = nullptr;
+        int32_t frame = 0;
+        uint32_t row = 0;
+    };
+
+    MmsResult Timeline(UiClient& client, TimelineQuery query, MmsUiTimelineViewV1* read = nullptr,
+                       const MmsUiTargetRefV1* target = nullptr, uint64_t revision = 0) {
+        const auto& [expected, out, point, frame, row] = query;
+        if (auto r = CheckClient(client, false)) return r;
+        if (out && !Valid(out)) return MMS_E_ARGUMENT;
+        if (read) {
+            if (!Valid(read)) return MMS_E_ARGUMENT;
+        } else {
+            if (!Valid(expected) || !expected->scrollRevision || !expected->rowsRevision) return MMS_E_ARGUMENT;
+            target = &expected->target;
+            revision = expected->geometryRevision;
+        }
+        if (!Valid(target) || !target->element || !target->instanceGeneration || !target->projectEpoch ||
+            !revision || (point && (!std::isfinite(point->x) || !std::isfinite(point->y)))) return MMS_E_ARGUMENT;
+        const auto native = publication_.find(target->element);
+        if (native == publication_.end()) return FindElement(target->element) ? MMS_E_UNSUPPORTED : MMS_E_STALE;
+        if (!native->second.timeline || !timelineSource_) return MMS_E_UNSUPPORTED;
+        if (!read && !out && (!native->second.pointerInput ||
+            !(native->second.state & MMS_UI_CATALOG_STATE_ENABLED))) return MMS_E_NOT_READY;
+        const auto record = registry_.elements.find(native->second.id);
+        if (record == registry_.elements.end() || !record->second.nativeObserved) return MMS_E_STALE;
+        MmsUiGeometrySnapshotV1 g{};
+        if (auto r = Geometry(record->second, g, target)) return r;
+        if (revision != g.geometryRevision) return MMS_E_STALE;
+
+        const auto& t = *native->second.timeline;
+        MmsUiTimelineViewV1 v{Header<MmsUiTimelineViewV1>(), g.target, revision};
+        v.part = t.part;
+        const double scale = g.targetDpi / 96.0;
+        const TimelineAxis x{t.columns, g.originPx.x, scale, (t.rightPx - g.originPx.x) / scale};
+        const TimelineAxis y{t.rows, g.originPx.y, scale, (t.bottomPx - g.originPx.y) / scale};
+        v.columnCount = t.part == MMS_UI_TIMELINE_TRACKS ? 0 : uint32_t(t.columns.size() + 1);
+        v.rowCount = t.part == MMS_UI_TIMELINE_RULER ? 0 : uint32_t(t.rows.size() + 1);
+        MmsUiTimelineCellV1 cell{Header<MmsUiTimelineCellV1>()};
+        cell.kind = MMS_UI_TIMELINE_EMPTY;
+        cell.ownerSlot = cell.index = cell.column = cell.row = UINT32_MAX;
+        if (out && v.rowCount) cell.row = point ? y.Hit(point->y) : row;
+        if (auto r = timelineSource_(v, cell.row < v.rowCount ? &cell : nullptr)) return r;
+        if (!v.scrollRevision || !v.rowsRevision || v.firstFrame < frame_limits::minimum ||
+            v.firstFrame > frame_limits::maximum) return MMS_E_NOT_READY;
+        const auto remaining = int64_t(frame_limits::maximum) - v.firstFrame + 1;
+        if (remaining < v.columnCount) v.columnCount = uint32_t(remaining);
+        if (expected && (expected->scrollRevision != v.scrollRevision || expected->rowsRevision != v.rowsRevision ||
+            expected->part != v.part || expected->firstFrame != v.firstFrame || expected->columnCount != v.columnCount ||
+            expected->rowCount != v.rowCount || expected->modelSlot != v.modelSlot || expected->listScroll != v.listScroll))
+            return MMS_E_STALE;
+        if (read) *read = v;
+        if (!out) return MMS_OK;
+        if (point) {
+            if (point->x < 0 || point->x >= x.size || point->y < 0 || point->y >= y.size) return MMS_E_NOT_FOUND;
+        } else if ((!v.columnCount && frame != 0) || (!v.rowCount && row != UINT32_MAX)) return MMS_E_ARGUMENT;
+        if (v.rowCount && cell.row >= v.rowCount) return MMS_E_NOT_FOUND;
+        if (v.columnCount) {
+            const int64_t column = point ? int64_t(x.Hit(point->x)) : int64_t(frame) - v.firstFrame;
+            const auto signedFrame = v.firstFrame + column;
+            if (column < 0 || column >= v.columnCount || signedFrame < frame_limits::minimum ||
+                signedFrame > frame_limits::maximum) return MMS_E_NOT_FOUND;
+            cell.column = uint32_t(column);
+            cell.frame = int32_t(signedFrame);
+        }
+        x.Bounds(v.columnCount ? cell.column : 0, cell.left, cell.right);
+        y.Bounds(v.rowCount ? cell.row : 0, cell.top, cell.bottom);
+        *out = cell;
+        return MMS_OK;
+    }
+
+    MmsResult ReleaseLease(UiClient& client, MmsHandle handle, bool geometry = false) {
         const MmsResult check = CheckClient(client, true);
         if (check) return check;
         if (!handle) return MMS_E_ARGUMENT;
         auto found = leases_.find(handle);
         if (found == leases_.end()) return MMS_E_NOT_FOUND;
         const Lease& lease = *found->second;
+        if (bool(lease.geometry.handle) != geometry) return MMS_E_NOT_FOUND;
         if (lease.owner != &client) return MMS_E_ARGUMENT;
         RemoveLeaseUsage(lease);
         leases_.erase(found);
@@ -763,6 +1073,7 @@ struct UiCatalog::Impl {
     MmsResult Publish(const HostUiCatalogPublication& publication) {
         if (GetCurrentThreadId() != registry_.thread_) return MMS_E_THREAD;
         if (registry_.InCallback()) return MMS_E_BUSY;
+        if (publication.coordinateDpi < 48 || publication.coordinateDpi > 960) return MMS_E_ARGUMENT;
         if (publication.availableScopes & ~kAllScopes)
             throw std::invalid_argument("catalog available scopes");
         if (publication.coverageFlags & ~kCoverageFields)
@@ -863,6 +1174,18 @@ struct UiCatalog::Impl {
             stored.propertyId = entry.propertyId;
             stored.instance = entry.instance;
             stored.bounds = entry.bounds;
+            stored.localSpaceOnly = entry.localSpaceOnly;
+            stored.pointerInput = entry.pointerInput;
+            stored.paintLayer = entry.paintLayer;
+            if (entry.timeline) stored.timeline = std::make_shared<const HostTimelinePart>(*entry.timeline);
+            stored.curve = entry.curve;
+            stored.coordinateDpi = publication.coordinateDpi;
+            if (entry.pixelBounds) {
+                if (!(entry.knownFields & MMS_UI_CATALOG_BOUNDS) || entry.rightPx < entry.leftPx ||
+                    entry.bottomPx < entry.topPx) return MMS_E_ARGUMENT;
+                stored.pixelBounds = true;
+                stored.pixels = {entry.leftPx, entry.topPx, entry.rightPx, entry.bottomPx};
+            }
             stored.kind = entry.kind;
             stored.role = entry.role;
             stored.scope = entry.scope;
@@ -988,15 +1311,24 @@ struct UiCatalog::Impl {
         available &= kNativeScopes;
         const std::uint32_t coverage = publication.coverageFlags |
             MMS_UI_CATALOG_REGISTRY_COMPLETE | MMS_UI_CATALOG_INCOMPLETE_NATIVE;
-        if (SamePublication(next, publication_) && available == availableScopes_ &&
+        if (!editorGeometryPending_ && SamePublication(next, publication_) && available == availableScopes_ &&
             coverage == coverageFlags_)
             return MMS_OK;
         if (revision_ == std::numeric_limits<std::uint64_t>::max()) return MMS_E_NOT_READY;
 
+        // Preserve unrelated leases on label/state updates. A move away and
+        // back is still two publications, even when the bounds match again.
+        for (auto& [handle, item] : next) {
+            const auto old = publication_.find(handle);
+            item.geometryRevision = !(editorGeometryPending_ && (item.pointerInput || item.paintLayer)) &&
+                old != publication_.end() && SameGeometry(old->second, item)
+                ? old->second.geometryRevision : revision_ + 1;
+        }
         registry_.elements.swap(candidate);
         registry_.next_ = localNext;
         description_ = localDescription;
         publication_.swap(next);
+        editorGeometryPending_ = false;
         availableScopes_ = available;
         coverageFlags_ = coverage;
         ++revision_;
@@ -1060,6 +1392,9 @@ struct UiCatalog::Impl {
         for (const auto& item : leases_) {
             if (item.second && item.second->owner == &client) return true;
         }
+        for (const auto& lock : viewportLocks_) {
+            if (lock.second == &client) return true;
+        }
         return false;
     }
 };
@@ -1113,16 +1448,280 @@ MmsUiCatalogApiV1 UiCatalog::Api(UiClient& client) {
     return api;
 }
 
+MmsUiGeometryApiV1 UiCatalog::GeometryApi(UiClient& client) {
+    MmsUiGeometryApiV1 api{Header<MmsUiGeometryApiV1>(), impl_->Context(client)};
+    api.resolve = [](void* raw, MmsString id, MmsUiTargetRefV1* out) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        return c ? Boundary([&] { return c->owner->ResolveGeometry(*c->client, id, out); }) : MMS_E_ARGUMENT;
+    };
+    api.acquire = [](void* raw, const MmsUiTargetRefV1* target, uint64_t rev, MmsUiGeometrySnapshotV1* out) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        return c ? Boundary([&] { return c->owner->AcquireGeometry(*c->client, target, rev, out); }) : MMS_E_ARGUMENT;
+    };
+    api.mapPoints = [](void* raw, MmsHandle lease, uint32_t from, uint32_t to,
+                       const MmsUiGeometryPointV1* in, uint32_t count, MmsUiGeometryPointV1* out) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        return c ? Boundary([&] { return c->owner->MapPoints(*c->client, lease, from, to, in, count, out); }) : MMS_E_ARGUMENT;
+    };
+    api.releaseSnapshot = [](void* raw, MmsHandle lease) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        return c ? Boundary([&] { return c->owner->ReleaseLease(*c->client, lease, true); }) : MMS_E_ARGUMENT;
+    };
+    return api;
+}
+
+void UiCatalog::SetTimelineSource(HostTimelineSource source) {
+    impl_->timelineSource_ = std::move(source);
+}
+
+bool UiCatalog::TimelineCurrent(UiClient& client, const MmsUiTimelineViewV1& view) const noexcept {
+    return Boundary([&] { return impl_->Timeline(client, {&view}); }) == MMS_OK;
+}
+
+MmsUiTimelineApiV1 UiCatalog::TimelineApi(UiClient& client) {
+    MmsUiTimelineApiV1 api{Header<MmsUiTimelineApiV1>(), impl_->Context(client)};
+    api.readView = [](void* raw, const MmsUiTargetRefV1* target, uint64_t revision, MmsUiTimelineViewV1* out) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c || !out) return MMS_E_ARGUMENT;
+        return Boundary([&] { return c->owner->Timeline(*c->client, {}, out, target, revision); });
+    };
+    api.hitTest = [](void* raw, const MmsUiTimelineViewV1* view, const MmsUiGeometryPointV1* point, MmsUiTimelineCellV1* out) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c || !point || !out) return MMS_E_ARGUMENT;
+        return Boundary([&] { return c->owner->Timeline(*c->client, {view, out, point}); });
+    };
+    api.locate = [](void* raw, const MmsUiTimelineViewV1* view, int32_t frame, uint32_t row, MmsUiTimelineCellV1* out) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c || !out) return MMS_E_ARGUMENT;
+        return Boundary([&] { return c->owner->Timeline(*c->client, {view, out, nullptr, frame, row}); });
+    };
+    api.bindPointer = [](void* raw, const MmsUiTimelineViewV1* view, MmsHandle region) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c || !region) return MMS_E_ARGUMENT;
+        return Boundary([&] {
+            if (auto r = c->owner->Timeline(*c->client, {view})) return r;
+            return c->owner->registry_.Input().BindTimeline(*c->client, *view, region);
+        });
+    };
+    api.applyScroll = [](void* raw, const MmsUiTimelineViewV1* expected, const MmsUiTimelineScrollV1* request) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c) return MMS_E_ARGUMENT;
+        return c->owner->registry_.Input().ApplyTimelineScroll(*c->client, expected, request);
+    };
+    api.seekFrame = [](void* raw, const MmsUiTimelineViewV1* expected, int32_t targetFrame, uint32_t flags) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c) return MMS_E_ARGUMENT;
+        return c->owner->registry_.Input().ApplyTimelineSeek(*c->client, expected, targetFrame, flags);
+    };
+    api.setEditMode = [](void* raw, const MmsUiTimelineViewV1* expected, int32_t editMode) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c) return MMS_E_ARGUMENT;
+        return c->owner->registry_.Input().ApplyTimelineEditMode(*c->client, expected, editMode);
+    };
+    api.selectActiveModel = [](void* raw, const MmsUiTimelineViewV1* expected, const MmsObjectRef* model) {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c) return MMS_E_ARGUMENT;
+        return c->owner->registry_.Input().ApplyTimelineSelectModel(*c->client, expected, model);
+    };
+    return api;
+}
+
+void UiCatalog::SetPointerSource(HostPointerSource source) { impl_->pointerSource_ = std::move(source); }
+void UiCatalog::SetViewportLockSink(HostViewportLockSink sink) { impl_->viewportLockSink_ = std::move(sink); }
+
+MmsUiPointerApiV1 UiCatalog::PointerApi(UiClient& client) {
+    MmsUiPointerApiV1 api{Header<MmsUiPointerApiV1>(), impl_->Context(client)};
+    api.readState = [](void* raw, MmsUiPointerStateV1* out) -> MmsResult {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c) return MMS_E_ARGUMENT;
+        return Boundary([&]() -> MmsResult {
+            if (const auto r = c->owner->CheckClient(*c->client, false)) return r;
+            if (!Valid(out)) return MMS_E_ARGUMENT;
+            if (!c->owner->pointerSource_) return MMS_E_UNSUPPORTED;
+            MmsUiPointerStateV1 state{Header<MmsUiPointerStateV1>()};
+            if (const auto r = c->owner->pointerSource_(state)) return r;
+            if (!Valid(&state) || state.h.size != sizeof(state)) return MMS_E_FAILED;
+            *out = state;
+            return MMS_OK;
+        });
+    };
+    api.acquireViewportLock = [](void* raw, MmsHandle* outLock) -> MmsResult {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c || !outLock) return MMS_E_ARGUMENT;
+        *outLock = 0;
+        return Boundary([&]() -> MmsResult {
+            if (const auto r = c->owner->CheckClient(*c->client, false)) return r;
+            if (!c->owner->viewportLockSink_) return MMS_E_UNSUPPORTED;
+            const MmsHandle handle = c->owner->nextViewportLock_++;
+            if (!handle) return MMS_E_NOT_READY;
+            c->owner->viewportLocks_.emplace(handle, c->client);
+            c->owner->viewportLockSink_(true);
+            *outLock = handle;
+            return MMS_OK;
+        });
+    };
+    api.releaseViewportLock = [](void* raw, MmsHandle lock) -> MmsResult {
+        auto* c = static_cast<Impl::ApiContext*>(raw);
+        if (!c || !lock) return MMS_E_ARGUMENT;
+        return Boundary([&]() -> MmsResult {
+            auto it = c->owner->viewportLocks_.find(lock);
+            if (it == c->owner->viewportLocks_.end() || it->second != c->client) return MMS_E_STALE;
+            c->owner->viewportLocks_.erase(it);
+            if (c->owner->viewportLockSink_) c->owner->viewportLockSink_(false);
+            return MMS_OK;
+        });
+    };
+    return api;
+}
+
+void UiCatalog::SetCurveSource(HostCurveSource source) { impl_->curveSource_ = std::move(source); }
+void UiCatalog::SetCurveRateSource(HostCurveRateSource source) { impl_->curveRateSource_ = std::move(source); }
+
+MmsResult UiCatalog::ReadCurveRateState(UiClient& client, MmsUiCurveRateStateV1* out) const {
+    if (const auto r = impl_->CheckClient(client, false)) return r;
+    if (!Valid(out)) return MMS_E_ARGUMENT;
+    if (!impl_->curveRateSource_) return MMS_E_UNSUPPORTED;
+    MmsUiCurveRateStateV1 state{Header<MmsUiCurveRateStateV1>()};
+    if (const auto r = impl_->curveRateSource_(state)) return r;
+    if (!Valid(&state) || state.h.size != sizeof(state) || state.reserved ||
+        (state.flags & ~(MMS_UI_RATE_UNIFORM | MMS_UI_RATE_HAS_COPY)) ||
+        state.dragHandle > MMS_UI_CURVE_SECOND) return MMS_E_FAILED;
+    *out = state;
+    return MMS_OK;
+}
+
+MmsResult UiCatalog::ReadCurve(UiClient& client, const MmsUiTargetRefV1* target, uint64_t revision,
+                               MmsUiGeometrySnapshotV1& geometry, HostCurveClip& clip,
+                               bool& enabled, interpolation_ui::Mapping& plot) const {
+    if (auto r = impl_->CheckClient(client, false)) return r;
+    if (!Valid(target) || !target->element || !target->instanceGeneration ||
+        !target->projectEpoch || !revision) return MMS_E_ARGUMENT;
+    const auto it = impl_->publication_.find(target->element);
+    if (it == impl_->publication_.end())
+        return impl_->FindElement(target->element) ? MMS_E_UNSUPPORTED : MMS_E_STALE;
+    const auto& p = it->second;
+    if (!p.curve || !impl_->curveSource_) return MMS_E_UNSUPPORTED;
+    if (auto r = PaintGeometry(*target, revision, geometry)) return r;
+    enabled = p.pointerInput && (p.state & MMS_UI_CATALOG_STATE_ENABLED);
+    clip = *p.curve;
+    return impl_->curveSource_(plot);
+}
+
+void UiCatalog::InvalidateEditorGeometry() noexcept {
+    if (GetCurrentThreadId() != impl_->registry_.thread_) return;
+    impl_->editorGeometryPending_ = true;
+    impl_->registry_.Paint().Validate();
+}
+
+MmsResult UiCatalog::ReservePresentationHandle(MmsHandle& handle) noexcept {
+    return GetCurrentThreadId() == impl_->registry_.thread_ ? impl_->ReserveSharedHandle(handle) : MMS_E_THREAD;
+}
+
+MmsResult UiCatalog::InputGeometry(const MmsUiTargetRefV1& target, std::uint64_t revision,
+                                   MmsUiGeometrySnapshotV1& out) const {
+    return PresentationGeometry(target, revision, out, false);
+}
+
+MmsResult UiCatalog::PanelInputGeometry(UiClient& client, const MmsUiTargetRefV1& target, std::uint64_t revision,
+                                        MmsUiGeometrySnapshotV1& out, PanelInputTarget& cached) const {
+    if (auto r = impl_->CheckClient(client, false)) return r;
+    if (!Valid(&target) || !target.element || !target.instanceGeneration || !target.projectEpoch || !revision)
+        return MMS_E_ARGUMENT;
+    auto& registry = impl_->registry_;
+    const auto& elements = registry.elements;
+    const bool bind = cached.id.empty();
+    // Only the initial registration needs a handle search. Never retain a
+    // registry iterator across descriptor changes or layout publications.
+    const auto found = bind ? std::find_if(elements.begin(), elements.end(),
+        [&](const auto& entry) { return entry.second.handle == target.element; }) : elements.find(cached.id);
+    if (found == elements.end() || found->second.handle != target.element) return MMS_E_STALE;
+    const auto& record = found->second;
+    if (record.nativeObserved || record.desc.kind != MMS_UI_PANEL ||
+        !SameText(record.desc.parentId, "mms.workspace.tabs.extensions") ||
+        !SameText(record.desc.ownerPlugin, client.id)) return MMS_E_UNSUPPORTED;
+    UiRegistry::SurfacePresentation view;
+    if (!registry.ExistingSurface(found->first, view)) return bind ? MMS_E_NOT_READY : MMS_E_STALE;
+    // A matching plugin ID alone is insufficient after client retirement.
+    if (view.owner != &client) return MMS_E_UNSUPPORTED;
+    if (!bind && (cached.root != view.window || cached.instance != view.instance)) return MMS_E_STALE;
+    if (!registry.GeometryReady() || !view.visible) return MMS_E_NOT_READY;
+
+    MmsUiGeometrySnapshotV1 current{};
+    HWND host = nullptr;
+    if (auto r = registry.Refresh().PanelGeometry(target, client, view.window, view.instance, current, host)) return r;
+    if (current.geometryRevision != revision || (!bind && host != cached.host)) return MMS_E_STALE;
+
+    // Check the live client rectangle after dropping the refresh lock. An
+    // ancestor can scroll without changing the panel's own parent-relative rect.
+    if (GetWindowThreadProcessId(host, nullptr) != registry.thread_ || !IsChild(host, view.window)) return MMS_E_STALE;
+    const auto style = GetWindowLongPtrW(view.window, GWL_STYLE);
+    if (!(style & WS_CHILD)) return MMS_E_STALE;
+    if (!(style & WS_VISIBLE) || !IsWindowEnabled(view.window)) return MMS_E_NOT_READY;
+    RECT rect{};
+    POINT origin{};
+    if (!GetClientRect(view.window, &rect)) return MMS_E_STALE;
+    SetLastError(ERROR_SUCCESS);
+    if (!MapWindowPoints(view.window, host, &origin, 1) && GetLastError() != ERROR_SUCCESS) return MMS_E_STALE;
+    if (origin.x != current.originPx.x || origin.y != current.originPx.y ||
+        (rect.right - rect.left) * 96.0f / current.targetDpi != current.widthDip ||
+        (rect.bottom - rect.top) * 96.0f / current.targetDpi != current.heightDip) return MMS_E_STALE;
+    using DpiFn = UINT(WINAPI*)(HWND);
+    static const auto dpi = reinterpret_cast<DpiFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+    if (dpi && (dpi(view.window) != current.targetDpi || dpi(host) != current.clientDpi)) return MMS_E_STALE;
+    if (bind) cached = {found->first, view.window, host, view.instance};
+    out = current;
+    return MMS_OK;
+}
+
+MmsResult UiCatalog::PaintGeometry(const MmsUiTargetRefV1& target, std::uint64_t revision,
+                                   MmsUiGeometrySnapshotV1& out, HostCurveClip* clip) const {
+    return PresentationGeometry(target, revision, out, true, clip);
+}
+
+MmsResult UiCatalog::PresentationGeometry(const MmsUiTargetRefV1& target, std::uint64_t revision,
+                                          MmsUiGeometrySnapshotV1& out, bool paint, HostCurveClip* clip) const {
+    if (GetCurrentThreadId() != impl_->registry_.thread_) return MMS_E_THREAD;
+    const auto found = impl_->publication_.find(target.element);
+    if (found == impl_->publication_.end())
+        return impl_->FindElement(target.element) ? MMS_E_UNSUPPORTED : MMS_E_STALE;
+    const auto& native = found->second;
+    if (!(paint ? native.paintLayer : native.pointerInput)) return MMS_E_UNSUPPORTED;
+    const auto record = impl_->registry_.elements.find(native.id);
+    if (record == impl_->registry_.elements.end() || !record->second.nativeObserved) return MMS_E_STALE;
+    MmsUiGeometrySnapshotV1 current{};
+    if (auto r = impl_->Geometry(record->second, current, &target)) return r;
+    if (current.geometryRevision != revision) return MMS_E_STALE;
+    if (!paint && !(native.state & MMS_UI_CATALOG_STATE_ENABLED)) return MMS_E_NOT_READY;
+    if (!paint && native.curve) {
+        if (!impl_->curveSource_) return MMS_E_UNSUPPORTED;
+        interpolation_ui::Mapping plot;
+        if (auto r = Boundary([&] { return impl_->curveSource_(plot); })) return r;
+        if (!plot.revision || plot.step || plot.preview) return MMS_E_NOT_READY;
+    }
+    if (clip) {
+        if (native.curve) *clip = *native.curve;
+        else if (native.timeline && (native.timeline->part == MMS_UI_TIMELINE_GRID ||
+                 native.timeline->part == MMS_UI_TIMELINE_RULER ||
+                 native.timeline->part == MMS_UI_TIMELINE_TRACKS))
+            *clip = HostCurveClip{native.timeline->rightPx, native.timeline->bottomPx};
+        else return MMS_E_UNSUPPORTED;
+    }
+    out = current;
+    return MMS_OK;
+}
+
 MmsResult UiCatalog::Publish(const HostUiCatalogPublication& publication) noexcept {
     return Boundary([&] { return impl_->Publish(publication); });
 }
 
 void UiCatalog::RetireInstance(std::uint64_t instance) noexcept {
     impl_->RetireInstance(instance);
+    impl_->registry_.Paint().Validate();
 }
 
 void UiCatalog::Suspend() noexcept {
     impl_->Suspend();
+    impl_->registry_.Paint().Validate();
 }
 
 bool UiCatalog::HasLeases(const UiClient& client) const noexcept {

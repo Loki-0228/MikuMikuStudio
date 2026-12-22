@@ -424,7 +424,7 @@ MmsResult UiPropertyRefresh::BindClient(RefreshClient& client, UiClient& ui) {
     if (impl_->registry.InCallback() || impl_->queue.ReadOnlyCause()) return MMS_E_BUSY;
     auto& owner = impl_->For(client);
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (owner.ui && owner.ui != &ui) return MMS_E_CONFLICT;
+    if (client.ui != &ui || (owner.ui && owner.ui != &ui)) return MMS_E_CONFLICT;
     for (const auto& entry : impl_->owners)
         if (entry.second.get() != &owner && !entry.second->retired && entry.second->ui == &ui) return MMS_E_CONFLICT;
     if (owner.retired || client.stopping.load() || ui.stopping) return MMS_E_STALE;

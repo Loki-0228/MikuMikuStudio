@@ -1,6 +1,7 @@
 #pragma once
 #include "legacy_scene_memory.hpp"
 #include "shared_history.hpp"
+#include <array>
 
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -9,14 +10,34 @@ inline constexpr NativeHistoryAction kLegacyCameraHistoryLabel{"Legacy plugin ca
 inline constexpr NativeHistoryAction kLegacyBoneHistoryLabel{"Legacy plugin bone pose", HistoryKind::Model};
 enum class LegacyCameraModeEdit { Light, Pose, Keys };
 bool OrdinaryPluginSceneEditReady(MMDApp&, bool replay = false, void* allowedCapture = nullptr) noexcept;
+// All input uses the same original MMD layout as the cached scene root.
+struct LegacyCameraInput {
+    std::array<float, 7> before{}, after{}, saved{};
+    LegacyMmdLayout layout;
+    unsigned char mode = 0, projectedMode = 0;
+    int parentModel = -1, parentBone = -1;
+    unsigned char watchMode = 0;
+    uint64_t pool = 0;
+    bool active = false, allowed = false, mouse = false;
+    void Begin(MMDApp&, void* root, LegacyMmdLayout, bool allow, bool fromMouse, bool release = false) noexcept;
+    void Project(void* root) noexcept;
+    bool Restore(void* root) noexcept;
+    bool Current(MMDApp&) const noexcept;
+    bool Preview(MMDApp&, const LegacyCameraInput&) noexcept;
+    void Rollback(MMDApp&) const noexcept;
+    MmsResult Plan(MMDApp&, SharedHistory&, uint64_t journal, std::shared_ptr<HistoryChange>&) const;
+};
 MmsResult PlanLegacyOrdinaryCameraModeEdit(MMDApp&, SharedHistory&,
     const std::shared_ptr<LegacySceneMemoryView>&,
     const std::shared_ptr<const LegacySceneMemoryEdits>&,
     std::shared_ptr<HistoryChange>&, LegacyCameraModeEdit&) noexcept;
-MmsResult PlanLegacyOrdinaryBoneEdit(MMDApp&, SharedHistory&,
-    const std::shared_ptr<LegacySceneMemoryView>&,
-    const std::shared_ptr<const LegacySceneMemoryEdits>&,
-    std::shared_ptr<HistoryChange>&) noexcept;
+class SceneEditSourceProof;
+MmsResult PrepareMorphKeyBatch(MMDApp&, SharedHistory&, const MmsMorphKeyBatchV1&,
+    const std::shared_ptr<SceneEditSourceProof>&, std::unique_ptr<SharedHistory::NativeTransaction>&);
+MmsResult PrepareBoneKeyBatch(MMDApp&, SharedHistory&, const MmsBoneKeyBatchV1&,
+    const std::shared_ptr<SceneEditSourceProof>&, std::unique_ptr<SharedHistory::NativeTransaction>&);
+MmsResult PreparePoseBatch(MMDApp&, SharedHistory&, const MmsPoseBatchV1&,
+    const std::shared_ptr<SceneEditSourceProof>&, std::unique_ptr<SharedHistory::NativeTransaction>&);
 // Prepare one whole private-view edit for the existing bound native journal.
 // Currently translates camera position, Euler rotation and distance. Every
 // other changed byte rejects the whole edit; nothing is silently dropped.

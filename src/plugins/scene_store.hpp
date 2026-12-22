@@ -1,6 +1,7 @@
 #pragma once
 #include "common.hpp"
 #include <mms/scene.h>
+#include <mms/timeline.h>
 #include <mms/render_image.h>
 #include <atomic>
 #include <deque>
@@ -17,6 +18,13 @@ MmsTime Normalize(MmsTime);
 // Built on the UI thread, frozen before publication, owned through leases.
 // No native pointers or callbacks occur in the public records.
 struct SceneData {
+    // Commit host-side observation state only once the lease is guaranteed.
+    // A failed query destroys its candidate without affecting the next read.
+    struct Publication {
+        virtual ~Publication() = default;
+        virtual void Commit() noexcept = 0;
+    };
+    std::unique_ptr<Publication> publication;
     struct Channels { MmsObjectV1 object{}; std::map<uint32_t, MmsSpan> values; };
     uint32_t stage = 0;
     MmsId layer{};
@@ -55,6 +63,16 @@ struct SceneLiveAccess {
     // The original source path is independently optional and returned as owned
     // UTF-8. No snapshot or filesystem resolution is needed for this read.
     std::function<MmsResult(MmsObjectRef, std::string&)> path;
+    std::function<MmsResult(MmsObjectRef, uint32_t, uint32_t, MmsSceneRevisionsV1&)> revisions;
+    // A null vector requests only the current editor viewport. A full
+    // capture returns owned key records from the same UI-thread sample.
+    std::function<MmsResult(MmsTimelineViewV1&, std::vector<MmsTimelineKeyV1>*)> timeline;
+    // Null for metadata, otherwise temporary storage for all 255 slots.
+    std::function<MmsResult(MmsAccessoryTracksV1&, MmsAccessoryTrackV1*)> accessoryTracks;
+    std::function<MmsResult(MmsModelTracksV1&, std::vector<MmsModelTrackV1>*,
+                            std::vector<MmsModelTimelineKeyV1>*)> modelTracks;
+    std::function<MmsResult(const MmsModelTrackLabelsV1&, uint32_t& groupCount,
+                            std::vector<MmsModelTrackLabelV1>&, std::string&)> modelTrackLabels;
 };
 class SceneStore {
     struct Lease { SceneClient* owner; std::shared_ptr<const SceneData> data; uint64_t channels; std::vector<MmsObjectV1> objects; };
@@ -79,8 +97,16 @@ public:
         : capture_(std::move(capture)), known_(std::move(known)), texture_(std::move(texture)),
           editorFlags_(std::move(editorFlags)), live_(std::move(live)) {}
     MmsResult Api(SceneClient&, MmsSceneApiV1&);
+    MmsResult TimelineApi(SceneClient&, MmsTimelineApiV1&);
     bool HasLeases(SceneClient&);
 private:
+    MmsResult Bind(SceneClient&);
+    MmsResult ReadTimeline(SceneClient&, MmsTimelineViewV1*, MmsTimelineKeyV1*, uint32_t);
+    MmsResult ReadAccessoryTracks(SceneClient&, MmsAccessoryTracksV1*, MmsAccessoryTrackV1*, uint32_t);
+    MmsResult ReadModelTracks(SceneClient&, MmsModelTracksV1*, MmsModelTrackV1*, uint32_t,
+                              MmsModelTimelineKeyV1*, uint32_t);
+    MmsResult ReadModelTrackLabels(SceneClient&, MmsModelTrackLabelsV1*, MmsModelTrackLabelV1*, uint32_t,
+                                  char*, uint32_t);
     Capture capture_;
     std::function<bool(MmsId)> known_;
     TextureCapture texture_;

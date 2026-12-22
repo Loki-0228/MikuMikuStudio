@@ -4,6 +4,8 @@
 #include "shared_history.hpp"
 #include <mms/evaluation.h>
 #include <vector>
+struct MmsMorphKeyModelEditV1;
+struct MmsPoseModelEditV1;
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::morph_curve {
 // Owner-module integration hook: allocation-free checked bound for one live
@@ -15,6 +17,8 @@ std::uint64_t DeletionPreparationBytes(const unsigned char* model, std::size_t n
 }
 namespace mikumikustudio::plugins {
 class RetainedSceneObject;
+MmsResult PlanMorphKeyPayload(MMDApp&, SharedHistory&, const MmsMorphKeyModelEditV1&,
+    std::shared_ptr<HistoryChange>& out, uint32_t& maximum, const MmsPoseModelEditV1* pose = nullptr) noexcept;
 using ModelDeletionOwnerVisitor = void (*)(void*, const std::shared_ptr<RetainedSceneObject>&);
 // Register one morph's current weight at an absolute frame. Matches the native
 // current-value registrar (including its local free-slot scan and unchanged

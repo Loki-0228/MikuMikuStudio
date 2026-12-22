@@ -3,6 +3,8 @@
 #include "ui_refresh.hpp"
 #include "ui_property_value.hpp"
 #include "ui_catalog.hpp"
+#include "ui_input.hpp"
+#include "ui_paint.hpp"
 #include <mms/ui.h>
 #include <mms/surface.h>
 #include <mms/layout.h>
@@ -19,7 +21,40 @@ inline bool NativeControlAnchor(std::string_view id) noexcept {
 }
 struct Json;
 class UiRegistry;
-struct UiClient { UiRegistry* registry; std::string id; bool stopping = false, unsafeToUnload = false; };
+struct UiClient {
+    UiRegistry* registry;
+    std::string id;
+    bool stopping = false, unsafeToUnload = false;
+    // Registrations made by create/start cannot receive input until start succeeds.
+    bool inputActive = false;
+    bool curveEditAllowed = false;
+    bool curveParametersAllowed = false;
+    bool timelineEditAllowed = false;
+    bool timelineScrollAllowed = false;
+    bool timelineSeekAllowed = false;
+    bool timelineModeAllowed = false;
+    bool curveSettingsAllowed = false;
+    bool selectionReadAllowed = false, selectionEditAllowed = false;
+    bool membersReadAllowed = false, membersEditAllowed = false;
+    bool selectionCommandAllowed = false;
+    // Retained without a queue or an allocation per completed gesture.
+    MmsHandle lastCurveDraft = 0;
+    MmsResult lastCurveOutcome = MMS_E_CANCELLED;
+    MmsHandle lastTimelineDraft = 0;
+    MmsResult lastTimelineOutcome = MMS_E_CANCELLED;
+    int32_t lastTimelineFrame = 0;
+    MmsHandle lastMarquee = 0;
+    MmsResult lastMarqueeOutcome = MMS_E_CANCELLED;
+    bool displayEditAllowed = false;
+    MmsHandle lastDisplayDraft = 0;
+    MmsResult lastDisplayOutcome = MMS_E_CANCELLED;
+    bool workspaceAllowed = false;
+    bool shellAllowed = false;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    bool gestureAllowed = false;
+    bool hudAllowed = false;
+#endif
+};
 struct Arena {
     std::deque<std::string> strings;
     std::vector<std::unique_ptr<unsigned char[]>> blocks;
@@ -60,6 +95,9 @@ struct ElementRecord {
     bool layoutGroup = false;
     MmsUiLayoutHintsV1 defaultHints{}, effectiveHints{};
     bool userHints = false;
+    // Only live plugin registrations have a client. Host observations,
+    // anchors and preference-backed groups outlive individual clients.
+    UiClient* owner = nullptr;
 };
 struct SurfaceRecord {
     MmsHandle handle = 0;
@@ -114,6 +152,7 @@ class UiRegistry {
     uint64_t nextPropertyGeneration_ = 1;
     unsigned callbackDepth_ = 0;
     UiClient* invoking_ = nullptr;
+    bool invokingCommand_ = false;
     const PropertyStageFrame* propertyStage_ = nullptr;
     std::function<MmsResult(UiClient&, MmsHandle, const std::shared_ptr<PropertyRecord>&,
         MmsObjectRef, const MmsValue&)> propertyStageBridge_;
@@ -144,14 +183,17 @@ class UiRegistry {
     void RevokeAllLayoutPreviews() noexcept;
     void ReconcileLayoutPreviews(const std::map<std::string, ElementRecord>& next, MmsHandle committedPreview = 0) noexcept;
     MmsResult ValidateLayoutPreview(UiClient&, const std::vector<LayoutPreviewValue>&, bool values) const;
+    uint32_t PreviewMountMask(const ElementRecord&, const std::vector<LayoutPreviewValue>&) const noexcept;
     MmsString PreviewParentOf(const ElementRecord&, const std::map<std::string, ElementRecord>&,
         const std::vector<LayoutPreviewValue>* candidate = nullptr) const noexcept;
-    bool ValidParentPreview(const ElementRecord&, MmsHandle, const std::map<std::string, ElementRecord>&,
+    bool ValidParentPreview(const UiClient&, const ElementRecord&, MmsHandle, const std::map<std::string, ElementRecord>&,
         const std::vector<LayoutPreviewValue>* candidate = nullptr) const noexcept;
     std::vector<LayoutParentDependency> CaptureParentDependencies(const std::vector<LayoutPreviewValue>&) const;
     void ReconcileParentPreviews(const std::map<std::string, ElementRecord>&) noexcept;
     std::function<void()> changed_;
     std::unique_ptr<UiCatalog> catalog_;
+    std::unique_ptr<UiInputRouter> input_;
+    std::unique_ptr<UiPaintLayers> paint_;
     uint64_t geometryRevision_ = 0, geometryUiRevision_ = 0;
     std::map<std::string, MmsUiLayoutItemV1> geometry_;
     bool geometryReady_ = false;
@@ -160,7 +202,7 @@ class UiRegistry {
     std::map<MmsHandle, std::shared_ptr<StateProvider>> stateProviders_;
     std::map<MmsHandle, MmsHandle> stateProviderElements_;
     std::map<MmsHandle, StateBuilder*> stateBuilders_;
-    std::map<std::string, std::shared_ptr<StateContentBudget>> stateContentOwners_;
+    std::map<const UiClient*, std::shared_ptr<StateContentBudget>> stateContentOwners_;
     std::shared_ptr<StateContentBudget> stateContentGlobal_ = std::make_shared<StateContentBudget>();
     MmsResult StateContentCaps(UiClient&, MmsUiStateContentCapabilitiesV1*);
     MmsResult StateContentProvider(UiClient&, const MmsUiStateContentDescV1*, MmsHandle*, MmsHandle replace = 0);
@@ -180,7 +222,6 @@ class UiRegistry {
     MmsResult DefaultHints(UiClient&, MmsString, const MmsUiLayoutHintsV1*);
     MmsResult StageHints(UiClient&, MmsHandle, MmsString, uint64_t, const MmsUiLayoutHintsV1*);
     MmsResult LayoutSnapshot(UiClient&, MmsUiLayoutSnapshotV1*);
-    void DestroyView(const std::string&);
     MmsResult Snapshot(UiClient&, uint32_t, MmsUiSnapshotV1*);
     MmsResult State(UiClient&, MmsString, MmsObjectRef, MmsCommandStateV1*, MmsHandle*);
     MmsResult Read(UiClient&, MmsString, MmsObjectRef, MmsValue*, MmsHandle*);
@@ -197,7 +238,7 @@ class UiRegistry {
     MmsResult RedoLayout();
     void RecordLayoutHistory(const std::string& before);
     enum class LayoutHistoryTransfer { None, Undo, Redo };
-    MmsResult ImportPreferencesImpl(std::string_view, LayoutHistoryTransfer);
+    MmsResult ImportPreferencesImpl(std::string_view, LayoutHistoryTransfer, bool dryRun = false);
     std::unique_ptr<Preferences> CapturePreferences(const std::map<std::string, ElementRecord>&,
         const std::map<std::string, Json>&) const;
 public:
@@ -214,6 +255,8 @@ public:
     ~UiRegistry();
     MmsUiApiV1 Api(UiClient&);
     UiCatalog& Catalog() noexcept { return *catalog_; }
+    UiInputRouter& Input() noexcept { return *input_; }
+    UiPaintLayers& Paint() noexcept { return *paint_; }
     MmsUiSurfaceApiV1 SurfaceApi(UiClient&);
     MmsUiLayoutApiV1 LayoutApi(UiClient&);
     MmsUiLayoutSessionApiV1 LayoutSessionApi(UiClient&);
@@ -232,6 +275,7 @@ public:
     void EndHostLayout(uint64_t token) noexcept;
     bool IsHostLayoutCurrent(uint32_t mounts, uint64_t token) const noexcept;
     bool GeometryReady() const noexcept;
+    void PanelContainerChanged(HWND container) noexcept;
     MmsUiRefreshStateContentApiV1 StateContentApi(UiClient&);
     UiRefreshQueue& Refresh() noexcept { return refresh_; }
     // Request adapter work without editing registry/preferences revisions.
@@ -269,21 +313,26 @@ public:
     // missing plugins remain in the document and are applied on registration.
     std::string ExportPreferences() const;
     MmsResult ImportPreferences(std::string_view);
+    MmsResult ValidatePreferences(std::string_view);
     uint64_t PreferencesRevision() const { return preferencesRevision_; }
     bool InCallback() const { return callbackDepth_ != 0; }
+    bool DirectCallback() const noexcept { return callbackDepth_ == 1; }
     // Read-only callbacks nested inside invoke never inherit its permission.
     const UiClient* InvokingClient() const noexcept { return callbackDepth_ == 1 ? invoking_ : nullptr; }
+    const UiClient* CommandOwner() const noexcept { return invokingCommand_ ? InvokingClient() : nullptr; }
     // The native STATE adapter defers suspension only until its exact-view
     // compensation finishes; it must suspend every failed publication itself.
     MmsResult ShowSurface(const std::string& element, HWND parent, const MmsUiRectV1&, uint32_t dpi, bool visible,
         bool deferFailureSuspension = false);
     MmsResult FocusSurface(const std::string& element);
+    void DestroyView(const std::string& element);
     void DestroyViews();
     // UI-adapter identity. Never derived from description/layout generations.
     uint64_t NewPresentationInstance();
     struct SurfacePresentation {
         HWND window = nullptr; uint64_t instance = 0; bool visible = false;
         MmsUiRectV1 bounds{}; uint32_t dpi = 96;
+        UiClient* owner = nullptr;
     };
     // UI-thread read only: does not create a view or invoke plugin callbacks.
     bool ExistingSurface(const std::string& element, SurfacePresentation&) const noexcept;

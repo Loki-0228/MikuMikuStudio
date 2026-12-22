@@ -42,6 +42,7 @@ public:
     void DropClient(const std::string& id) noexcept;
     uint64_t Generation() const noexcept { return generation_; }
     bool InCallback() const noexcept { return callbackDepth_ != 0; }
+    bool DrawPaused() const noexcept { return !drawPauses_.empty(); }
 private:
     struct CallbackScope {
         unsigned& depth;
@@ -58,6 +59,8 @@ private:
     MmsResult Query(MmsRenderInfoV1* out) const;
     MmsResult Acquire(Client& client, const MmsRenderLeaseDescV1* desc, MmsHandle* out);
     MmsResult Release(Client& client, MmsHandle lease);
+    MmsResult AcquireDrawPause(Client& client, MmsHandle* out);
+    MmsResult ReleaseDrawPause(Client& client, MmsHandle pause);
     void ReleaseAll(const char* reason) noexcept;
     void Invoke(Lease& lease, const char* reason) noexcept;
     void SetFrameCallback(Client& client, MmsRenderFrameCallbackV1 callback, void* user);
@@ -66,6 +69,7 @@ private:
     void ClearPhaseCallback(Client& client);
     void InvokePhase(uint32_t phase) noexcept;
     std::map<MmsHandle, Lease> leases_;
+    std::map<MmsHandle, std::string> drawPauses_;
     std::vector<Client*> clients_;
     std::vector<std::pair<MmsRenderFrameCallbackV1, void*>> frameCallbacks_;
     std::vector<std::pair<MmsRenderPhaseCallbackV1, void*>> phaseCallbacks_;

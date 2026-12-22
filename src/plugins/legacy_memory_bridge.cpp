@@ -1,6 +1,7 @@
 #include "mikumikustudio/legacy_memory_bridge.hpp"
 #include "legacy_scene_memory.hpp"
 #include "legacy_native_client.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -20,9 +21,19 @@ constexpr size_t kTotalLimit = 1024ull * 1024 * 1024;
 
 std::unique_ptr<plugins::LegacySceneMemory> Capture(MMDApp& app, bool geometry) {
     plugins::LegacyMemoryCapacities caps;
+    caps.readRateState = plugins::ReadFacadeCurveRateState;
+    caps.readPointerState = plugins::ReadFacadePointerState;
+    caps.readModelMarks = plugins::ReadFacadeModelMarks;
+    caps.readBoneEdits = plugins::ReadFacadeBoneEdits;
+    caps.readLocalBones = plugins::ReadFacadeLocalBones;
+    caps.readBoneKeys = plugins::ReadFacadeBoneKeys;
+    caps.readMorphKeys = plugins::ReadFacadeMorphKeys;
+    caps.readTrackStates = plugins::ReadFacadeTrackStates;
+    caps.readDisplayKeys = plugins::ReadFacadeDisplayKeys;
+    caps.readLocalMorphs = plugins::ReadFacadeLocalMorphs;
     for (size_t i = 0; i < 255; ++i) {
         const auto* model = static_cast<const mdl::ModelRecord*>(app.state.modelSlots[i]);
-        if (model) caps.models[i] = {mdl::BoneKeyCapacity(*model), mdl::MorphKeyCapacity(*model), mdl::KeyPoolCapacity(model->displayKeys), mdl::BoneKeyPoolIdentity(model->boneKeys), mdl::MorphKeyPoolIdentity(model->morphKeys)};
+        if (model) caps.models[i].object = plugins::SceneObjectIdentity(model);
         caps.accessories[i] = mdl::KeyPoolCapacity(app.AccessoryKeyTracks()[i]);
     }
     caps.camera = mdl::KeyPoolCapacity(static_cast<mdl::CameraKey*>(app.state.cameraKeyTrack));
@@ -30,8 +41,36 @@ std::unique_ptr<plugins::LegacySceneMemory> Capture(MMDApp& app, bool geometry) 
     caps.lightIdentity = mdl::KeyPoolIdentity(app.LightKeys());
     caps.shadow = mdl::KeyPoolCapacity(static_cast<mdl::SelfShadowKey*>(app.state.selfShadowKeyTrack));
     caps.gravity = mdl::KeyPoolCapacity(static_cast<mdl::GravityKey*>(app.state.gravityKeyTrack));
+    caps.clipboard.bonePose = app.BoneCopyRecords();
+    caps.clipboard.bones = app.BoneClipboard();
+    caps.clipboard.morphs = app.MorphClipboard();
+    caps.clipboard.displays = app.DisplayClipboard();
+    caps.clipboard.cameras = app.CameraClipboard();
+    caps.clipboard.lights = app.LightClipboard();
+    caps.clipboard.shadows = app.ShadowClipboard();
+    caps.clipboard.gravity = app.GravityClipboard();
+    caps.clipboard.accessories = app.AccessoryClipboard();
+    caps.mirrors.aviOutputPath = app.AviOutputPath();
+    caps.mirrors.captureSavePath = app.CaptureSavePath();
+    caps.mirrors.pathWorkspace = &app.PathWorkspace();
+    caps.mirrors.lightViewProjection = &app.LightViewProjection();
+    caps.mirrors.worldViewProjection = &app.WorldViewProjection();
+    caps.mirrors.savedPlacement = &app.SavedPlacement();
+    caps.mirrors.viewRotationTransform = &app.ViewRotationTransform();
+    caps.mirrors.timelineRange[0] = app.TimelineRangeFirstOffset();
+    caps.mirrors.timelineRange[1] = app.TimelineRangeFirstBase();
+    caps.mirrors.timelineRange[2] = app.TimelineRangeLastOffset();
+    caps.mirrors.timelineRange[3] = app.TimelineRangeLastBase();
+    caps.mirrors.accessoryApplyGate = app.AccessoryApplyGate();
+    caps.mirrors.frameRangeStartFrame = app.FrameRangeStartFrame();
+    caps.mirrors.morphFrameShift = app.MorphFrameShift();
+    caps.mirrors.blinkStartFrame = app.BlinkStartFrame();
+    caps.mirrors.blinkEndFrame = app.BlinkEndFrame();
+    for (int i = 0; i < 7; ++i) caps.mirrors.rotationDialogTemp[i] = app.RotationDialogTemp(i);
+    for (int i = 0; i < 3; ++i) caps.mirrors.modelEdgeComboCursor[i] = app.ModelEdgeComboCursor(i);
+    caps.mirrors.aviCodecSelection = app.AviCodecSelection();
     return std::make_unique<plugins::LegacySceneMemory>(app.state, caps, app.SceneGeneration(), app.SceneRevision(), geometry,
-        &app.SceneLight(), false, plugins::ProjectFacadeEditorFlags);
+        &app.SceneLight(), false, plugins::ProjectFacadeEditorFlags, plugins::LegacyMmdLayout{}, plugins::FacadeTimelineReader());
 }
 }
 

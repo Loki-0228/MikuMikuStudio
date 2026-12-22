@@ -203,8 +203,8 @@ public:
         return true;
     }
 
-    bool CollectPatches(bool builtin, bool mmdPlugin, std::vector<Patch>& patches, std::vector<DwordPatch>& dwords,
-                        std::size_t& hackCount) {
+    bool CollectPatches(bool builtin, bool mmdPlugin, bool redirectHack, std::vector<Patch>& patches,
+                        std::vector<DwordPatch>& dwords, std::size_t& hackCount) {
         const Directory bound = DirectoryAt(static_cast<std::size_t>(IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT));
         if (bound.rva != 0 || bound.size != 0) {
             return Fail(LegacyImageError::UnsupportedBoundImports, "bound import directory");
@@ -214,9 +214,14 @@ public:
             if (!mmdPlugin) return Fail(LegacyImageError::UnsupportedDelayImports, "delay import directory");
             if (!CollectDelayPatches(delay, patches)) return false;
         }
+        const auto expectedList = [&]() -> std::string {
+            if (builtin) return std::string(kHostImport) + ", " + LegacyHackModuleName;
+            if (mmdPlugin) return std::string(kHostImport) + " / " + LegacyMmdProviderModuleName;
+            return std::string(kHostImport);
+        };
         const Directory imports = DirectoryAt(static_cast<std::size_t>(IMAGE_DIRECTORY_ENTRY_IMPORT));
         if (imports.rva == 0 && imports.size == 0) {
-            return !patches.empty() || Fail(LegacyImageError::NoMatchingImport, "no import directory");
+            return !patches.empty() || Fail(LegacyImageError::NoMatchingImport, ("no import directory; expected=" + expectedList()).c_str());
         }
         if (imports.rva == 0 || imports.size == 0) {
             return Fail(LegacyImageError::InvalidImportDirectory, "incomplete import directory");
@@ -241,6 +246,8 @@ public:
         bool terminated = false;
         std::uint32_t facadeName = 0;
         std::vector<std::uint32_t> hackNames;
+        std::vector<std::string> seenModules;
+        std::size_t overflowModules = 0;
         for (std::size_t index = 0; index < descriptorCount; ++index) {
             const std::size_t descriptor =
                 static_cast<std::size_t>(directoryOffset) + index * sizeof(IMAGE_IMPORT_DESCRIPTOR);
@@ -280,9 +287,22 @@ public:
             if (!Map(name, static_cast<std::uint32_t>(length + 1), completeOffset, completeLimit))
                 return Fail(LegacyImageError::RvaOutOfRange, "complete import module name");
             const auto* moduleName = image_.data() + nameOffset;
-            if (builtin && EqualsImportIgnoreCase(moduleName, length, LegacyHackModuleName)) {
+            if (seenModules.size() < 24) {
+                std::string mod(reinterpret_cast<const char*>(moduleName), length);
+                if (std::find(seenModules.begin(), seenModules.end(), mod) == seenModules.end())
+                    seenModules.push_back(std::move(mod));
+            } else {
+                ++overflowModules;
+            }
+            if ((builtin || (mmdPlugin && redirectHack)) &&
+                EqualsImportIgnoreCase(moduleName, length, LegacyHackModuleName)) {
                 if (!CollectHackOrdinals(originalFirstThunk, firstThunk, dwords)) return false;
                 hackNames.push_back(static_cast<std::uint32_t>(descriptor + offsetof(IMAGE_IMPORT_DESCRIPTOR, Name)));
+                continue;
+            }
+            if (mmdPlugin && redirectHack && !facadeName &&
+                EqualsImportIgnoreCase(moduleName, length, kAdapterImport)) {
+                facadeName = name;
                 continue;
             }
             if (mmdPlugin && EqualsImportIgnoreCase(moduleName, length, LegacyMmdProviderModuleName)) {
@@ -307,11 +327,26 @@ public:
         if (!terminated) {
             return Fail(LegacyImageError::ImportTableUnterminated, "import directory has no terminator");
         }
-        if (patches.empty()) {
-            return Fail(LegacyImageError::NoMatchingImport, "no matching import");
+        const bool missingBuiltin = builtin && (patches.empty() || hackNames.empty());
+        const bool missingMmd = !builtin && ((patches.empty() && hackNames.empty()) ||
+                                             (!hackNames.empty() && !facadeName));
+        if (missingBuiltin || missingMmd) {
+            std::string missing;
+            if (patches.empty()) missing = mmdPlugin ? (std::string(kHostImport) + " / " + LegacyMmdProviderModuleName) : std::string(kHostImport);
+            if (builtin && hackNames.empty()) {
+                if (!missing.empty()) missing += ", ";
+                missing += LegacyHackModuleName;
+            }
+            std::string found;
+            for (std::size_t i = 0; i < seenModules.size(); ++i) {
+                if (i) found += ", ";
+                found += seenModules[i];
+            }
+            if (overflowModules) found += " (+" + std::to_string(overflowModules) + " more)";
+            if (found.empty()) found = "(none)";
+            return Fail(LegacyImageError::NoMatchingImport,
+                        ("missing=" + missing + "; expected=" + expectedList() + "; found=" + found).c_str());
         }
-        if (builtin && hackNames.empty())
-            return Fail(LegacyImageError::NoMatchingImport, "no MMHack import");
         for (const auto offset : hackNames) dwords.push_back({offset, facadeName});
         hackCount = hackNames.size();
         return true;
@@ -391,7 +426,8 @@ private:
                 return Fail(LegacyImageError::UnsupportedBoundImports, "MMHack lookup and address tables differ");
             if (low == 0 && high == 0) return true;
             if (high != 0) {
-                if (high != 0x80000000u || low < 1 || low > 25)
+                // MMHack.def skips 23. Facade ordinal 123 is unrelated.
+                if (high != 0x80000000u || low < 1 || low == 23 || low > 25)
                     return Fail(LegacyImageError::InvalidImportDescriptor, "unsupported MMHack ordinal");
                 patches.push_back({source, low + 100});
                 if (source != target) patches.push_back({target, low + 100});
@@ -506,7 +542,8 @@ const char* LegacyImageErrorName(LegacyImageError error) noexcept {
     return "Unknown";
 }
 
-static LegacyImagePatch RedirectImports(const std::vector<std::uint8_t>& image, bool builtin, bool mmdPlugin = false) noexcept {
+static LegacyImagePatch RedirectImports(const std::vector<std::uint8_t>& image, bool builtin,
+                                        bool mmdPlugin = false, bool redirectHack = false) noexcept {
     LegacyImagePatch result;
     try {
         PeImage parsed(image);
@@ -518,7 +555,7 @@ static LegacyImagePatch RedirectImports(const std::vector<std::uint8_t>& image, 
         std::vector<Patch> patches;
         std::vector<DwordPatch> dwords;
         std::size_t hackCount = 0;
-        if (!parsed.CollectPatches(builtin, mmdPlugin, patches, dwords, hackCount)) {
+        if (!parsed.CollectPatches(builtin, mmdPlugin, redirectHack, patches, dwords, hackCount)) {
             result.error = parsed.error();
             result.message = parsed.message();
             return result;
@@ -546,8 +583,8 @@ LegacyImagePatch RedirectLegacyHostImport(const std::vector<std::uint8_t>& image
     return RedirectImports(image, false);
 }
 
-LegacyImagePatch RedirectLegacyMmdImports(const std::vector<std::uint8_t>& image) noexcept {
-    return RedirectImports(image, false, true);
+LegacyImagePatch RedirectLegacyMmdImports(const std::vector<std::uint8_t>& image, bool redirectHack) noexcept {
+    return RedirectImports(image, false, true, redirectHack);
 }
 
 LegacyImagePatch RedirectBuiltinMmeImports(const std::vector<std::uint8_t>& image) noexcept {

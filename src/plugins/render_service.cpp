@@ -146,11 +146,20 @@ MmsRenderApiV1 RenderService::Api(Client& client) {
     api.clearPhaseCallback = [](void* context) {
         auto* client = static_cast<Client*>(context); client->owner->ClearPhaseCallback(*client);
     };
+    api.acquireDrawPause = [](void* context, MmsHandle* out) {
+        return Boundary([&] { return static_cast<Client*>(context)->owner->AcquireDrawPause(*static_cast<Client*>(context), out); });
+    };
+    api.releaseDrawPause = [](void* context, MmsHandle pause) {
+        return Boundary([&] { return static_cast<Client*>(context)->owner->ReleaseDrawPause(*static_cast<Client*>(context), pause); });
+    };
     return api;
 }
 void RenderService::DropClient(const std::string& id) noexcept {
     for (auto it = leases_.begin(); it != leases_.end();) {
         if (it->second.owner == id) it = leases_.erase(it); else ++it;
+    }
+    for (auto it = drawPauses_.begin(); it != drawPauses_.end();) {
+        if (it->second == id) it = drawPauses_.erase(it); else ++it;
     }
     for (auto it = clients_.begin(); it != clients_.end();) {
         if ((*it)->id == id) {
@@ -197,6 +206,23 @@ MmsResult RenderService::Release(Client& client, MmsHandle lease) {
     const auto found = leases_.find(lease);
     if (found == leases_.end() || found->second.owner != client.id) return MMS_E_NOT_FOUND;
     leases_.erase(found);
+    return MMS_OK;
+}
+MmsResult RenderService::AcquireDrawPause(Client& client, MmsHandle* out) {
+    if (!out) return MMS_E_ARGUMENT;
+    *out = 0;
+    if (client.retired || client.id.empty()) return MMS_E_NOT_READY;
+    const MmsHandle handle = next_++;
+    if (!handle) return MMS_E_NOT_READY;
+    drawPauses_.emplace(handle, client.id);
+    *out = handle;
+    return MMS_OK;
+}
+MmsResult RenderService::ReleaseDrawPause(Client& client, MmsHandle pause) {
+    if (!pause) return MMS_E_ARGUMENT;
+    const auto found = drawPauses_.find(pause);
+    if (found == drawPauses_.end() || found->second != client.id) return MMS_E_NOT_FOUND;
+    drawPauses_.erase(found);
     return MMS_OK;
 }
 void RenderService::Invoke(Lease& lease, const char* reason) noexcept {

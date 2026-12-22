@@ -3,7 +3,8 @@
                      Slot& slot, const std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometry,
                      const Constants& values, const XMFLOAT4X4& wvp,
                      const MmsDx12ViewportMaterialIdentityV1* identities, const std::filesystem::path& runtime,
-                     uint32_t accumulationLimit) {
+                     uint32_t accumulationLimit, const D3D12_CPU_DESCRIPTOR_HANDLE* directRtv,
+                     const D3D12_CPU_DESCRIPTOR_HANDLE* depthRtv) {
         const auto& frame = extended;
         rrStage = "check RR availability";
         if (!rrTracePso || rrUnavailable || !identities) return false;
@@ -44,6 +45,7 @@
         for (uint32_t i = 0; i < extended.materialCount; ++i) {
             hash(identities[i].modelSlot);
             hash(identities[i].materialIndex);
+            hash(extended.materials[i].firstIndex);
             hash(extended.materials[i].indexCount);
             hash(extended.materials[i].flags & MMS_DX12_VIEWPORT_MATERIAL_ACCESSORY);
             if (identities[i].modelPath)
@@ -63,7 +65,7 @@
         cb.trace.width = rrFeature->width;
         cb.trace.height = rrFeature->height;
         cb.trace.settings.denoisePasses = 0;
-        cb.trace.useHistory = 0;
+        cb.trace.useHistory = (values.useHistory & ~1u) | (directRtv ? 16u : 0u);
         cb.trace.historyFrames = rrSequence;
         cb.wvp = wvp;
         const bool reset = rrTopology != topology;
@@ -79,6 +81,7 @@
         auto& gpuFrame = rrSlots[frame.slot];
         rrStage = "allocate RR guides";
         gpuFrame.Prepare(device.Get(), *rrFeature.Get(), {cpu.ptr + offset});
+        EnsureUav(device.Get(), slot.direct, (directRtv ? UINT64(cb.trace.width) * cb.trace.height : 1) * sizeof(XMFLOAT3));
         const D3D12_RANGE noRead{0, 0};
         void* mapped;
         Check(gpuFrame.constants->Map(0, &noRead, &mapped));
@@ -87,7 +90,8 @@
 
         IUnknown* retained[]{slot.materials.Get(), slot.textures.Get(), environment.Get(),
             rrTraceRoot.Get(), rrTracePso.Get(), rrCompositeRoot.Get(), rrCompositePso.Get(),
-            rrPreviousVertices.Get(), gpuFrame.constants.Get()};
+            rrPreviousVertices.Get(), gpuFrame.constants.Get(), slot.direct.Get()};
+        if (depthRtv && frame.retain(frame.lifetime, rrCompositeDepthPso.Get()) != MMS_OK) return false;
         for (auto* resource : retained)
             if (frame.retain(frame.lifetime, resource) != MMS_OK) return false;
         for (auto& image : gpuFrame.images)
@@ -99,6 +103,7 @@
         commands->SetPipelineState(rrTracePso.Get());
         BindTraceScene(frame, slot);
         commands->SetComputeRootConstantBufferView(0, gpuFrame.constants->GetGPUVirtualAddress());
+        commands->SetComputeRootUnorderedAccessView(9, slot.direct->GetGPUVirtualAddress());
         commands->SetComputeRootShaderResourceView(12, (reset ? frame.vertices : rrPreviousVertices.Get())->GetGPUVirtualAddress());
         commands->SetComputeRootDescriptorTable(13, guideTable);
         commands->Dispatch((cb.trace.width + 7) / 8, (cb.trace.height + 7) / 8, 1);
@@ -138,25 +143,14 @@
             rrStatus = uint32_t(status);
             rrFailureWidth = frame.width;
             rrFailureHeight = frame.height;
+            UavBarrier(commands, nullptr);
             return false;
         }
 
-        const D3D12_RESOURCE_STATES pixelRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        Transition(commands, gpuFrame[RrOutput], uav, pixelRead);
         ID3D12DescriptorHeap* heaps[]{slot.textures.Get()};
         commands->SetDescriptorHeaps(1, heaps);
-        commands->SetGraphicsRootSignature(rrCompositeRoot.Get());
-        commands->SetPipelineState(rrCompositePso.Get());
-        commands->SetGraphicsRoot32BitConstants(0, constantCount, &values, 0);
-        commands->SetGraphicsRootDescriptorTable(1, {guideTable.ptr + SIZE_T(RrOutput) * descriptorStep});
-        const D3D12_VIEWPORT output{0, 0, float(frame.width), float(frame.height), 0, 1};
-        const D3D12_RECT rect{0, 0, LONG(frame.width), LONG(frame.height)};
-        commands->RSSetViewports(1, &output);
-        commands->RSSetScissorRects(1, &rect);
-        commands->OMSetRenderTargets(1, &frame.colorRtv, FALSE, nullptr);
-        commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        commands->DrawInstanced(3, 1, 0, 0);
-        Transition(commands, gpuFrame[RrOutput], pixelRead, uav);
+        Composite(commands, frame, cb.trace, gpuFrame[RrOutput], slot.direct.Get(), directRtv, depthRtv,
+                  {guideTable.ptr + SIZE_T(RrOutput) * descriptorStep});
 
         Transition(commands, frame.vertices, computeRead, D3D12_RESOURCE_STATE_COPY_SOURCE);
         Transition(commands, rrPreviousVertices.Get(), computeRead, D3D12_RESOURCE_STATE_COPY_DEST);

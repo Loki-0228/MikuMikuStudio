@@ -3,6 +3,7 @@
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
+#include "../window/parameter_readout.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -17,18 +18,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <limits>
 
 namespace mikumikustudio::plugins {
 namespace {
-int MorphSliderPosition(float value) noexcept {
-    const double scaled=(std::clamp)(double(value)*100.0,double((std::numeric_limits<int>::min)()),
-        double((std::numeric_limits<int>::max)()));
-    const int nearest=static_cast<int>(std::round(scaled));
-    // Recover a representable authored tick on rejection/undo as well as
-    // during live refresh. Keep legacy truncation for non-percent weights.
-    return static_cast<float>(double(nearest)/100.0)==value?nearest:static_cast<int>(scaled);
-}
 bool Ready(MMDApp& app, HWND slider = nullptr) noexcept {
     bool ownSlider=false;
     for(int lane=0;slider && app.MainWindow() && lane<4;++lane)
@@ -141,19 +133,25 @@ struct MorphSliderDrag {
     unsigned morph=0;
     int originTick=0;
     float origin=0.0f;
-};
-struct LastMorphRelease {
-    HWND slider=nullptr;
-    std::uint64_t sceneGeneration=0;
-    int frame=0;
-    int tick=0;
+    float preview=0.0f;
+    std::uint64_t pool=0;
+    const mdl::MorphRecord* table=nullptr;
 };
 thread_local MorphSliderDrag g_morphDrag;
-thread_local LastMorphRelease g_lastMorphRelease;
-bool MatchesMorphDrag(MMDApp& app,HWND slider,SharedHistory* history,unsigned slot,unsigned morph) noexcept {
-    return g_morphDrag.app==&app && g_morphDrag.slider==slider && g_morphDrag.history==history &&
-        g_morphDrag.sceneGeneration==app.SceneGeneration() && g_morphDrag.frame==app.CurrentFrame() &&
-        g_morphDrag.slot==slot && g_morphDrag.morph==morph;
+thread_local HWND g_lastMorphRelease=nullptr;
+thread_local HWND g_cancelledMorphSlider=nullptr;
+
+// Reacquire the original target from the live scene. A replacement pool or
+// a newer evaluation must never receive the old gesture's value.
+mdl::MorphRecord* OwnedPreview(MMDApp& app,SharedHistory* history) noexcept {
+    const auto& drag=g_morphDrag;
+    if(drag.app!=&app || drag.history!=history || drag.sceneGeneration!=app.SceneGeneration() ||
+       drag.frame!=app.CurrentFrame() || drag.slot>=kModelSlotCount)return nullptr;
+    const auto* model=mdl::Mdl(app.ModelSlot(drag.slot));
+    if(!model || model->morphs!=drag.table || drag.morph>=model->morphCount ||
+       model->morphs[drag.morph].value!=drag.preview ||
+       mdl::MorphKeyPoolIdentity(model->morphKeys)!=drag.pool)return nullptr;
+    return &model->morphs[drag.morph];
 }
 }
 bool TryCommitBoundMorphSlider(MMDApp* app,HWND slider,UINT scrollCode) noexcept {
@@ -165,7 +163,28 @@ bool TryCommitBoundMorphSlider(MMDApp* app,HWND slider,UINT scrollCode) noexcept
         if(!history)return MMS_E_NOT_READY;
         unsigned lane=0;
         while(lane<4 && slider!=GetDlgItem(app->MainWindow(),505+int(lane)*5))++lane;
-        if(lane==4 || app->SelectedModelSlot()>=kModelSlotCount)return MMS_E_ARGUMENT;
+        if(lane==4)return MMS_E_ARGUMENT;
+        // TB_ENDTRACK only closes the previous TB_THUMBPOSITION, even if
+        // changing targets has refreshed the thumb between the messages.
+        if(scrollCode==TB_ENDTRACK && g_lastMorphRelease==slider){
+            g_lastMorphRelease=nullptr;
+            return MMS_OK;
+        }
+        if(scrollCode!=TB_ENDTRACK)g_lastMorphRelease=nullptr;
+        const bool dragging=g_morphDrag.app==app && g_morphDrag.slider==slider;
+        auto* preview=dragging?OwnedPreview(*app,history):nullptr;
+        if(g_cancelledMorphSlider==slider || (dragging && (!preview || app->CameraMode() ||
+           app->SelectedModelSlot()!=g_morphDrag.slot ||
+           mdl::Mdl(app->SelectedModel())->selectedMorphs[lane]!=int(g_morphDrag.morph)))){
+            if(preview)preview->value=g_morphDrag.origin;
+            if(dragging)g_morphDrag={};
+            g_cancelledMorphSlider=scrollCode==TB_THUMBTRACK?slider:nullptr;
+            if(scrollCode==TB_THUMBPOSITION)g_lastMorphRelease=slider;
+            RefreshBoundMorphReadout(*app);
+            if(preview)updates::RequestViewport(app,false);
+            return MMS_E_STALE;
+        }
+        if(app->SelectedModelSlot()>=kModelSlotCount)return MMS_E_ARGUMENT;
         auto* raw=app->SelectedModel();if(!raw)return MMS_E_NOT_READY;
         auto& model=*mdl::Mdl(raw);const int index=model.selectedMorphs[lane];
         if(!model.morphs || index<0 || unsigned(index)>=model.morphCount)return MMS_E_ARGUMENT;
@@ -176,17 +195,19 @@ bool TryCommitBoundMorphSlider(MMDApp* app,HWND slider,UINT scrollCode) noexcept
         const unsigned slot=app->SelectedModelSlot();
         const unsigned morph=unsigned(index);
         if(scrollCode==TB_THUMBTRACK){
-            g_lastMorphRelease={};
+            const auto pool=dragging?g_morphDrag.pool:mdl::MorphKeyPoolIdentity(model.morphKeys);
             const bool allowed=!(index==0 && model.physicsMode!=2) &&
                 history->CheckNativeEdit()==MMS_OK && Ready(*app,slider) &&
-                mdl::MorphKeyPoolIdentity(model.morphKeys) && std::isfinite(scaled);
+                pool && std::isfinite(scaled);
             if(!allowed){
-                if(MatchesMorphDrag(*app,slider,history,slot,morph)){
+                if(dragging){
                     model.morphs[morph].value=g_morphDrag.origin;
                     g_morphDrag={};
+                    g_cancelledMorphSlider=slider;
+                    updates::RequestViewport(app,false);
                 }
                 const float current=model.morphs[morph].value;
-                ui::SetTrackbarPositionIfChanged(slider,MorphSliderPosition(current));
+                ui::SetTrackbarPositionIfChanged(slider,ui::HundredthTick(current));
                 const auto edit=GetDlgItem(app->MainWindow(),506+int(lane)*5);
                 if(edit && !SendMessageW(edit,EM_GETMODIFY,0,0)){
                     char text[64]{};std::snprintf(text,sizeof(text),"%5.4f",double(current));
@@ -194,33 +215,26 @@ bool TryCommitBoundMorphSlider(MMDApp* app,HWND slider,UINT scrollCode) noexcept
                 }
                 return MMS_E_NOT_READY;
             }
-            if(!MatchesMorphDrag(*app,slider,history,slot,morph)){
-                g_morphDrag={app,slider,history,app->SceneGeneration(),app->CurrentFrame(),slot,morph,MorphSliderPosition(before),before};
+            if(!dragging){
+                g_morphDrag={app,slider,history,app->SceneGeneration(),app->CurrentFrame(),slot,morph,
+                             ui::HundredthTick(before),before,before,pool,model.morphs};
             }
-            model.morphs[morph].value=static_cast<float>(scaled);
-            ui::SetTrackbarPositionIfChanged(slider,int(tick));
+            model.morphs[morph].value=g_morphDrag.preview=static_cast<float>(scaled);
             const auto edit=GetDlgItem(app->MainWindow(),506+int(lane)*5);
             if(edit && !SendMessageW(edit,EM_GETMODIFY,0,0)){
                 char text[64]{};std::snprintf(text,sizeof(text),"%5.4f",scaled);
                 ui::SetReadoutTextIfChangedA(edit,text);
+                ui::PaintPendingReadout(edit);
             }
             updates::RequestViewport(app,false);
             return MMS_OK;
         }
-        if(scrollCode==TB_ENDTRACK && g_lastMorphRelease.slider==slider &&
-           g_lastMorphRelease.sceneGeneration==app->SceneGeneration() &&
-           g_lastMorphRelease.frame==app->CurrentFrame() &&
-           g_lastMorphRelease.tick==int(tick)){
-            g_lastMorphRelease={};
-            return MMS_OK;
-        }
-        if(scrollCode!=TB_ENDTRACK)g_lastMorphRelease={};
         float commitValue=static_cast<float>(scaled);
-        if(MatchesMorphDrag(*app,slider,history,slot,morph)){
+        if(dragging){
             if(int(tick)==g_morphDrag.originTick)commitValue=g_morphDrag.origin;
             model.morphs[morph].value=g_morphDrag.origin;
             g_morphDrag={};
-            if(scrollCode==TB_THUMBPOSITION)g_lastMorphRelease={slider,app->SceneGeneration(),app->CurrentFrame(),int(tick)};
+            if(scrollCode==TB_THUMBPOSITION)g_lastMorphRelease=slider;
         }
         bool changed=false;
         // Preserve the legacy index-zero gate, independently of editor safety.
@@ -230,11 +244,12 @@ bool TryCommitBoundMorphSlider(MMDApp* app,HWND slider,UINT scrollCode) noexcept
         // The submitted tick is already range-clamped. Do not derive it from
         // narrowed .53f (which would produce 52). Rejections restore the author
         // value, even if the paired edit contains pending user text.
-        const auto position=result==MMS_OK?int(tick):MorphSliderPosition(current);
+        const auto position=result==MMS_OK?int(tick):ui::HundredthTick(current);
         ui::SetTrackbarPositionIfChanged(slider,position);
         const auto edit=GetDlgItem(app->MainWindow(),506+int(lane)*5);
         if(edit && !SendMessageW(edit,EM_GETMODIFY,0,0)) {
-            char text[64]{};std::snprintf(text,sizeof(text),"%5.4f",result==MMS_OK?scaled:double(current));
+            // Returning to the starting tick restores the exact authored value.
+            char text[64]{};std::snprintf(text,sizeof(text),"%5.4f",double(current));
             ui::SetReadoutTextIfChangedA(edit,text);
         }
         return result;
@@ -252,13 +267,10 @@ void RefreshBoundMorphReadout(MMDApp& app) noexcept {
         const float value=model->morphs[index].value;if(!std::isfinite(value))continue;
         char text[64]{},previous[64]{};std::snprintf(text,sizeof(text),"%5.4f",double(value));GetWindowTextA(edit,previous,sizeof(previous));
         if(std::strcmp(text,previous))SetWindowTextA(edit,text);
-        const auto position=MorphSliderPosition(value);
+        const auto position=ui::HundredthTick(value);
         const auto slider=GetDlgItem(app.MainWindow(),editId-1);
         const auto tick=SendMessageW(slider,TBM_GETPOS,0,0);
-        // Preserve an already matching authored tick (e.g. 53 -> .53f).
-        // Float multiplication can otherwise turn a later refresh into 52,
-        // making the following ENDTRACK author an unintended second edit.
-        if(static_cast<float>(double(tick)/100.0)!=value)
+        if(tick!=position)
             ui::SetTrackbarPositionIfChanged(slider,position);
     }
 }

@@ -1,4 +1,5 @@
 #include "native_history_commands.hpp"
+#include "local_pose_host.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_audio_history.hpp"
 #include "native_pose_scope.hpp"
@@ -222,6 +223,15 @@ public:
         return PrepareChange(true, &history, retain, out);
     }
 };
+}
+
+// A plugin can address a model outside the active panel. Use the same
+// cursor checks as a motion transaction, including legacy undo traversal.
+MmsResult GuardPluginPoseChange(MMDApp& app, SharedHistory& history, std::shared_ptr<HistoryChange>& change) {
+    auto guard = std::make_shared<PluginTimelineChange>(app,history,change);
+    if (auto result = guard->CaptureCursors()) return result;
+    change = std::move(guard);
+    return MMS_OK;
 }
 
 MmsResult ReserveOrdinaryPluginHistory(MMDApp& app, SharedHistory& history,

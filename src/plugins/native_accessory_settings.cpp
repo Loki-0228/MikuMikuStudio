@@ -62,7 +62,10 @@ struct AccessorySettingsPlan::State final : HistoryChange, std::enable_shared_fr
             for (const auto& e : state->entries) {
                 const auto& target = forward ? e.after : e.before;
                 if (e.reordered) e.object->order = target.order;
-                if (e.renamed) std::memcpy(e.object->name, target.name.data(), target.name.size());
+                if (e.renamed) {
+                    std::memcpy(e.object->name, target.name.data(), target.name.size());
+                    InvalidateSceneBind(e.object, MMS_CHANNEL_DRAW_ORDER);
+                }
             }
             if (state->splitChanged) state->app.AccessoryRenderSplitOrder() = forward ? state->afterSplit : state->beforeSplit;
             state->first = false;

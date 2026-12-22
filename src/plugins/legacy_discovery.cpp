@@ -1,11 +1,12 @@
 #include "legacy_discovery.hpp"
 #include "loader_win32.hpp"
+#include "legacy_factory.hpp"
 #include "mikumikustudio/win32_file_path.hpp"
 #include <fstream>
 
 namespace mikumikustudio::plugins {
 namespace {
-constexpr auto kMme = "74b3f5882a3bad28131cbc57994e2f960938e6ca850fc7139018ce4822bd87dc";
+constexpr unsigned kDiscoverySchema = 6;
 constexpr size_t kCacheLimit = 16 * 1024 * 1024;
 bool Plain(const fs::path& path) {
     auto a = GetFileAttributesW(win32_file_path::Extended(path).c_str());
@@ -79,11 +80,6 @@ bool HasFactory(const std::set<std::string>& exports) {
         if (exports.count(name)) return true;
     return false;
 }
-bool HasFactoryPair(const std::set<std::string>& exports) {
-    for (const auto* suffix : {"1", "2", "3", "4", "Array3", "Array4"})
-        if (exports.count(std::string("create") + suffix) && exports.count(std::string("destroy") + suffix)) return true;
-    return false;
-}
 std::string AutomaticIdentity(const fs::path& file) {
     uint64_t hash = 14695981039346656037ull;
     for (const unsigned char ch : Utf8(Lower(file.filename().native()))) { hash ^= ch; hash *= 1099511628211ull; }
@@ -96,9 +92,11 @@ Manifest Automatic(const fs::path& file, const std::string& hash, const std::str
     Manifest m;
     m.file = m.entry = file; m.package = file.parent_path(); m.legacyEntrySha256 = hash;
     m.kind = Manifest::Kind::LegacyMmdPlugin; m.minWindows = {6, 1, 0}; m.legacyProfile = profile;
-    if (profile == "mme037" && hash == kMme) {
+    if (profile == "mme_callbacks") {
+        if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos)
+            throw std::runtime_error("invalid cached MME digest");
         m.kind = Manifest::Kind::LegacyMme; m.major = 0; m.legacyProfile.clear();
-        m.id = "org.mikumikustudio.legacy.mme"; m.name = "MME 0.37"; m.version = {0, 37, 0};
+        m.id = "org.mikumikustudio.legacy.mme"; m.name = "MMEffect"; m.implicitManifest = true;
     } else if (profile == "mmd_plugin_auto") {
         m.id = AutomaticIdentity(file); m.name = Utf8(file.stem().native());
         m.major = 0; // Selected from version() after dependency preflight and loading.
@@ -133,7 +131,7 @@ LegacyDiscovery::LegacyDiscovery(const fs::path& root, Discovery& result, bool u
             bytes = ReadFile(win32_file_path::Extended(cache_), kCacheLimit);
         }
         const auto json = Json::Parse(bytes, kCacheLimit);
-        if (json.At("schemaVersion").UInt() != 4 || json.At("root").String() != Utf8(Lower(root.native()))) return;
+        if (json.At("schemaVersion").UInt() != kDiscoverySchema || json.At("root").String() != Utf8(Lower(root.native()))) return;
         for (const auto& item : json.At("files").Items()) {
             if (previous_.size() >= 32768) throw std::runtime_error("discovery cache limit");
             previous_.emplace(item.At("path").String(), Entry{item.At("stamp").String(), item.At("hash").String(),
@@ -158,16 +156,22 @@ void LegacyDiscovery::Inspect(const fs::path& file) {
             try {
                 const auto exports = InspectLegacyExports(file);
                 // Hash only plausible plugins. Ordinary dependencies are also cached.
-                if (exports.count("version") || HasFactory(exports) || (exports.count("Initialize") && exports.count("OnLostDevice") && exports.count("OnResetDevice"))) {
+                const bool hasMme = (exports.count("OnCreateModel") || exports.count("OnDeleteModel")) &&
+                                    (exports.count("OnDrawPrimitive") || exports.count("OnDrawIndexedPrimitive"));
+                if (hasMme && !MissingMmeCallback(exports)) {
+                    // Hybrid DLLs exporting both MME callbacks and MMDPlugin factories
+                    // load once during graphics startup; legacy_mmd_plugin attaches their
+                    // MMDPlugin entry points to the same loaded module.
                     entry.hash = Sha256(file);
-                    if (entry.hash == kMme) entry.profile = "mme037";
-                    else if (HasFactory(exports)) {
-                        if (!exports.count("version")) entry.error = "legacy plugin missing direct export version";
-                        else if (!HasFactoryPair(exports)) entry.error = "legacy plugin has no matching direct create/destroy exports";
-                        else entry.profile = "mmd_plugin_auto";
-                    }
-                    else if (Lower(file.filename().native()) == L"mmeffect.dll")
-                        entry.error = "unsupported MME build; automatic discovery supports MME 0.37 x64";
+                    entry.profile = "mme_callbacks";
+                } else if (HasFactory(exports)) {
+                    entry.hash = Sha256(file);
+                    if (!exports.count("version")) entry.error = "legacy plugin missing direct export version";
+                    else if (!HasUsableLegacyFactory(exports)) entry.error = "legacy plugin has no matching direct create/destroy exports";
+                    else entry.profile = "mmd_plugin_auto";
+                } else if (hasMme) {
+                    if (const auto* missing = MissingMmeCallback(exports))
+                        entry.error = std::string("legacy MME missing direct export ") + missing;
                 }
             } catch (const std::exception& e) { entry.error = std::string("DLL inspection failed: ") + e.what(); }
         }
@@ -186,7 +190,8 @@ void LegacyDiscovery::Save() noexcept {
         for (const auto* part : {L"cache", L"plugins"}) {
             parent /= part; fs::create_directory(win32_file_path::Extended(parent)); CheckParents(parent);
         }
-        std::string json = "{\"schemaVersion\":4,\"root\":" + JsonQuote(Utf8(Lower(root_.native()))) + ",\"files\":[";
+        std::string json = "{\"schemaVersion\":" + std::to_string(kDiscoverySchema) +
+            ",\"root\":" + JsonQuote(Utf8(Lower(root_.native()))) + ",\"files\":[";
         bool comma = false;
         for (const auto& [path, entry] : current_) {
             if (comma) json += ','; comma = true;

@@ -34,6 +34,9 @@ struct GlobalPasteSource {
     std::vector<mdl::GravityClipboardRecord> gravity;
     std::vector<mdl::AccessoryClipboardKey> accessories;
     std::uint32_t frameOffset = 0;
+    // Motion import samples the supplied camera, light and shadow tracks.
+    // Clipboard paste preserves independent, unregistered poses.
+    bool evaluateAtPlayhead = false;
 };
 // Own all raw global clipboard records without reading the playhead or
 // resolving targets/attachments. Preserve relative frames and every field;

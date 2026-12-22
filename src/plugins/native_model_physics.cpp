@@ -316,6 +316,7 @@ struct NativeModelPhysicsPlan::State final : HistoryChange, std::enable_shared_f
         void Publish() noexcept override {
             if (!Metadata() || !physics->IsCurrent()) std::terminate();
             physics->Publish();
+            InvalidateSceneBind(state->object, MMS_CHANNEL_RIGIDS | MMS_CHANNEL_SHAPES | MMS_CHANNEL_JOINTS);
             const auto& flags = forward ? state->afterFlags : state->beforeFlags;
             for (std::size_t i = 0; i < flags.size(); ++i) state->boneTable[i].hasRigidBody = flags[i];
             state->app.EnhancedModelDirty() = 1;

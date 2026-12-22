@@ -4,7 +4,7 @@ cbuffer Build : register(b0)
 {
     uint triangleCount, paddedCount, strideBytes, materialCount;
     uint sortLevel, sortStride, nodeLevel, gridWidth;
-    uint materialStride;
+    uint materialStride, sparse;
 };
 
 ByteAddressBuffer positions : register(t0);
@@ -31,6 +31,28 @@ float KeyFloat(uint bits)
 }
 
 float3 Position(uint index) { return asfloat(positions.Load3(index * strideBytes)); }
+
+// Build over a dense list of the declared ranges only. Keep absolute primitive
+// indices in leaves so all later hit, UV and opacity reads use the host buffer.
+uint MaterialAt(uint primitive, uint fieldOffset)
+{
+    uint index = primitive * 3, low = 0, high = materialCount;
+    while (high - low > 1)
+    {
+        uint mid = low + (high - low) / 2;
+        if (materialStarts.Load(mid * materialStride + fieldOffset) <= index) low = mid;
+        else high = mid;
+    }
+    return low;
+}
+
+uint SourcePrimitive(uint primitive)
+{
+    if (!sparse) return primitive;
+    uint material = MaterialAt(primitive, 4);
+    uint2 starts = materialStarts.Load2(material * materialStride);
+    return primitive + (starts.x - starts.y) / 3;
+}
 
 void ReadPositions(uint primitive, out float3 a, out float3 b, out float3 c)
 {
@@ -65,7 +87,7 @@ void FindBounds(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (i < triangleCount)
     {
         float3 a, b, c;
-        ReadPositions(i, a, b, c);
+        ReadPositions(SourcePrimitive(i), a, b, c);
         if (TriangleFinite(a,b,c)) lower = upper = CenterKey(a,b,c);
     }
     tileMin[lane] = lower;
@@ -108,7 +130,8 @@ void MakeKeys(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (i < triangleCount)
     {
         float3 a, b, c;
-        ReadPositions(i, a, b, c);
+        key.y = SourcePrimitive(i);
+        ReadPositions(key.y, a, b, c);
         if (TriangleFinite(a,b,c))
         {
             float3 low = float3(KeyFloat(bounds[0]), KeyFloat(bounds[1]), KeyFloat(bounds[2]));
@@ -167,18 +190,6 @@ void MergeKeys(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     }
 }
 
-uint MaterialAt(uint primitive)
-{
-    uint index = primitive * 3, low = 0, high = materialCount;
-    while (high - low > 1)
-    {
-        uint mid = low + (high - low) / 2;
-        if (materialStarts.Load(mid * materialStride) <= index) low = mid;
-        else high = mid;
-    }
-    return low;
-}
-
 [numthreads(256,1,1)]
 void MakeLeaves(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
@@ -202,7 +213,7 @@ void MakeLeaves(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
             tri.edge1 = b - a;
             tri.edge2 = c - a;
             tri.primitive = key.y;
-            tri.material = MaterialAt(key.y);
+            tri.material = MaterialAt(key.y, 0);
             node.minimum = min(node.minimum, min(a, min(b,c)));
             node.maximum = max(node.maximum, max(a, max(b,c)));
         }

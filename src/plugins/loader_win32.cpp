@@ -1,5 +1,7 @@
 #include "loader_win32.hpp"
+#include "legacy_factory.hpp"
 #include "mikumikustudio/win32_file_path.hpp"
+#include "mikumikustudio/legacy_path_encoding.hpp"
 #include <bcrypt.h>
 #include <fstream>
 #include <set>
@@ -57,7 +59,8 @@ public:
         const size_t base = size_t(dos.e_lfanew) + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + nt_.FileHeader.SizeOfOptionalHeader;
         for (unsigned i = 0; i < nt_.FileHeader.NumberOfSections; ++i) sections_.push_back(Read<IMAGE_SECTION_HEADER>(base + i * sizeof(IMAGE_SECTION_HEADER)));
     }
-    bool HasDirectExport(std::string_view name) const {
+    bool HasDirectExport(std::string_view name, bool* declared = nullptr) const {
+        if (declared) *declared = false;
         const auto dir = nt_.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
         if (!dir.VirtualAddress || dir.Size < sizeof(IMAGE_EXPORT_DIRECTORY))
             return false;
@@ -76,6 +79,7 @@ public:
                 if (order < 0) begin = index + 1;
                 else if (order > 0) end = index;
                 else {
+                    if (declared) *declared = true;
                     const auto ordinal = Read<WORD>(ordinals + size_t(index) * sizeof(WORD));
                     if (ordinal >= table.NumberOfFunctions) return false;
                     const auto entry = Read<DWORD>(functions + size_t(ordinal) * sizeof(DWORD));
@@ -91,22 +95,34 @@ public:
             }
             return false;
     }
+    std::set<std::string> LegacyExports() const {
+        std::set<std::string> result;
+        for (const auto* name : {"version", "create1", "destroy1", "create2", "destroy2", "create3",
+                "create4", "destroy4", "createArray3", "destroyArray3", "createArray4", "destroyArray4"})
+            if (HasDirectExport(name)) result.insert(name);
+        // Avoid probing every callback on ordinary dependency DLLs. A
+        // complete bridge must have both of these model-specific exports.
+        if (HasDirectExport("OnCreateModel") || HasDirectExport("OnDeleteModel"))
+            for (const auto* name : LegacyMmeCallbacks)
+                if (HasDirectExport(name)) result.insert(name);
+        // Only a genuinely absent destroy3 allows process ownership.
+        bool declared = false;
+        if (HasDirectExport("destroy3", &declared)) result.insert("destroy3");
+        else if (declared && result.count("create3"))
+            throw std::invalid_argument("legacy MMDPlugin missing direct export destroy3");
+        return result;
+    }
     void VerifyLegacyObserverExports(unsigned abi, bool observerAbi4 = false, bool automatic = false) const {
+        const auto exports = LegacyExports();
         if (automatic) {
-            if (!HasDirectExport("version")) throw std::invalid_argument("legacy plugin missing direct export version");
-            for (const auto* suffix : {"1", "2", "3", "4", "Array3", "Array4"})
-                if (HasDirectExport((std::string("create") + suffix).c_str()) &&
-                        HasDirectExport((std::string("destroy") + suffix).c_str())) return;
+            if (!exports.count("version")) throw std::invalid_argument("legacy plugin missing direct export version");
+            if (HasUsableLegacyFactory(exports)) return;
             throw std::invalid_argument("legacy plugin has no matching direct create/destroy exports");
         }
         if (abi < 1 || abi > 4) throw std::invalid_argument("unsupported legacy MMDPlugin ABI");
-        const auto singleCreate = abi == 1 ? "create1" : abi == 2 ? "create2" : abi == 3 ? "create3" : "create4";
-        const auto singleDestroy = abi == 1 ? "destroy1" : abi == 2 ? "destroy2" : abi == 3 ? "destroy3" : "destroy4";
-        const auto arrayCreate = abi == 4 ? "createArray4" : "createArray3";
-        const auto arrayDestroy = abi == 4 ? "destroyArray4" : "destroyArray3";
-        const bool array = (abi == 3 || observerAbi4) && !HasDirectExport(singleCreate) && HasDirectExport(arrayCreate);
-        for (const char* name : {"version", array ? arrayCreate : singleCreate, array ? arrayDestroy : singleDestroy}) {
-            if (!HasDirectExport(name))
+        const auto factory = SelectLegacyFactory(exports, abi);
+        for (const auto* name : {"version", factory.create, factory.destroy}) {
+            if (name && !exports.count(name))
                 throw std::invalid_argument(std::string("legacy MMDPlugin missing direct export ") + name);
         }
         if (abi == 4 && !observerAbi4)
@@ -237,13 +253,7 @@ fs::path SystemImport(const fs::path& system, const std::wstring& name) {
 PeInfo InspectPe(const fs::path& file) { return Pe(file).Info(); }
 bool HasNativeFactory(const fs::path& file) { return Pe(file).HasDirectExport("MMSPluginGetApi"); }
 std::set<std::string> InspectLegacyExports(const fs::path& file) {
-    const Pe pe(file);
-    std::set<std::string> result;
-    for (const auto* name : {"version", "create1", "destroy1", "create2", "destroy2", "create3", "destroy3", "create4", "destroy4",
-            "createArray3", "destroyArray3", "createArray4", "destroyArray4",
-            "Initialize", "OnLostDevice", "OnResetDevice"})
-        if (pe.HasDirectExport(name)) result.insert(name);
-    return result;
+    return Pe(file).LegacyExports();
 }
 Version WindowsVersion() {
     using Fn = LONG(WINAPI*)(OSVERSIONINFOW*); auto fn = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
@@ -274,6 +284,20 @@ void LoadedPackage::Pin() noexcept {
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(module->handle), &pinned);
     }
 }
+fs::path LegacyLoadDirectory(const fs::path& directory) {
+    // Old clients can inspect loaded paths before the source mappings exist.
+    // Keep the original DLL leaf and the full cache identity for all storage.
+    const auto original = win32_file_path::Extended(directory);
+    std::wstring alias;
+    if (legacy_path_encoding::ShortDirectory(original, alias)) {
+        auto shorter = win32_file_path::Ordinary(alias);
+        std::error_code error;
+        if (shorter.native().size() < directory.native().size() &&
+            fs::equivalent(original, alias, error)) return shorter;
+    }
+    return directory;
+}
+
 NativeLoader::NativeLoader(bool forceFallback) {
     safeSearch_ = !forceFallback && GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "AddDllDirectory") != nullptr;
     wchar_t system[32768]; UINT n = GetSystemDirectoryW(system, 32768);
@@ -362,31 +386,36 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
     visit(manifest.entry);
     for (const auto& path : manifest.nativeDependencies) visit(path);
     LoadedPackage result;
+    const auto loadDirectory = legacyMmd && !manifest.legacyDependencyPackage.empty()
+        ? LegacyLoadDirectory(manifest.package) : fs::path{};
     auto load = [&](const fs::path& path, bool system) {
         const auto key = Lower(path.filename().native()); auto hash = Sha256(path);
         if (auto previous = modules_[key].lock()) {
             if (previous->hash != hash) throw std::invalid_argument("loaded DLL basename/content conflict: " + Utf8(key));
             result.modules.push_back(previous); return previous->handle;
         }
+        const auto alias = !system && !loadDirectory.empty() && SamePath(path.parent_path(), manifest.package)
+            ? loadDirectory / path.filename() : fs::path{};
+        const auto& loadPath = alias.empty() ? path : alias;
         if (auto present = GetModuleHandleW(path.filename().c_str())) {
             auto actual = ModulePath(present);
-            if (!SamePath(actual, path)) throw std::invalid_argument("DLL basename already loaded from another path: " + Utf8(actual.native()));
+            if (!SamePath(actual, loadPath)) throw std::invalid_argument("DLL basename already loaded from another path: " + Utf8(actual.native()));
         }
         auto module = std::make_shared<LoadedModule>(); module->path = path; module->hash = hash;
         DWORD flags = safeSearch_ ? (system ? LOAD_LIBRARY_SEARCH_SYSTEM32 : LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) : LOAD_WITH_ALTERED_SEARCH_PATH;
-        module->handle = LoadLibraryExW(path.c_str(), nullptr, flags);
+        module->handle = LoadLibraryExW(loadPath.c_str(), nullptr, flags);
         if (!module->handle) {
             DWORD error = GetLastError();
             // The loader can report a length error even if the DLL itself fits MAX_PATH.
             if (error == ERROR_FILENAME_EXCED_RANGE) {
-                const auto extended = win32_file_path::Extended(path);
+                const auto extended = win32_file_path::Extended(loadPath);
                 module->handle = LoadLibraryExW(extended.c_str(), nullptr, flags);
                 if (!module->handle) error = GetLastError();
             }
             if (!module->handle)
                 throw std::runtime_error("LoadLibraryEx failed " + std::to_string(error) + ": " + Utf8(path.native()));
         }
-        if (!SamePath(ModulePath(module->handle), path)) throw std::runtime_error("loaded module path differs from preflight");
+        if (!SamePath(ModulePath(module->handle), loadPath)) throw std::runtime_error("loaded module path differs from preflight");
         if (Sha256(path) != hash) throw std::runtime_error("DLL changed while loading");
         result.modules.push_back(module); modules_[key] = module;
         if (log && !system) log(manifest.id + " loaded " + Utf8(path.native()) + " sha256=" + hash);

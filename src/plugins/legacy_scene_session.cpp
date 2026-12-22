@@ -1,8 +1,10 @@
 #include "legacy_scene_session.hpp"
+#include "legacy_dispatch_audit.hpp"
 #include "native_pose_scope.hpp"
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "legacy_native_client.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
 #include "parent_admission_probe.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -10,8 +12,13 @@
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
 #include <algorithm>
 #include <array>
+#include "legacy_pose_projection.hpp"
+#include "legacy_bone_key_projection.hpp"
+#include "legacy_display_key_projection.hpp"
+#include <optional>
 
 namespace mikumikustudio::plugins {
 namespace {
@@ -68,12 +75,23 @@ struct GuardedChange final : HistoryChange, std::enable_shared_from_this<Guarded
     bool RequiresPhysicsReset() const noexcept override { return inner->RequiresPhysicsReset(); }
     HistoryEffects Effects() const noexcept override { return inner->Effects(); }
 };
-std::unique_ptr<LegacySceneMemory> CaptureScene(MMDApp& app, bool accessoryMeshes) {
+std::unique_ptr<LegacySceneMemory> CaptureScene(MMDApp& app, bool accessoryMeshes, LegacyMmdLayout layout,
+                                                bool captureParentIds = false) try {
     LegacyMemoryCapacities caps;
+    caps.readRateState = ReadFacadeCurveRateState;
+    caps.readPointerState = ReadFacadePointerState;
+    caps.readModelMarks = ReadFacadeModelMarks;
+    caps.readBoneEdits = ReadFacadeBoneEdits;
+    caps.readLocalBones = ReadFacadeLocalBones;
+    if (captureParentIds) caps.readLocalBonesWithIds = ReadFacadeLocalBonesWithIds;
+    caps.readBoneKeys = ReadFacadeBoneKeys;
+    caps.readMorphKeys = ReadFacadeMorphKeys;
+    caps.readTrackStates = ReadFacadeTrackStates;
+    caps.readDisplayKeys = ReadFacadeDisplayKeys;
+    caps.readLocalMorphs = ReadFacadeLocalMorphs;
     for (unsigned i = 0; i < kModelSlotCount; ++i) {
         if (const auto* model = mdl::Mdl(app.ModelSlot(i)))
-            caps.models[i] = {mdl::BoneKeyCapacity(*model), mdl::MorphKeyCapacity(*model),
-                mdl::KeyPoolCapacity(model->displayKeys), mdl::BoneKeyPoolIdentity(model->boneKeys), mdl::MorphKeyPoolIdentity(model->morphKeys)};
+            caps.models[i].object = SceneObjectIdentity(model);
         caps.accessories[i] = mdl::KeyPoolCapacity(app.AccessoryKeyTracks()[i]);
     }
     caps.camera = mdl::KeyPoolCapacity(app.CameraKeys());
@@ -81,8 +99,41 @@ std::unique_ptr<LegacySceneMemory> CaptureScene(MMDApp& app, bool accessoryMeshe
     caps.lightIdentity = mdl::KeyPoolIdentity(app.LightKeys());
     caps.shadow = mdl::KeyPoolCapacity(static_cast<mdl::SelfShadowKey*>(app.state.selfShadowKeyTrack));
     caps.gravity = mdl::KeyPoolCapacity(static_cast<mdl::GravityKey*>(app.state.gravityKeyTrack));
+    caps.clipboard.bonePose = app.BoneCopyRecords();
+    caps.clipboard.bones = app.BoneClipboard();
+    caps.clipboard.morphs = app.MorphClipboard();
+    caps.clipboard.displays = app.DisplayClipboard();
+    caps.clipboard.cameras = app.CameraClipboard();
+    caps.clipboard.lights = app.LightClipboard();
+    caps.clipboard.shadows = app.ShadowClipboard();
+    caps.clipboard.gravity = app.GravityClipboard();
+    caps.clipboard.accessories = app.AccessoryClipboard();
+    caps.mirrors.mainModule = static_cast<HINSTANCE>(app.HInstance());
+    caps.mirrors.aviOutputPath = app.AviOutputPath();
+    caps.mirrors.captureSavePath = app.CaptureSavePath();
+    caps.mirrors.pathWorkspace = &app.PathWorkspace();
+    caps.mirrors.lightViewProjection = &app.LightViewProjection();
+    caps.mirrors.worldViewProjection = &app.WorldViewProjection();
+    caps.mirrors.savedPlacement = &app.SavedPlacement();
+    caps.mirrors.viewRotationTransform = &app.ViewRotationTransform();
+    caps.mirrors.timelineRange[0] = app.TimelineRangeFirstOffset();
+    caps.mirrors.timelineRange[1] = app.TimelineRangeFirstBase();
+    caps.mirrors.timelineRange[2] = app.TimelineRangeLastOffset();
+    caps.mirrors.timelineRange[3] = app.TimelineRangeLastBase();
+    caps.mirrors.accessoryApplyGate = app.AccessoryApplyGate();
+    caps.mirrors.frameRangeStartFrame = app.FrameRangeStartFrame();
+    caps.mirrors.morphFrameShift = app.MorphFrameShift();
+    caps.mirrors.blinkStartFrame = app.BlinkStartFrame();
+    caps.mirrors.blinkEndFrame = app.BlinkEndFrame();
+    for (int i = 0; i < 7; ++i) caps.mirrors.rotationDialogTemp[i] = app.RotationDialogTemp(i);
+    for (int i = 0; i < 3; ++i) caps.mirrors.modelEdgeComboCursor[i] = app.ModelEdgeComboCursor(i);
+    caps.mirrors.aviCodecSelection = app.AviCodecSelection();
     return std::make_unique<LegacySceneMemory>(app.state, caps, app.SceneGeneration(), app.SceneRevision(), true,
-        &app.SceneLight(), accessoryMeshes, ProjectFacadeEditorFlags);
+        &app.SceneLight(), accessoryMeshes, ProjectFacadeEditorFlags, layout, FacadeTimelineReader());
+} catch (const std::exception& error) {
+    runtime_log::Write("LEGACY_MMD scene capture failed: %s", error.what());
+    runtime_log::Trace("LEGACY_MMD scene capture failed: %s", error.what());
+    throw;
 }
 }
 struct LegacySceneSession::Impl {
@@ -124,11 +175,44 @@ struct LegacySceneSession::Impl {
     uint64_t binding = 0, journalRevision = 0, journalEpoch = 0, scene = 0, revision = 0;
     int frame = 0;
     bool cameraMode = false;
-    Impl(MMDApp& a, SharedHistory* h, Capture c, bool normal = false)
-        : app(a), history(h), ordinary(normal), capture(std::move(c)) {
-        if (!capture) capture = [&a, meshes = h && !normal] { return CaptureScene(a, meshes); };
+    LegacyCameraInput input;
+    const LegacyMmdLayout layout;
+    MouseAction mouseAction = MouseAction::Press;
+    struct Drag {
+        LegacyCameraInput pose;
+        uint64_t scene, revision, binding, epoch, journal;
+        int frame;
+        bool SameSource(const Impl& s) const noexcept {
+            return s.app.SceneGeneration() == scene && s.app.SceneRevision() == revision &&
+                s.app.CurrentFrame() == frame && BoundNativePoseGeneration(&s.app) == binding && pose.Current(s.app);
+        }
+    };
+    std::optional<Drag> drag;
+    bool InputReady() const noexcept {
+        return Thread() && ordinary && history && phase == Phase::Callback && depth == 1 &&
+            !writable && !captured && view && view->Root() && !input.active;
+    }
+    bool InputJournal() noexcept {
+        binding = BoundNativePoseGeneration(&app);
+        journalEpoch = history->NativeEpoch();
+        return !retiring && !retryRefresh && !history->CheckNativeNavigation() && !history->Revision(journalRevision);
+    }
+    void RollbackDrag() noexcept {
+        if (!drag) return;
+        if (drag->SameSource(*this)) {
+            drag->pose.Rollback(app);
+            updates::RequestViewport(&app);
+        }
+        drag.reset();
+    }
+    Impl(MMDApp& a, SharedHistory* h, Capture c, bool normal = false, LegacyMmdLayout selected = {})
+        : app(a), history(h), ordinary(normal), capture(std::move(c)), layout(selected) {
+        if (!capture) capture = [this, meshes = h && !normal] {
+            return CaptureScene(app, meshes, layout, ordinary && writable && !cameraMode && !captured && parentSource);
+        };
     }
     ~Impl() {
+        RollbackDrag();
         if (permit) permit->allowed = false;
         ClearParentProjection();
     }
@@ -173,6 +257,7 @@ struct LegacySceneSession::Impl {
                 history->Revision(current) == MMS_OK && current == journalRevision));
     }
     MmsResult Refresh() noexcept {
+        if (auto* sample = legacy_dispatch_audit::current) ++sample->refreshes;
         const auto previous = phase; phase = Phase::Refreshing;
         const auto result = Boundary([&]() -> MmsResult {
             if (retiring || !Bound()) return MMS_E_NOT_READY;
@@ -182,7 +267,7 @@ struct LegacySceneSession::Impl {
             if (!Readable()) return MMS_E_BUSY;
             if (!next || next->Descriptor().sceneGeneration != app.SceneGeneration() ||
                 next->Descriptor().sceneRevision != app.SceneRevision() || next->Root().currentFrame != app.CurrentFrame()) return MMS_E_STALE;
-            if (!view) view = std::make_shared<LegacySceneMemoryView>();
+            if (!view) view = std::make_shared<LegacySceneMemoryView>(ordinary);
             else if ((!history || ordinary) && view->HasChanges()) view->DiscardChanges();
             view->Refresh(std::move(next));
             captured = true;
@@ -193,6 +278,7 @@ struct LegacySceneSession::Impl {
         return result;
     }
     void Close() noexcept {
+        RollbackDrag();
         if (permit) permit->allowed = false;
         ClearParentProjection();
         phase = Phase::Closed; view.reset(); permit.reset(); close.reset();
@@ -255,6 +341,47 @@ MmsResult LegacySceneSession::Impl::ParentSourceProof::QueryCurrent(MmsSceneEdit
         uint32_t flags = MMS_SCENE_EDIT_SOURCE_READABLE;
         if (state.phase == Phase::Finishing) {
             if (!state.parentEdits || !state.view->IsCurrent(*state.parentEdits)) return MMS_E_STALE;
+            // Validate the captured model metadata as well as the isolated
+            // callback's byte images. The provider separately checks the
+            // original values and key links for the requested channels.
+            for (const auto& block : state.parentEdits->Blocks()) {
+                if (!block.storageType) continue;
+                MmsDisplayKeySetV1 display{};
+                uint32_t displaySlot = UINT32_MAX;
+                if (state.view->DisplayKeyBlockOwner(block,display,displaySlot)) {
+                    // A child-only write has no changed key header. The
+                    // provider checks its slot, parent IDs and source bytes.
+                    if (display.frame != state.frame || display.sceneRevision != state.parentEdits->SceneRevision())
+                        return MMS_E_STALE;
+                    continue;
+                }
+                MmsBoneKeySetV1 sample{};
+                int32_t mode = 0;
+                const bool flagsBlock = state.view->BoneEditBlockOwner(block,sample,mode);
+                if (flagsBlock || *block.storageType == typeid(mdl::BoneRecord) || *block.storageType == typeid(mdl::BoneKey)) {
+                    const bool bound = flagsBlock ? mode == state.app.PlaybackPhysicsMode() :
+                        *block.storageType == typeid(mdl::BoneKey)
+                        ? state.view->BoneKeyBlockOwner(block,sample)
+                        : state.view->BonePoseBlockOwner(block,sample);
+                    if (!bound) return MMS_E_STALE;
+                    const auto* model = mdl::Mdl(state.app.ModelSlot(sample.modelSlot));
+                    if (!model || !state.view->BoneSourceCurrent(sample.modelSlot,*model,
+                            mdl::BoneKeyPoolIdentity(model->boneKeys))) return MMS_E_STALE;
+                } else if (*block.storageType == typeid(mdl::MorphKey)) {
+                    // The proof can be queried while the Facade is already
+                    // submitting. Verify the immutable binding here. The
+                    // provider checks the live owner, generation and rows.
+                    MmsMorphKeySetV1 keys{};
+                    if (!state.view->MorphKeyBlockOwner(block,keys) || keys.frame != state.frame ||
+                        keys.sceneRevision != state.parentEdits->SceneRevision()) return MMS_E_STALE;
+                } else if (*block.storageType == typeid(mdl::MorphRecord)) {
+                    MmsLocalMorphViewV1 sample{};
+                    if (!state.view->MorphBlockOwner(block,sample)) return MMS_E_STALE;
+                    const auto* model = mdl::Mdl(state.app.ModelSlot(sample.modelSlot));
+                    if (!model || !state.view->MorphSourceCurrent(sample.modelSlot,*model,
+                            mdl::MorphKeyPoolIdentity(model->morphKeys))) return MMS_E_STALE;
+                }
+            }
             flags |= MMS_SCENE_EDIT_SOURCE_WRITABLE;
         } else if (state.phase != Phase::Callback || !state.Readable()) return MMS_E_NOT_READY;
         const MmsSceneEditSourceV1 candidate{{sizeof(candidate), 1, 0}, 0, MMS_SCENE_EDIT_SOURCE_HOST_COMMAND, flags};
@@ -266,6 +393,8 @@ LegacySceneSession::LegacySceneSession(MMDApp& app, SharedHistory& history, Capt
     : impl_(std::make_unique<Impl>(app, &history, std::move(capture))) {}
 LegacySceneSession::LegacySceneSession(MMDApp& app, SharedHistory& history, Scope scope, Capture capture)
     : impl_(std::make_unique<Impl>(app, &history, std::move(capture), scope == Scope::Ordinary)) {}
+LegacySceneSession::LegacySceneSession(MMDApp& app, SharedHistory* history, Scope scope, LegacyMmdLayout layout)
+    : impl_(std::make_unique<Impl>(app, history, Capture{}, scope == Scope::Ordinary, layout)) {}
 LegacySceneSession::LegacySceneSession(MMDApp& app, Capture capture)
     : impl_(std::make_unique<Impl>(app, nullptr, std::move(capture))) {}
 LegacySceneSession::~LegacySceneSession() = default;
@@ -273,7 +402,8 @@ bool LegacySceneSession::UsesHistory() const noexcept { return impl_->history &&
 std::shared_ptr<const LegacySceneMemory> LegacySceneSession::FreezeWorkerScene() const {
     auto& s = *impl_;
     if (!s.Thread() || s.retiring || !s.Bound() || !s.Readable()) return {};
-    auto snapshot = CaptureScene(s.app, false);
+    if (auto* sample = legacy_dispatch_audit::current) ++sample->workerSnapshots;
+    auto snapshot = CaptureScene(s.app, false, s.layout);
     if (s.retiring || !s.Bound() || !s.Readable() ||
         snapshot->Descriptor().sceneGeneration != s.app.SceneGeneration() ||
         snapshot->Descriptor().sceneRevision != s.app.SceneRevision() ||
@@ -287,7 +417,7 @@ MmsResult LegacySceneSession::Begin(SharedHistory::NativeIntent intent) noexcept
     if (s.retiring || s.phase == Impl::Phase::Closed || !s.Bound()) return MMS_E_NOT_READY;
     if (s.phase == Impl::Phase::Callback) {
         if (s.depth == UINT_MAX) return MMS_E_NOT_READY;
-        if (s.ordinary && s.writable) s.reentered = true;
+        if (s.ordinary && (s.writable || s.input.active)) s.reentered = true;
         ++s.depth; return MMS_OK;
     }
     if (s.phase != Impl::Phase::Idle) return MMS_E_BUSY;
@@ -312,8 +442,8 @@ MmsResult LegacySceneSession::Begin(SharedHistory::NativeIntent intent) noexcept
         s.close = std::make_unique<ScopedSceneCloseDeferral>(s.app);
         s.permit = std::make_shared<PublicationPermit>();
         if (s.ordinary) {
-            // Additional bridge availability does not disable established
-            // read/bone/camera paths. Missing provenance still rejects parents.
+            // Capture provenance once. Operations that require it fail closed
+            // when no source could be acquired.
             try { s.parentSource = EnterFacadeEditSource(std::make_shared<Impl::ParentSourceProof>(s, s.permit)); }
             catch (const std::bad_alloc&) { s.parentCaptureResult = MMS_E_MEMORY; }
             catch (...) { s.parentCaptureResult = MMS_E_NOT_READY; }
@@ -333,9 +463,69 @@ MmsResult LegacySceneSession::Begin(SharedHistory::NativeIntent intent) noexcept
     } }
     return result;
 }
+bool LegacySceneSession::PrepareKeyboardInput(bool allow) noexcept {
+    auto& s = *impl_;
+    if (!s.InputReady()) return false;
+    s.input.Begin(s.app, s.view->Root(), s.view->Layout(), allow && !s.drag && s.InputJournal(), false);
+    return s.input.allowed;
+}
+bool LegacySceneSession::CameraDragCurrent() const noexcept {
+    auto& s = *impl_;
+    uint64_t journal = 0;
+    return s.Thread() && s.drag && !s.retiring && s.Bound() && s.Readable() &&
+        s.app.CameraMode() && !s.app.state.followCameraEnabled && s.drag->SameSource(s) &&
+        s.history->NativeEpoch() == s.drag->epoch && !s.history->Revision(journal) && journal == s.drag->journal &&
+        OrdinaryPluginSceneEditReady(s.app, false, s.app.MainWindow());
+}
+void LegacySceneSession::CancelCameraDrag() noexcept {
+    auto& s = *impl_;
+    if (!s.Thread()) return;
+    if (s.input.active && s.input.mouse) Cancel();
+    s.RollbackDrag();
+}
+bool LegacySceneSession::PrepareMouseCancel() noexcept {
+    auto& s = *impl_;
+    if (!s.InputReady()) return false;
+    s.input.Begin(s.app, s.view->Root(), s.view->Layout(), false, true, true);
+    return true;
+}
+bool LegacySceneSession::PrepareMouseInput(MouseAction action, bool eligible) noexcept {
+    auto& s = *impl_;
+    if (!s.InputReady()) return false;
+    if (action == MouseAction::Press)
+        eligible = eligible && !s.drag && !GetCapture();
+    else if (!eligible || !CameraDragCurrent()) return false;
+    s.mouseAction = action;
+    s.input.Begin(s.app, s.view->Root(), s.view->Layout(), eligible && s.InputJournal(), true);
+    return s.input.allowed;
+}
 std::shared_ptr<void> LegacySceneSession::Acquire() noexcept {
     auto& s = *impl_;
     if (!s.Thread() || s.phase != Impl::Phase::Callback || s.retiring || s.failure) return {};
+    // A mouse notification spans the complete observer chain. A later getter
+    // refreshes the rest of the scene once, preserving earlier pose writes.
+    if (s.input.active && s.input.mouse) {
+        if (!s.InitialCurrent() || !s.Readable() || s.depth != 1) { s.failure = MMS_E_STALE; return {}; }
+        if (!s.captured) {
+            s.input.Restore(s.view->Root());
+            s.failure = Boundary([&]() -> MmsResult {
+                if (s.view->HasChanges(true)) {
+                    s.view->DiscardChanges();
+                    return MMS_E_UNSUPPORTED;
+                }
+                if (auto result = s.Refresh()) return result;
+                if (!s.InitialCurrent()) return MMS_E_STALE;
+                s.input.Project(s.view->Root());
+                return MMS_OK;
+            });
+            if (s.failure) { s.RollbackDrag(); return {}; }
+        }
+        return std::shared_ptr<void>(s.view, s.view->Root());
+    }
+    // A fresh keyboard getter requests the normal complete read-only projection.
+    if (s.input.active) {
+        s.input.Restore(s.view->Root());
+    }
     if (!s.InitialCurrent() || !s.Readable()) { s.failure = MMS_E_STALE; return {}; }
     if (((!s.history || s.ordinary) && !s.captured) || !s.view || !s.view->Root())
         if (auto result = s.Refresh()) { s.failure = result; return {}; }
@@ -352,6 +542,62 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
     if (--s.depth) { outcome.result = s.failure; return outcome; }
     outcome.finishedOuterCallback = true;
     s.phase = Impl::Phase::Finishing;
+    if (s.input.active) {
+        const bool changed = s.input.Restore(s.view->Root());
+        const bool mouse = s.input.mouse;
+        outcome.result = Boundary([&]() -> MmsResult {
+            // Even a cancelled or read-only input may have left other fields
+            // dirty. Reject mixed edits and leave the next reader a clean view.
+            if (s.view->HasChanges(true)) {
+                s.view->DiscardChanges();
+                return s.failure ? s.failure : MMS_E_UNSUPPORTED;
+            }
+            if (!accept || !handled || s.failure || s.retiring) return s.failure;
+            if (!mouse && !changed) return MMS_OK;
+            if (s.reentered || !s.InitialCurrent() || !s.Bound() || s.binding != BoundNativePoseGeneration(&s.app) ||
+                s.journalEpoch != s.history->NativeEpoch()) return MMS_E_STALE;
+            if (mouse) {
+                if (!s.input.allowed) return MMS_E_STALE;
+                if (s.mouseAction == MouseAction::Press) {
+                    if (changed || !s.input.Current(s.app)) return MMS_E_UNSUPPORTED;
+                    s.drag.emplace(Impl::Drag{s.input, s.scene, s.revision, s.binding, s.journalEpoch,
+                                             s.journalRevision, s.frame});
+                    return MMS_OK;
+                }
+                if (!CameraDragCurrent() || !s.drag->pose.Preview(s.app, s.input)) return MMS_E_STALE;
+                if (s.mouseAction == MouseAction::Move) {
+                    if (changed) updates::RequestViewport(&s.app);
+                    return MMS_OK;
+                }
+                // Publish from the original pose, so all move samples form a
+                // single undo step and a failed reservation leaves no preview.
+                s.input = s.drag->pose;
+                s.RollbackDrag();
+            }
+            std::shared_ptr<HistoryChange> change;
+            if (auto r = s.input.Plan(s.app, *s.history, s.journalRevision, change)) return r;
+            if (!change) return MMS_OK;
+            if (auto r = GuardOrdinaryTimelineChange(s.app, *s.history, -1, change,
+                                                     mouse ? s.app.MainWindow() : nullptr)) return r;
+            s.permit = std::make_shared<PublicationPermit>();
+            auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
+            std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+            if (auto r = s.history->PrepareNative(kLegacyCameraHistoryLabel, guarded, transaction,
+                                                 SharedHistory::NativeIntent::Adjustment)) return r;
+            if (auto r = s.history->CommitNative(std::move(transaction))) return r;
+            outcome.committed = true;
+            outcome.effects = s.history->LastPublicationEffects();
+            if (s.history->Mode() == SharedHistory::RecordingMode::AllOperations)
+                DiscardOrdinaryTimelineRedo(s.app, -1);
+            return MMS_OK;
+        });
+        if (mouse && (outcome.result || !accept || !handled || s.retiring)) s.RollbackDrag();
+        if (s.permit) s.permit->allowed = false;
+        s.permit.reset();
+        if (s.retiring) s.Close();
+        else s.phase = Impl::Phase::Idle;
+        return outcome;
+    }
     if (!s.writable || (s.ordinary && (!s.captured || !handled))) {
         // The consumer sees a private C++ view. Legacy writes cannot leak to
         // the live scene while ordinary native edits use their legacy rings.
@@ -398,13 +644,49 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
             s.retryRefresh = true;
             return s.Refresh();
         }
+        if (s.ordinary && !s.cameraMode) {
+            const bool displayBlock = std::any_of(edits->Blocks().begin(), edits->Blocks().end(), [&](const auto& block) {
+                MmsDisplayKeySetV1 header{};
+                uint32_t slot = UINT32_MAX;
+                return s.view->DisplayKeyBlockOwner(block,header,slot);
+            });
+            const bool keyBlock = std::any_of(edits->Blocks().begin(), edits->Blocks().end(), [](const auto& block) {
+                return block.storageType && *block.storageType == typeid(mdl::BoneKey);
+            });
+            const bool morphKeysOnly = !edits->Blocks().empty() &&
+                std::all_of(edits->Blocks().begin(), edits->Blocks().end(), [](const auto& block) {
+                return block.storageType && *block.storageType == typeid(mdl::MorphKey);
+            });
+            const auto submit = [&](auto projection, auto apply) -> MmsResult {
+                if (auto r = projection.Decode(*s.view,*edits)) return r;
+                if (!projection.batch.modelCount) return MMS_OK;
+                if (!s.parentSource) return s.parentCaptureResult;
+                s.parentEdits = edits;
+                const auto result = apply(projection.batch);
+                s.parentEdits.reset();
+                return result;
+            };
+            // Send the complete diff. Mixed edits must never commit just the
+            // recognized display columns and silently discard other fields.
+            const auto result = displayBlock ? submit(LegacyDisplayKeyProjection{},ApplyFacadeDisplayKeys)
+                : morphKeysOnly ? submit(LegacyMorphKeyProjection{},ApplyFacadeMorphKeys)
+                : keyBlock ? submit(LegacyBoneKeyProjection{},ApplyFacadeBoneKeys)
+                           : submit(LegacyPoseProjection{},ApplyFacadePoseBatch);
+            if (result) return result;
+            outcome.committed = true;
+            outcome.effectsAppliedByProvider = true;
+            outcome.effects = s.history->LastPublicationEffects();
+            outcome.physicsReset = s.history->LastPublicationRequiresPhysicsReset();
+            s.view->DiscardChanges();
+            s.retryRefresh = true;
+            return s.Refresh();
+        }
         std::shared_ptr<HistoryChange> change;
         const bool ordinaryCameraMode = s.ordinary && s.cameraMode;
         auto cameraEdit = LegacyCameraModeEdit::Light;
-        const auto planner = s.ordinary ? PlanLegacyOrdinaryBoneEdit : PlanLegacySceneEdit;
         const auto planned = ordinaryCameraMode
             ? PlanLegacyOrdinaryCameraModeEdit(s.app, *s.history, s.view, edits, change, cameraEdit)
-            : planner(s.app, *s.history, s.view, edits, change);
+            : PlanLegacySceneEdit(s.app, *s.history, s.view, edits, change);
         if (planned) return planned;
         if (s.retiring) return MMS_E_NOT_READY;
         if (!change) return MMS_OK;
@@ -412,8 +694,7 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
         std::unique_ptr<SharedHistory::NativeTransaction> transaction;
         NativeHistoryAction label = "legacy scene callback";
         if (s.ordinary) {
-            if (!s.cameraMode) label = kLegacyBoneHistoryLabel;
-            else if (cameraEdit == LegacyCameraModeEdit::Keys) label = kCameraMotionRangeHistoryLabel;
+            if (cameraEdit == LegacyCameraModeEdit::Keys) label = kCameraMotionRangeHistoryLabel;
             else if (cameraEdit == LegacyCameraModeEdit::Pose) label = kLegacyCameraHistoryLabel;
             else label = kLegacyLightingHistoryLabel;
         }

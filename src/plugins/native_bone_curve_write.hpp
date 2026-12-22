@@ -2,6 +2,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
+#include <cstddef>
 #include <optional>
 #include "mikumikustudio/bone_curve.hpp"
 namespace mikumikustudio { class MMDApp; }
@@ -19,7 +20,14 @@ struct BoneCurveEdit {
     // Frame-zero handles remain untouched, matching the original editor.
     std::vector<NativeBoneCurveControls> nativeControls;
     std::optional<bool> quaternionInterpolation; // Mode-only edit when set.
+    // Native insertion carries the unchanged source rows. The transaction
+    // samples the pose and creates both halves of the split in private storage.
+    std::optional<int> insertFrame;
 };
+// Split the five incoming MMD timing curves at a normalized frame fraction.
+// The editor preview and the committed native key use the same byte rounding.
+bool SplitNativeBoneControls(const std::array<bone_scale::Curve,5>& source, double fraction,
+    std::array<bone_scale::Curve,5>& left, std::array<bone_scale::Curve,5>& right) noexcept;
 struct DisplayCurveRow {
     int frame=0;
     std::uint8_t visible=1;
@@ -37,5 +45,11 @@ using DisplayCurveRows=std::vector<DisplayCurveRow>;
 MmsResult PlanBoneCurveWrite(MMDApp&,unsigned modelSlot,
     const std::vector<BoneCurveEdit>&,const DisplayCurveRows*,
     std::shared_ptr<HistoryChange>&) noexcept;
+// Edit one incoming interval of an existing free axis, using the frozen
+// sampling source as the baseline. Never changes the registered frame set.
+MmsResult PlanBoneCurveHandle(MMDApp&, unsigned modelSlot, unsigned bone,
+    const bone_curve::Tracks& frozen, bool quaternion, unsigned axis, std::size_t end,
+    const animation_curve::Key& first, const animation_curve::Key& last,
+    std::shared_ptr<HistoryChange>& out) noexcept;
 }
 #endif

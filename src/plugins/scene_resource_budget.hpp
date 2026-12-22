@@ -3,6 +3,7 @@
 #if !MMD_ORIGINAL_PROFILE
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <new>
 #include <string>
@@ -61,18 +62,16 @@ public:
     const Report& Result() const noexcept { return report_; }
     // Storage owned by this temporary ledger, excluding sizeof(Collector).
     // Coordinators charge it in addition to the resources it describes.
-    // The tree nodes and sentinel hold no separately allocated payload.
+    // Allow three tree links plus one word for flags and padding per node.
+    // Charge one sentinel even on libraries that embed it in the map.
     std::uint64_t StorageBytes() const {
-#if defined(_MSVC_STL_VERSION) && _MSVC_STL_VERSION == 143 && _MSVC_STL_UPDATE == 202503L && !_HAS_CXX23
-        using Node=std::_Tree_node<decltype(allocations_)::value_type,void*>;
-        auto bytes=Product(Sum(allocations_.size(),1),sizeof(Node));
-#if _ITERATOR_DEBUG_LEVEL != 0
-        bytes=Sum(bytes,sizeof(std::_Container_proxy));
+        constexpr auto nodeBytes = sizeof(decltype(allocations_)::value_type) + 4 * sizeof(void*);
+        auto bytes = Product(Sum(allocations_.size(), 1), nodeBytes);
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+        // Checked iterators keep an additional owner and iterator-list head.
+        bytes = Sum(bytes, 2 * sizeof(void*));
 #endif
         return bytes;
-#else
-        throw std::bad_alloc();
-#endif
     }
     // Reuse the prepared identity/capacity ledger without inserting nodes.
     // Removed or smaller allocations remain conservatively charged. New or
@@ -115,6 +114,9 @@ public:
     void IndexBuffer(void*);
     void Mesh(void*);
 };
+// Mutable data kept with the model across membership changes. Model() also
+// includes all resident geometry and rendering allocations for diagnostics.
+void ModelEdits(const mdl::ModelRecord&, Collector&);
 void Model(const mdl::ModelRecord&, Collector&);
 void Accessory(const mdl::AccessoryRecord&, const mdl::AccessoryKey*, Collector&);
 void Shape(const btCollisionShape*, Collector&);

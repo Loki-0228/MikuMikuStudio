@@ -1,6 +1,7 @@
 #pragma once
 #include "common.hpp"
 #include <mms/refresh.h>
+#include <mms/ui_geometry.h>
 #include <mms/refresh_dependency.h>
 #include <atomic>
 #include <mutex>
@@ -19,6 +20,8 @@ struct PropertyRecord;
 struct RefreshClient {
     UiRefreshQueue* queue;
     std::string owner;
+    // Set before publishing the service. Workers only compare this identity.
+    const UiClient* ui = nullptr;
     std::atomic<bool> stopping{false};
     std::atomic<unsigned> inFlight{0};
 };
@@ -87,12 +90,26 @@ class UiRefreshQueue {
     friend class UiPropertyRefresh;
     struct Target;
     struct Ticket;
+    struct Registration {
+        const UiClient* client = nullptr;
+        bool layoutGroup = false;
+        bool operator==(const Registration& other) const noexcept {
+            return client == other.client && layoutGroup == other.layoutGroup;
+        }
+        bool Allows(const RefreshClient& source, const std::string& owner) const noexcept {
+            // Only persisted layout groups outlive the client that created them.
+            return source.ui && (client == source.ui || (layoutGroup && !client)) &&
+                source.owner == owner && owner != "mms";
+        }
+    };
     struct TreeNode {
         MmsHandle parent = 0;
         std::string owner;
         uint32_t kind = 0;
+        Registration registration;
+        bool OwnedBy(const RefreshClient& source) const noexcept { return registration.Allows(source, owner); }
         bool operator==(const TreeNode& other) const noexcept {
-            return parent == other.parent && owner == other.owner && kind == other.kind;
+            return parent == other.parent && owner == other.owner && kind == other.kind && registration == other.registration;
         }
     };
     UiRegistry& registry_;
@@ -163,6 +180,8 @@ public:
     explicit UiRefreshQueue(UiRegistry&);
     ~UiRefreshQueue();
     MmsUiRefreshApiV1 Api(RefreshClient&);
+    // Main-client pixel damage from already validated native display layers.
+    MmsResult PaintDamage(HWND, const RECT& previous, const RECT& next) const noexcept;
     MmsUiRefreshDependencyApiV1 DependencyApi(RefreshClient&);
     UiRefreshBindings& Bindings() noexcept { return *bindings_; }
     UiPropertyRefresh& PropertyRefresh() noexcept { return *propertyRefresh_; }
@@ -181,13 +200,16 @@ public:
         bool, const std::function<MmsResult()>&)>);
     void SetPropertyData(std::function<MmsResult(MmsHandle, const std::function<MmsResult()>&, uint64_t&)>);
     bool HasStateContent() const;
-    MmsResult CheckStateContentTarget(const std::string&, const MmsUiTargetRefV1&) const;
+    MmsResult CheckStateContentTarget(const UiClient&, const MmsUiTargetRefV1&) const;
     void SetStateProviderRevision(MmsHandle, uint64_t) noexcept;
     bool CachedStateVisible(MmsHandle, bool fallback) const;
     // Pure cached metadata for the read-only catalog. No native validity query,
     // dependency traversal, provider invocation or permission grant.
     std::uint64_t ProjectEpoch() const noexcept { return GetCurrentThreadId() == thread_ ? epoch_ : 0; }
-    bool CatalogTarget(MmsHandle, MmsUiTargetRefV1&, MmsUiDirtyRectV1&, bool& visible, bool& menu) const;
+    bool CatalogTarget(MmsHandle, MmsUiTargetRefV1&, MmsUiDirtyRectV1&, bool& visible, bool& menu,
+                       MmsUiGeometrySnapshotV1* geometry = nullptr) const;
+    MmsResult PanelGeometry(const MmsUiTargetRefV1&, const UiClient& owner, HWND root,
+                            uint64_t instance, MmsUiGeometrySnapshotV1&, HWND& host) const;
     MmsResult WithLayoutProvider(const UiClient&, const std::function<MmsResult()>&);
     void SyncTargets(const std::vector<RefreshPresentation>&);
     void SyncMenuTargets(const std::vector<RefreshPresentation>&);
@@ -197,6 +219,8 @@ public:
     // Failure closes SUBTREE acceptance until the next successful publication.
     void SyncTopology() noexcept;
     void InvalidateTarget(MmsHandle) noexcept;
+    bool SuspendPanelGeometry(MmsHandle, uint64_t instance, bool managedHide = false) noexcept;
+    MmsResult AdvancePanelMapping(const MmsUiTargetRefV1&, uint64_t instance, uint64_t revision) noexcept;
     // Pause before native moves, retaining the last geometry revision. Only
     // a successful publication may make a target ready again.
     void SuspendTargets() noexcept;

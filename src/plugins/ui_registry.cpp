@@ -4,6 +4,7 @@
 #include "json.hpp"
 #include <array>
 #include <charconv>
+#include <commctrl.h>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -293,8 +294,8 @@ MmsSpan Arena::Arguments(MmsSpan s) {
     });
 }
 struct UiRegistry::Lease {
-    std::string owner;
-    unsigned kind = 0; // 1 snapshot, 2 value, 3 anchors
+    const UiClient* owner = nullptr;
+    unsigned kind = 0; // 1 snapshot, 2 value, 3 anchors, 4 layout
     Arena arena;
     std::vector<std::shared_ptr<CommandRecord>> commandOwners;
     std::vector<std::shared_ptr<PropertyRecord>> propertyOwners;
@@ -306,7 +307,8 @@ struct UiRegistry::Lease {
     std::vector<MmsUiLayoutItemV1> geometry;
 };
 struct UiRegistry::Layout {
-    std::string owner; uint64_t revision;
+    const UiClient* owner = nullptr;
+    uint64_t revision;
     Arena arena; std::vector<MmsLayoutOpV1> operations;
     struct Hint { std::string id; uint64_t generation; MmsUiLayoutHintsV1 value; };
     std::vector<Hint> hints;
@@ -320,7 +322,67 @@ struct UiRegistry::View {
     MmsUiRectV1 bounds{};
     uint32_t dpi = 0;
     bool visible = false;
+    // One subclass per mounted root. It observes destruction even between
+    // region registrations, so an HWND reused by Windows is a new view.
+    bool watching = false;
+    bool hiding = false;
+    RECT clientInParent{};
+    bool ClientChanged() noexcept {
+        RECT current{};
+        if (!GetClientRect(child, &current)) return true;
+        SetLastError(ERROR_SUCCESS);
+        if (!MapWindowPoints(child, parent, reinterpret_cast<POINT*>(&current), 2) &&
+            GetLastError() != ERROR_SUCCESS) return true;
+        if (EqualRect(&current, &clientInParent)) return false;
+        clientInParent = current;
+        return true;
+    }
+    static LRESULT CALLBACK Window(HWND root, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+        auto& view = *reinterpret_cast<View*>(id);
+        auto& registry = *reinterpret_cast<UiRegistry*>(data);
+        if (msg == WM_NCDESTROY) {
+            view.Unwatch();
+            view.child = nullptr;
+            registry.refresh_.InvalidateTarget(view.element);
+            registry.input_->DetachPanel(root, view.instance);
+            registry.RequestPresentation();
+        } else {
+            // A surface can consume WM_WINDOWPOSCHANGED without letting
+            // DefWindowProc generate WM_MOVE or WM_SIZE.
+            const bool position = msg == WM_WINDOWPOSCHANGED && lp;
+            const bool hide = position && (reinterpret_cast<const WINDOWPOS*>(lp)->flags & SWP_HIDEWINDOW);
+            const bool moved = position && view.ClientChanged();
+            const bool request = (moved || hide) &&
+                registry.refresh_.SuspendPanelGeometry(view.element, view.instance, hide && view.hiding && !moved);
+            if (registry.input_->HasRegions() &&
+                registry.input_->PanelMessage(root, view.element, view.instance, msg, wp, lp)) return 0;
+            if (request) registry.RequestPresentation();
+        }
+        return DefSubclassProc(root, msg, wp, lp);
+    }
+    bool Watch(UiRegistry& registry) noexcept {
+        ClientChanged();
+        watching = SetWindowSubclass(child, Window, reinterpret_cast<UINT_PTR>(this),
+                                     reinterpret_cast<DWORD_PTR>(&registry)) != FALSE;
+        return watching;
+    }
+    void Unwatch() noexcept {
+        if (watching) RemoveWindowSubclass(child, Window, reinterpret_cast<UINT_PTR>(this));
+        watching = false;
+    }
+    ~View() { Unwatch(); }
 };
+void UiRegistry::PanelContainerChanged(HWND container) noexcept {
+    // A moving scroll body changes both the origin and the input clip.
+    // Its children need not receive any position notification themselves.
+    bool request = false;
+    for (const auto& [id, view] : views_) {
+        if (view->child && IsChild(container, view->child))
+            request |= refresh_.SuspendPanelGeometry(view->element, view->instance);
+    }
+    if (input_->Active()) input_->Validate();
+    if (request) RequestPresentation();
+}
 struct UiRegistry::Preferences {
     std::map<std::string, Json> entries;
     std::string json = PreferencesJson(entries);
@@ -390,6 +452,8 @@ UiRegistry::UiRegistry(std::function<void()> change, std::function<void(UiClient
         e.defaultHints = e.effectiveHints = InitialHints(); elements.emplace(id, std::move(e));
     }
     catalog_ = std::make_unique<UiCatalog>(*this);
+    input_ = std::make_unique<UiInputRouter>(*this);
+    paint_ = std::make_unique<UiPaintLayers>(*this);
 }
 UiRegistry::~UiRegistry() = default;
 void UiRegistry::RecordLayoutHistory(const std::string& before) {
@@ -561,9 +625,12 @@ std::unique_ptr<UiRegistry::Preferences> UiRegistry::CapturePreferences(
     result->json = PreferencesJson(result->entries); return result;
 }
 MmsResult UiRegistry::ImportPreferences(std::string_view source) {
-    return ImportPreferencesImpl(source, LayoutHistoryTransfer::None);
+    return ImportPreferencesImpl(source, LayoutHistoryTransfer::None, false);
 }
-MmsResult UiRegistry::ImportPreferencesImpl(std::string_view source, LayoutHistoryTransfer transfer) {
+MmsResult UiRegistry::ValidatePreferences(std::string_view source) {
+    return ImportPreferencesImpl(source, LayoutHistoryTransfer::None, true);
+}
+MmsResult UiRegistry::ImportPreferencesImpl(std::string_view source, LayoutHistoryTransfer transfer, bool dryRun) {
     return Boundary([&]() -> MmsResult {
         if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
         if (callbackDepth_) return MMS_E_BUSY;
@@ -603,6 +670,7 @@ MmsResult UiRegistry::ImportPreferencesImpl(std::string_view source, LayoutHisto
         // Validate dormant parent graphs too, before any of those plugins load.
         if (const auto result = PreferenceGraph(candidate->entries)) return result;
         auto tree = elements; auto next = next_; const auto result = MergePreferences(tree, candidate->entries, next, true); if (result) return result;
+        if (dryRun) return MMS_OK;
         candidate->json = PreferencesJson(candidate->entries);
         const bool changed = candidate->json != preferences_->json;
         // Reserve the inverse before publishing. No callbacks or potentially
@@ -645,6 +713,7 @@ MmsResult UiRegistry::Command(UiClient& c, const MmsCommandDescV1* input, MmsHan
     if ((input->info.flags & MMS_COMMAND_INVOKE_ONLY) && input->info.arguments.count) return MMS_E_ARGUMENT;
     const auto id = String(input->info.id); auto found = commands.find(id);
     if (replace ? found == commands.end() || found->second->handle != replace : Exists(id)) return replace ? MMS_E_NOT_FOUND : MMS_E_CONFLICT;
+    if (replace && found->second->owner != &c) return MMS_E_ARGUMENT;
     auto r = std::make_shared<CommandRecord>(); r->owner = &c; r->handle = replace ? replace : next_++; r->arena = std::make_shared<Arena>(); r->desc = *input;
     auto& d = r->desc.info; d.h = Header<MmsCommandDescV1>();
     d.id = r->arena->Copy(d.id); d.ownerPlugin = r->arena->Copy(d.ownerPlugin); d.label = r->arena->Copy(d.label); d.description = r->arena->Copy(d.description); d.arguments = r->arena->Arguments(d.arguments);
@@ -689,9 +758,11 @@ MmsResult UiRegistry::Element(UiClient& c, const MmsUiElementV1* input, MmsHandl
     if ((input->capabilities & MMS_UI_LAYOUT) && (input->kind == MMS_UI_MENU || input->kind == MMS_UI_MENU_ITEM)) return MMS_E_UNSUPPORTED;
     const auto id = String(input->id); auto old = elements.find(id);
     if (replace ? old == elements.end() || old->second.handle != replace : Exists(id)) return replace ? MMS_E_NOT_FOUND : MMS_E_CONFLICT;
+    if (replace && old->second.owner != &c) return MMS_E_ARGUMENT;
     if ((input->kind == MMS_UI_BUTTON || input->kind == MMS_UI_MENU_ITEM) && !commands.count(String(input->commandId))) return MMS_E_NOT_FOUND;
     if (!Allowed(*input, elements)) return MMS_E_ARGUMENT;
     ElementRecord r; if (replace) r = old->second;
+    r.owner = &c;
     r.handle = replace ? replace : next_++; r.arena = std::make_shared<Arena>(); r.desc = *input; r.desc.h = Header<MmsUiElementV1>();
     auto& d = r.desc; d.id = r.arena->Copy(d.id); d.ownerPlugin = r.arena->Copy(d.ownerPlugin); d.parentId = r.arena->Copy(d.parentId); d.label = r.arena->Copy(d.label);
     d.commandId = r.arena->Copy(d.commandId); d.propertyId = r.arena->Copy(d.propertyId); d.surfaceId = r.arena->Copy(d.surfaceId); d.generation = generation_++;
@@ -731,7 +802,7 @@ MmsResult UiRegistry::Remove(UiClient& c, MmsHandle handle) {
     auto check = Check(c); if (check) return check; if (callbackDepth_) return MMS_E_BUSY;
     for (auto it = elements.begin(); it != elements.end(); ++it) if (it->second.handle == handle) {
         if (it->second.nativeObserved) return MMS_E_UNSUPPORTED;
-        if (String(it->second.desc.ownerPlugin) != c.id) return MMS_E_ARGUMENT;
+        if (it->second.owner != &c) return MMS_E_ARGUMENT;
         for (const auto& [id, e] : elements) if (!e.nativeObserved && String(e.desc.parentId) == it->first) return MMS_E_BUSY;
         RevokeLayoutPreviewFields(handle, 15, MMS_LAYOUT_SESSION_TARGET_CHANGED);
         ReconcileParentPreviews(elements);
@@ -741,7 +812,7 @@ MmsResult UiRegistry::Remove(UiClient& c, MmsHandle handle) {
     }
     auto command = ByHandle(commands, handle);
     if (command != commands.end()) {
-        if (String(command->second->desc.info.ownerPlugin) != c.id) return MMS_E_ARGUMENT;
+        if (command->second->owner != &c) return MMS_E_ARGUMENT;
         for (const auto& [id, e] : elements) if (String(e.desc.commandId) == command->first) return MMS_E_BUSY;
         commands.erase(command); Changed(); return MMS_OK;
     }
@@ -756,7 +827,7 @@ MmsResult UiRegistry::Remove(UiClient& c, MmsHandle handle) {
 }
 MmsResult UiRegistry::Snapshot(UiClient& c, uint32_t flags, MmsUiSnapshotV1* out) {
     auto check = Check(c); if (check) return check; if (!Valid(out) || flags) return MMS_E_ARGUMENT;
-    auto lease = std::make_unique<Lease>(); lease->owner = c.id; lease->kind = 1;
+    auto lease = std::make_unique<Lease>(); lease->owner = &c; lease->kind = 1;
     for (const auto& [id, r] : commands) { lease->commandOwners.push_back(r); auto d = r->desc.info; d.h = Header<MmsCommandInfoV1>(); lease->commands.push_back(d); }
     for (const auto& [id, r] : properties) { lease->propertyOwners.push_back(r); auto d = r->desc.info; d.h = Header<MmsPropertyInfoV1>(); lease->properties.push_back(d); }
     for (const auto& [id, r] : elements) if (!r.nativeObserved) { lease->elementOwners.push_back(r); lease->elements.push_back(r.desc); }
@@ -768,7 +839,7 @@ MmsResult UiRegistry::Snapshot(UiClient& c, uint32_t flags, MmsUiSnapshotV1* out
     leases_.emplace(handle, std::move(lease)); *out = result; return MMS_OK;
 }
 void UiRegistry::Release(UiClient& c, MmsHandle h, unsigned kind) {
-    if (Check(c)) return; auto it = leases_.find(h); if (it != leases_.end() && it->second->owner == c.id && it->second->kind == kind) leases_.erase(it);
+    if (Check(c)) return; auto it = leases_.find(h); if (it != leases_.end() && it->second->owner == &c && it->second->kind == kind) leases_.erase(it);
 }
 MmsResult UiRegistry::State(UiClient& c, MmsString id, MmsObjectRef target, MmsCommandStateV1* out, MmsHandle* handle) {
     auto check = Check(c); if (check) return check; if (!Valid(out) || !handle || !Null(target)) return MMS_E_ARGUMENT;
@@ -777,7 +848,7 @@ MmsResult UiRegistry::State(UiClient& c, MmsString id, MmsObjectRef target, MmsC
     MmsCommandStateV1 state{}; state.h = Header<MmsCommandStateV1>();
     Callback guard(callbackDepth_); auto result = record->desc.getState(record->desc.context, target, &state);
     if (result) return result; if (!Valid(&state) || state.enabled > 1 || state.checked > 1 || state.visible > 1 || state.reserved) return MMS_E_FAILED;
-    auto lease = std::make_unique<Lease>(); lease->kind = 2; lease->owner = c.id; state.disabledReason = lease->arena.Copy(state.disabledReason); state.h = Header<MmsCommandStateV1>();
+    auto lease = std::make_unique<Lease>(); lease->kind = 2; lease->owner = &c; state.disabledReason = lease->arena.Copy(state.disabledReason); state.h = Header<MmsCommandStateV1>();
     auto h = state.disabledReason.bytes ? next_++ : 0; if (h) leases_.emplace(h, std::move(lease)); *out = state; *handle = h; return MMS_OK;
 }
 MmsResult UiRegistry::WithReadOnlyCallback(const std::function<MmsResult()>& callback) {
@@ -827,7 +898,7 @@ bool UiRegistry::IsPropertyInputCurrent(const PropertyInputSnapshot& snapshot) c
         return text.bytes == expected.size() && (!text.bytes || (text.data && !std::memcmp(text.data, expected.data(), expected.size())));
     };
     return found->second.handle == snapshot.element && desc.kind == MMS_UI_INPUT &&
-        equal(desc.propertyId, snapshot.propertyId) && equal(desc.ownerPlugin, snapshot.property->owner->id);
+        equal(desc.propertyId, snapshot.propertyId) && found->second.owner == snapshot.property->owner;
 }
 bool UiRegistry::IsPropertyInputTargetCurrent(MmsHandle handle, const PropertyRecord* property) const noexcept {
     if (!property || !property->owner || property->owner->stopping) return false;
@@ -838,7 +909,7 @@ bool UiRegistry::IsPropertyInputTargetCurrent(MmsHandle handle, const PropertyRe
         return a.bytes == b.size() && (!a.bytes || (a.data && !std::memcmp(a.data, b.data(), b.size())));
     };
     return element != elements.end() && element->second.desc.kind == MMS_UI_INPUT &&
-        equal(element->second.desc.propertyId, current->first) && equal(element->second.desc.ownerPlugin, property->owner->id);
+        equal(element->second.desc.propertyId, current->first) && element->second.owner == property->owner;
 }
 MmsResult UiRegistry::CapturePropertyInput(const std::string& id, PropertyInputSnapshot& out) {
     if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
@@ -971,9 +1042,10 @@ MmsResult UiRegistry::StateContentCaps(UiClient& client, MmsUiStateContentCapabi
 MmsResult UiRegistry::StateContentProvider(UiClient& client, const MmsUiStateContentDescV1* desc, MmsHandle* out, MmsHandle replace) {
     if (const auto check = Check(client, true)) return check;
     if (!Valid(desc) || !out || !desc->prepare || !desc->fields || (desc->fields & ~kStateFields) || desc->reserved) return MMS_E_ARGUMENT;
-    if (const auto check = refresh_.CheckStateContentTarget(client.id, desc->target)) return check;
+    if (const auto check = refresh_.CheckStateContentTarget(client, desc->target)) return check;
     const auto element = std::find_if(elements.begin(), elements.end(), [&](const auto& item) { return item.second.handle == desc->target.element; });
     if (element == elements.end()) return MMS_E_STALE;
+    if (element->second.owner != &client) return MMS_E_ARGUMENT;
     if ((desc->fields & kStateInputFields) && element->second.desc.kind != MMS_UI_INPUT) return MMS_E_UNSUPPORTED;
     if ((element->second.desc.kind == MMS_UI_MENU || element->second.desc.kind == MMS_UI_MENU_ITEM) &&
         (desc->fields & ~MMS_UI_STATE_LABEL)) return MMS_E_UNSUPPORTED;
@@ -1061,13 +1133,14 @@ MmsResult UiRegistry::WithElementStateContent(const MmsUiTargetRefV1& target, ui
         const bool panel = element->second.desc.kind == MMS_UI_PANEL;
         const bool menu = element->second.desc.kind == MMS_UI_MENU || element->second.desc.kind == MMS_UI_MENU_ITEM;
         if (!property && command == commands.end() && ((!panel && !menu) || element->second.desc.commandId.bytes)) return MMS_E_STALE;
-        const auto owner = String(element->second.desc.ownerPlugin);
+        const auto* owner = element->second.owner;
+        if (!owner || owner->stopping) return MMS_E_NOT_READY;
         const auto entry = stateProviderElements_.find(target.element);
         std::shared_ptr<StateProvider> provider;
         if (entry != stateProviderElements_.end()) provider = stateProviders_.at(entry->second);
         if (providerRevision != (provider ? provider->revision : 0)) return MMS_E_STALE;
-        if (provider && (provider->owner->stopping || !StateSameRef(provider->desc.target, target))) return MMS_E_STALE;
-        if (provider) if (const auto check = refresh_.CheckStateContentTarget(owner, target)) return check;
+        if (provider && (provider->owner != owner || !StateSameRef(provider->desc.target, target))) return MMS_E_STALE;
+        if (provider) if (const auto check = refresh_.CheckStateContentTarget(*owner, target)) return check;
         auto& budget = stateContentOwners_[owner]; if (!budget) budget = std::make_shared<StateContentBudget>();
         auto baseline = std::make_shared<ButtonStateContent>();
         baseline->input = bool(property);
@@ -1094,7 +1167,7 @@ MmsResult UiRegistry::WithElementStateContent(const MmsUiTargetRefV1& target, ui
             const auto current = elements.find(elementId);
             if (current == elements.end() || current->second.handle != target.element ||
                 current->second.desc.kind != MMS_UI_INPUT || String(current->second.desc.propertyId) != String(property->desc.info.id) ||
-                String(current->second.desc.ownerPlugin) != property->owner->id ||
+                current->second.owner != property->owner ||
                 !IsPropertyCurrent(String(property->desc.info.id), property.get(), property->owner)) return MMS_E_STALE;
             builder.candidate->enabled = state.enabled && builder.candidate->enabled;
             builder.candidate->visible = state.visible && builder.candidate->visible;
@@ -1125,7 +1198,7 @@ MmsResult UiRegistry::WithElementStateContent(const MmsUiTargetRefV1& target, ui
     if (property == properties.end()) return MMS_E_NOT_FOUND;
     auto record = property->second;
     if (!record->owner || record->owner->stopping) return MMS_E_NOT_READY;
-    if (String(found->second.desc.ownerPlugin) != record->owner->id) return MMS_E_ARGUMENT;
+    if (found->second.owner != record->owner) return MMS_E_ARGUMENT;
     const bool visible = found->second.visible;
     Callback guard(callbackDepth_);
     uint64_t revision = 0;
@@ -1149,6 +1222,7 @@ MmsUiRefreshStateContentApiV1 UiRegistry::StateContentApi(UiClient& client) {
 }
 MmsResult UiRegistry::Invoke(UiClient& c, MmsString id, MmsObjectRef target, MmsSpan args) {
     auto check = Check(c, true); if (check) return check; auto found = commands.find(String(id)); if (found == commands.end()) return MMS_E_NOT_FOUND;
+    if (input_->Completing() || input_->Busy()) return MMS_E_BUSY;
     auto record = found->second;
     if (record->owner->stopping) return MMS_E_NOT_READY;
     if (!Null(target)) return MMS_E_ARGUMENT;
@@ -1175,10 +1249,15 @@ MmsResult UiRegistry::Invoke(UiClient& c, MmsString id, MmsObjectRef target, Mms
     {
         Callback guard(callbackDepth_);
         invoking_ = record->owner;
-        struct Clear { UiClient*& value; ~Clear() { value = nullptr; } } clear{invoking_};
+        invokingCommand_ = true;
+        struct Clear {
+            UiRegistry& registry;
+            ~Clear() { registry.invoking_ = nullptr; registry.invokingCommand_ = false; }
+        } clear{*this};
         result = Boundary([&] { return record->desc.invoke(record->desc.context, target,
             {values.data(), values.size(), sizeof(MmsNamedValue), 1}, 0); });
     }
+    result = input_->FinishEditorCommand(*record->owner, result);
     if (commandFinished_) commandFinished_(*record->owner, result);
     return result;
 }
@@ -1195,7 +1274,7 @@ MmsResult UiRegistry::Read(UiClient& c, MmsString id, MmsObjectRef target, MmsVa
         const auto read = record->desc.read(record->desc.context, target, &value, &providerLease);
         if (read) return read;
         if (value.type != record->desc.info.valueType || value.components != record->desc.info.components) return MMS_E_FAILED;
-        lease = std::make_unique<Lease>(); lease->owner = c.id; lease->kind = 2; value = lease->arena.Copy(value);
+        lease = std::make_unique<Lease>(); lease->owner = &c; lease->kind = 2; value = lease->arena.Copy(value);
         return MMS_OK;
     });
     if (providerLease) {
@@ -1231,11 +1310,11 @@ MmsResult UiRegistry::Stage(UiClient& c, MmsHandle transaction, MmsString id, Mm
 }
 MmsResult UiRegistry::Begin(UiClient& c, uint64_t revision, MmsHandle* out) {
     auto check = Check(c, true); if (check) return check; if (!out) return MMS_E_ARGUMENT; if (revision != revision_) return MMS_E_STALE;
-    auto t = std::make_unique<Layout>(); t->owner = c.id; t->revision = revision; auto h = next_++; layouts_.emplace(h, std::move(t)); *out = h; return MMS_OK;
+    auto t = std::make_unique<Layout>(); t->owner = &c; t->revision = revision; auto h = next_++; layouts_.emplace(h, std::move(t)); *out = h; return MMS_OK;
 }
 MmsResult UiRegistry::Apply(UiClient& c, MmsHandle h, const MmsLayoutOpV1* op) {
     auto check = Check(c, true); if (check) return check; if (!Valid(op) || op->flags) return MMS_E_ARGUMENT;
-    auto found = layouts_.find(h); if (found == layouts_.end() || found->second->owner != c.id) return MMS_E_NOT_FOUND;
+    auto found = layouts_.find(h); if (found == layouts_.end() || found->second->owner != &c) return MMS_E_NOT_FOUND;
     if (op->operation < 1 || op->operation > 8) return MMS_E_ARGUMENT;
     if (found->second->operations.size() >= 4096) return MMS_E_ARGUMENT;
     auto copy = *op; auto& t = *found->second; copy.elementId = t.arena.Copy(copy.elementId); copy.parentId = t.arena.Copy(copy.parentId); copy.beforeId = t.arena.Copy(copy.beforeId);
@@ -1244,7 +1323,7 @@ MmsResult UiRegistry::Apply(UiClient& c, MmsHandle h, const MmsLayoutOpV1* op) {
 }
 MmsResult UiRegistry::Commit(UiClient& c, MmsHandle h, MmsHandle preview) {
     auto check = Check(c, true); if (check) return check; auto found = layouts_.find(h);
-    if (found == layouts_.end() || found->second->owner != c.id) return MMS_E_NOT_FOUND;
+    if (found == layouts_.end() || found->second->owner != &c) return MMS_E_NOT_FOUND;
     auto transaction = std::move(found->second); layouts_.erase(found); if (transaction->revision != revision_) return MMS_E_STALE;
     auto tree = elements;
     auto retained = preferences_->entries;
@@ -1406,23 +1485,36 @@ MmsResult UiRegistry::Commit(UiClient& c, MmsHandle h, MmsHandle preview) {
     if (layoutChanged_) try { layoutChanged_(revision_); } catch (...) {}
     return MMS_OK;
 }
-bool UiRegistry::HasLeases(const UiClient& c) const { if (c.unsafeToUnload || catalog_->HasLeases(c)) return true; for (const auto& [h, lease] : leases_) if (lease->owner == c.id) return true; return false; }
+bool UiRegistry::HasLeases(const UiClient& c) const { if (c.unsafeToUnload || catalog_->HasLeases(c)) return true; for (const auto& [h, lease] : leases_) if (lease->owner == &c) return true; return false; }
 void UiRegistry::Retire(UiClient& c) {
+    c.inputActive = false;
+    input_->Retire(c);
+    paint_->Retire(c);
     RevokeLayoutPreviews(c);
     for (auto it = layoutPreviews_.begin(); it != layoutPreviews_.end();)
         if (it->second.owner == &c) it = layoutPreviews_.erase(it); else ++it;
     refresh_.PropertyRefresh().Retire(c);
-    for (auto it = layouts_.begin(); it != layouts_.end();) if (it->second->owner == c.id) it = layouts_.erase(it); else ++it;
-    for (auto it = elements.begin(); it != elements.end();) if (String(it->second.desc.ownerPlugin) == c.id && !it->second.layoutGroup) { ForgetStateContent(it->second.handle); refresh_.InvalidateTarget(it->second.handle); DestroyView(it->first); it = elements.erase(it); } else ++it;
-    for (auto it = commands.begin(); it != commands.end();) if (String(it->second->desc.info.ownerPlugin) == c.id) it = commands.erase(it); else ++it;
+    for (auto it = layouts_.begin(); it != layouts_.end();) if (it->second->owner == &c) it = layouts_.erase(it); else ++it;
+    const auto registrations = [&] { return elements.size() + commands.size() + properties.size() + surfaces.size(); };
+    const auto before = registrations();
+    for (auto it = elements.begin(); it != elements.end();) {
+        if (it->second.owner != &c) { ++it; continue; }
+        ForgetStateContent(it->second.handle);
+        refresh_.InvalidateTarget(it->second.handle);
+        DestroyView(it->first);
+        it = elements.erase(it);
+    }
+    for (auto it = commands.begin(); it != commands.end();) if (it->second->owner == &c) it = commands.erase(it); else ++it;
     for (auto it = properties.begin(); it != properties.end();) {
-        if (String(it->second->desc.info.ownerPlugin) == c.id) {
+        if (it->second->owner == &c) {
             refresh_.PropertyRefresh().InvalidateProperty(it->second->handle); it = properties.erase(it);
         } else ++it;
     }
     for (auto it = surfaces.begin(); it != surfaces.end();) if (it->second->owner == &c) it = surfaces.erase(it); else ++it;
-    stateContentOwners_.erase(c.id);
-    Changed();
+    stateContentOwners_.erase(&c);
+    // An empty client retiring must not stale a live editor in an unrelated
+    // panel. Revoking an applied layout preview already publishes its change.
+    if (registrations() != before) Changed();
 }
 MmsUiApiV1 UiRegistry::Api(UiClient& client) {
     // Each context carries its own owner; no plugin can forge another owner by
@@ -1446,7 +1538,7 @@ MmsUiApiV1 UiRegistry::Api(UiClient& client) {
     a.beginLayout = [](void* p, uint64_t rev, MmsHandle* out) { UI_BEGIN { return r.Begin(c, rev, out); }); };
     a.applyLayout = [](void* p, MmsHandle h, const MmsLayoutOpV1* op) { UI_BEGIN { return r.Apply(c, h, op); }); };
     a.commitLayout = [](void* p, MmsHandle h) { UI_BEGIN { return r.Commit(c, h); }); };
-    a.cancelLayout = [](void* p, MmsHandle h) { auto& c = *static_cast<UiClient*>(p); auto& r = *c.registry; if (r.Check(c)) return; auto it = r.layouts_.find(h); if (it != r.layouts_.end() && it->second->owner == c.id) r.layouts_.erase(it); };
+    a.cancelLayout = [](void* p, MmsHandle h) { auto& c = *static_cast<UiClient*>(p); auto& r = *c.registry; if (r.Check(c)) return; auto it = r.layouts_.find(h); if (it != r.layouts_.end() && it->second->owner == &c) r.layouts_.erase(it); };
 #undef UI_BEGIN
     return a;
 }
@@ -1454,7 +1546,9 @@ MmsResult UiRegistry::DefaultHints(UiClient& c, MmsString id, const MmsUiLayoutH
     auto check = Check(c, true); if (check) return check; check = ValidateHints(hints); if (check) return check;
     auto it = elements.find(String(id)); if (it == elements.end()) return MMS_E_NOT_FOUND;
     if (it->second.nativeObserved) return MMS_E_UNSUPPORTED;
-    if (String(it->second.desc.ownerPlugin) != c.id) return MMS_E_ARGUMENT;
+    // Preference-backed groups retain their stable owner across reloads.
+    if (it->second.layoutGroup ? String(it->second.desc.ownerPlugin) != c.id : it->second.owner != &c)
+        return MMS_E_ARGUMENT;
     if (!(it->second.desc.capabilities & MMS_UI_LAYOUT)) return MMS_E_UNSUPPORTED;
     if (!MenuOverflowAllowed(it->second.desc, *hints, elements)) return MMS_E_UNSUPPORTED;
     // A plugin can replace its defaults, but cannot silently drop an existing
@@ -1481,7 +1575,7 @@ MmsResult UiRegistry::DefaultHints(UiClient& c, MmsString id, const MmsUiLayoutH
 }
 MmsResult UiRegistry::StageHints(UiClient& c, MmsHandle h, MmsString id, uint64_t generation, const MmsUiLayoutHintsV1* hints) {
     auto check = Check(c, true); if (check) return check; check = ValidateHints(hints); if (check) return check;
-    auto t = layouts_.find(h); if (t == layouts_.end() || t->second->owner != c.id) return MMS_E_NOT_FOUND;
+    auto t = layouts_.find(h); if (t == layouts_.end() || t->second->owner != &c) return MMS_E_NOT_FOUND;
     if (const auto element = elements.find(String(id)); element != elements.end() && element->second.nativeObserved) return MMS_E_UNSUPPORTED;
     if (t->second->hints.size() >= 4096) return MMS_E_ARGUMENT;
     auto value = *hints; value.h = Header<MmsUiLayoutHintsV1>(); t->second->hints.push_back({String(id), generation, value}); return MMS_OK;
@@ -1532,7 +1626,7 @@ MmsResult UiRegistry::PublishVisibility(MmsHandle handle, bool visible) noexcept
 MmsResult UiRegistry::LayoutSnapshot(UiClient& c, MmsUiLayoutSnapshotV1* out) {
     auto check = Check(c); if (check) return check; if (!Valid(out)) return MMS_E_ARGUMENT;
     if (!geometryReady_ || geometryUiRevision_ != revision_) return MMS_E_NOT_READY;
-    auto lease = std::make_unique<Lease>(); lease->owner = c.id; lease->kind = 4;
+    auto lease = std::make_unique<Lease>(); lease->owner = &c; lease->kind = 4;
     for (const auto& [id, item] : geometry_) { auto copy = item; copy.elementId = lease->arena.Copy(Text(id)); lease->geometry.push_back(copy); }
     MmsHandle h = next_++; MmsUiLayoutSnapshotV1 result{Header<MmsUiLayoutSnapshotV1>(), h, revision_, geometryRevision_, {lease->geometry.data(), lease->geometry.size(), sizeof(MmsUiLayoutItemV1), 1}};
     leases_.emplace(h, std::move(lease)); *out = result; return MMS_OK;
@@ -1554,7 +1648,7 @@ MmsUiSurfaceApiV1 UiRegistry::SurfaceApi(UiClient& client) {
     MmsUiSurfaceApiV1 a{}; a.h = Header<MmsUiSurfaceApiV1>(); a.context = &client;
     a.acquireAnchors = [](void* p, MmsSpan* out, MmsHandle* handle) { return Boundary([&]() -> MmsResult {
         auto& c = *static_cast<UiClient*>(p); auto& r = *c.registry; auto check = r.Check(c); if (check) return check; if (!out || !handle) return MMS_E_ARGUMENT;
-        auto lease = std::make_unique<Lease>(); lease->owner = c.id; lease->kind = 3;
+        auto lease = std::make_unique<Lease>(); lease->owner = &c; lease->kind = 3;
         for (const auto& [id, e] : r.elements) if (!e.nativeObserved && String(e.desc.ownerPlugin) == "mms") {
             MmsUiAnchorV1 anchor{}; anchor.h = Header<MmsUiAnchorV1>(); anchor.id = lease->arena.Copy(e.desc.id); anchor.label = lease->arena.Copy(e.desc.label);
             anchor.allowedKinds = id == "mms.menu.plugins" ? (1ull << MMS_UI_MENU) | (1ull << MMS_UI_MENU_ITEM) | (1ull << MMS_UI_SEPARATOR) : id == "mms.workspace.tabs.extensions" ? (1ull << MMS_UI_PANEL) : (1ull << MMS_UI_BUTTON) | (1ull << MMS_UI_SEPARATOR) | (1ull << MMS_UI_GROUP) | (1ull << MMS_UI_INPUT);
@@ -1590,6 +1684,8 @@ void UiRegistry::DestroyView(const std::string& element) {
     refresh_.InvalidateTarget(found->second->element);
     auto view = std::move(found->second);
     views_.erase(found);
+    view->Unwatch();
+    input_->DetachPanel(view->child, view->instance);
     Callback guard(callbackDepth_);
     // A throwing plugin cannot leave an entry that will be destroyed twice.
     auto result = Boundary([&] { view->surface->desc.destroyView(view->context); return MMS_OK; });
@@ -1611,19 +1707,23 @@ bool UiRegistry::ExistingSurface(const std::string& id, SurfacePresentation& out
     if (element == elements.end() || element->second.handle != view.element || element->second.desc.kind != MMS_UI_PANEL ||
         view.surface->owner->stopping || !IsWindow(view.child) || GetParent(view.child) != view.parent ||
         GetWindowThreadProcessId(view.child, nullptr) != thread_) return false;
-    out = {view.child, view.instance, view.visible, view.bounds, view.dpi};
+    out = {view.child, view.instance, view.visible, view.bounds, view.dpi, view.surface->owner};
     return true;
 }
 MmsResult UiRegistry::ShowSurface(const std::string& id, HWND parent, const MmsUiRectV1& bounds, uint32_t dpi, bool visible,
     bool deferFailureSuspension) {
     if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
+    bool duplicateRoot = false;
     const auto result = Boundary([&]() -> MmsResult {
         auto element = elements.find(id); if (element == elements.end() || element->second.desc.kind != MMS_UI_PANEL) return MMS_E_NOT_FOUND;
         auto surface = surfaces.find(String(element->second.desc.surfaceId)); if (surface == surfaces.end()) return MMS_E_NOT_FOUND;
         if (surface->second->owner->stopping) return MMS_E_NOT_READY;
         if (!IsWindow(parent) || GetWindowThreadProcessId(parent, nullptr) != thread_ || dpi < 48 || dpi > 960) return MMS_E_ARGUMENT;
         auto found = views_.find(id);
-        if (found != views_.end() && found->second->parent != parent) { DestroyView(id); found = views_.end(); }
+        if (found != views_.end() && (!found->second->child || found->second->parent != parent)) {
+            DestroyView(id);
+            found = views_.end();
+        }
         if (found == views_.end()) {
             if (!visible) return MMS_OK;
             auto v = std::make_unique<View>(); v->surface = surface->second; v->parent = parent; v->bounds = bounds; v->dpi = dpi;
@@ -1637,10 +1737,21 @@ MmsResult UiRegistry::ShowSurface(const std::string& id, HWND parent, const MmsU
             auto r = Boundary([&] { return created.surface->desc.createView(created.surface->desc.context, &mount, &created.context, &child); });
             created.child = reinterpret_cast<HWND>(child);
             if (r != MMS_OK) { views_.erase(inserted); return r; }
+            // An input source can belong to only one live view. A second
+            // factory returning that HWND cannot safely destroy it on failure.
+            if (created.child && std::any_of(views_.begin(), views_.end(), [&](const auto& entry) {
+                    return entry.second.get() != &created && entry.second->child == created.child;
+                })) {
+                created.surface->owner->unsafeToUnload = true;
+                views_.erase(inserted);
+                duplicateRoot = true;
+                return MMS_E_CONFLICT;
+            }
             if (!created.context || !IsWindow(created.child) || GetParent(created.child) != parent || !(GetWindowLongPtrW(created.child, GWL_STYLE) & WS_CHILD) || GetWindowThreadProcessId(created.child, nullptr) != thread_) {
                 if (created.context) DestroyView(id); else views_.erase(inserted);
                 return MMS_E_FAILED;
             }
+            if (!created.Watch(*this)) { DestroyView(id); return MMS_E_FAILED; }
             found = inserted;
         }
         auto* expected = found->second.get();
@@ -1670,9 +1781,12 @@ MmsResult UiRegistry::ShowSurface(const std::string& id, HWND parent, const MmsU
         if (!current()) return fail(MMS_E_STALE);
         const auto applyVisibility = [&]() -> MmsResult {
             if (expected->visible != visible || bool(GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != visible) {
+                expected->hiding = !visible;
                 const auto result = Boundary([&] { return refresh_.WithLayoutProvider(*retained->owner, [&] {
                     retained->desc.showView(expected->context, visible ? 1 : 0); return MMS_OK;
                 }); });
+                if (auto it = views_.find(id); it != views_.end() && it->second.get() == expected)
+                    expected->hiding = false;
                 if (result) return fail(result);
                 if (!current()) return fail(MMS_E_STALE);
                 if (bool(GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != visible) return fail(MMS_E_FAILED);
@@ -1701,7 +1815,7 @@ MmsResult UiRegistry::ShowSurface(const std::string& id, HWND parent, const MmsU
         if (!visible) return MMS_OK;
         return applyVisibility();
     });
-    if (result && !deferFailureSuspension) { SuspendGeometry(); refresh_.SuspendTargets(); }
+    if (result && !duplicateRoot && !deferFailureSuspension) { SuspendGeometry(); refresh_.SuspendTargets(); }
     return result;
 }
 MmsResult UiRegistry::FocusSurface(const std::string& id) {

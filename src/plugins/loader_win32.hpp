@@ -7,8 +7,20 @@ PeInfo InspectPe(const fs::path&);
 bool HasNativeFactory(const fs::path&);
 // Static PE inspection; never map or execute candidate DLLs.
 std::set<std::string> InspectLegacyExports(const fs::path&);
+inline constexpr const char* LegacyMmeCallbacks[] = {
+#define MME_CALLBACK(field, name) name,
+#include "../legacy_mmhack/effect_callbacks.inc"
+#undef MME_CALLBACK
+};
+inline const char* MissingMmeCallback(const std::set<std::string>& exports) {
+    for (const auto* name : LegacyMmeCallbacks)
+        if (!exports.count(name)) return name;
+    return nullptr;
+}
 std::string Sha256(const fs::path&);
 Version WindowsVersion();
+// Only for an already verified and pinned legacy image cache directory.
+fs::path LegacyLoadDirectory(const fs::path& directory);
 struct MissingLegacyMmdProvider : std::runtime_error {
     MissingLegacyMmdProvider() : std::runtime_error("MMDPlugin.dll import requires the optional MMS compatibility provider") {}
 };

@@ -2,11 +2,16 @@
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
+#include <mms/pose.h>
 #include "mikumikustudio/model.hpp"
 #include <vector>
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
 class RetainedSceneObject;
+MmsResult PreviewDisplayKeyPayload(MMDApp&, const MmsDisplayKeyModelEditV1&, MmsDisplayKeyPreviewV1&,
+                                   uint8_t*, uint32_t, MmsDisplayParentStateV1*, uint32_t) noexcept;
+MmsResult PlanDisplayKeyPayload(MMDApp&, const MmsDisplayKeyModelEditV1&,
+                                std::shared_ptr<HistoryChange>& out) noexcept;
 using ModelDeletionOwnerVisitor = void (*)(void*, const std::shared_ptr<RetainedSceneObject>&);
 struct BoneRangeScaleOptions;
 struct RangeScaleResult;

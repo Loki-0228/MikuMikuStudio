@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <utility>
@@ -23,6 +24,20 @@ constexpr uint64_t kCapabilities = MMS_PHYSICS_CAP_SPHERE | MMS_PHYSICS_CAP_BOX 
 template<class T> constexpr MmsHeader Header() { return {sizeof(T), 1, 0}; }
 template<class T> bool V1(const T* value) {
     return value && value->h.size >= sizeof(T) && value->h.major == 1 && value->h.minor == 0;
+}
+
+MmsResult ExactTick(MmsTime time, uint32_t rate, int64_t& out) {
+    EvaluationTime checked;
+    if (!EvaluationTime::FromSignedSeconds(time.numerator, time.denominator, checked)) return MMS_E_ARGUMENT;
+    // Reduce first, including INT64_MIN. The validated timeline range and
+    // the domain's 1000 Hz ceiling bound the reduced product well below 2^63.
+    const auto magnitude = time.numerator < 0 ? uint64_t(0) - uint64_t(time.numerator) : uint64_t(time.numerator);
+    const auto divisor = std::gcd(magnitude, time.denominator);
+    const auto denominator = time.denominator / divisor;
+    if (rate % denominator) return MMS_E_UNSUPPORTED;
+    const auto ticks = int64_t((magnitude / divisor) * (rate / denominator));
+    out = time.numerator < 0 ? -ticks : ticks;
+    return MMS_OK;
 }
 
 template<size_t N> bool Finite(const float (&values)[N]) {
@@ -171,6 +186,30 @@ struct Store::Domain {
         copy->staged.reset();
         return copy;
     }
+
+    // Run only on a detached clone. Baking streams keys and drops each frame,
+    // while a sparse replay retains only its requested complete poses.
+    template<class Cancel, class Sample, class Consume, class Progress>
+    MmsResult Replay(plugins::EvaluationStore& evaluation, plugins::EvaluationStore::Client& client,
+        MmsEvaluationFrameQueryV1 query, uint32_t ticks, Cancel cancelled, Sample requested,
+        Consume consume, Progress progress) {
+        const auto firstTick = query.time.numerator;
+        for (uint32_t tick = 0; tick <= ticks; ++tick) {
+            if (cancelled()) return MMS_E_CANCELLED;
+            query.time.numerator = firstTick + tick;
+            if (tick) if (auto result = Store::AdvanceDetached(*this, evaluation, client, query)) return result;
+            const bool sample = requested(tick);
+            if (sample) {
+                PoseInputs inputs;
+                if (auto result = CopyPoseInputs(MMS_PHYSICS_SIMULATION_COMMITTED, inputs)) return result;
+                EvaluationLease frame{evaluation, client};
+                if (auto result = evaluation.EvaluatePhysicsFrame(client, &query, &frame.handle, inputs)) return result;
+                if (auto result = consume(frame)) return result;
+            }
+            progress(tick, sample);
+        }
+        return MMS_OK;
+    }
 };
 
 MmsResult Store::AdvanceDetached(Domain& domain, plugins::EvaluationStore& evaluation,
@@ -185,6 +224,78 @@ MmsResult Store::AdvanceDetached(Domain& domain, plugins::EvaluationStore& evalu
     if (auto result = domain.TickFromFrame(&drives, true, read)) return result;
     return domain.Commit();
 }
+
+MmsResult Store::ReplayPoseFrames(plugins::EvaluationStore::Client& client, MmsHandle domain,
+    uint32_t initialState, const MmsEvaluationFrameQueryV1& origin, const std::vector<MmsTime>& times,
+    uint32_t maxTicks, MmsHandle* out, const std::atomic_bool* cancelled) const try {
+    if (!out || !V1(&origin) || origin.flags || origin.reserved || times.empty() ||
+        initialState > MMS_PHYSICS_SIMULATION_STAGED || !client.owner) return MMS_E_ARGUMENT;
+    auto& evaluation = *client.owner;
+    if (GetCurrentThreadId() != evaluation.thread_) return MMS_E_THREAD;
+    if (client.simulation != this || !client.simulationOwner) return MMS_E_NOT_FOUND;
+    const auto* value = Find(client.simulationOwner, domain);
+    if (!value) return MMS_E_NOT_FOUND;
+    if (!value->project) return MMS_E_UNSUPPORTED;
+    const auto* initial = value->State(initialState);
+    if (!initial) return MMS_E_NOT_READY;
+    constexpr size_t maxSamples = 64;
+    if (times.size() > maxSamples) return MMS_E_MEMORY;
+    const auto stop = [&] { return cancelled && cancelled->load(std::memory_order_relaxed); };
+    if (stop()) return MMS_E_CANCELLED;
+
+    const auto rate = value->config.ticksPerSecond;
+    int64_t firstTick;
+    if (auto result = ExactTick(origin.time, rate, firstTick)) return result;
+    std::vector<std::pair<uint32_t, size_t>> order;
+    order.reserve(times.size());
+    for (size_t i = 0; i < times.size(); ++i) {
+        int64_t target;
+        if (auto result = ExactTick(times[i], rate, target)) return result;
+        if (target < firstTick) return MMS_E_NOT_READY;
+        const auto offset = uint64_t(target - firstTick);
+        if (offset > maxTicks || offset > kMaxBakeTicks ||
+            initial->tick > (std::numeric_limits<uint64_t>::max)() - offset) return MMS_E_MEMORY;
+        order.emplace_back(uint32_t(offset), i);
+    }
+    std::sort(order.begin(), order.end());
+    const auto& project = value->project->info;
+    std::shared_ptr<const plugins::EvaluationSceneModels> models;
+    if (auto result = evaluation.InspectPhysicsBakeSource(client, origin.source, project.sceneGeneration,
+        project.sceneRevision, firstTick < 0, models)) return result;
+    EvaluationLease source{evaluation, client};
+    if (auto result = evaluation.Retain(client, origin.source, &source.handle)) return result;
+    auto query = origin;
+    query.time = {firstTick, rate};
+    query.source = source.handle;
+    auto copy = value->CloneForJob(initialState);
+
+    struct Pending {
+        plugins::EvaluationStore& evaluation;
+        plugins::EvaluationStore::Client& client;
+        std::vector<MmsHandle> handles;
+        ~Pending() {
+            for (auto handle : handles) if (handle) evaluation.Release(client, handle);
+        }
+    } pending{evaluation, client, std::vector<MmsHandle>(times.size())};
+    size_t next = 0;
+    const auto requested = [&](uint32_t tick) { return next < order.size() && order[next].first == tick; };
+    const auto consume = [&](EvaluationLease& frame) -> MmsResult {
+        const auto [tick, index] = order[next++];
+        pending.handles[index] = std::exchange(frame.handle, 0);
+        while (requested(tick)) {
+            auto& duplicate = pending.handles[order[next++].second];
+            if (auto result = evaluation.Retain(client, pending.handles[index], &duplicate)) return result;
+        }
+        return MMS_OK;
+    };
+    if (auto result = copy->Replay(evaluation, client, query, order.back().first, stop,
+                                   requested, consume, [](uint32_t, bool) {})) return result;
+    if (stop()) return MMS_E_CANCELLED;
+    std::copy(pending.handles.begin(), pending.handles.end(), out);
+    pending.handles.clear();
+    return MMS_OK;
+} catch (const std::bad_alloc&) { return MMS_E_MEMORY; }
+catch (...) { return MMS_E_FAILED; }
 
 Store::MeshSimulation::~MeshSimulation() = default;
 
@@ -262,39 +373,35 @@ struct Store::BakeQueue {
     MmsResult Solve(Job& job) {
         auto& evaluation = job.source.evaluation;
         auto& client = job.source.client;
-        auto& domain = *job.domain;
-        for (uint32_t tick = 0; tick <= job.info.totalTicks; ++tick) {
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                if (stopping || job.info.flags & MMS_PHYSICS_BAKE_CANCEL_REQUESTED) return MMS_E_CANCELLED;
+        const MmsEvaluationFrameQueryV1 query{Header<MmsEvaluationFrameQueryV1>(), job.source.handle,
+            {job.startTick, job.tickRate}};
+        const auto cancel = [&] {
+            std::lock_guard<std::mutex> lock(mutex);
+            return stopping || (job.info.flags & MMS_PHYSICS_BAKE_CANCEL_REQUESTED);
+        };
+        const auto sample = [&](uint32_t tick) {
+            return tick >= job.preRollTicks && (tick - job.preRollTicks) % job.ticksPerFrame == 0;
+        };
+        const auto consume = [&](EvaluationLease& frame) -> MmsResult {
+            for (size_t i = 0; i < job.tracks.size(); ++i) {
+                const auto& target = job.targets[i];
+                auto& track = job.tracks[i];
+                auto& key = job.keys[i * job.info.totalFrames + track.keyCount];
+                const auto result = evaluation.ReadBakedBoneKey(client, frame.handle,
+                    target.modelIndex, target.boneIndex, &key);
+                if (result == MMS_E_NOT_FOUND) continue;
+                if (result != MMS_OK) return result;
+                ++track.keyCount;
             }
-            const MmsEvaluationFrameQueryV1 query{Header<MmsEvaluationFrameQueryV1>(), job.source.handle,
-                {job.startTick + tick, job.tickRate}};
-            if (tick) if (auto result = Store::AdvanceDetached(domain, evaluation, client, query)) return result;
-            const bool sample = tick >= job.preRollTicks && (tick - job.preRollTicks) % job.ticksPerFrame == 0;
-            if (sample) {
-                PoseInputs inputs;
-                if (auto result = domain.CopyPoseInputs(MMS_PHYSICS_SIMULATION_COMMITTED, inputs))
-                    return result;
-                EvaluationLease frame{evaluation, client};
-                if (auto result = evaluation.EvaluatePhysicsFrame(client, &query, &frame.handle, inputs)) return result;
-                for (size_t i = 0; i < job.tracks.size(); ++i) {
-                    const auto& target = job.targets[i];
-                    auto& track = job.tracks[i];
-                    auto& key = job.keys[i * job.info.totalFrames + track.keyCount];
-                    const auto result = evaluation.ReadBakedBoneKey(client, frame.handle,
-                        target.modelIndex, target.boneIndex, &key);
-                    if (result == MMS_E_NOT_FOUND) continue;
-                    if (result != MMS_OK) return result;
-                    ++track.keyCount;
-                }
-            }
-            {
-                std::lock_guard<std::mutex> lock(mutex);
-                job.info.completedTicks = tick;
-                if (sample) ++job.info.completedFrames;
-            }
-        }
+            return MMS_OK;
+        };
+        const auto progress = [&](uint32_t tick, bool sampled) {
+            std::lock_guard<std::mutex> lock(mutex);
+            job.info.completedTicks = tick;
+            if (sampled) ++job.info.completedFrames;
+        };
+        if (auto result = job.domain->Replay(evaluation, client, query, job.info.totalTicks,
+                                             cancel, sample, consume, progress)) return result;
         uint32_t count = 0;
         for (size_t i = 0; i < job.tracks.size(); ++i) {
             auto& track = job.tracks[i];

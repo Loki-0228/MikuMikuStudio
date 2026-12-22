@@ -25,6 +25,7 @@ struct SoftwareBvh {
         UINT count, padded, vertexStride, materialCount;
         UINT sortLevel = 0, sortStride = 0, nodeLevel = 0, gridWidth = 0;
         UINT materialStride = sizeof(Material);
+        UINT sparse = 0;
     };
     static constexpr UINT wordCount = sizeof(Constants) / sizeof(UINT);
 
@@ -63,8 +64,9 @@ struct SoftwareBvh {
 
     MmsResult Record(ID3D12Device* device, const MmsDx12ViewportFrameV1& viewport, Slot& slot, uint64_t revision) {
         const auto& frame = viewport;
-        const UINT count = frame.indexCount / 3;
-        if (!count || count > UINT_MAX / 12 || frame.vertexCount > UINT_MAX / frame.vertexStride) return MMS_E_ARGUMENT;
+        const UINT count = slot.packedIndexCount / 3;
+        if (!count || frame.indexCount > UINT_MAX / sizeof(uint32_t) ||
+            frame.vertexCount > UINT_MAX / frame.vertexStride) return MMS_E_ARGUMENT;
         UINT padded = leafSize;
         while (padded < count) padded <<= 1;
         const UINT leaves = padded / leafSize;
@@ -107,6 +109,7 @@ struct SoftwareBvh {
             commands->SetComputeRootUnorderedAccessView(6, nodes->GetGPUVirtualAddress());
             commands->SetComputeRootUnorderedAccessView(7, triangles->GetGPUVirtualAddress());
             Constants args{count, padded, frame.vertexStride, viewport.materialCount};
+            args.sparse = slot.packedIndexCount != frame.indexCount;
             const auto dispatch = [&](Stage stage, UINT work, ID3D12Resource* barrier) {
                 const UINT groups = (work + tileSize - 1) / tileSize;
                 args.gridWidth = std::min(groups, 32768u);

@@ -2,7 +2,9 @@
 #include "mikumikustudio/system_settings.hpp"
 #include "mikumikustudio/isolated_test_desktop.hpp"
 #include "manager.hpp"
+#include "timeline_selection_signal.hpp"
 #include "legacy_native_client.hpp"
+#include "legacy_ui_coord_forward.hpp"
 #include "../legacy_adapter/native_scene.hpp"
 #include "dx12_postprocess_host.hpp"
 #include "../legacy_mmhack/technique_table.hpp"
@@ -13,22 +15,30 @@
 #include <wrl/client.h>
 #include "mikumikustudio/mme_render_startup.hpp"
 #include "native_ui.hpp"
+#include "shortcut_conflict.hpp"
 #include "ui_property_refresh.hpp"
+#include "ui_registry.hpp"
 #include "project_storage.hpp"
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
+#include "local_pose_host.hpp"
+#include "native_display_keys.hpp"
 #include "native_viewport_history.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
 #include "native_accessory_attachment_edit.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "../app/settings_json.hpp"
 #include "offscreen_gdi_bridge.hpp"
 #include "physics_simulation.hpp"
+#include "ui_input.hpp"
+#include "native_display_draft.hpp"
 #endif
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
@@ -42,8 +52,14 @@
 #include "mikumikustudio/native_mesh.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
+#include "mikumikustudio/bake_ui_lock.hpp"
+#include "../window/timeline_rows.hpp"
+#include "../window/curve_publication.hpp"
+#include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
 #include "mikumikustudio/system_settings_ui.hpp"
+#include "mikumikustudio/progress_dialog.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -69,11 +85,43 @@
 #include <optional>
 #include <utility>
 #include "mikumikustudio/pmm_paths.hpp"
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+#include "../app/viewport_gestures.hpp"
+#include "../window/curve_editor_gestures.hpp"
+#include "mikumikustudio/viewport_presentation_windows.hpp"
+#include "mikumikustudio/model_duplicate.hpp"
+#include "../app/timeline_gestures.hpp"
+#endif
 
 namespace mikumikustudio { void LayoutViewportPanels(MMDApp*); }
 
 namespace mikumikustudio::plugins {
+#if !MMD_ORIGINAL_PROFILE
+static bool DispatchUiPointer(MMDApp*, HWND, UINT, WPARAM, LPARAM, bool, HWND) noexcept;
+#endif
 namespace {
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+// ChildWindowFromPointEx only checks WS_EX_TRANSPARENT. The two DX12
+// presentation children use HTTRANSPARENT so they can keep their paint order.
+bool EditorGesturePoint(HWND host, POINT point) noexcept {
+    HWND child = ChildWindowFromPointEx(host, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+    if (!child || child == host) return child == host;
+    if (!ClientToScreen(host, &point)) return false;
+    using namespace viewport_presentation_windows;
+    for (; child; child = GetWindow(child, GW_HWNDNEXT)) {
+        RECT bounds{};
+        if (!IsWindowVisible(child) || (GetWindowLongPtrW(child, GWL_EXSTYLE) & WS_EX_TRANSPARENT) ||
+            !GetWindowRect(child, &bounds) || !PtInRect(&bounds, point)) continue;
+        wchar_t name[64]{};
+        if (!GetClassNameW(child, name, _countof(name)) ||
+            (std::wcscmp(name, kNativeScene) && std::wcscmp(name, kNativeBackground))) {
+            runtime_log::Trace("GESTURE hit child=%ls disabled=%d", name, !IsWindowEnabled(child));
+            return false;
+        }
+    }
+    return true;
+}
+#endif
 // Shutdown orders callbacks and releases the journal while its registries and
 // MMDApp are live. CRT teardown may begin without that host shutdown.
 template<class T>
@@ -96,8 +144,68 @@ public:
 };
 
 ShutdownOnlyPtr<Manager> manager;
+ShutdownOnlyPtr<UiClient> selectors;
 ShutdownOnlyPtr<NativeUi> ui;
 ShutdownOnlyPtr<SharedHistory> history;
+
+// Camera mode hides the current model but retains the row used by "To model".
+// Both values are UI rows. Neither is a model slot or a live object count.
+void RegisterSelectors(UiRegistry& registry, MMDApp& app) {
+    selectors = std::make_unique<UiClient>(UiClient{&registry, "mms"});
+    const auto api = registry.Api(*selectors);
+    const auto add = [&](MmsString id, MmsString label, auto read, unsigned maximum = kModelSlotCount) {
+        MmsPropertyDescV1 property{};
+        property.info.h = Header<MmsPropertyDescV1>();
+        property.info.ownerPlugin = Text(selectors->id);
+        property.info.id = id;
+        property.info.label = label;
+        property.info.flags = MMS_PROPERTY_READ_ONLY;
+        property.info.valueType = MMS_VALUE_UINT;
+        property.info.minimum.type = property.info.maximum.type = MMS_VALUE_UINT;
+        property.info.maximum.value.unsignedValue = maximum;
+        property.context = &app;
+        property.read = read;
+        property.releaseValue = [](void*, MmsHandle) {};
+        MmsHandle handle = 0;
+        if (api.registerProperty(api.context, &property, &handle) != MMS_OK)
+            throw std::runtime_error("register selector property");
+    };
+    static constexpr auto row = [](MMDApp& app, bool active, MmsValue* value, MmsHandle* lease) -> MmsResult {
+        if (app.SceneMutationInProgress()) return MMS_E_BUSY;
+        const auto index = active && app.CameraMode() ? 0u : app.MainModelComboSelection();
+        if (index > kModelSlotCount) return MMS_E_STALE;
+        *value = {};
+        value->type = MMS_VALUE_UINT;
+        value->value.unsignedValue = index;
+        *lease = 0;
+        return MMS_OK;
+    };
+    add(Text("mms.property.model.selected"), Text("Active model row"),
+        [](void* p, MmsObjectRef, MmsValue* out, MmsHandle* lease) {
+            return row(*static_cast<MMDApp*>(p), true, out, lease);
+        });
+    add(Text("mms.property.model.remembered_row"), Text("Last model row"),
+        [](void* p, MmsObjectRef, MmsValue* out, MmsHandle* lease) {
+            return row(*static_cast<MMDApp*>(p), false, out, lease);
+        });
+    add(Text("mms.property.accessory.selected"), Text("Active accessory row"),
+        [](void* p, MmsObjectRef, MmsValue* out, MmsHandle* lease) -> MmsResult {
+            auto* app = static_cast<MMDApp*>(p);
+            if (app->SceneMutationInProgress() || app->sceneRecoveryPending) return MMS_E_BUSY;
+#if !MMD_ORIGINAL_PROFILE
+            if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
+#endif
+            const auto slot = app->SelectedAccessorySlot();
+            const auto* item = slot < 255 ? app->AccessorySlot(slot) : nullptr;
+            if (!item) return MMS_E_NOT_READY;
+            if (item->order >= 255) return MMS_E_STALE;
+            *out = {};
+            out->type = MMS_VALUE_UINT;
+            out->value.unsignedValue = item->order;
+            *lease = 0;
+            return MMS_OK;
+        }, 254);
+}
 uint64_t dx9FrameSerial = 0;
 MmsDx9ExportContextV1 dx9ExportFrame{};
 thread_local bool dx9CarrierCaptureOnly = false;
@@ -344,6 +452,15 @@ bool FlushDeviceWork(MMDApp* app) {
     if (!FlushDeviceLoss(app)) return false;
     return !manager || owner != app || manager->FlushDeviceEvents();
 }
+void DispatchQueuedProjectEvents() {
+    auto remaining = projectEvents.size();
+    while (remaining-- && !projectEvents.empty()) {
+        auto event = std::move(projectEvents.front());
+        projectEvents.pop_front();
+        MmsProjectEventV1 payload{Header<MmsProjectEventV1>(), event.id, 0, Text(event.path)};
+        manager->Event(event.kind, {&payload, sizeof(payload)}, 1);
+    }
+}
 void NotifyDeviceLostEvent(MMDApp* app) {
     if (!manager || owner != app || closing) return;
     if (!deviceLost) {
@@ -421,13 +538,8 @@ LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PT
     if (message == kProjectEvent || (message == WM_TIMER && wp == kProjectRetry)) {
         KillTimer(hwnd,kProjectRetry);
         if(manager && !closing && !manager->InCallback() && owner && owner->WindowLayoutReady() && !owner->SceneMutationInProgress() && FlushDeviceWork(owner)) {
-            auto remaining=projectEvents.size();
-            while(remaining-- && !projectEvents.empty()) {
-                auto event=std::move(projectEvents.front());projectEvents.pop_front();
-                MmsProjectEventV1 payload{Header<MmsProjectEventV1>(),event.id,0,Text(event.path)};
-                manager->Event(event.kind,{&payload,sizeof(payload)},1);
-            }
-            remaining=businessEvents.size();
+            DispatchQueuedProjectEvents();
+            auto remaining=businessEvents.size();
             while(remaining-- && !businessEvents.empty()) {
                 if (!FlushDeviceWork(owner)) break;
                 auto event=std::move(businessEvents.front());businessEvents.pop_front();
@@ -461,18 +573,43 @@ void PluginNotifyRetainedObjectRemoval(MMDApp* app, const MmsObjectRef& object) 
         QueueBusinessEvent(app, MMS_EVENT_OBJECT_REMOVED, 0, nullptr, 0, object);
 }
 void PluginNotifyDpiChanged(MMDApp* app, unsigned dpi) { NotifyDpiChangedEvent(app, dpi); }
+#if !MMD_ORIGINAL_PROFILE
+void NotifyTimelineSelectionChanged(MMDApp* app) noexcept {
+    InvalidateTimelineSnapshot(app);
+    if (manager && owner == app && !closing) manager->NotifyTimelineSelection();
+}
+void NotifyModelSelectionChanged(MMDApp* app) noexcept {
+    InvalidateTimelineSnapshot(app);
+    if (manager && owner == app && !closing) manager->NotifyModelSelection();
+}
+void NotifyRowSelectionChanged(MMDApp* app) noexcept {
+    InvalidateTimelineSnapshot(app);
+    if (manager && owner == app && !closing) manager->NotifyRowSelection();
+}
+#endif
 void PluginFrameBegin(MMDApp* app) {
     if (!manager || !app || owner != app || manager->InCallback()) return;
     // An independent frame boundary retries pending property events even when
     // both the posted wake and dispatcher timer could not be installed.
     if (!closing && !refreshing && (!ui || !ui->Busy()) &&
-        app->WindowLayoutReady() && !app->SceneMutationInProgress())
+        app->WindowLayoutReady() && !app->SceneMutationInProgress()) {
         (void)manager->FlushPropertyNotifications();
+        manager->RetryTimelineSelectionWake();
+    }
 #if !MMD_ORIGINAL_PROFILE
     PumpOffscreenCleanup();
 #endif
     if (!FlushDeviceWork(app)) { WakeDeviceWork(app); return; }
+    // The message pump can yield to rendering before the posted project wake.
+    // Let renderers see the committed project before they bind its first frame.
+    if (!projectEvents.empty() && !closing && !refreshing && (!ui || !ui->Busy()) &&
+        app->WindowLayoutReady() && !app->SceneMutationInProgress()) {
+        DispatchQueuedProjectEvents();
+    }
     manager->Render().FrameBegin();
+}
+bool PluginDrawPaused(MMDApp* app) noexcept {
+    return manager && app && owner == app && manager->Render().DrawPaused();
 }
 
 void SetDx9FrameClearColor(D3DCOLOR color) noexcept { dx9FrameClearColor = color; }
@@ -533,7 +670,7 @@ static void CollectDx9FrameObjects(MMDApp& app) {
             model.comboSelIndex + split});
         dx9ObjectRecordIndex.emplace(raw, static_cast<uint32_t>(dx9ObjectRecords.size()));
         dx9ObjectRecords.push_back(raw);
-        dx9ObjectVisibility.push_back(model.loadComplete ? 1 : 0);
+        dx9ObjectVisibility.push_back(display_preview::Visible(model) ? 1 : 0);
         ++modelCount;
     }
     for (int slot = 0; slot < 255; ++slot) {
@@ -616,7 +753,7 @@ static MmsResult MMS_CALL ReadDx9EffectBone(void* context, uint32_t index, uint3
     if (!raw || bone >= mdl::Mdl(raw)->boneCount || !mdl::Mdl(raw)->boneTable) return MMS_E_NOT_FOUND;
     const auto& record = mdl::Bones(raw)[bone];
     if (name) *name = record.name;
-    if (world) EffectBoneWorldMatrix(record, &world->m[0][0]);
+    if (world) EffectBoneWorldMatrix(display_preview::Bones(raw)[bone], &world->m[0][0]);
     return MMS_OK;
 }
 
@@ -824,13 +961,16 @@ bool RecordDx9Background(MMDApp* app, IDirect3DDevice9* device,
     return manager->RecordDx9Background(draw);
 }
 
+bool HasDx9MaterialRecorder(MMDApp* app, IDirect3DDevice9* device) noexcept {
+    return NativeDx9EffectsEnabled(app, device) && manager->HasDx9MaterialRecorder();
+}
+
 bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(void*),
                        void* context, const MmsDx9GeometryV1& geometry, HRESULT& result,
                        const float* edgeColor, const D3DMATRIX* zplotObjectWorld) noexcept {
     const bool captureOnly = dx9CarrierCaptureOnly;
     if (captureOnly) result = S_OK;
-    if (!NativeDx9EffectsEnabled(app, device) || !app->state.activeRenderObject ||
-        !manager->HasDx9MaterialRecorder()) return captureOnly;
+    if (!HasDx9MaterialRecorder(app, device) || !app->state.activeRenderObject) return captureOnly;
     const auto pass = app->ActiveRenderPass();
     uint32_t mode;
     switch (pass) {
@@ -930,7 +1070,7 @@ bool RecordDx9Material(MMDApp* app, IDirect3DDevice9* device, HRESULT (*submit)(
         CaptureDx9MmeFlags(draw, *device, effect, vertexShader != nullptr, accessory, mode <= MMS_DX9_DRAW_OBJECT_SS);
         Microsoft::WRL::ComPtr<IDirect3DPixelShader9> pixelShader;
         if (!captureOnly && mode == MMS_DX9_DRAW_EDGE && !accessory && !geometry.mesh &&
-            app->antialiasing.outlineHull == antialias::OutlineHull::Silhouette &&
+            app->antialiasing.silhouetteHullEnabled &&
             geometry.primitiveType == D3DPT_TRIANGLELIST && !geometry.baseVertexIndex && !geometry.minimumVertex &&
             SUCCEEDED(readVertex) && SUCCEEDED(device->GetPixelShader(&pixelShader))) {
             draw.mmeFlags |= MMS_DX9_HOST_OUTLINE_VERTEX;
@@ -1046,6 +1186,23 @@ void PluginNotifyPropertyChanged(MMDApp* app, const std::string& propertyId, uin
     QueueBusinessEvent(app, MMS_EVENT_PROPERTY_CHANGED, 1, &payload, sizeof(payload));
 }
 
+#if !MMD_ORIGINAL_PROFILE
+static bool safeUiRequested = false;
+void RequestSafeUi() noexcept { safeUiRequested = true; }
+
+static bool AllowWorkspaceReplacement(const fs::path& path) noexcept {
+    if (safeUiRequested) return false;
+    try {
+        std::string bytes;
+        const auto result = system_settings::Store(path).TryReadSection("workspace", bytes);
+        if (result != system_settings::Result::Ok) return result == system_settings::Result::Missing;
+        return settings_json::Bool(settings_json::Object(bytes), "allowNativeReplacement", true);
+    } catch (...) {
+        return false;
+    }
+}
+#endif
+
 static void InitializeRuntime(MMDApp* app, bool migrationTest) {
     if (build_profile::original || !app || manager) return;
     const auto initialized = Boundary([&] {
@@ -1061,8 +1218,95 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         const auto data = local_data::File(L"plugins");
         if (data.empty()) throw std::runtime_error("plugin data directory unavailable");
         std::wstring module(32768, 0); auto n = GetModuleFileNameW(nullptr, module.data(), DWORD(module.size())); if (!n || n >= module.size()) throw std::runtime_error("process path unavailable"); module.resize(n);
+        const auto settingsPath = system_settings::Path();
         manager = std::make_unique<Manager>(data, LogMessage, [window = app->MainWindow()] { PostMessageW(window, kRefresh, 0, 0); },
-            false, CreateSceneStore(app), true, CreateEvaluationStore(app), system_settings::Path());
+            false, CreateSceneStore(app), true, CreateEvaluationStore(app), settingsPath);
+#if !MMD_ORIGINAL_PROFILE
+        // Service discovery stays available for plugins with other UI features.
+        manager->Ui().Input().SetWorkspaceEnabled(AllowWorkspaceReplacement(settingsPath));
+        static std::vector<HWND> hiddenBottomChildren, hiddenSidebarChildren;
+        hiddenBottomChildren.clear();
+        hiddenSidebarChildren.clear();
+        const auto syncHiddenRegions = [app](bool forceRelayout) -> MmsResult {
+            if (!app || app != owner) return MMS_OK;
+            HWND main = app->MainWindow();
+            const std::uint32_t mask = app->leasedWorkspaceRegions | app->shellHiddenRegions;
+            const bool wasBottom = (app->hiddenWorkspaceRegions & MMS_UI_WORKSPACE_REGION_BOTTOM) != 0;
+            const bool nowBottom = (mask & MMS_UI_WORKSPACE_REGION_BOTTOM) != 0;
+            const bool wasSidebar = (app->hiddenWorkspaceRegions & MMS_UI_WORKSPACE_REGION_SIDEBAR) != 0;
+            const bool nowSidebar = (mask & MMS_UI_WORKSPACE_REGION_SIDEBAR) != 0;
+            const bool changed = (wasBottom != nowBottom) || (wasSidebar != nowSidebar);
+            if (changed) {
+                const auto hideMatching = [&](std::vector<HWND>& saved, auto pred) {
+                    saved.clear();
+                    const HWND focus = GetFocus();
+                    for (HWND child = GetWindow(main, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                        const int id = GetDlgCtrlID(child);
+                        if (!pred(id) || !(GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE)) continue;
+                        saved.push_back(child);
+                        if (focus && (focus == child || IsChild(child, focus))) SetFocus(main);
+                        ShowWindow(child, SW_HIDE);
+                    }
+                };
+                const auto restoreMatching = [&](std::vector<HWND>& saved) {
+                    for (HWND child : saved) {
+                        if (IsWindow(child) && GetParent(child) == main) ShowWindow(child, SW_SHOWNA);
+                    }
+                    saved.clear();
+                };
+                if (main && !wasBottom && nowBottom) {
+                    hideMatching(hiddenBottomChildren, [](int id) {
+                        return (id >= 430 && id <= 531) || (id >= 534 && id <= 535) ||
+                               (id >= 560 && id <= 569) || (id >= 578 && id <= 699);
+                    });
+                }
+                if (main && !wasSidebar && nowSidebar) {
+                    hideMatching(hiddenSidebarChildren, [](int id) {
+                        return (id >= 400 && id <= 429) || id == 532 || id == 533 || id == 558 || id == 559;
+                    });
+                }
+                app->hiddenWorkspaceRegions = mask;
+                if (main && wasBottom && !nowBottom) restoreMatching(hiddenBottomChildren);
+                if (main && wasSidebar && !nowSidebar) restoreMatching(hiddenSidebarChildren);
+            } else {
+                app->hiddenWorkspaceRegions = mask;
+            }
+            if (main && (changed || forceRelayout)) {
+                HandleWindowSize(app);
+                PostViewRefresh(app);
+                InvalidateRect(main, nullptr, FALSE);
+            }
+            return MMS_OK;
+        };
+        manager->Ui().Input().SetWorkspaceRegionHandler([app, syncHiddenRegions](std::uint32_t mask) -> MmsResult {
+            if (!app || app != owner) return MMS_OK;
+            app->leasedWorkspaceRegions = mask;
+            return syncHiddenRegions(false);
+        });
+        WorkspaceShellHost shellHost;
+        shellHost.mainWindow = [app]() -> uintptr_t {
+            return (app && app == owner) ? reinterpret_cast<uintptr_t>(app->MainWindow()) : 0;
+        };
+        shellHost.apply = [app, syncHiddenRegions](bool active, uint32_t flags, bool hasViewport,
+                                                   const MmsUiShellViewportV1& vp) -> MmsResult {
+            if (!app || app != owner) return MMS_OK;
+            app->shellActive = active;
+            app->shellHiddenRegions = (active && (flags & MMS_UI_SHELL_HIDE_NATIVE_CHROME))
+                ? (MMS_UI_WORKSPACE_REGION_SIDEBAR | MMS_UI_WORKSPACE_REGION_BOTTOM) : 0u;
+            app->shellViewportOverride = active && hasViewport;
+            if (app->shellViewportOverride) {
+                app->shellViewportVisible = (vp.flags & MMS_UI_SHELL_VIEWPORT_VISIBLE) != 0;
+                app->shellViewportExact = (vp.flags & MMS_UI_SHELL_VIEWPORT_EXACT) != 0;
+                app->shellViewportRect = {vp.left, vp.top, vp.right, vp.bottom};
+            } else {
+                app->shellViewportVisible = true;
+                app->shellViewportExact = false;
+                app->shellViewportRect = {};
+            }
+            return syncHiddenRegions(true);
+        };
+        manager->Ui().Input().SetWorkspaceShellHost(std::move(shellHost));
+#endif
         manager->SetDx9ValidationContext([app](MmsDx9ValidationContextV1& out) -> MmsResult {
             if (owner != app || closing || deviceLost || app->SceneMutationInProgress()) return MMS_E_NOT_READY;
             const auto* renderer = app->Renderer();
@@ -1112,6 +1356,12 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         history = std::make_unique<SharedHistory>(manager->Storage(), [app] {
             if (closing || owner != app) return MMS_E_NOT_READY;
             if (SceneSaveBlocksEdits()) return MMS_E_BUSY;
+            // A live draft owns its source until release. Its own commit
+            // enters this gate only after the router has retired capture.
+            const auto& input = manager->Ui().Input();
+            const bool planning = input.TimelineEditing() && manager->CanPlanTimelineDraft();
+            if (!replacingHistory && (input.CurveEditing() || input.DisplayEditing() || (input.TimelineEditing() && !planning)))
+                return MMS_E_BUSY;
             // A half-loaded recovery scene stays out of the shared journal for
             // plugin and native edits alike. Only the host's own history reset
             // is exempt; object publication never authorizes this isolation.
@@ -1121,7 +1371,7 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             objectPublication = NativeObjectPublicationAuthorized(app);
             if ((NativeObjectOperationActive(app) && !objectPublication) || NativeObjectUiPending(app)) return MMS_E_BUSY;
 #endif
-            if ((manager->InCallback() && !manager->CanInvokeEdit()) ||
+            if ((manager->InCallback() && !manager->CanInvokeEdit() && !planning) ||
                 (app->SceneMutationInProgress() && !replacingHistory && !objectPublication)) return MMS_E_BUSY;
             if (!replacingHistory && (app->PlaybackActive() || app->FrameStepPlayback() ||
                 app->state.recordPlaybackStartPending)) return MMS_E_BUSY;
@@ -1134,6 +1384,45 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         }}) != MMS_OK) throw std::runtime_error("initialize property history refresh signal");
         manager->Ui().Refresh().PropertyRefresh().SetHistoryAvailable(true);
 #if !MMD_ORIGINAL_PROFILE
+        manager->SetLocalPoseAccess(
+            [app](MmsLocalPoseViewV1& view, MmsLocalBonePoseV1* rows, uint32_t count, uint32_t first, MmsId* ids) {
+                return ReadLocalBonePoses(*app, view, rows, count, first, ids);
+            },
+            [app](const MmsLocalPoseViewV1& view, const MmsLocalBoneEditV1* rows, uint32_t count) {
+                return ApplyLocalBonePoses(*app, view, rows, count);
+            },
+            [app](MmsBoneKeySetV1& view, MmsRegisteredBoneKeyV1* rows, uint32_t capacity) {
+                return ReadRegisteredBoneKeys(*app, view, rows, capacity);
+            },
+            [app](MmsLocalMorphViewV1& view, float* rows, uint32_t capacity) {
+                return ReadLocalMorphWeights(*app, view, rows, capacity);
+            },
+            [app](const MmsPoseBatchV1& batch, const std::shared_ptr<SceneEditSourceProof>& source) {
+                return ApplyPoseBatchFromPlugin(*app, batch, source);
+            },
+            [app](const MmsBoneKeyBatchV1& batch, const std::shared_ptr<SceneEditSourceProof>& source) {
+                return ApplyBoneKeysFromPlugin(*app, batch, source);
+            },
+            [app](MmsMorphKeySetV1& view, MmsRegisteredMorphKeyV1* rows, uint32_t capacity) {
+                return ReadRegisteredMorphKeys(*app, view, rows, capacity);
+            },
+            [app](const MmsMorphKeyBatchV1& batch, const std::shared_ptr<SceneEditSourceProof>& source) {
+                return ApplyMorphKeysFromPlugin(*app, batch, source);
+            },
+            [app](MmsPoseTrackViewV1& view, MmsPoseTrackStateV1* rows, uint32_t capacity) {
+                return ReadPoseTrackStates(*app, view, rows, capacity);
+            },
+            [app](MmsDisplayKeySetV1& view, MmsRegisteredDisplayKeyV1* rows, uint32_t capacity,
+                  uint8_t* ik, uint32_t ikCapacity, MmsDisplayParentV1* parents, uint32_t parentCapacity) {
+                return ReadRegisteredDisplayKeys(*app,view,rows,capacity,ik,ikCapacity,parents,parentCapacity);
+            },
+            [app](const MmsDisplayKeyBatchV1& batch, const std::shared_ptr<SceneEditSourceProof>& source) {
+                return ApplyDisplayKeysFromPlugin(*app, batch, source);
+            },
+            [app](const MmsDisplayKeyModelEditV1& input, MmsDisplayKeyPreviewV1& preview, uint8_t* ik,
+                  uint32_t ikCapacity, MmsDisplayParentStateV1* parents, uint32_t parentCapacity) {
+                return PreviewDisplayKeyPayload(*app,input,preview,ik,ikCapacity,parents,parentCapacity);
+            });
         manager->SetSceneObjectEdit(
             [app](MmsObjectRef object) { return RemoveAccessoryFromPlugin(*app, object); },
             [app](const wchar_t* path, MmsObjectRef& object) { return ImportAccessoryFromPlugin(*app, path, object); },
@@ -1176,7 +1465,257 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             RequestBoundHistoryUiRefresh(app, effects);
         });
 #endif
-        ui = std::make_unique<NativeUi>(manager->Ui(), app->MainWindow(), LogMessage);
+        RegisterSelectors(manager->Ui(), *app);
+        manager->Ui().Catalog().SetTimelineSource([app](MmsUiTimelineViewV1& view, MmsUiTimelineCellV1* cell) -> MmsResult {
+            namespace rows = timeline_rows;
+            static_assert(rows::Camera == MMS_TIMELINE_CAMERA && rows::Light == MMS_TIMELINE_LIGHT &&
+                rows::Shadow == MMS_TIMELINE_SHADOW && rows::Gravity == MMS_TIMELINE_GRAVITY &&
+                rows::Accessory == MMS_TIMELINE_ACCESSORY && rows::Bone == MMS_TIMELINE_BONE &&
+                rows::Morph == MMS_TIMELINE_MORPH && rows::Display == MMS_TIMELINE_DISPLAY &&
+                rows::Group == MMS_UI_TIMELINE_GROUP && rows::Empty == MMS_UI_TIMELINE_EMPTY &&
+                rows::Collapsed == MMS_UI_TIMELINE_COLLAPSED);
+            if (owner != app || closing) return MMS_E_NOT_READY;
+            if (app->SceneMutationInProgress() || bake::UiLocked()) return MMS_E_BUSY;
+#if !MMD_ORIGINAL_PROFILE
+            // The object journal may already have removed a slot while its
+            // deferred Win32 list refresh is still queued.
+            if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
+#endif
+            const auto* published = rows::Current(app);
+            if (!published) return MMS_E_NOT_READY;
+            if (app->CameraMode() ? !rows::detail::published.order.Current(*app) :
+                                    !rows::ModelLayoutCurrent(*app)) return MMS_E_STALE;
+            view.scrollRevision = timeline_scroll::Revision(*app);
+            view.rowsRevision = published->revision;
+            view.firstFrame = app->TimelineStartFrame();
+            view.modelSlot = published->modelSlot;
+            view.listScroll = published->listScroll;
+            if (cell) {
+                const auto& track = published->rows[cell->row];
+                if (track.kind == rows::Accessory &&
+                    !rows::CurrentAccessory(*app, *published, cell->row - rows::FixedRows, track.ownerSlot))
+                    return MMS_E_STALE;
+                cell->kind = track.kind;
+                cell->ownerSlot = track.ownerSlot;
+                cell->index = track.index;
+                cell->flags = track.flags;
+            }
+            return MMS_OK;
+        });
+#if !MMD_ORIGINAL_PROFILE
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        EditorGestures gestures{};
+        gestures.curveBounds = curve_editor::GestureBounds;
+        gestures.curveAction = curve_editor::Navigate;
+        gestures.touchpad = UiInputRouter::EnableTouchpad(app->MainWindow());
+        runtime_log::Trace("GESTURE main touchpadWindow=%d", int(gestures.touchpad));
+        gestures.available = [app] {
+            return app == owner && !closing && !loadingProject && !shutdownPreflight && !refreshing &&
+                !app->sceneRecoveryPending && !app->SceneMutationInProgress() && !bake::UiLocked() &&
+                !SceneSaveBlocksEdits() && !app->RecordingWindow() && !recording_state::Stopping(app) &&
+                !recording_state::Guard::Active(app, recording_state::Operation::Start) &&
+                !recording_state::Guard::Active(app->Recorder(), recording_state::Operation::GraphTeardown);
+        };
+        gestures.viewport = [app](HudSurface& s) {
+            if (owner != app || !app->WindowLayoutReady() || app->shellActive || app->FloatingWindow() ||
+                app->ViewportLockedByPlugin() || app->FullscreenMode() || app->externalBonePick.active() ||
+                app->FrameRangeDialog() || model_duplicate::IsViewportModelPickPending()) return false;
+            const RECT vp = app->ViewportRect();
+            if (IsRectEmpty(&vp)) return false;
+            s.window = app->MainWindow();
+            using DpiFn = UINT(WINAPI*)(HWND);
+            static const auto dpi = reinterpret_cast<DpiFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+            s.dpi = dpi ? dpi(s.window) : 96;
+            s.x = vp.left; s.y = vp.top;
+            s.width = vp.right - vp.left; s.height = vp.bottom - vp.top;
+            s.revision = app->SceneRevision();
+            return s.dpi && IsWindowEnabled(s.window) && IsWindowVisible(s.window) && !IsIconic(s.window);
+        };
+        gestures.pick = [app](int x, int y, MmsUiHudHitV1& hit) {
+            const auto slot = PickViewportModel(app, x, y, &hit);
+            if (slot < 0 || slot >= kModelSlotCount || !app->ModelSlot(slot)) return false;
+            const auto* model = app->ModelSlot(slot);
+            if (!FindSceneObjectIdentity(model, hit.model)) {
+                try { hit.model = SceneObjectIdentity(model); }
+                catch (...) { return false; }
+            }
+            hit.revision = app->SceneRevision();
+            return true;
+        };
+        gestures.hit = [app](bool timeline, int x, int y) {
+            const bool ready = !app->shellActive && app->WindowLayoutReady();
+            const bool clear = ready && EditorGesturePoint(app->MainWindow(), {x, y});
+            const bool hit = clear && (timeline ? TimelineGestureHit(app, x, y) : ViewportGestureHit(app, x, y));
+            if (!timeline && !hit && GetEnvironmentVariableW(L"MIKUMIKUSTUDIO_GESTURE_TRACE_FILE", nullptr, 0)) {
+                const auto rect = app->ViewportRect();
+                POINT mouse{};
+                const bool known = GetCursorPos(&mouse) && ScreenToClient(app->MainWindow(), &mouse);
+                runtime_log::Trace("GESTURE hit ready=%d clear=%d inside=%d capture=%d floating=%d locked=%d mouseInside=%d anchorMatches=%d",
+                    int(ready), int(clear), PtInRect(&rect, {x,y}), int(!!GetCapture()), int(!!app->FloatingWindow()),
+                    int(!!app->ViewportLockedByPlugin()), int(known && PtInRect(&rect, mouse)),
+                    int(known && abs(x - mouse.x) <= 2 && abs(y - mouse.y) <= 2));
+            }
+            return hit;
+        };
+        gestures.action = [app](bool timeline, const MmsUiGestureEventV1& e, uint32_t dpi) {
+            if (!timeline) return ViewportGesture(app, e, dpi);
+            const int pitch = MainPanelVerticalLayout::FramePitch();
+            const bool handled = TimelineGesture(app, e, dpi);
+            if (pitch != MainPanelVerticalLayout::FramePitch()) {
+                manager->Ui().Catalog().InvalidateEditorGeometry();
+                manager->Ui().RequestPresentation();
+            }
+            return handled;
+        };
+        manager->Ui().Input().SetEditorGestures(std::move(gestures));
+        curve_editor::SetGestureHost({app->MainWindow(), [](HWND canvas) noexcept {
+                const bool attached = UiInputRouter::EnableTouchpad(canvas);
+                runtime_log::Trace("GESTURE curve touchpadWindow=%d", int(attached));
+                return attached;
+            },
+            [](HWND canvas, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+                return manager && manager->Ui().Input().CurveMessage(canvas, msg, wp, lp);
+            }});
+#endif
+        manager->Ui().Input().SetPanelDispatcher([app](HWND host, HWND panel, UINT msg, WPARAM wp, LPARAM lp) {
+            const bool available = !bake::UiLocked() && !SceneSaveBlocksEdits() &&
+                !recording_state::Stopping(app) &&
+                !recording_state::Guard::Active(app, recording_state::Operation::Start) &&
+                !recording_state::Guard::Active(app->Recorder(), recording_state::Operation::GraphTeardown);
+            return DispatchUiPointer(app, host, msg, wp, lp, available, panel);
+        });
+        manager->Ui().Input().SetTimelineDraftFactory(
+            [app](const MmsUiTimelineCellV1& cell, uint32_t& flags) -> MmsResult {
+                if (owner != app || closing || shutdownPreflight || loadingProject) return MMS_E_NOT_READY;
+                if (app->SceneMutationInProgress() || bake::UiLocked() ||
+                    NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
+                return ReadCommittedTimelineKey(*app, cell, flags);
+            },
+            [app](const MmsUiTimelineCellV1& cell, std::unique_ptr<UiTimelineDraft>& out) -> MmsResult {
+                if (owner != app || closing || shutdownPreflight || loadingProject || !history) return MMS_E_NOT_READY;
+                if (app->SceneMutationInProgress() || bake::UiLocked() || SceneSaveBlocksEdits() ||
+                    NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
+                return negative_frames::CreateTimelineDraft(*app, cell, out);
+            });
+        manager->Ui().Input().SetCurveDraftFactory([app](const MmsUiCurveViewV1& view, unsigned handle,
+                std::unique_ptr<UiCurveDraft>& out) -> MmsResult {
+            if (owner != app || closing || shutdownPreflight || loadingProject || !history) return MMS_E_NOT_READY;
+            if (app->SceneMutationInProgress() || bake::UiLocked() || SceneSaveBlocksEdits() ||
+                NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
+            return interpolation_ui::CreateCurveDraft(*app, view, handle, out);
+        });
+        const auto editorAccess = [app]() -> MmsResult {
+            if (owner != app || closing || shutdownPreflight || loadingProject || !history) return MMS_E_NOT_READY;
+            if (app->SceneMutationInProgress() || app->sceneRecoveryPending || bake::UiLocked() ||
+                SceneSaveBlocksEdits() || NativeObjectOperationActive(app) || NativeObjectUiPending(app) ||
+                app->PlaybackActive() || app->FrameStepPlayback() || app->state.recordPlaybackStartPending)
+                return MMS_E_BUSY;
+            return MMS_OK;
+        };
+        manager->Ui().Input().SetDisplayDraftFactory(
+            [app, editorAccess](const MmsDisplayKeyModelEditV1& baseline, std::unique_ptr<UiDisplayDraft>& out) {
+                return CreateDisplayDraft(*app, baseline, editorAccess, out);
+            });
+        manager->Ui().Input().SetParameterDraftFactory(
+            [app](const MmsUiCurveParametersV1& source, unsigned handle,
+                               std::unique_ptr<UiCurveDraft>& out) -> MmsResult {
+                return interpolation_ui::CreateParameterDraft(*app, source, handle, out);
+            }, editorAccess);
+        manager->Ui().Input().SetSelectionProvider(CreateTimelineSelectionProvider(*app, editorAccess));
+        manager->Ui().Input().SetCurveParameters(
+            [app, editorAccess](MmsUiCurveParametersV1& out, CurveRead mode) -> MmsResult {
+                if (auto r = editorAccess()) return r;
+                return interpolation_ui::ReadCurveParameters(*app, out, mode);
+            }, interpolation_ui::PreviewCurveParameter,
+            [app, editorAccess](const MmsUiCurveParametersV1& source, unsigned handle,
+                    MmsUiGeometryPointV1 requested, MmsUiGeometryPointV1 effective) -> MmsResult {
+                if (auto r = editorAccess()) return r;
+                return interpolation_ui::CommitCurveParameter(*app, source, handle, requested, effective);
+            });
+        manager->Ui().Input().SetCurveSettings(
+            [app, editorAccess](MmsUiCurveSettingsV1& out) -> MmsResult {
+                if (auto r = editorAccess()) return r;
+                return interpolation_ui::ReadCurveSettings(*app, out);
+            },
+            [app, editorAccess](const MmsUiCurveSettingsV1& source,
+                    const MmsUiCurveOptionsV1& options) -> MmsResult {
+                if (auto r = editorAccess()) return r;
+                return interpolation_ui::CommitCurveSettings(*app, source, options);
+            });
+#endif
+        manager->Ui().Catalog().SetPointerSource([app](MmsUiPointerStateV1& out) -> MmsResult {
+            if (owner != app || closing || loadingProject) return MMS_E_NOT_READY;
+            out.xPx = app->MouseX();
+            out.yPx = app->MouseY();
+            out.previousXPx = app->PreviousMouseX();
+            out.previousYPx = app->PreviousMouseY();
+            return MMS_OK;
+        });
+        manager->Ui().Catalog().SetViewportLockSink([app](bool locked) {
+            if (locked) {
+                ++app->pluginViewportLockCount;
+            } else if (app->pluginViewportLockCount > 0) {
+                --app->pluginViewportLockCount;
+            }
+        });
+        manager->Ui().Catalog().SetCurveRateSource([app](MmsUiCurveRateStateV1& out) -> MmsResult {
+            if (owner != app || closing || loadingProject) return MMS_E_NOT_READY;
+            const auto& s = app->state;
+            const auto& point = s.interpCurveControlCache;
+            // Retain the last rate plot even when there is no active curve.
+            // The editor draws downward, the SDK and copied keys use upward Y.
+            out.flags = (s.interpCurveUniformFound ? MMS_UI_RATE_UNIFORM : 0u) |
+                        (s.lightA[0] < 128 ? MMS_UI_RATE_HAS_COPY : 0u);
+            out.dragHandle = static_cast<uint32_t>(app->PendingTimelineSelectionRow());
+            out.controls = {point[0], uint8_t(127 - point[1]), point[2], uint8_t(127 - point[3])};
+            // A native draft paints from its own controls. Keep the committed
+            // cache intact so cancellation restores the previous snapshot.
+            if (out.dragHandle) {
+                const auto* plot = interpolation_ui::Current(app);
+                if (plot && !plot->valueMode && plot->preview) {
+                    const auto& a = plot->controls[0].design;
+                    const auto& b = plot->controls[1].design;
+                    out.controls = {uint8_t(a.x), uint8_t(127 - a.y), uint8_t(b.x), uint8_t(127 - b.y)};
+                }
+            }
+            static_assert(sizeof(s.lightA) == 6 && sizeof(s.lightB) == 6 &&
+                          sizeof(s.lightC) == 6 && sizeof(s.lightD) == 6);
+            for (unsigned i = 0; i < std::size(out.clipboard); ++i)
+                out.clipboard[i] = {s.lightA[i], s.lightB[i], s.lightC[i], s.lightD[i]};
+            return MMS_OK;
+        });
+        manager->Ui().Catalog().SetCurveSource([app](interpolation_ui::Mapping& out) -> MmsResult {
+            if (owner != app || closing || loadingProject) return MMS_E_NOT_READY;
+            if (app->SceneMutationInProgress() || bake::UiLocked()) return MMS_E_BUSY;
+#if !MMD_ORIGINAL_PROFILE
+            if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
+#endif
+            const auto* mapping = interpolation_ui::Current(app);
+            if (!mapping) return MMS_E_NOT_READY;
+            out = *mapping;
+            return MMS_OK;
+        });
+        ui = std::make_unique<NativeUi>(manager->Ui(), app->MainWindow(), LogMessage, [app](const RECT& client) {
+            const auto layout = MainPanelLayout(app, client.bottom);
+            const auto hits = layout.TimelineHits(app->SidebarWidth());
+            const bool visible = !app->FullscreenMode() && !app->sceneRecoveryPending;
+            const bool interactive = visible && !app->PlaybackActive() && !app->SceneMutationInProgress();
+            NativeEditorRegions regions{hits.ruler, hits.grid, hits.tracks, BottomCurveRect(app, client.bottom),
+                visible, interactive, interactive && interpolation_ui::OffersInput(app)};
+            // Use the native inverse DesignX/Y boundaries. Regions already
+            // contain the enlarged first column and the excluded separators.
+            for (int col = 1; col < 200; ++col) {
+                const int x = layout.Pixels(6) + layout.Pixels(layout.FrameOrigin() + col * layout.FramePitch() - 6);
+                if (x >= hits.grid.right) break;
+                regions.columns.push_back(x);
+            }
+            for (int row = 1; row < 200; ++row) {
+                const int y = layout.GridTop() + layout.Pixels(160 + row * 14 - kTimelineGridTop);
+                if (y >= hits.grid.bottom) break;
+                regions.rows.push_back(y);
+            }
+            return regions;
+        });
         ui->SetCommandStateChanged([app](uint64_t revision) {
             MmsRevisionEventV1 payload{Header<MmsRevisionEventV1>(), revision};
             QueueBusinessEvent(app, MMS_EVENT_COMMAND_STATE_CHANGED, 1, &payload, sizeof(payload));
@@ -1195,7 +1734,7 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
                 LayoutViewportPanels(app);
                 const bool applied = batch.Commit();
                 RECT damage{}; GetClientRect(app->MainWindow(), &damage);
-                damage.left = app->SidebarWidth() + 9; damage.bottom = std::max(0, MainPanelLayout(app, damage.bottom).bottomTop + 3);
+                damage.left = ViewportLeftInset(app); damage.bottom = std::max(0, MainPanelLayout(app, damage.bottom).bottomTop + 3);
                 mikumikustudio::ui::RepaintLayout(app->MainWindow(), batch.Changes(), damage);
                 return applied ? MMS_OK : MMS_E_FAILED;
             });
@@ -1222,7 +1761,22 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             return length && length < _countof(value) ? fs::path(value)
                 : fs::path();
         }();
-        manager->Load(pluginRoot.empty() ? fs::path(module).parent_path() / L"PLUGINS" : pluginRoot);
+        progress_dialog::SetOwnerWindow(app->MainWindow());
+        progress_dialog::SetDefaultUiLanguage(app->EnglishUI());
+        {
+            std::string cacheBytes;
+            bool cacheEnabled = true;
+            try {
+                if (system_settings::ReadSection("cache", cacheBytes) == system_settings::Result::Ok) {
+                    const auto sec = Json::Parse(cacheBytes);
+                    const auto field = sec.object.find("enabled");
+                    if (field != sec.object.end() && field->second.kind == Json::Boolean)
+                        cacheEnabled = (field->second.text == "true");
+                }
+            } catch (...) {}
+            SetEnvironmentVariableW(L"MMS_DISABLE_DISK_CACHE", cacheEnabled ? nullptr : L"1");
+        }
+        manager->Load(pluginRoot.empty() ? fs::path(module).parent_path() / L"plugins" : pluginRoot);
         if (const auto facade = GetModuleHandleW(L"MMDFacade.dll")) {
             const auto attached = AttachFacadeNativeClient(facade);
             if (attached != MMS_OK) LogMessage("Facade native client unavailable result=" + std::to_string(attached));
@@ -1237,16 +1791,26 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
 void Initialize(MMDApp* app) { InitializeRuntime(app, false); }
 MmsResult AttachFacadeNativeClient(HMODULE module) noexcept {
     if (!manager || !owner || closing || !module) return MMS_E_NOT_READY;
-    return manager->AttachInternalPlugin(module, "org.mikumikustudio.facade");
+    return manager->AttachInternalPlugin(module, "org.mikumikustudio.facade", Manager::MemberAccess::ReadWithLocalPose);
 }
 MmsResult MMS_CALL ProjectFacadeEditorFlags(void* destination, uint64_t bytes) noexcept {
+    if (!destination || bytes != sizeof(MMDAppState)) return MMS_E_ARGUMENT;
     if (!manager || !owner || closing) return MMS_E_NOT_READY;
     if (GetWindowThreadProcessId(owner->MainWindow(), nullptr) != GetCurrentThreadId()) return MMS_E_THREAD;
     const auto module = GetModuleHandleW(L"MMDFacade.dll");
     if (!module) return MMS_E_NOT_READY;
     const auto project = reinterpret_cast<facade_native::ProjectEditorFlagsFn>(
         GetProcAddress(module, "MMSFacadeProjectEditorFlags"));
-    return project ? project(destination, bytes) : MMS_E_UNSUPPORTED;
+    const auto read = reinterpret_cast<decltype(&MMSFacadeReadModelRow)>(
+        GetProcAddress(module, "MMSFacadeReadModelRow"));
+    if (!project || !read) return MMS_E_UNSUPPORTED;
+    uint32_t row = 0;
+    if (auto result = read(&row)) return result;
+    if (auto result = project(destination, bytes)) return result;
+    // The caller owns an unpublished legacy image. The 9.32 field named
+    // model_count follows the remembered model row even in camera mode.
+    static_cast<MMDAppState*>(destination)->mainModelComboSelection = row;
+    return MMS_OK;
 }
 std::unique_ptr<ScopedHostSceneEditSource> EnterFacadeEditSource(std::shared_ptr<SceneEditSourceProof> proof) {
     if (!manager || !owner || closing) return {};
@@ -1260,6 +1824,135 @@ template<class Function> Function FacadeParentExport(const char* name) noexcept 
     const auto module = GetModuleHandleW(L"MMDFacade.dll");
     return module ? reinterpret_cast<Function>(GetProcAddress(module, name)) : nullptr;
 }
+}
+MmsResult ReadFacadeUiCoordApis(MmsUiGeometryApiV1* outGeo, MmsUiTimelineApiV1* outTl,
+                                MmsUiCurveApiV1* outCurve, MmsUiCanvasGeometryApiV1* outCanvas) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadUiCoordApis)>("MMSFacadeReadUiCoordApis");
+    return read ? read(outGeo, outTl, outCurve, outCanvas) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadePointerState(void*, MmsUiPointerStateV1* out) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadPointerState)>("MMSFacadeReadPointerState");
+    const MmsResult r = read ? read(out) : MMS_E_NOT_READY;
+    if (r == MMS_OK && out && owner &&
+        (owner->shellActive || owner->hiddenWorkspaceRegions != 0 ||
+         ui_scale::Percent() != 100 || owner->SidebarWidth() != 242)) {
+        RECT client{};
+        if (GetClientRect(owner->MainWindow(), &client) && client.right > 0 && client.bottom > 0) {
+            MmsUiGeometryApiV1 geo{}; MmsUiTimelineApiV1 tl{};
+            MmsUiCurveApiV1 curve{}; MmsUiCanvasGeometryApiV1 canvas{};
+            LegacyCoordTargetBundle bundle{};
+            if (ReadFacadeUiCoordApis(&geo, &tl, &curve, &canvas) == MMS_OK) {
+                bundle.geometry = &geo;
+                bundle.timeline = &tl;
+                bundle.curve = &curve;
+                bundle.canvasGeometry = &canvas;
+            }
+            bundle.viewportRect = owner->ViewportRect();
+            bundle.viewportVisible = !IsRectEmpty(&bundle.viewportRect) &&
+                                     (!owner->shellActive || owner->shellViewportVisible);
+            ClassicMmdLayoutRef ref{};
+            ref.clientWidth = client.right;
+            ref.clientHeight = client.bottom;
+            ref.firstFrame = owner->TimelineStartFrame();
+            TranslateLivePointerStateToClassic(bundle, ref, *out);
+        }
+    }
+    return r;
+}
+MmsResult MMS_CALL ReadFacadeCurveRateState(void*, MmsUiCurveRateStateV1* out) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadCurveRateState)>("MMSFacadeReadCurveRateState");
+    return read ? read(out) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeTimeline(void*, MmsTimelineViewV1* out, MmsTimelineKeyV1* keys, uint32_t capacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadTimeline)>("MMSFacadeReadTimeline");
+    return read ? read(out, keys, capacity) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeAccessoryTracks(void*, MmsAccessoryTracksV1* out, MmsAccessoryTrackV1* tracks,
+                                           uint32_t capacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadAccessoryTracks)>("MMSFacadeReadAccessoryTracks");
+    return read ? read(out, tracks, capacity) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeModelTracks(void*, MmsModelTracksV1* out, MmsModelTrackV1* tracks,
+                                       uint32_t capacity, MmsModelTimelineKeyV1* keys, uint32_t keyCapacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadModelTracks)>("MMSFacadeReadModelTracks");
+    return read ? read(out, tracks, capacity, keys, keyCapacity) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeModelTrackLabels(void*, MmsModelTrackLabelsV1* inout, MmsModelTrackLabelV1* labels,
+                                            uint32_t capacity, char* text, uint32_t textCapacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadModelTrackLabels)>("MMSFacadeReadModelTrackLabels");
+    return read ? read(inout, labels, capacity, text, textCapacity) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeBoneEdits(void*, MmsBoneEditsV1* inout, uint8_t* flags, uint32_t capacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadBoneEdits)>("MMSFacadeReadBoneEdits");
+    return read ? read(inout, flags, capacity) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeLocalBones(void* context, MmsLocalPoseViewV1* inout, MmsLocalBonePoseV1* poses, uint32_t count) noexcept {
+    return ReadFacadeLocalBonesWithIds(context, inout, poses, count, nullptr);
+}
+MmsResult MMS_CALL ReadFacadeLocalBonesWithIds(void*, MmsLocalPoseViewV1* inout, MmsLocalBonePoseV1* poses,
+                                             uint32_t count, MmsId* ids) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadLocalBoneSamples)>("MMSFacadeReadLocalBoneSamples");
+    return read ? read(inout, poses, count, ids) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeBoneKeys(void*, MmsBoneKeySetV1* inout, MmsRegisteredBoneKeyV1* rows, uint32_t capacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadBoneKeys)>("MMSFacadeReadBoneKeys");
+    return read ? read(inout, rows, capacity) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeMorphKeys(void*, MmsMorphKeySetV1* inout, MmsRegisteredMorphKeyV1* rows, uint32_t capacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadMorphKeys)>("MMSFacadeReadMorphKeys");
+    return read ? read(inout, rows, capacity) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeTrackStates(void*, MmsPoseTrackViewV1* view, MmsPoseTrackStateV1* rows, uint32_t capacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadTrackStates)>("MMSFacadeReadTrackStates");
+    return read ? read(view, rows, capacity) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeDisplayKeys(void*, MmsDisplayKeySetV1* view, MmsRegisteredDisplayKeyV1* rows,
+    uint32_t capacity, uint8_t* ik, uint32_t ikCapacity, MmsDisplayParentV1* parents, uint32_t parentCapacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadDisplayKeys)>("MMSFacadeReadDisplayKeys");
+    return read ? read(view,rows,capacity,ik,ikCapacity,parents,parentCapacity) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeLocalMorphs(void*, MmsLocalMorphViewV1* view, float* rows, uint32_t capacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadLocalMorphs)>("MMSFacadeReadLocalMorphs");
+    return read ? read(view, rows, capacity) : MMS_E_NOT_READY;
+}
+MmsResult ApplyFacadePoseBatch(const MmsPoseBatchV1& batch) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto apply = FacadeParentExport<decltype(&MMSFacadeApplyPoseBatch)>("MMSFacadeApplyPoseBatch");
+    return apply ? apply(&batch) : MMS_E_NOT_READY;
+}
+MmsResult ApplyFacadeBoneKeys(const MmsBoneKeyBatchV1& batch) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto apply = FacadeParentExport<decltype(&MMSFacadeApplyBoneKeys)>("MMSFacadeApplyBoneKeys");
+    return apply ? apply(&batch) : MMS_E_NOT_READY;
+}
+MmsResult ApplyFacadeMorphKeys(const MmsMorphKeyBatchV1& batch) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto apply = FacadeParentExport<decltype(&MMSFacadeApplyMorphKeys)>("MMSFacadeApplyMorphKeys");
+    return apply ? apply(&batch) : MMS_E_NOT_READY;
+}
+MmsResult ApplyFacadeDisplayKeys(const MmsDisplayKeyBatchV1& batch) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto apply = FacadeParentExport<decltype(&MMSFacadeApplyDisplayKeys)>("MMSFacadeApplyDisplayKeys");
+    return apply ? apply(&batch) : MMS_E_NOT_READY;
+}
+MmsResult MMS_CALL ReadFacadeModelMarks(void*, MmsModelMarksV1* inout, uint8_t* marks, uint32_t capacity) noexcept {
+    if (closing) return MMS_E_NOT_READY;
+    const auto read = FacadeParentExport<decltype(&MMSFacadeReadModelMarks)>("MMSFacadeReadModelMarks");
+    return read ? read(inout, marks, capacity) : MMS_E_NOT_READY;
 }
 MmsResult CaptureFacadeAccessoryParents(const facade_native::ParentProjectionInput& input, MmsHandle& out) noexcept {
     const auto capture = FacadeParentExport<facade_native::CaptureAccessoryParentsFn>("MMSFacadeCaptureAccessoryParents");
@@ -1288,13 +1981,19 @@ void Shutdown() {
     // callback permissions. Retain their adapter until the outermost return;
     // STATE remains usable and the pending close is posted at that boundary.
     if (ui && ui->DeferClose(0, 0)) return;
-    if (manager && manager->ExecutingCallback()) return;
+    if (manager && (manager->ExecutingCallback() || manager->Ui().Input().Completing())) return;
 #if !MMD_ORIGINAL_PROFILE
     if (NativeObjectOperationActive(owner)) return;
 #endif
     if (closing || shutdownPreflight) return;
     shutdownPreflight = true;
     struct PreflightGuard { ~PreflightGuard() { shutdownPreflight = false; } } preflightGuard;
+#if !MMD_ORIGINAL_PROFILE
+    if (manager) manager->Ui().Input().Cancel(MMS_UI_CANCEL_STOPPING);
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    curve_editor::SetGestureHost({});
+#endif
+#endif
     FinishD3D12VideoExport(owner);
     QuiesceD3D12Postprocess();
     // A prepared load blocks event dispatch. Cancel it while the app and all
@@ -1333,7 +2032,7 @@ void Shutdown() {
             runtime_log::Write("PLUGIN_ABI edit detach failed: %d; retaining host until process exit", detached);
             // The retained manager still references this exact host/storage.
             // Closing rejects later calls before accessing the application.
-            history.release(); manager.release();
+            history.release(); manager.release(); selectors.release();
 #if !MMD_ORIGINAL_PROFILE
             historyCommandHost.release();
 #endif
@@ -1343,7 +2042,7 @@ void Shutdown() {
     historyCommandHost.reset();
 #endif
     if (history) history->SetPublicationSignal({});
-    history.reset(); manager.reset(); projectEvents.clear();
+    history.reset(); manager.reset(); selectors.reset(); projectEvents.clear();
     businessEvents.clear(); propertyProbeIds.clear(); deviceLost = false; deviceGeneration = 1;
     toolbarHeight = propertyAreaHeight = leftAreaWidth = rightAreaWidth = 0;
     owner = nullptr; historyUiPending = false;
@@ -1393,7 +2092,7 @@ void Layout(MMDApp* app) {
     }
     Boundary([&] {
         RECT rect{}; GetClientRect(app->MainWindow(), &rect);
-        int left = app->SidebarWidth() + 9;
+        int left = ViewportLeftInset(app);
         const bool shown = !app->FullscreenMode() && !app->FloatingWindow();
         const int bottomTop = MainPanelLayout(app, rect.bottom).bottomTop;
         const auto rows = FitViewportToolbarRows(bottomTop, ui_scale::Percent());
@@ -1450,6 +2149,14 @@ int ToolbarHeight(MMDApp* app) { return app && app == owner && !app->FullscreenM
 int PropertyAreaHeight(MMDApp* app) { return app && app == owner && !app->FullscreenMode() && !app->FloatingWindow() ? propertyAreaHeight : 0; }
 int LeftAreaWidth(MMDApp* app) { return app && app == owner && !app->FullscreenMode() && !app->FloatingWindow() ? leftAreaWidth : 0; }
 int RightAreaWidth(MMDApp* app) { return app && app == owner && !app->FullscreenMode() && !app->FloatingWindow() ? rightAreaWidth : 0; }
+void CurveMappingChanged(MMDApp* app, bool eligibilityChanged) noexcept {
+    if (!app || app != owner || !manager || !ui || closing) return;
+    // Revalidate a mounted canvas even when the mapping changed without a drag.
+    const auto& input = manager->Ui().Input();
+    if (eligibilityChanged || input.Active() || input.HasWorkspaceCanvas())
+        manager->Ui().RequestPresentation();
+}
+
 void Refresh(MMDApp* app) {
     if (!ui || app != owner || refreshing || closing) return;
     if (manager && manager->InCallback()) { SetTimer(app->MainWindow(), kHistoryUiRetry, 16, nullptr); return; }
@@ -1493,6 +2200,22 @@ void Refresh(MMDApp* app) {
     refreshing = false;
 }
 bool HandleCommand(unsigned id) { bool handled = false; Boundary([&] { if (ui) handled = ui->Command(id); return MMS_OK; }); return handled; }
+std::string ShortcutConflict(unsigned key, unsigned modifiers, bool viewport) {
+    if (!manager || closing) return {};
+    if (auto id = manager->ShortcutConflict(key, modifiers, viewport); !id.empty()) return id;
+    // A layout shortcut runs on key down, before a held function key can
+    // become part of a viewport click. Its scope is global or viewport.
+    if (modifiers & MMS_UI_KEYMOD_FUNCTION_MASK) {
+        key = VK_F1 + (modifiers >> 8) - 1;
+        modifiers = 0;
+    }
+    const auto& registry = manager->Ui();
+    for (const auto& [id, element] : registry.elements) {
+        if (!element.nativeObserved && element.key == key && element.modifiers == modifiers &&
+            registry.EffectiveLayout(element).visible) return id;
+    }
+    return {};
+}
 bool HandleShortcut(unsigned key, bool viewportFocused) {
     unsigned modifiers = ((GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0) | ((GetKeyState(VK_SHIFT) & 0x8000) ? 2 : 0) | ((GetKeyState(VK_MENU) & 0x8000) ? 4 : 0);
     bool handled = false; Boundary([&] { if (ui) handled = ui->Shortcut(key, modifiers, viewportFocused); return MMS_OK; }); return handled;
@@ -1501,8 +2224,121 @@ bool HandleDialogMessage(MSG* message) {
     return !closing && ((manager && manager->HandleDx12EditorMessage(message)) ||
                        (ui && ui->DialogMessage(message)));
 }
+#if !MMD_ORIGINAL_PROFILE
+bool UiPointerActive(const MMDApp* app) noexcept {
+    return app && app == owner && manager && manager->Ui().Input().Active();
+}
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+// Internal isolated-host tests use the production WndProc and replace only
+// digitizer sampling. No plugin service or exported symbol exposes the seam.
+bool SetEditorGestureTestSource(MMDApp* app, mms_gesture::WindowsSource source) noexcept {
+    if (!isolated_test_desktop::active || !app || app != owner || !manager || !ui ||
+        manager->InCallback() || GetWindowThreadProcessId(app->MainWindow(), nullptr) != GetCurrentThreadId())
+        return false;
+    manager->Ui().Input().SetGestureSource(source);
+    return true;
+}
+#endif
+bool PaintWorkspaceCanvas(MMDApp* app, HDC dc, const RECT& dirty, const RECT& canvas, size_t slot) noexcept {
+    return app && app == owner && manager && ui && !closing && !loadingProject &&
+        !app->SceneMutationInProgress() && app->WindowLayoutReady() &&
+        manager->Ui().Input().PaintWorkspaceCanvas(dc, dirty, canvas, slot);
+}
+void PaintUiLayers(MMDApp* app, HDC dc, const RECT& dirty) noexcept {
+    if (app && app == owner && manager && ui && !closing && !loadingProject &&
+        !app->SceneMutationInProgress() && app->WindowLayoutReady())
+        manager->Ui().Paint().Replay(dc, dirty);
+}
+bool HandleUiPointer(MMDApp* app, HWND window, UINT message, WPARAM wp, LPARAM lp, bool hostAvailable) noexcept {
+    return DispatchUiPointer(app, window, message, wp, lp, hostAvailable, nullptr);
+}
+bool HandleShellNcHitTest(MMDApp* app, HWND window, LPARAM lp, LRESULT& outHit) noexcept {
+    if (!app || app != owner || !manager || !ui || closing || window != app->MainWindow() || !app->shellActive)
+        return false;
+    const int32_t sx = static_cast<short>(LOWORD(lp));
+    const int32_t sy = static_cast<short>(HIWORD(lp));
+    int32_t hit = MMS_UI_NCHIT_DEFAULT;
+    if (!manager->Ui().Input().ShellNcHitTest(sx, sy, hit)) return false;
+    outHit = static_cast<LRESULT>(hit);
+    return true;
+}
+bool ShellBlocksViewportInput(MMDApp* app, HWND window, UINT message, WPARAM wp, LPARAM lp) noexcept {
+    if (!app || app != owner || !manager || !ui || closing || window != app->MainWindow() || !app->shellActive)
+        return false;
+    const bool wheel = message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL;
+    const bool mouse = wheel || message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK ||
+        message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK ||
+        message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK || message == WM_MOUSEMOVE;
+    if (!mouse) return false;
+    POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+    if (wheel && !ScreenToClient(window, &pt)) return false;
+    const RECT vp = app->ViewportRect();
+    const bool inViewport = !IsRectEmpty(&vp) && PtInRect(&vp, pt);
+    if (app->shellViewportVisible && !inViewport) return false;
+    const uint32_t mods = ((wp & MK_SHIFT) ? MMS_UI_POINTER_SHIFT : 0u) |
+                          ((wp & MK_CONTROL) ? MMS_UI_POINTER_CONTROL : 0u) |
+                          ((message == WM_LBUTTONDBLCLK || message == WM_RBUTTONDBLCLK || message == WM_MBUTTONDBLCLK) ? MMS_UI_POINTER_DOUBLE : 0u);
+    return manager->Ui().Input().ShellViewportInputConsumed(static_cast<uint32_t>(message), pt.x, pt.y, mods);
+}
+void SetShellViewportSurfaceProvider(MMDApp* app, const ShellViewportSurfaceProvider* provider) noexcept {
+    if (!app || app != owner || !manager || !ui || closing) return;
+    if (!provider || !provider->queryCaps || !provider->acquire) {
+        manager->Ui().Input().SetWorkspaceShellSurfaceHost({});
+        return;
+    }
+    const auto copy = *provider;
+    WorkspaceShellSurfaceHost host{};
+    host.queryCaps = [copy](uint32_t& caps, uint64_t& gen) -> MmsResult {
+        return copy.queryCaps(copy.context, &caps, &gen);
+    };
+    host.acquire = [copy](MmsHandle lease, MmsUiShellViewportSurfaceV1& out) -> MmsResult {
+        return copy.acquire(copy.context, lease, &out);
+    };
+    host.release = [copy](MmsHandle lease) {
+        if (copy.release) copy.release(copy.context, lease);
+    };
+    manager->Ui().Input().SetWorkspaceShellSurfaceHost(std::move(host));
+}
+static bool DispatchUiPointer(MMDApp* app, HWND window, UINT message, WPARAM wp, LPARAM lp,
+                              bool hostAvailable, HWND panel) noexcept {
+    if (!app || app != owner || !manager || !ui || window != app->MainWindow()) return false;
+    auto& input = manager->Ui().Input();
+    // HasRegions includes a pending release from a cancelled click. Keep
+    // synchronous capture-loss delivery even as the last region goes away.
+    if (message != WM_CAPTURECHANGED && !input.HasRegions() && !input.Active()
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        && !UiInputRouter::IsGestureMessage(message)
+#endif
+    ) return false;
+    const bool pointer =
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+                         UiInputRouter::IsGestureMessage(message) ||
+                         (message >= WM_RBUTTONDOWN && message <= WM_MOUSEHWHEEL) ||
+#endif
+                         message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK ||
+                         message == WM_MOUSEMOVE || message == WM_LBUTTONUP;
+    if (pointer) {
+        hostAvailable = hostAvailable && !closing && !shutdownPreflight && !loadingProject &&
+            !app->sceneRecoveryPending && !app->SceneMutationInProgress() && app->WindowLayoutReady() &&
+            !app->FullscreenMode() && !app->PlaybackActive() && !app->FrameStepPlayback() &&
+            !app->RecordingWindow() && !app->state.recordPlaybackStartPending &&
+            !app->sidebarSizing.preparing && !app->sidebarSizing.active &&
+            !app->bottomPanelSizing.preparing && app->bottomPanelSizing.dragging < 0 &&
+            !app->audioTimelineDrag.active && !app->SelectionBoxDragging() &&
+            app->PendingTimelineSelectionRow() == TimelineSelectionRow::None &&
+            app->InteractionDragMode() == ViewportDragMode::None &&
+            !refreshing && !ui->Busy() && !manager->InCallback();
+    }
+    ScopedSceneCloseDeferral hold(*app);
+    return input.Dispatch(window, message, wp, lp, hostAvailable, panel);
+}
+#endif
 bool InCallback() { return manager && manager->InCallback(); }
+bool CanRefreshRecovery(MMDApp* app) noexcept {
+    return !manager || owner != app || manager->CanRefreshRecovery();
+}
 bool HasDx12ViewportPass() noexcept { return manager && manager->HasDx12ViewportPass(); }
+bool IsDx12PathTracingPreview(bool video) noexcept { return manager && manager->IsDx12PathTracingPreview(video); }
 bool HasDx12FramePrepare(bool video) noexcept { return manager && manager->HasDx12FramePrepare(video); }
 bool HasDx12VideoExportPass(std::uint32_t mode) noexcept { return manager && manager->HasDx12VideoExportPass(mode); }
 std::int32_t BeginDx12VideoExport(std::uint64_t generation, std::uint32_t mode, std::uint64_t previewGeneration) noexcept {
@@ -1537,8 +2373,10 @@ bool HasDx12LayerProducers() noexcept {
 }
 std::int32_t RecordDx12LayerProducers(const MmsDx12ViewportFrameV1& frame,
     const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsSpan& materialShadows,
-    const MmsDx12VideoSampleInfoV1* video) noexcept {
-    return manager ? manager->RecordDx12LayerProducers(frame, clocks, styles, materialShadows, video) : MMS_E_NOT_READY;
+    const MmsDx12VideoSampleInfoV1* video, std::uint64_t radianceRevision,
+    const Dx12PostprocessCommandSink& sink) noexcept {
+    return manager ? manager->RecordDx12LayerProducers(frame, clocks, styles, materialShadows, video,
+                                                       radianceRevision, sink) : MMS_E_NOT_READY;
 }
 void ClearDx12FrameLayers() noexcept {
     if (manager) manager->ClearDx12FrameLayers();
@@ -1568,6 +2406,7 @@ void RetireDx12Postprocess(std::uint64_t generation) noexcept {
 bool HasDx12MaterialSelectors(std::uint32_t minimumMinor) noexcept {
     return manager && manager->HasDx12MaterialSelectors(minimumMinor);
 }
+bool SelectingDxfxMaterial() noexcept { return manager && manager->SelectingDxfxMaterial(); }
 ID3D12PipelineState* SelectDx12Material(const MmsDx12MaterialDrawV1& draw, bool* programReady, std::uint32_t mode) noexcept {
     return manager ? manager->SelectDx12Material(draw, programReady, mode) : nullptr;
 }
@@ -2012,6 +2851,9 @@ bool PrepareProjectLoad(MMDApp* app, const wchar_t* path) {
     if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return false;
 #endif
     if (loadingProject || (manager && manager->InCallback())) return false;
+#if !MMD_ORIGINAL_PROFILE
+    if (manager && app == owner) manager->Ui().Input().Cancel(MMS_UI_CANCEL_STALE);
+#endif
     bool mainOpenFailed = false;
     DWORD mainOpenError = ERROR_SUCCESS;
     try {
@@ -2126,6 +2968,7 @@ bool ResetPluginProject(MMDApp* app) {
     if(manager && owner==app && manager->Storage().InCallback())return false;
     if(manager && owner==app && manager->InCallback() && !loadingProject)return false;
 #if !MMD_ORIGINAL_PROFILE
+    if (manager && app == owner) manager->Ui().Input().Cancel(MMS_UI_CANCEL_STALE);
     if(app)CancelViewportCameraGesture(*app);
 #endif
     CancelProjectLoad(app);

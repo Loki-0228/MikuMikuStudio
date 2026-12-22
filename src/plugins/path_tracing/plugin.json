@@ -8,7 +8,15 @@
   "entry": "MmsPathTracing.dll",
   "architecture": "x64",
   "minWindows": "10.0.19041",
-  "capabilities": ["render.viewport", "ui.command", "ui.element"],
+  "capabilities": [
+    "render.viewport", "ui.command", "ui.element", "render.preview.host-edges",
+    "render.layer.request", "render.layer.prepare-write.dxr.fxkey",
+    "render.layer.optional.dxfx.radianceatlas", "render.layer.optional.dxfx.paths", "render.layer.optional.dxfx.lights",
+    "render.layer.write.dxr.visibility", "render.layer.write.dxr.beauty", "render.layer.write.dxr.indirect",
+    "render.layer.write.dxr.direct", "render.layer.write.dxr.lights", "render.layer.write.dxr.sun",
+    "render.layer.write.scene.background", "render.layer.write.dxr.reflection",
+    "render.layer.write.dxr.transmission", "render.layer.write.dxr.specular", "render.layer.write.dxr.backlight"
+  ],
   "requiresServices": [
     { "id": "mms.render.dx12.viewport", "major": 1, "minMinor": 0 },
     { "id": "mms.storage", "major": 1, "minMinor": 0 },

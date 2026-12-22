@@ -1,5 +1,8 @@
 #include "scene_geometry.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/bind_vertices.hpp"
+#include "mikumikustudio/model_toon_path.hpp"
+#include "mikumikustudio/shared_toon.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
@@ -20,6 +23,25 @@ struct Geometry {
     std::vector<MmsWeightV1> weights;
     std::vector<MmsMaterialV1> materials;
     std::vector<MmsTextureV1> textures;
+};
+// Vertices are captured in source order. Walk the already published IDs
+// once; a new or sparse identity table only needs lookups for missing keys.
+class VertexIds {
+    static constexpr uint64_t first = uint64_t(MMS_CHANNEL_MESH) << 32;
+    SceneIdentity& ids;
+    const void* token;
+    using Iterator = decltype(SceneIdentity::Entry::elements)::const_iterator;
+    Iterator current, end;
+public:
+    VertexIds(SceneIdentity& owner, const void* source) : ids(owner), token(source) {
+        const auto& elements = ids.Get(token).elements;
+        current = elements.lower_bound(first);
+        end = elements.end();
+    }
+    MmsId Next(uint32_t index) {
+        if (current != end && current->first == (first | index)) return (current++)->second;
+        return ids.Element(token, MMS_CHANNEL_MESH, index);
+    }
 };
 MmsId Texture(SceneIdentity& ids, SceneData& data, Geometry& result,
     const void* token, uint32_t slot, const wchar_t* path, bool fileBacked = true) {
@@ -47,7 +69,7 @@ MmsMaterialV1 Material(SceneIdentity& ids, const void* token, uint32_t index) {
     return value;
 }
 MmsResult Model(SceneIdentity& ids, SceneData& data, Geometry& result, const void* token,
-    bool needVertices, bool needWeights, bool needMaterials) {
+    bool needVertices, bool needWeights, bool needMaterials, const MmsBoneV1* bones) {
     const auto& model = *mdl::Mdl(static_cast<const unsigned char*>(token));
     const bool pmx = model.physicsMode == 2;
     if (model.pmxAdditionalUvCount > 4 && pmx) return MMS_E_FAILED;
@@ -58,10 +80,11 @@ MmsResult Model(SceneIdentity& ids, SceneData& data, Geometry& result, const voi
         if (model.vertexCount && (pmx ? !model.pmxVertices : !model.rawVertices)) return MMS_E_NOT_READY;
         result.vertices.resize(model.vertexCount); result.triangles.resize(model.indexCount / 3);
         if (needWeights) result.weights.resize(model.vertexCount);
+        VertexIds vertexIds(ids, token);
         for (uint32_t i = 0; i < model.vertexCount; ++i) {
             auto& vertex = result.vertices[i]; MmsWeightV1 unused{};
             auto& weight = needWeights ? result.weights[i] : unused;
-            vertex.sourceVertex = ids.Element(token, MMS_CHANNEL_MESH, i);
+            vertex.sourceVertex = vertexIds.Next(i);
             int32_t boneIndices[4]{-1,-1,-1,-1};
             if (pmx) {
                 const auto& source = model.pmxVertices[i];
@@ -90,30 +113,14 @@ MmsResult Model(SceneIdentity& ids, SceneData& data, Geometry& result, const voi
                 weight.weights[0] = source.weightPercent * .01f; weight.weights[1] = 1.f - weight.weights[0];
             }
             for (unsigned n = 0; n < 4; ++n) {
-                if (boneIndices[n] >= 0 && uint32_t(boneIndices[n]) < model.boneCount)
-                    weight.bones[n] = ids.Element(token, MMS_CHANNEL_BONES, uint32_t(boneIndices[n]));
-                else if (weight.weights[n] != 0) return MMS_E_FAILED;
+                if (boneIndices[n] >= 0 && uint32_t(boneIndices[n]) < model.boneCount) {
+                    if (needWeights) weight.bones[n] = bones ? bones[boneIndices[n]].id :
+                        ids.Element(token, MMS_CHANNEL_BONES, uint32_t(boneIndices[n]));
+                } else if (weight.weights[n] != 0) return MMS_E_FAILED;
             }
         }
-        // Morph evaluation mutates source working arrays. Restore only our copy.
         if (model.morph0Count && !model.morph0Table) return MMS_E_NOT_READY;
-        for (uint32_t i = 0; i < model.morph0Count; ++i) {
-            const auto& base = model.morph0Table[i];
-            if (base.vertexIndex >= model.vertexCount) return MMS_E_FAILED;
-            Copy(result.vertices[base.vertexIndex].position, base.offset);
-        }
-        if (pmx) for (unsigned family = 0; family < 5; ++family) {
-            const auto count = model.uvMorphCounts.byFamily[family];
-            const auto* table = model.uvMorphTables.byFamily[family];
-            if (count < 0 || (count && !table)) return MMS_E_FAILED;
-            for (int32_t i = 0; i < count; ++i) {
-                const auto& base = table[i];
-                if (base.vertexIndex < 0 || uint32_t(base.vertexIndex) >= model.vertexCount) return MMS_E_FAILED;
-                auto& vertex = result.vertices[base.vertexIndex];
-                if (!family) std::copy(base.offset, base.offset + 2, vertex.uv);
-                else if (family <= model.pmxAdditionalUvCount) std::copy(base.offset, base.offset + 4, vertex.additionalUv + (family - 1) * 4);
-            }
-        }
+        if (!RestoreBindVertices(model, result.vertices.data())) return MMS_E_FAILED;
         for (uint32_t i = 0; i < model.indexCount; ++i) {
             const uint32_t index = pmx ? static_cast<const uint32_t*>(model.indices)[i] : static_cast<const uint16_t*>(model.indices)[size_t(i) * 2];
             if (index >= model.vertexCount) return MMS_E_FAILED;
@@ -144,7 +151,14 @@ MmsResult Model(SceneIdentity& ids, SceneData& data, Geometry& result, const voi
         }
         value.texture = Texture(ids, data, result, token, i * 3, source.texturePath);
         value.sphere = Texture(ids, data, result, token, i * 3 + 1, source.spherePath);
-        value.toon = Texture(ids, data, result, token, i * 3 + 2, source.toonPath);
+        const int toon = static_cast<std::int8_t>(source.toonReference);
+        if (toon >= 0 && toon < 10 && !SharedToonSlot(model.pmdToonFileNames[toon])) {
+            wchar_t path[512];
+            if (ModelToonTablePath(model, toon, path))
+                value.toon = Texture(ids, data, result, token, i * 3 + 2, path);
+        } else if (pmx && toon < -1) {
+            value.toon = Texture(ids, data, result, token, i * 3 + 2, source.toonPath);
+        }
         result.materials.push_back(value);
     }
     return MMS_OK;
@@ -166,13 +180,14 @@ MmsResult Accessory(SceneIdentity& ids, SceneData& data, Geometry& result, const
         result.vertices.resize(vertices); result.triangles.resize(faces);
         if (needWeights) { result.weights.resize(vertices); for (auto& weight : result.weights) weight.type = MMS_WEIGHT_NONE; }
         if (vertices) {
+            VertexIds vertexIds(ids, token);
             MeshLock<16> lock{source.mesh}; const float* raw = nullptr;
             const auto hr = d3dx::MeshMethod<HRESULT(WINAPI*)(void*, DWORD, const float**), 15>(source.mesh)(source.mesh, D3DLOCK_READONLY, &raw);
             if (FAILED(hr)) return MMS_E_NOT_READY;
             lock.locked = true; if (!raw) return MMS_E_FAILED;
             for (uint32_t i = 0; i < vertices; ++i) {
                 auto& vertex = result.vertices[i]; std::memcpy(vertex.position, raw + size_t(i) * 8, 32);
-                vertex.sourceVertex = ids.Element(token, MMS_CHANNEL_MESH, i); vertex.flags = MMS_VERTEX_EDGE_DISABLED;
+                vertex.sourceVertex = vertexIds.Next(i); vertex.flags = MMS_VERTEX_EDGE_DISABLED;
             }
         }
         if (faces) {
@@ -299,10 +314,22 @@ MmsResult CaptureBindGeometry(SceneIdentity& ids, SceneData& data, SceneData::Ch
     if (!vertices && !materials) return MMS_OK;
     Geometry result;
     if (channels & MMS_CHANNEL_TEXTURES) result.textureRenderer = renderer;
-    const auto status = kind == MMS_OBJECT_MODEL ? Model(ids, data, result, token, vertices, weights, materials) :
+    const MmsBoneV1* bones = nullptr;
+    if (weights && kind == MMS_OBJECT_MODEL) {
+        const auto it = record.values.find(MMS_CHANNEL_BONES);
+        if (it != record.values.end() && it->second.stride == sizeof(MmsBoneV1) &&
+            it->second.count == mdl::Mdl(static_cast<const unsigned char*>(token))->boneCount)
+            bones = static_cast<const MmsBoneV1*>(it->second.data);
+    }
+    const auto status = kind == MMS_OBJECT_MODEL ? Model(ids, data, result, token, vertices, weights, materials, bones) :
         Accessory(ids, data, result, token, vertices, weights, materials);
     if (status != MMS_OK) return status;
-    if (vertices) { Digest digest; digest.Add(result.vertices); digest.Add(result.triangles); digests[MMS_CHANNEL_MESH] = digest.Finish(); }
+    if (vertices) {
+        Digest vertex; vertex.Add(result.vertices); digests[MMS_CHANNEL_MESH] = vertex.Finish();
+        Digest topology;
+        const uint64_t count = result.vertices.size();
+        topology.Add(&count, sizeof(count)); topology.Add(result.triangles); digests[bindTopologyDigest] = topology.Finish();
+    }
     if (weights) { Digest digest; digest.Add(result.weights); digests[MMS_CHANNEL_BINDING] = digest.Finish(); }
     if (materials) {
         Digest digest;
@@ -322,6 +349,8 @@ MmsResult CaptureBindGeometry(SceneIdentity& ids, SceneData& data, SceneData::Ch
         Digest digest;
         for (const auto& texture : result.textures) {
             digest.Add(&texture.id, sizeof(texture.id));
+            digest.Add(&texture.path.bytes, sizeof(texture.path.bytes));
+            digest.Add(texture.path.data, size_t(texture.path.bytes));
             digest.Add(&texture.width, sizeof(texture.width));
             digest.Add(&texture.height, sizeof(texture.height));
             digest.Add(&texture.format, sizeof(texture.format));

@@ -4,6 +4,7 @@
 #include <mms/dx9_validation_context.h>
 #include <mms/project_effects.h>
 #include <mms/compute_deformer.h>
+#include <mms/pose.h>
 #include "ui_registry.hpp"
 #include "loader_win32.hpp"
 #include "render_service.hpp"
@@ -81,7 +82,10 @@ public:
     // this exact module and uses the normal client, callbacks and retirement;
     // no discovery, manifest, dependency loading or alternate DLL copy occurs.
     // Call on the UI thread outside callbacks, including after ordinary Load.
-    MmsResult AttachInternalPlugin(HMODULE module, const std::string& id) noexcept;
+    enum class MemberAccess { None, Read, ReadWithLocalPose };
+    MmsResult AttachInternalPlugin(HMODULE module, const std::string& id,
+                                   MemberAccess = MemberAccess::None,
+                                   const std::vector<std::string>& capabilities = {}) noexcept;
     // Explicit opt-in before the first Load. The external host must outlive
     // this manager or a completed DetachEditHost; no service is enabled by
     // the ordinary constructor. Cached plugin tables remain safe after detach.
@@ -95,6 +99,26 @@ public:
     // commit/undo/redo has released its publication gate. A throwing observer
     // is logged; it cannot roll back the already committed journal.
     void SetEditPublished(std::function<void()>);
+    // Owner thread. A reader finishes all validation and fallible work before
+    // copying to caller storage. Neither provider retains argument pointers.
+    using LocalPoseRead = std::function<MmsResult(MmsLocalPoseViewV1&, MmsLocalBonePoseV1*,
+                                                 uint32_t, uint32_t, MmsId*)>;
+    using LocalPoseApply = std::function<MmsResult(const MmsLocalPoseViewV1&, const MmsLocalBoneEditV1*, uint32_t)>;
+    using BoneKeyRead = std::function<MmsResult(MmsBoneKeySetV1&, MmsRegisteredBoneKeyV1*, uint32_t)>;
+    using LocalMorphRead = std::function<MmsResult(MmsLocalMorphViewV1&, float*, uint32_t)>;
+    using PoseBatchApply = std::function<MmsResult(const MmsPoseBatchV1&, const std::shared_ptr<SceneEditSourceProof>&)>;
+    using BoneKeysApply = std::function<MmsResult(const MmsBoneKeyBatchV1&, const std::shared_ptr<SceneEditSourceProof>&)>;
+    using MorphKeyRead = std::function<MmsResult(MmsMorphKeySetV1&, MmsRegisteredMorphKeyV1*, uint32_t)>;
+    using MorphKeysApply = std::function<MmsResult(const MmsMorphKeyBatchV1&, const std::shared_ptr<SceneEditSourceProof>&)>;
+    using TrackStateRead = std::function<MmsResult(MmsPoseTrackViewV1&, MmsPoseTrackStateV1*, uint32_t)>;
+    using DisplayKeyRead = std::function<MmsResult(MmsDisplayKeySetV1&, MmsRegisteredDisplayKeyV1*, uint32_t,
+        uint8_t*, uint32_t, MmsDisplayParentV1*, uint32_t)>;
+    using DisplayKeysApply = std::function<MmsResult(const MmsDisplayKeyBatchV1&, const std::shared_ptr<SceneEditSourceProof>&)>;
+    using DisplayKeysPreview = std::function<MmsResult(const MmsDisplayKeyModelEditV1&, MmsDisplayKeyPreviewV1&,
+        uint8_t*, uint32_t, MmsDisplayParentStateV1*, uint32_t)>;
+    void SetLocalPoseAccess(LocalPoseRead, LocalPoseApply, BoneKeyRead, LocalMorphRead, PoseBatchApply,
+                            BoneKeysApply, MorphKeyRead, MorphKeysApply, TrackStateRead, DisplayKeyRead, DisplayKeysApply,
+                            DisplayKeysPreview);
     void SetSceneObjectEdit(std::function<MmsResult(MmsObjectRef)> removeAccessory,
                             std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importAccessory,
                             std::function<MmsResult(MmsObjectRef)> removeModel,
@@ -110,6 +134,7 @@ public:
     // InCallback() checks for scene/project operations; this narrowly permits
     // the edit gate, not arbitrary work from a plugin callback.
     bool CanInvokeEdit() const noexcept;
+    bool CanPlanTimelineDraft() const noexcept;
     void Drain();
     // UI-thread safe boundary; false leaves pending notifications for retry.
     bool FlushPropertyNotifications() noexcept;
@@ -124,6 +149,11 @@ public:
     // Trusted SharedHistory publication signal. Records a scalar revision and
     // posts the existing refresh dispatcher; never reads plugins or edits UI.
     void NotifyHistoryPublication(uint64_t) noexcept;
+    void NotifyTimelineSelection() noexcept;
+    // A name-column change needs no rescan of keyframe pools.
+    void NotifyModelSelection() noexcept;
+    void NotifyRowSelection() noexcept;
+    void RetryTimelineSelectionWake() noexcept;
     // Internal host-integration device notifications; not part of the C ABI.
     // RecordDevice* are UI-thread scalar updates: no dispatch, no allocation. A
     // rejected generation changes nothing. Repeated loss state with the same
@@ -140,13 +170,17 @@ public:
     void Event(uint32_t kind, MmsBytes payload = {}, uint32_t version = 0,
                MmsObjectRef object = {});
     UiRegistry& Ui();
+    // UI thread. Check declarative keymap entries without invoking a plugin.
+    std::string ShortcutConflict(uint32_t key, uint32_t modifiers, bool viewport) const;
     MmsResult SaveUiPreferences();
     StorageStore& Storage();
+    bool CanRefreshRecovery() noexcept;
     uint64_t ProjectEffectsProvider() const noexcept;
     MmsResult InvokeProjectEffects(uint64_t provider,
         const std::function<MmsResult(const MmsProjectEffectsProviderV1&)>&) noexcept;
     RenderService& Render();
     bool HasDx12ViewportPass() const noexcept;
+    bool IsDx12PathTracingPreview(bool video) const noexcept;
     bool HasDx12FramePrepare(bool video) const noexcept;
     bool HasDx12VideoExportPass(uint32_t mode) const noexcept;
     MmsResult BeginDx12VideoExport(uint64_t generation, uint32_t mode, uint64_t previewGeneration = 0) noexcept;
@@ -174,7 +208,8 @@ public:
         const Dx12SceneTargetSink*, const MmsDx12VideoSampleInfoV1*) noexcept;
     bool HasDx12LayerProducers() const noexcept;
     MmsResult RecordDx12LayerProducers(const MmsDx12ViewportFrameV1&, const MmsDx12EffectClocksV1&,
-        const MmsSpan& styles, const MmsSpan& materialShadows, const MmsDx12VideoSampleInfoV1*) noexcept;
+        const MmsSpan& styles, const MmsSpan& materialShadows, const MmsDx12VideoSampleInfoV1*,
+        std::uint64_t radianceRevision, const Dx12PostprocessCommandSink&) noexcept;
     void ClearDx12FrameLayers() noexcept;
     MmsResult QueryDx12FrameLayer(const char* name, MmsDx12FrameLayerV1& out) const noexcept;
     MmsResult QueryDx12FrameLayers(MmsDx12FrameLayerListV1& out) const noexcept;
@@ -186,6 +221,7 @@ public:
     void RetireDx12Postprocess(uint64_t) noexcept;
     void SetDx12MaterialRedraw(std::function<bool()> callback);
     bool HasDx12MaterialSelectors(std::uint32_t minimumMinor = 0) const noexcept;
+    bool SelectingDxfxMaterial() const noexcept;
     ID3D12PipelineState* SelectDx12Material(const MmsDx12MaterialDrawV1&, bool* programReady, std::uint32_t mode) noexcept;
     bool InCallback() const;
     // Excludes an idle prepared project load, which shutdown must cancel.

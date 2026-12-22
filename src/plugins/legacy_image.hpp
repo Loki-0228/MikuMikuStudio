@@ -75,11 +75,14 @@ struct LegacyImagePatch {
 LegacyImagePatch RedirectLegacyHostImport(const std::vector<std::uint8_t>& image) noexcept;
 
 // Redirect legacy plugin imports of MikuMikuDance.exe and named imports of
-// MMDPlugin.dll to the combined facade.
-LegacyImagePatch RedirectLegacyMmdImports(const std::vector<std::uint8_t>& image) noexcept;
+// MMDPlugin.dll to the combined facade. When redirectHack is true, also
+// redirect MMHack.dll (ordinals 1..22, 24, 25 add 100; named imports stay)
+// whenever a facade-sized import name slot is present.
+LegacyImagePatch RedirectLegacyMmdImports(const std::vector<std::uint8_t>& image,
+                                          bool redirectHack = false) noexcept;
 
 // For the built-in MME bridge, redirect MMHack imports to the same facade.
-// Host ordinals keep their values; MMHack ordinals 1..25 move to 101..125.
+// Host ordinals keep their values. MMHack ordinals 1..22, 24 and 25 add 100.
 LegacyImagePatch RedirectBuiltinMmeImports(const std::vector<std::uint8_t>& image) noexcept;
 
 } // namespace mikumikustudio::plugins

@@ -7,7 +7,15 @@
 namespace mikumikustudio::plugins {
 class SceneIdentity {
 public:
-    struct Entry { MmsObjectRef object{}; std::map<uint64_t, MmsId> elements; bool present = true, published = true; };
+    struct Entry {
+        MmsObjectRef object{};
+        std::map<uint64_t, MmsId> elements;
+        bool present = true, published = true;
+        // Runtime-only cache key. Edits can precede the first scene lease.
+        mutable uint64_t skinBindingRevision = 0;
+        // Runtime cursor only. Never serialize or reuse across generations.
+        mutable int32_t focusedBone = -1;
+    };
     struct Restore {
         const void* token;
         Entry entry;

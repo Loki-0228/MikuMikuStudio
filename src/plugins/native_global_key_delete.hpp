@@ -4,6 +4,7 @@
 #include "shared_history.hpp"
 #include <array>
 #include <cstdint>
+#include <map>
 #include <utility>
 #include <vector>
 namespace mikumikustudio { class MMDApp; }
@@ -112,10 +113,13 @@ MmsResult PlanSignedGlobalKeyDeletion(MMDApp&,std::shared_ptr<GlobalKeyDeletion>
 // the retained-owner and preparation-budget contract above applies unchanged.
 MmsResult PlanSignedGlobalKeyMove(MMDApp&, int offset,
     std::shared_ptr<GlobalKeyDeletion>&) noexcept;
+// Keep positive keys in their source slots, even when another selected key
+// moves onto their previous frame. Zero denotes a key from the negative side.
 struct SignedEnvironmentTimelineKey {
     int frame;
     std::array<double, 6> values;
     std::uint8_t selected;
+    unsigned sourceSlot{};
 };
 struct SignedCameraTimelineKey {
     int frame;
@@ -124,11 +128,22 @@ struct SignedCameraTimelineKey {
     // Native interpolation[4][6] in row-major order.
     std::array<std::uint8_t, 24> controls;
     std::uint8_t selected;
+    unsigned sourceSlot{};
 };
 // Track order is light, self-shadow, gravity. Every row has a positive frame.
 using EnvironmentTimelineRows = std::array<std::vector<SignedEnvironmentTimelineKey>, 3>;
+struct SignedAccessoryTimelineKey {
+    int frame;
+    std::array<double, 12> values;
+    std::uint8_t selected;
+    unsigned sourceSlot{};
+};
+// An empty vector still identifies a participating slot whose last key
+// moved across zero. Slots, not visible row numbers, own these tracks.
+using AccessoryTimelineRows = std::map<unsigned, std::vector<SignedAccessoryTimelineKey>>;
 struct SignedEnvironmentMove {
     EnvironmentTimelineRows rows;
+    AccessoryTimelineRows accessories;
     std::array<bool, 3> tracks{};
     std::vector<SignedCameraTimelineKey> cameraRows;
     bool cameraTrack = false;
@@ -143,7 +158,7 @@ MmsResult CaptureEnvironmentTimelineRows(MMDApp&, SignedEnvironmentMove&) noexce
 // A non-null camera target participates even when it has no positive rows.
 MmsResult PlanPositiveEnvironmentTimelineMove(MMDApp&, const EnvironmentTimelineRows& target,
     const std::array<bool, 3>& tracks, std::uint64_t byteLimit, std::shared_ptr<GlobalKeyDeletion>&,
-    const std::vector<SignedCameraTimelineKey>* camera = nullptr) noexcept;
+    const std::vector<SignedCameraTimelineKey>* camera, const AccessoryTimelineRows& accessories) noexcept;
 MmsResult PlanPositiveCameraMotionRange(MMDApp&,int first,int last,
     const std::vector<CameraMotionRangeKey>&,std::uint64_t byteLimit,std::shared_ptr<GlobalKeyDeletion>&) noexcept;
 MmsResult PlanPositiveLegacyCameraSlots(MMDApp&, const std::vector<LegacyCameraKeySlot>&,

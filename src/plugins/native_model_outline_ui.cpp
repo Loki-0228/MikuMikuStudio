@@ -87,7 +87,7 @@ int PointerY(LPARAM lp)noexcept{return static_cast<short>(HIWORD(lp));}
 // neighbouring tick (the 0.625=62 thumb centre reports 61). While one real
 // pointer message and its synchronous WM_HSCROLL run, the exact mouse-down
 // pixel means the precise origin value again. The RAII restores the flags so a
-// key or wheel notification never inherits a stale pointer sample.
+// keyboard notification never inherits a stale pointer sample.
 struct PointerSample {
     Session& s;bool sample,atOrigin;
     PointerSample(Session& value,bool pointer,LPARAM point):s(value),sample(s.pointerSample),atOrigin(s.pointerAtOrigin){
@@ -188,7 +188,9 @@ MmsResult Preview(Session& s,float value)noexcept{
         auto& g=*s.gesture;
         if(!GestureHistoryCurrent(s.app,g)){Cancel(s);return MMS_E_STALE;}
         if(auto r=g.plan.Preview(value)){Cancel(s);return r;}
-        s.draft=false;Echo(s,true);if(Own(s))updates::RequestViewport(&s.app);return MMS_OK;
+        s.draft=false;Echo(s,true);
+        if(Own(s))ui::PaintPendingReadout(s.edit);
+        if(Own(s))updates::RequestViewport(&s.app);return MMS_OK;
     });
 }
 MmsResult CommitText(Session& s)noexcept{
@@ -221,7 +223,8 @@ LRESULT CALLBACK Slider(HWND window,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_
     const auto keyBit=[&]()->unsigned{switch(wp){case VK_LEFT:return 1;case VK_RIGHT:return 2;case VK_UP:return 4;case VK_DOWN:return 8;
         case VK_PRIOR:return 16;case VK_NEXT:return 32;case VK_HOME:return 64;case VK_END:return 128;default:return 0;}};
     const unsigned key=(msg==WM_KEYDOWN||msg==WM_KEYUP)?keyBit():0;
-    bool release=msg==WM_MOUSEWHEEL&&s.cycle==0;
+    if(msg==WM_MOUSEWHEEL||msg==WM_MOUSEHWHEEL)return 0;
+    bool release=false;
     if(!s.suppress&&!s.busy){
         if(msg==WM_LBUTTONDOWN){
             Cancel(s);Rebind(s);if(!Ready(s))return 0;BeginCycle(s,1);s.pointerX=PointerX(lp);s.pointerY=PointerY(lp);
@@ -229,9 +232,6 @@ LRESULT CALLBACK Slider(HWND window,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_
             const POINT point{s.pointerX,s.pointerY};s.pointerOrigin=PtInRect(&thumb,point)!=FALSE;
         }
         if(msg==WM_KEYDOWN&&key){Rebind(s);if(!Ready(s))return 0;if(!s.cycle)BeginCycle(s,2);if(s.cycle==2)s.keyMask|=key;}
-        // A wheel outside any mouse/key cycle is its own single-message cycle;
-        // inside one it stays a sample of that cycle and never splits it.
-        if(msg==WM_MOUSEWHEEL&&!s.cycle){Rebind(s);if(Ready(s))BeginCycle(s,3);}
         if(msg==WM_KEYDOWN&&wp==VK_ESCAPE){Cancel(s);Echo(s,true);return 0;}
         if(msg==WM_CANCELMODE||msg==WM_KILLFOCUS||(msg==WM_CAPTURECHANGED&&!s.releasing)){Cancel(s);Echo(s);}
         if(msg==WM_LBUTTONUP&&s.cycle==1)release=true;

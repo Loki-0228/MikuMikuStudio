@@ -19,6 +19,84 @@ void Unknown(const Json& j, std::initializer_list<const char*> known, const Log&
     for (const auto& [key, value] : j.object)
         if (std::find(known.begin(), known.end(), key) == known.end() && log) log("ignored unknown field: " + key);
 }
+bool IsSha256Hex(std::string_view s) {
+    return s.size() == 64 && std::all_of(s.begin(), s.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+std::string MakeUniqueId(const std::string& base, const std::string& digest, const std::set<std::string>& used) {
+    constexpr size_t kMaxId = 128;
+    const auto build = [&](const std::string& suffix) {
+        const size_t keep = base.size() + suffix.size() <= kMaxId ? base.size() : (kMaxId > suffix.size() ? kMaxId - suffix.size() : 0);
+        return base.substr(0, keep) + suffix;
+    };
+    for (size_t len : {size_t(8), size_t(12), size_t(16)}) {
+        if (digest.size() >= len) {
+            const auto candidate = build("." + digest.substr(0, len));
+            if (ValidId(candidate) && candidate != "mms" && candidate.rfind("mms.", 0) != 0 && !used.count(candidate))
+                return candidate;
+        }
+    }
+    for (unsigned n = 2; n < 10000; ++n) {
+        const auto candidate = build("-" + std::to_string(n));
+        if (ValidId(candidate) && candidate != "mms" && candidate.rfind("mms.", 0) != 0 && !used.count(candidate))
+            return candidate;
+    }
+    return {};
+}
+void DisambiguateDuplicateIds(Discovery& result, const Log& log) {
+    std::set<std::wstring> explicitEntryNames;
+    std::map<std::string, size_t> explicitCountById;
+    std::set<std::string> usedIds;
+    for (const auto& m : result.packages) {
+        usedIds.insert(m.id);
+        if (!m.implicitManifest) {
+            ++explicitCountById[m.id];
+            if (!m.entry.empty()) explicitEntryNames.insert(Lower(m.entry.filename().native()));
+        }
+    }
+    std::map<std::string, std::vector<size_t>> groups;
+    for (size_t i = 0; i < result.packages.size(); ++i) {
+        const auto& m = result.packages[i];
+        if (m.implicitManifest) {
+            const bool sameIdExplicit = explicitCountById.count(m.id) && explicitCountById[m.id] == 1;
+            const bool sameDllExplicit = !m.entry.empty() &&
+                explicitEntryNames.count(Lower(m.entry.filename().native())) != 0;
+            if (sameIdExplicit || sameDllExplicit) continue;
+        }
+        groups[m.id].push_back(i);
+    }
+    for (auto& [id, indices] : groups) {
+        if (indices.size() < 2) continue;
+        std::sort(indices.begin(), indices.end(), [&](size_t a, size_t b) {
+            const auto& ma = result.packages[a];
+            const auto& mb = result.packages[b];
+            if (ma.implicitManifest != mb.implicitManifest) return !ma.implicitManifest;
+            return Lower(ma.entry.lexically_normal().native()) < Lower(mb.entry.lexically_normal().native());
+        });
+        std::vector<std::string> digests(indices.size());
+        for (size_t k = 0; k < indices.size(); ++k) {
+            const auto& m = result.packages[indices[k]];
+            if (IsSha256Hex(m.legacyEntrySha256)) digests[k] = m.legacyEntrySha256;
+            else if (!m.entry.empty()) {
+                try { digests[k] = Sha256(m.entry); } catch (const std::exception&) {}
+            }
+        }
+        std::set<std::string> seenDigests;
+        if (!digests[0].empty()) seenDigests.insert(digests[0]);
+        for (size_t k = 1; k < indices.size(); ++k) {
+            if (digests[k].empty() || seenDigests.count(digests[k])) continue;
+            auto& m = result.packages[indices[k]];
+            const auto candidate = MakeUniqueId(id, digests[k], usedIds);
+            if (candidate.empty()) continue;
+            if (log) log(id + ": reassigned duplicate ID for distinct binary " +
+                         Utf8(m.entry.filename().native()) + " -> " + candidate);
+            m.id = candidate;
+            usedIds.insert(candidate);
+            seenDigests.insert(digests[k]);
+        }
+    }
+}
 }
 Version ParseVersion(const std::string& s) {
     Version v{}; size_t begin = 0;
@@ -54,7 +132,7 @@ fs::path LegacyComponentFile(const fs::path& install, std::string_view name) {
     if (!install.is_absolute()) throw std::invalid_argument("component installation path must be absolute");
     if (fs::exists(Extended(install / Wide(name)))) return PackageFile(install, name);
     const auto absoluteInstall = AbsolutePackagePath(install);
-    const auto root = absoluteInstall / L"PLUGINS";
+    const auto root = absoluteInstall / L"plugins";
     std::vector<fs::path> found;
     size_t count = 0;
     if (fs::exists(Extended(root))) {
@@ -182,15 +260,35 @@ Discovery Discover(const fs::path& directory, bool useCache) {
         for (const auto& item : j.At("disabledPlugins").Items()) { auto id = item.String(); CheckId(id); c.disabled.insert(id); }
         if (j.object.count("enabledPlugins"))
             for (const auto& item : j.At("enabledPlugins").Items()) { auto id = item.String(); CheckId(id); c.enabled.insert(id); }
-        Unknown(j, {"schemaVersion", "maxDepth", "disabledPlugins", "enabledPlugins"}, log); result.config = std::move(c);
+        Unknown(j, {"schemaVersion", "maxDepth", "disabledPlugins", "enabledPlugins"}, log);
+        result.config = std::move(c);
     } catch (const std::exception& e) { log(std::string("config: ") + e.what() + "; using defaults"); }
     LegacyDiscovery automatic(root, result, useCache);
     size_t visited = 0;
-    std::function<void(const fs::path&, uint32_t, bool)> scan = [&](const fs::path& dir, uint32_t depth, bool legacy) {
+    bool sawLegacy926 = false;
+    bool sawLegacy932 = false;
+    std::function<void(const fs::path&, uint32_t, bool, bool, LegacyMmdVersion)> scan =
+        [&](const fs::path& dir, uint32_t depth, bool legacy, bool hasFolderVersion, LegacyMmdVersion folderVersion) {
+        const auto recordPackages = [&](size_t before) {
+            for (size_t i = before; i < result.packages.size(); ++i) {
+                auto& pkg = result.packages[i];
+                if (hasFolderVersion) {
+                    pkg.hasLegacyFolderVersion = true;
+                    pkg.legacyMmdVersion = folderVersion;
+                    if (pkg.kind == Manifest::Kind::LegacyMme || pkg.kind == Manifest::Kind::LegacyMmdPlugin) {
+                        if (folderVersion == LegacyMmdVersion::V926) sawLegacy926 = true;
+                        else sawLegacy932 = true;
+                    }
+                }
+            }
+        };
         if (++visited > 32768) throw std::runtime_error("discovery directory limit");
         if ((depth || legacy) && GetFileAttributesW(Extended(dir / L"plugin.json").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            const size_t before = result.packages.size();
             try { result.packages.push_back(ReadManifest(dir / L"plugin.json", log)); }
-            catch (const std::exception& e) { fail(Utf8((dir / L"plugin.json").native()) + ": " + e.what()); } return;
+            catch (const std::exception& e) { fail(Utf8((dir / L"plugin.json").native()) + ": " + e.what()); }
+            recordPackages(before);
+            return;
         }
         std::vector<fs::path> children;
         std::error_code ec;
@@ -206,23 +304,34 @@ Discovery Discover(const fs::path& directory, bool useCache) {
                 auto name = Lower(p.filename().native()); constexpr std::wstring_view suffix = L".plugin.json";
                 if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
                     flatManifest = true;
+                    const size_t before = result.packages.size();
                     try { result.packages.push_back(ReadManifest(p, log)); }
                     catch (const std::exception& e) { fail(Utf8(p.native()) + ": " + e.what()); }
+                    recordPackages(before);
                 }
         }
         for (const auto& p : children) {
             if (!Plain(p)) continue;
             if (fs::is_directory(Extended(p))) {
-                // LEGACY is an explicit namespace, with its own depth origin.
-                // Standard factory exports also identify legacy DLLs in ordinary folders.
-                if (!legacy && !depth && Lower(p.filename().native()) == L"legacy") scan(p, 0, true);
-                else if (depth < result.config.maxDepth) scan(p, depth + 1, legacy);
+                // LEGACY932 / LEGACY926 are explicit namespaces, each with its own depth origin
+                // and implied MMD x64 layout version.
+                const auto folder = Lower(p.filename().native());
+                if (!legacy && !depth && folder == L"legacy932") scan(p, 0, true, true, LegacyMmdVersion::V932);
+                else if (!legacy && !depth && folder == L"legacy926") scan(p, 0, true, true, LegacyMmdVersion::V926);
+                else if (depth < result.config.maxDepth) {
+                    if (!legacy && !depth && folder == L"legacy")
+                        log("config: top-level plugins/legacy has been replaced by legacy932 and legacy926; move plugins into legacy932 or legacy926");
+                    scan(p, depth + 1, legacy, hasFolderVersion, folderVersion);
+                }
             } else if (!flatManifest) {
                 // Bundled adapters retain their specific static markers;
                 // other native DLLs are identified by their direct ABI export.
                 const auto name = Lower(p.filename().native());
-                if (name == L"mmdplugin.dll") continue;
+                // The host loads its Alembic helper on first use. A nested DLL
+                // with this name still belongs to the enclosing plugin package.
+                if (name == L"mmdplugin.dll" || (!legacy && !depth && name == L"mmsalembicio.dll")) continue;
                 if (Lower(p.extension().native()) == L".dll") {
+                    const size_t before = result.packages.size();
                     bool native = false;
                     try { native = HasNativeFactory(PackageFile(dir, Utf8(p.filename().native()))); }
                     catch (const std::exception& e) { log(Utf8(p.native()) + ": DLL inspection: " + e.what()); }
@@ -230,15 +339,22 @@ Discovery Discover(const fs::path& directory, bool useCache) {
                         try { result.packages.push_back(ReadAutomaticNative(p, log)); }
                         catch (const std::exception& e) { fail(Utf8(p.native()) + ": " + e.what()); }
                     } else automatic.Inspect(p);
+                    recordPackages(before);
                 }
             }
         }
     };
-    try { scan(root, 0, false); } catch (const std::exception& e) { fail(e.what()); result.packages.clear(); }
+    try { scan(root, 0, false, false, LegacyMmdVersion::V932); } catch (const std::exception& e) { fail(e.what()); result.packages.clear(); }
+    if (sawLegacy926 && !sawLegacy932) {
+        result.config.legacyMmdVersion = LegacyMmdVersion::V926;
+    } else if (sawLegacy926 && sawLegacy932) {
+        log("legacy discovery: found plugins in both legacy926 and legacy932; one process shares a single MMDMainData layout, using 9.32");
+    }
+    DisambiguateDuplicateIds(result, log);
     automatic.Save();
     return result;
 }
-std::vector<size_t> Resolve(const Discovery& d, const Log& log) {
+std::vector<size_t> Resolve(const Discovery& d, const Log& log, std::vector<std::string>* duplicateIds) {
     // Explicit manifest packages (plugin.json / .plugin.json / embedded manifest)
     // take precedence over manifest-less loose DLLs that share the same ID or
     // the same entry DLL filename, preventing silent double-kill on accidental
@@ -251,6 +367,7 @@ std::vector<size_t> Resolve(const Discovery& d, const Log& log) {
             if (!m.entry.empty()) explicitEntryNames.insert(Lower(m.entry.filename().native()));
         }
     }
+    std::map<std::wstring, size_t> legacyEntries;
     std::vector<bool> superseded(d.packages.size(), false);
     std::map<std::string, std::vector<size_t>> ids;
     for (size_t i = 0; i < d.packages.size(); ++i) {
@@ -266,13 +383,24 @@ std::vector<size_t> Resolve(const Discovery& d, const Log& log) {
             }
         }
         ids[m.id].push_back(i);
+        if (m.kind == Manifest::Kind::LegacyMmdPlugin && !m.entry.empty())
+            legacyEntries.emplace(Lower(m.entry.lexically_normal().native()), i);
     }
     std::vector<unsigned> state(d.packages.size()); std::vector<size_t> order;
+    if (duplicateIds) duplicateIds->clear();
+    for (const auto& [id, entries] : ids) {
+        if (entries.size() > 1) {
+            if (duplicateIds && !d.config.disabled.count(id))
+                duplicateIds->push_back(id);
+            if (log) log(id + ": duplicate ID; keeping first copy and skipping duplicate");
+            for (size_t k = 1; k < entries.size(); ++k) state[entries[k]] = 3;
+        }
+    }
     std::function<bool(size_t)> visit = [&](size_t n) {
         if (superseded[n]) return false;
         if (state[n]) return state[n] == 2;
         const auto& m = d.packages[n]; state[n] = 1;
-        if (ids[m.id].size() != 1 || d.config.disabled.count(m.id) ||
+        if (d.config.disabled.count(m.id) ||
             (m.optIn && !d.config.enabled.count(m.id))) {
             if (log) log(m.id + ": duplicate ID or disabled");
             state[n] = 3;
@@ -281,13 +409,24 @@ std::vector<size_t> Resolve(const Discovery& d, const Log& log) {
         bool ok = true;
         for (const auto& dep : m.dependencies) {
             auto i = ids.find(dep.id);
-            if (i == ids.end() || i->second.size() != 1) { ok = false; break; }
+            if (i == ids.end()) { ok = false; break; }
             const size_t next = i->second.front(); const auto& target = d.packages[next];
             if (target.version < dep.minimum || target.version >= dep.maximum || !visit(next)) { ok = false; break; }
         }
+        // A DLL can export both a plugin factory and a library API. Its start
+        // initializes the services used by dependent start callbacks. Match
+        // original full paths here, before per-package cache copies are made.
+        if (ok && m.kind == Manifest::Kind::LegacyMmdPlugin && !legacyEntries.empty()) {
+            for (const auto& path : m.nativeDependencies) {
+                const auto target = legacyEntries.find(Lower(path.lexically_normal().native()));
+                if (target != legacyEntries.end() && !visit(target->second)) { ok = false; break; }
+            }
+        }
         state[n] = ok ? 2 : 3; if (ok) order.push_back(n); else if (log) log(m.id + ": unavailable dependency, version conflict or cycle"); return ok;
     };
-    for (const auto& [id, entries] : ids) for (size_t n : entries) visit(n);
+    for (const auto& [id, entries] : ids) {
+        visit(entries.front());
+    }
     return order;
 }
 }

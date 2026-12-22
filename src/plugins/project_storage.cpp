@@ -398,27 +398,47 @@ void Cleanup(const Paths& p,const StageHashes& hashes,const JournalRecord& journ
     },finishStages,[&]{RemoveJournal(p.journal,journal);});
 }
 void Cleanup(const Paths& p,const StageHashes& hashes,const JournalRecord& journal){Cleanup(p,hashes,journal,[]{});}
-void ResolvePair(const Paths& p,const std::string& nm,const std::string& ns,const std::string& om,const std::string& os,bool forward){
-    if(forward){
-        if(!Matches(p.main,nm))Move(p.newMain,p.main);
-        if(p.plugins&&!Matches(p.side,ns))Move(p.newSide,p.side);
-        Check(Matches(p.main,nm)&&(!p.plugins||Matches(p.side,ns)),"verify recovered pair");
-    }else{
-        if((!om.empty()&&!Matches(p.main,om)&&!Matches(p.oldMain,om))||(p.plugins&&!os.empty()&&!Matches(p.side,os)&&!Matches(p.oldSide,os)))throw std::runtime_error("neither saved pair is recoverable");
-        auto restore=[](const fs::path& staged,const fs::path& dst,const std::string& hash){if(hash.empty()){if(fs::exists(dst))Check(DeleteFileW(dst.c_str())!=FALSE,"remove incomplete new file");}else if(!Matches(dst,hash))Move(staged,dst);};
-        restore(p.oldMain,p.main,om);if(p.plugins)restore(p.oldSide,p.side,os);
-        Check((om.empty()?!fs::exists(p.main):Matches(p.main,om))&&(!p.plugins||(os.empty()?!fs::exists(p.side):Matches(p.side,os))),"verify restored previous pair");
-    }
-}
-
-using Level = std::array<std::string,3>;
-using Chain = std::vector<Level>;
-
 std::string MemberHash(const fs::path& path) {
     bool present = false;
     Check(pmm_versions::Exists(path,present),"inspect retained member");
     return present ? FileHash(path) : std::string{};
 }
+
+// A journal is a snapshot of the two expected generations. Check each
+// destination again at its own installation point, after the other member
+// may have moved. A vacant name must remain create-only even during recovery.
+void RecoverMember(const fs::path& staged, const fs::path& active,
+                   const std::string& desired, const std::string& other) {
+    const auto current = MemberHash(active);
+    if (current == desired) return;
+    if (!current.empty() && current != other)
+        throw std::runtime_error("project changed outside interrupted save");
+    if (desired.empty()) {
+        Handle file;
+        OpenVerifiedStage(file, active, other, "incomplete new file");
+        if (file.value != INVALID_HANDLE_VALUE)
+            Check(MarkStageForDeletion(file.value) != FALSE, "remove incomplete new file");
+        return;
+    }
+    if (!Matches(staged, desired)) throw std::runtime_error("recovery source changed before publication");
+    Move(staged, active, !current.empty());
+}
+
+void ResolvePair(const Paths& p,const std::string& nm,const std::string& ns,const std::string& om,const std::string& os,bool forward){
+    if(forward){
+        RecoverMember(p.newMain,p.main,nm,om);
+        if(p.plugins)RecoverMember(p.newSide,p.side,ns,os);
+        Check(Matches(p.main,nm)&&(!p.plugins||Matches(p.side,ns)),"verify recovered pair");
+    }else{
+        if((!om.empty()&&!Matches(p.main,om)&&!Matches(p.oldMain,om))||(p.plugins&&!os.empty()&&!Matches(p.side,os)&&!Matches(p.oldSide,os)))throw std::runtime_error("neither saved pair is recoverable");
+        RecoverMember(p.oldMain,p.main,om,nm);
+        if(p.plugins)RecoverMember(p.oldSide,p.side,os,ns);
+        Check(MemberHash(p.main)==om&&(!p.plugins||MemberHash(p.side)==os),"verify restored previous pair");
+    }
+}
+
+using Level = std::array<std::string,3>;
+using Chain = std::vector<Level>;
 
 void RenamePinnedMember(HANDLE file, const fs::path& to) {
     const auto name = fs::absolute(to).native();
@@ -1480,22 +1500,26 @@ effect_save::PublishedPair PublishFrozenProjectPair(const fs::path& target,HANDL
 void PublishProjectPair(const fs::path& target,const fs::path& stagedMain,PluginProject& data,bool createOnly,const std::function<void(unsigned)>& step,bool keepPrevious){
     Lock lock(target);CheckArchiveOwner(target);Recover(target);
     if(!SamePath(fs::absolute(target).parent_path(),fs::absolute(stagedMain).parent_path()))throw std::invalid_argument("staged PMM must share directory");
-    if(createOnly&&(fs::exists(target)||fs::exists(PluginSidecar(target))))throw std::runtime_error("project already exists");
-    // Reject mismatched existing sidecars even when overwriting a different project.
-    if(fs::exists(PluginSidecar(target))){auto previous=DecodeProject(ReadFile(PluginSidecar(target),kMaxSidecar));if(!Matches(target,previous.mainHash))throw std::runtime_error("existing plugin sidecar does not match PMM");}
+    // Capture the expected pair before staging. A sidecar created during
+    // a long PMM copy is not part of the generation we agreed to replace.
+    const auto side = PluginSidecar(target);
+    const auto oldMain = MemberHash(target), oldSide = MemberHash(side);
+    if (createOnly && (!oldMain.empty() || !oldSide.empty()))
+        throw std::runtime_error("project already exists");
+    if (!oldSide.empty() && DecodeProject(ReadFile(side,kMaxSidecar)).mainHash != oldMain)
+        throw std::runtime_error("existing plugin sidecar does not match PMM");
     if(data.projectId.empty())data.projectId=StorageId();data.saveId=StorageId();data.mainHash=FileHash(stagedMain);
     const Paths p(target,data.saveId,true);
     bool journalPublished=false,firstMoveAttempted=false,destinationChanged=false;
     Archive archive;
     bool retained=false,archiveRollback=false,changingDecision=false;
     StageIdentity createdNewMain,createdNewSide,createdOldMain,createdOldSide,createdEffect;
-    std::string newSideHash,oldMain,oldSide;
+    std::string newSideHash;
     JournalRecord journal;
     auto checkpoint=[&](unsigned n){if(step)step(n);};
     try{
         CopyDurable(stagedMain,p.newMain,createdNewMain);
         WriteDurable(p.newSide,EncodeProject(data),createdNewSide);
-        oldMain=fs::exists(target)?FileHash(target):std::string{};oldSide=fs::exists(p.side)?FileHash(p.side):std::string{};
         if(!oldMain.empty())CopyDurable(target,p.oldMain,createdOldMain);
         if(!oldSide.empty())CopyDurable(p.side,p.oldSide,createdOldSide);
         Check((oldMain.empty()||Matches(p.oldMain,oldMain))&&(oldSide.empty()||Matches(p.oldSide,oldSide)),"verify previous pair backup");
@@ -1518,10 +1542,16 @@ void PublishProjectPair(const fs::path& target,const fs::path& stagedMain,Plugin
             archiveRollback=false;
         }
         checkpoint(1);
-        if(retained&&(MemberHash(target)!=oldMain||MemberHash(p.side)!=oldSide))
-            throw std::runtime_error("active project changed before retained publication");
+        if (MemberHash(p.side) != oldSide || MemberHash(p.main) != oldMain)
+            throw std::runtime_error("active project changed before publication");
         firstMoveAttempted=true;
-        Move(p.newMain,p.main,!createOnly);destinationChanged=true;checkpoint(2);Move(p.newSide,p.side,!createOnly);checkpoint(3);
+        Move(p.newMain,p.main,!oldMain.empty());
+        destinationChanged=true;
+        checkpoint(2);
+        if (MemberHash(p.side) != oldSide)
+            throw std::runtime_error("plugin sidecar changed during publication");
+        Move(p.newSide,p.side,!oldSide.empty());
+        checkpoint(3);
         Check(Matches(p.main,data.mainHash)&&Matches(p.side,newSideHash),"verify published pair");
         if(retained)archive.Verify(true);
         Cleanup(p,{data.mainHash,newSideHash,oldMain,oldSide},journal);checkpoint(4);

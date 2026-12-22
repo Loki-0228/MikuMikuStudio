@@ -4,6 +4,7 @@
 #include "evaluation_store.hpp"
 #include "mikumikustudio/bone_scene_evaluation.hpp"
 #include <array>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -71,6 +72,14 @@ public:
     MmsResult ReadBoneSeed(const void*, MmsHandle, uint32_t state, uint32_t model, uint32_t bone,
         MmsPhysicsSimulationBoneSeedV1*, const ReadFrame&) const;
     MmsResult CopyPoseInputs(const void*, MmsHandle, uint32_t state, PoseInputs&) const;
+    // The caller assigns the selected private domain state to origin.time.
+    // Times must lie on the domain's fixed-step grid. Each successful output
+    // owns a separate evaluation lease, even for repeated times. The caller
+    // provides times.size() slots and releases each handle via the same client.
+    // On failure no slot is written. No editor seek or domain commit occurs.
+    MmsResult ReplayPoseFrames(plugins::EvaluationStore::Client&, MmsHandle domain, uint32_t initialState,
+        const MmsEvaluationFrameQueryV1& origin, const std::vector<MmsTime>& times, uint32_t maxTicks,
+        MmsHandle* out, const std::atomic_bool* cancelled = nullptr) const;
     MmsResult TickFromFrame(const void*, MmsHandle, const MmsPhysicsSimulationTickV1*, bool driveBones,
         const ReadFrame&);
     MmsResult Tick(const void*, MmsHandle, const MmsPhysicsSimulationTickV1*);

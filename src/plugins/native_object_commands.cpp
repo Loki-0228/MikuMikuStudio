@@ -735,7 +735,8 @@ bool TryDelete(MMDApp* app, HWND window, bool model, bool allowOrdinary = false)
     return true;
 }
 bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo,
-    MmsResult* ordinaryResult = nullptr, std::string* diagnostic = nullptr, MmsObjectRef* imported = nullptr) noexcept {
+    MmsResult* ordinaryResult = nullptr, std::string* diagnostic = nullptr, MmsObjectRef* imported = nullptr,
+    ModelImportInitializer initialize = nullptr, void* context = nullptr) noexcept {
     if (!app) return false;
     const bool pluginCall = imported != nullptr;
     auto* history = BoundNativePoseHistory(app);
@@ -782,6 +783,9 @@ bool TryImport(MMDApp* app, const wchar_t* path, bool model, bool showInfo,
             auto& record = *mdl::Mdl(prepared.Object());
             record.comboSelIndex = record.comboSelIndex2 = static_cast<uint8_t>(count + 1);
             record.displayState = app->state.characterTransparentMode;
+            if (initialize) {
+                if (auto status = initialize(prepared.Object(), context)) return status;
+            }
             auto physics = privateScene->Prepare();
             if (auto r = texturePreparation.Finish(textures, texturePublication)) return r;
             pointer = prepared.Object();
@@ -903,10 +907,11 @@ static MmsResult RemoveObjectFromPlugin(MMDApp& app, MmsObjectRef object, bool m
 MmsResult RemoveAccessoryFromPlugin(MMDApp& app, MmsObjectRef object) noexcept { return RemoveObjectFromPlugin(app, object, false); }
 MmsResult RemoveModelFromPlugin(MMDApp& app, MmsObjectRef object) noexcept { return RemoveObjectFromPlugin(app, object, true); }
 bool TryImportBoundModel(MMDApp* app, const wchar_t* path, bool showInfo) noexcept { return TryImport(app, path, true, showInfo); }
-bool TryImportModelWithHistory(MMDApp* app, const wchar_t* path, bool showInfo, MmsResult& result) noexcept {
+bool TryImportModelWithHistory(MMDApp* app, const wchar_t* path, bool showInfo, MmsResult& result,
+    ModelImportInitializer initialize, void* context) noexcept {
     const auto* extension = path ? std::wcsrchr(path, L'.') : nullptr;
     return extension && (!_wcsicmp(extension, L".pmd") || !_wcsicmp(extension, L".pmx")) &&
-        model_import::CanPrepare() && TryImport(app, path, true, showInfo, &result);
+        model_import::CanPrepare() && TryImport(app, path, true, showInfo, &result, nullptr, nullptr, initialize, context);
 }
 bool TryImportBoundAccessory(MMDApp* app, const wchar_t* path) noexcept { return TryImport(app, path, false, false); }
 MmsResult ImportAccessoryWithHistory(MMDApp* app, const wchar_t* path, std::string* diagnostic) noexcept {

@@ -85,6 +85,14 @@ struct RetainedSceneObject::Impl {
             DeleteModel(model, 1);
         }
     }
+    // A model owns this bounded path for its entire lifetime, even while
+    // parked. Do not resolve it or require the source to still exist.
+    size_t ModelPathChars() const noexcept {
+        if (kind != MMS_OBJECT_MODEL) return 0;
+        const auto& path = mdl::Mdl(static_cast<const unsigned char*>(object))->path;
+        const auto length = wcsnlen_s(path, _countof(path));
+        return length && length < _countof(path) ? length + 1 : 0;
+    }
     bool MembershipCurrent() const noexcept {
         if (kind == MMS_OBJECT_ACCESSORY)
             return app.AccessorySlot(slot) == (present ? object : nullptr);
@@ -132,6 +140,7 @@ struct RetainedSceneObject::Impl {
                 std::swap(owner.app.AccessoryTrackActive(owner.slot), owner.inactiveActive);
                 owner.app.AccessorySlot(owner.slot) = present ? static_cast<mdl::AccessoryRecord*>(owner.object) : nullptr;
             }
+            RefreshSceneBindCounts(owner.app);
             mesh_bake_cache::SetObjectPresent(owner.object, present);
             owner.present = present;
             owner.publishedOnce = true;
@@ -148,7 +157,7 @@ MmsResult RetainedSceneObject::MeasureResources(resource_budget::Report& report)
 MmsResult RetainedSceneObject::MeasureResourcesBatch(const Objects& objects, resource_budget::Report& report) noexcept {
     return Boundary([&]() -> MmsResult {
         resource_budget::Collector measured;
-        if (auto r = MeasureNativeResources(objects, measured, true)) return r;
+        if (auto r = MeasureNativeResources(objects, measured, true, Measurement::Resident)) return r;
         report = measured.Result(); return MMS_OK;
     });
 }
@@ -190,15 +199,25 @@ bool RetainedSceneObject::CoversBookkeeping(resource_budget::Collector& measured
     }) && current;
 }
 MmsResult RetainedSceneObject::MeasureNativeResources(const Objects& objects,
-    resource_budget::Collector& measured, bool includePhysics) {
+    resource_budget::Collector& measured, bool includePhysics, Measurement purpose) {
         if (objects.empty()) return MMS_E_ARGUMENT;
         for (const auto& retained : objects) {
             if (!retained) return MMS_E_ARGUMENT;
             const auto& owner = *retained->impl_;
             if (owner.present && !owner.MembershipCurrent()) return MMS_E_STALE;
-            if (owner.kind == MMS_OBJECT_MODEL)
-                resource_budget::Model(*mdl::Mdl(static_cast<const unsigned char*>(owner.object)), measured);
-            else {
+            if (owner.kind == MMS_OBJECT_MODEL) {
+                const auto& model = *mdl::Mdl(static_cast<const unsigned char*>(owner.object));
+                const auto chars = purpose == Measurement::History ? owner.ModelPathChars() : 0;
+                if (chars) {
+                    // One reference per object, regardless of mesh size. The
+                    // live instance still owns its immutable data during redo.
+                    measured.Array(model.path, chars);
+                    resource_budget::ModelEdits(model, measured);
+                } else {
+                    resource_budget::Model(model, measured);
+                    owner.modelPhysics->MeasureResources(measured, false);
+                }
+            } else {
                 const auto* keys = owner.present ? owner.app.AccessoryKeys(owner.slot) : owner.inactiveKeys;
                 resource_budget::Accessory(*static_cast<const mdl::AccessoryRecord*>(owner.object), keys, measured);
                 // Both sides of the key exchange must remain available. Count
@@ -206,7 +225,6 @@ MmsResult RetainedSceneObject::MeasureNativeResources(const Objects& objects,
                 const auto* exchange = owner.present ? owner.inactiveKeys : owner.app.AccessoryKeys(owner.slot);
                 resource_budget::Accessory(*static_cast<const mdl::AccessoryRecord*>(owner.object), exchange, measured);
             }
-            if (owner.modelPhysics) owner.modelPhysics->MeasureResources(measured, false);
             // Accessory() above already measures both exchanged key pools with
             // its established native/borrowed-pool policy. Keep that full-object
             // import/removal path unchanged; the new holder-only API instead
@@ -490,6 +508,10 @@ std::shared_ptr<HistoryChange> RetainedSceneObject::MakeImport(std::shared_ptr<R
         std::unique_ptr<history_physics::ImportScene::Publication> initialPhysics;
         std::shared_ptr<HistoryChange> removal;
         bool published = false;
+        void MeasureTextures(resource_budget::Collector& out) const {
+            if (object->impl_->ModelPathChars()) textures->MeasureBookkeeping(out);
+            else textures->MeasureResources(out);
+        }
         struct Candidate final : PreparedHistoryChange {
             std::shared_ptr<Import> owner;
             std::shared_ptr<resource_budget::Collector> resources;
@@ -509,7 +531,7 @@ std::shared_ptr<HistoryChange> RetainedSceneObject::MakeImport(std::shared_ptr<R
                     (owner->initialPhysics && !owner->initialPhysics->IsCurrent()))) return false;
                 if (!first && !owner->textures->IsCurrent()) return false;
                 return !resources || resources->Covers([&](resource_budget::Collector& out) {
-                    owner->textures->MeasureResources(out);
+                    owner->MeasureTextures(out);
                     if (first && RetainedSceneObject::MeasureNativeResources(objects, out, true) != MMS_OK)
                         throw std::invalid_argument("import resources changed");
                 });
@@ -554,7 +576,7 @@ std::shared_ptr<HistoryChange> RetainedSceneObject::MakeImport(std::shared_ptr<R
                 auto next = std::make_unique<Candidate>(); next->owner = shared_from_this();
                 next->first = !published; next->forward = forward;
                 next->resources = std::make_shared<resource_budget::Collector>();
-                textures->MeasureResources(*next->resources);
+                MeasureTextures(*next->resources);
                 uint64_t nativeBytes = 0;
                 if (!published) {
                     if (!forward || object->Present()) return MMS_E_STALE;

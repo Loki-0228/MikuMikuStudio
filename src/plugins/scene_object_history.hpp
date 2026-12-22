@@ -23,8 +23,10 @@ class RetainedSceneObject : public std::enable_shared_from_this<RetainedSceneObj
     struct Impl;
     std::unique_ptr<Impl> impl_;
     explicit RetainedSceneObject(std::unique_ptr<Impl>);
+    enum class Measurement { History, Resident };
     static MmsResult MeasureNativeResources(const std::vector<std::shared_ptr<RetainedSceneObject>>&,
-                                           resource_budget::Collector&, bool);
+                                           resource_budget::Collector&, bool,
+                                           Measurement = Measurement::History);
     MmsResult MeasureBookkeepingImpl(resource_budget::Collector&, bool includePhysics, bool includeParkedKeys) const;
     static std::shared_ptr<HistoryChange> CaptureRemovalImpl(
         const std::vector<std::shared_ptr<RetainedSceneObject>>&, uint64_t, bool);
@@ -75,9 +77,9 @@ public:
     // resourceBytes must include all retained allocations and shared resources
     // charged to this object; the holder does not estimate renderer memory.
     std::shared_ptr<HistoryChange> CaptureRemoval(uint64_t resourceBytes);
-    // Production admission: measure the complete target resources on every
-    // Prepare (initial deletion, undo and redo). Unknown resources reject.
-    // The journal uses the candidate charge, including growth since capture.
+    // Recompute the journal charge in both directions. A file-backed model
+    // contributes its source path, editable state and transition bookkeeping.
+    // Pathless models and accessories retain full resource accounting.
     std::shared_ptr<HistoryChange> CaptureRemoval();
     static std::shared_ptr<HistoryChange> CaptureRemovalBatch(const Objects&);
     // The loader holds the scene mutation gate and has not published UI/dirty

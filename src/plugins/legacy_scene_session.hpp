@@ -27,6 +27,7 @@ public:
     LegacySceneSession(MMDApp&, SharedHistory&, Capture = {});
     enum class Scope { Migration, Ordinary };
     LegacySceneSession(MMDApp&, SharedHistory&, Scope, Capture = {});
+    LegacySceneSession(MMDApp&, SharedHistory*, Scope, LegacyMmdLayout);
     bool UsesHistory() const noexcept;
     // Owner-thread CPU snapshot used by legacy Effect worker callbacks.
     std::shared_ptr<const LegacySceneMemory> FreezeWorkerScene() const;
@@ -41,6 +42,16 @@ public:
     // The outer callback supplies the journal intent; nested callbacks cannot
     // promote an adjustment to an explicit user commit.
     MmsResult Begin(SharedHistory::NativeIntent = SharedHistory::NativeIntent::Adjustment) noexcept;
+    // Only for a top-level keyboard notification to a cached-root reader.
+    // This does not authorize arbitrary scene writes or a key registration.
+    bool PrepareKeyboardInput(bool allow) noexcept;
+    enum class MouseAction { Press, Move, Release };
+    // Drag previews borrow the main window's existing capture. Only release
+    // attempts to publish an adjustment to the ordinary journal.
+    bool PrepareMouseInput(MouseAction, bool eligible = true) noexcept;
+    bool PrepareMouseCancel() noexcept;
+    bool CameraDragCurrent() const noexcept;
+    void CancelCameraDrag() noexcept;
     // Outside an active callback, while preparing/publishing/retiring, and on
     // foreign threads, the getter returns null. In a read session capture is
     // lazy, and a cached view is refreshed when the getter is called again.

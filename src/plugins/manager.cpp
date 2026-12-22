@@ -1,11 +1,15 @@
 #include "manager.hpp"
+#include "layer_contract.hpp"
 #include "dx12_postprocess_host.hpp"
 #include "dx12_readback_host.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include <mms/settings.h>
+#include <mms/recovery.h>
 #include "mikumikustudio/mme_render_startup.hpp"
 #include "ui_preferences_file.hpp"
+#include "ui_input.hpp"
+#include "pose_spans.hpp"
 #include "edit_store.hpp"
 #include "ui_refresh_binding.hpp"
 #include "ui_property_refresh.hpp"
@@ -26,27 +30,48 @@
 #include <mms/events.h>
 #include <mms/tasks.h>
 #include <mms/ui_style.h>
+#include <mms/ui_keymap.h>
+#include <mms/ui_overlay.h>
+#include <mms/ui_progress.h>
+#include "localization_service.hpp"
+#include "mikumikustudio/progress_dialog.hpp"
 #include <mms/ui_canvas.h>
+#include <mms/ui_input.h>
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+#include <mms/ui_gesture.h>
+#endif
+#include <mms/ui_workspace.h>
+#include <mms/ui_shell.h>
 #include <mms/animation_time.h>
+#include <mms/bone_curve_edit.h>
 #include <mms/topology.h>
 #include <mms/schema_data.h>
 #include <mms/format_provider.h>
-#include <mms/compute_deformer.h>
+#include <mms/dx12_deformer.h>
 #include <mms/animation_layers.h>
 #include <mms/parameter_tracks.h>
 #include "mikumikustudio/frame_limits.hpp"
 #include <wrl/client.h>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <limits>
 #include <mutex>
 #include <numeric>
+#include <set>
 #include <thread>
 #include <utility>
 
 namespace mikumikustudio::plugins {
 namespace {
+// Providers can register before a device exists. This bit describes the
+// compiled dispatch path, independent of the current viewport and export mode.
+#if MMD_ENABLE_DX12
+constexpr bool kDx12Deformers = true;
+#else
+constexpr bool kDx12Deformers = false;
+#endif
 constexpr uint32_t kDx12VideoExportModes = MMS_DX12_VIDEO_EXPORT_OPAQUE | MMS_DX12_VIDEO_EXPORT_ALPHA |
     MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_OPAQUE | MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_ALPHA |
     MMS_DX12_VIDEO_EXPORT_STILL_OPAQUE | MMS_DX12_VIDEO_EXPORT_STILL_ALPHA;
@@ -220,8 +245,12 @@ struct Manager::Impl {
     struct Instance {
         Impl* host;
         UiClient ui;
+        bool inputAllowed = false;
+        bool boneCurveEditAllowed = false;
         SceneClient scene;
         StorageClient storage;
+        MmsRecoveryCheckV1 recoveryCheck = nullptr;
+        void* recoveryContext = nullptr;
         MmsProjectEffectsProviderV1 projectEffects{};
         uint64_t projectEffectsId = 0;
         // Bound before required-service preflight; never populated from an ABI argument.
@@ -230,6 +259,7 @@ struct Manager::Impl {
         EditClient edit;
         RefreshClient refresh{nullptr, {}};
         RenderService::Client render;
+        LocalizationService::Client localization;
         Dx12ReadbackHost::Client readback;
         RenderImageStore::Client images;
         EvaluationStore::Client evaluation;
@@ -256,11 +286,14 @@ struct Manager::Impl {
         uint32_t dx12VideoModes = 0;
         MmsDx12ViewportRetireV1 dx12Retire = nullptr;
         void* dx12User = nullptr;
+        LayerContract layerContract;
+        std::vector<std::string> internalCapabilities;
         MmsDx12ViewportRecordV1 dx12LayerProducer = nullptr;
         MmsDx12ViewportRetireV1 dx12LayerProducerRetire = nullptr;
         void* dx12LayerProducerUser = nullptr;
         int32_t dx12LayerProducerOrder = 0;
         uint64_t dx12LayerProducerGeneration = 0;
+        uint64_t dx12ExportLayerGeneration = 0;
         MmsDx12ViewportCarrierV1 dx12CarrierFilter = nullptr;
         void* dx12CarrierUser = nullptr;
         MmsDx12ViewportObjectCarriersV1 dx12ObjectCarriers = nullptr;
@@ -282,6 +315,7 @@ struct Manager::Impl {
         HMODULE internalModule = nullptr;
         bool started = false, stopFailed = false, stopSucceeded = false;
         bool trustedHostBridge = false;
+        bool poseRead = false, poseEdit = false, poseBatchEdit = false, poseKeysEdit = false, poseFlagsEdit = false;
         // Last device notification this plugin was given. RecordDevice* never
         // touches these; only FlushDeviceEvents advances a cursor, right before
         // the matching onEvent call, so an exception still counts as attempted.
@@ -299,6 +333,10 @@ struct Manager::Impl {
         const RefreshClient* refreshCause = nullptr;
     };
     static constexpr uint64_t kSupportedEventMask = (1ull << 17) - 2ull;
+    static constexpr uint64_t kTimelineSelectionMask = 1ull << MMS_EVENT_TIMELINE_SELECTION_CHANGED;
+    static constexpr uint64_t kModelSelectionMask = 1ull << MMS_EVENT_MODEL_SELECTION_CHANGED;
+    static constexpr uint64_t kRowSelectionMask = 1ull << MMS_EVENT_ROW_SELECTION_CHANGED;
+    static constexpr uint64_t kSelectionEventMask = kTimelineSelectionMask | kModelSelectionMask | kRowSelectionMask;
     static constexpr uint32_t kMaxEventSubsPerPlugin = 64u;
     static constexpr uint32_t kMaxBudgetedTasksPerPlugin = 64u;
     static constexpr uint64_t kMaxBudgetedTaskBytesPerPlugin = 64ull * 1024ull * 1024ull;
@@ -320,6 +358,67 @@ struct Manager::Impl {
         MmsHandle canvas = 0;
     };
     std::map<MmsHandle, std::shared_ptr<UiCanvas>> uiCanvases;
+    uint64_t themeRevision = 1;
+    Instance* themeOverrideOwner = nullptr;
+    MmsUiThemeOverrideV1 themeOverride{};
+    struct KeymapEntry {
+        MmsHandle handle = 0;
+        Instance* owner = nullptr;
+        MmsUiKeyBindingV1 binding{};
+    };
+    struct KeymapOverride {
+        uint32_t virtualKey = 0;
+        uint32_t modifiers = 0;
+    };
+    std::vector<KeymapEntry> keymapBindings;
+    std::map<std::pair<std::string, std::string>, KeymapOverride> keymapOverrides;
+    std::vector<std::string> keymapActiveScopes{"global"};
+    uint64_t keymapRevision = 1;
+    MmsHandle nextKeymapHandle = 1;
+    using KeymapChord = std::pair<uint32_t, uint32_t>;
+    struct KeymapChoice {
+        std::set<std::string> commands;
+        size_t winner = 0;
+        void Add(const std::vector<MmsUiKeyBindingV1>& rows) {
+            const auto& b = rows.back();
+            const auto& best = rows[winner];
+            const auto user = b.flags & MMS_UI_KEYMAP_FLAG_USER_OVERRIDE;
+            const auto bestUser = best.flags & MMS_UI_KEYMAP_FLAG_USER_OVERRIDE;
+            if (commands.empty() || user > bestUser || (user == bestUser && b.priority > best.priority))
+                winner = rows.size() - 1;
+            commands.emplace(b.commandId);
+        }
+    };
+    struct KeymapBucket { KeymapChoice all, text; };
+    struct KeymapIndex {
+        std::vector<MmsUiKeyBindingV1> rows;
+        std::map<std::string, std::map<KeymapChord, KeymapBucket>> scopes;
+    };
+    std::unique_ptr<KeymapIndex> keymapIndex;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    struct OverlayWindow;
+    bool writingOverlay = false;
+#endif
+    struct OverlayEntry {
+        MmsHandle handle = 0;
+        Instance* owner = nullptr;
+        uint32_t mode = 0;
+        uint32_t flags = 0;
+        int32_t x = 0, y = 0;
+        uint32_t width = 0, height = 0;
+        uint32_t dpi = 96;
+        uint32_t zOrder = 0;
+        uint64_t frameRevision = 1;
+        void* restoreContext = nullptr;
+        void (MMS_CALL *onRestoreEditor)(void*, uint32_t) = nullptr;
+        std::vector<uint8_t> pixels;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        std::unique_ptr<OverlayWindow> window;
+#endif
+    };
+    std::vector<OverlayEntry> uiOverlays;
+    uint64_t overlayRevision = 1;
+    MmsHandle nextOverlayHandle = 1;
     std::map<MmsHandle, CanvasLease> canvasLeases;
     MmsHandle nextUiCanvas = 1;
     MmsHandle nextCanvasLease = 1;
@@ -327,6 +426,11 @@ struct Manager::Impl {
     static constexpr uint32_t kMaxTopologyEntriesPerMap = 65536u;
     static constexpr uint32_t kMaxSchemasPerPlugin = 64u;
     static constexpr uint64_t kMaxSchemaBlockBytes = 32ull * 1024ull * 1024ull;
+    static constexpr uint32_t kMaxSchemaBlocks = 4096u, kMaxSchemaNameBytes = 256u;
+    // MMSD v1 stores a 16-byte header plus a fixed record and two names per block.
+    // Framing is bounded separately from the sum of the payloads.
+    static constexpr uint64_t kMaxSchemaBlobBytes = kMaxSchemaBlockBytes + 16ull +
+        kMaxSchemaBlocks * (24ull + 2ull * kMaxSchemaNameBytes);
     struct MmsIdLess {
         bool operator()(const MmsId& a, const MmsId& b) const noexcept {
             return a.hi != b.hi ? a.hi < b.hi : a.lo < b.lo;
@@ -380,7 +484,8 @@ struct Manager::Impl {
     std::map<MmsHandle, std::shared_ptr<TopologyLease>> topologyLeases;
     MmsHandle nextTopologyMap = 1, nextTopologyLease = 1;
     std::map<std::string, SchemaRecord> dataSchemas;
-    std::map<DataBlockKey, DataBlockRecord> dataBlocks;
+    using DataBlocks = std::map<DataBlockKey, DataBlockRecord>;
+    DataBlocks dataBlocks;
     std::map<MmsHandle, std::shared_ptr<DataBlockLease>> dataBlockLeases;
     MmsHandle nextDataSchema = 1, nextDataLease = 1;
     static constexpr uint32_t kMaxFormatProvidersPerPlugin = 32u;
@@ -411,7 +516,6 @@ struct Manager::Impl {
     struct DeformerRecord {
         Instance* owner = nullptr;
         MmsHandle handle = 0;
-        std::string deformerId;
         uint32_t stage = 0;
         int32_t order = 0;
         uint32_t flags = 0;
@@ -422,7 +526,64 @@ struct Manager::Impl {
     std::map<std::string, FormatProviderRecord> formatProviders;
     std::map<MmsHandle, std::shared_ptr<FormatEnumLease>> formatLeases;
     MmsHandle nextFormatProvider = 1, nextFormatLease = 1;
-    std::map<std::string, DeformerRecord> computeDeformers;
+    using DeformerEntry = std::shared_ptr<DeformerRecord>;
+    using DeformerChain = std::vector<DeformerEntry>;
+    struct DeformerStage { DeformerChain cpu, gpu; };
+    std::map<std::string, DeformerEntry> computeDeformers;
+    // UI-thread dispatch holds one snapshot across callbacks. A registration
+    // made from a callback is visible to nested evaluations, not this pass.
+    std::array<std::shared_ptr<DeformerStage>, MMS_DEFORMER_STAGE_POST_PHYSICS + 1> deformerStages;
+    void AddDeformer(const std::string& id, const DeformerRecord& record) {
+        auto& current = deformerStages[record.stage];
+        auto next = current ? std::make_shared<DeformerStage>(*current) : std::make_shared<DeformerStage>();
+        auto entry = std::make_shared<DeformerRecord>(record);
+        const auto append = [&](DeformerChain& chain) {
+            // Handles increase with registration, so ties follow the existing entries.
+            const auto at = std::upper_bound(chain.begin(), chain.end(), record.order,
+                [](int32_t order, const DeformerEntry& item) { return order < item->order; });
+            chain.insert(at, entry);
+        };
+        if (record.evaluate) append(next->cpu);
+        if (record.flags & MMS_DEFORMER_FLAG_GPU_DX12) append(next->gpu);
+        computeDeformers.emplace(id, std::move(entry));
+        current = std::move(next);
+    }
+    void RemoveDeformer(const DeformerEntry& entry) {
+        auto& current = deformerStages[entry->stage];
+        if (current.use_count() > 1) current = std::make_shared<DeformerStage>(*current);
+        // A withdrawn callback's context can be released immediately. Old
+        // snapshots retain the record but must never call it again.
+        entry->owner = nullptr;
+        for (auto* chain : {&current->cpu, &current->gpu})
+            chain->erase(std::remove(chain->begin(), chain->end(), entry), chain->end());
+        if (current->cpu.empty() && current->gpu.empty()) current.reset();
+    }
+    MmsResult DispatchGpuDeformers(uint32_t stage, const MmsDx12DeformerFrameV1& frame) noexcept {
+        if (!kDx12Deformers) return MMS_E_UNSUPPORTED;
+        const auto snapshot = deformerStages[stage];
+        if (!snapshot || snapshot->gpu.empty()) return MMS_OK;
+        ++active;
+        bool recorded = false;
+        MmsResult result = MMS_OK;
+        for (const auto& entry : snapshot->gpu) {
+            if (!entry->owner || entry->owner->stopping.load()) continue;
+            if (recorded) {
+                D3D12_RESOURCE_BARRIER uav{};
+                uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                uav.UAV.pResource = frame.vertexBuffer;
+                frame.commands->ResourceBarrier(1, &uav);
+            }
+            result = Boundary([&] { return entry->evaluateGpuDx12(entry->context, &frame); });
+            if (result != MMS_OK) break;
+            recorded = true;
+        }
+        --active;
+        return result;
+    }
+    struct DeformerBuffers {
+        std::vector<float> curPos, nextPos, curNorm, nextNorm;
+        bool borrowed = false;
+    } deformerBuffers;
     MmsHandle nextComputeDeformer = 1;
     struct AnimClipRecord {
         MmsHandle handle = 0;
@@ -470,6 +631,8 @@ struct Manager::Impl {
         void* context = nullptr;
         void (MMS_CALL *onEvent)(void*, const MmsEventV1*) = nullptr;
         uint64_t delivered = 0, dropped = 0, lastSequence = 0;
+        uint64_t deviceLossEpoch = 0, deviceRestoredGeneration = 0;
+        uint64_t observedSelection = 0, observedModelSelection = 0, observedRowSelection = 0;
         bool active = true;
     };
     struct BudgetedTask {
@@ -527,6 +690,7 @@ struct Manager::Impl {
         const MmsDx12SceneTargetsV1* outputs = nullptr;
         const MmsSpan* postprocessImages = nullptr;
         const MmsDx12VideoSampleInfoV1* video = nullptr;
+        bool publishedLayer = false;
     } dx12Callback;
     std::function<bool(bool)> dx12ViewportProjectChanged;
     const SamplerDefaults* samplerSnapshot = nullptr;
@@ -534,11 +698,20 @@ struct Manager::Impl {
     HWND dx12EditorWindow = nullptr;
     Instance* dx12EditorOwner = nullptr;
     std::function<bool()> dx12MaterialRedraw;
-    bool selectingDx12Material = false;
+    Instance* selectingDx12Material = nullptr;
     bool dispatchingDx12Postprocess = false;
     std::vector<Instance*> dx12PostprocessClients;
     std::vector<Instance*> dx12LayerProducerClients;
-    std::vector<MmsDx12FrameLayerV1> dx12FrameLayers;
+    LayerSchedule<Instance> dx12LayerSchedule;
+    bool dx12LayerScheduleDirty = true;
+    bool dx12LayerProducersDirty = false;
+    bool retiringDx12Layer = false;
+    std::array<MmsDx12FrameLayerV1, MMS_DX12_FRAME_LAYER_MAX> dx12FrameLayers{};
+    std::array<uint32_t, MMS_DX12_FRAME_LAYER_MAX> dx12LayerOrder{};
+    // Zero denotes a publication outside the current layer recording.
+    std::array<size_t, MMS_DX12_FRAME_LAYER_MAX> dx12LayerWriters{};
+    size_t dx12RecordingWriter = 0;
+    uint32_t dx12LayerCount = 0;
     static MmsResult SetDx12MaterialSelector(void* context, MmsDx12MaterialSelectV1 select,
                                             void* user) {
         auto& client = *static_cast<Instance*>(context);
@@ -612,6 +785,19 @@ struct Manager::Impl {
     InputRequest* inputRequest = nullptr;
     bool forwardingEdit = false, loadAttempted = false, notifyingEdit = false;
     std::function<void()> editPublished;
+    LocalPoseRead readLocalBones;
+    LocalPoseApply applyLocalBones;
+    BoneKeyRead readBoneKeys;
+    MorphKeyRead readMorphKeys;
+    TrackStateRead readTrackStates;
+    DisplayKeyRead readDisplayKeys;
+    LocalMorphRead readLocalMorphs;
+    PoseBatchApply applyPoseBatch;
+    BoneKeysApply applyBoneKeys;
+    MorphKeysApply applyMorphKeys;
+    DisplayKeysApply applyDisplayKeys;
+    DisplayKeysPreview previewDisplayKeys;
+    bool samplingPose = false;
     std::function<MmsResult(MmsObjectRef)> removeSceneAccessory;
     std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importSceneAccessory;
     std::function<MmsResult(MmsObjectRef)> removeSceneModel;
@@ -637,8 +823,10 @@ struct Manager::Impl {
     bool deviceLost = false, deviceEventsPending = false;
     static constexpr UINT kDrain = WM_APP + 1;
     static constexpr UINT kRefreshDrain = WM_APP + 2;
+    static constexpr UINT kSelectionDrain = WM_APP + 3;
     static constexpr UINT_PTR kTaskRetry = 0x4d4d5371;
     static constexpr UINT_PTR kRefreshRetry = 0x4d4d5372;
+    static constexpr UINT_PTR kSelectionRetry = 0x4d4d5373;
     std::function<bool()> refreshGuard;
 
     Impl(fs::path user, Log output, std::function<void()> changed, bool fallback, std::shared_ptr<SceneStore> sceneStore, bool unifiedSettings,
@@ -655,6 +843,19 @@ struct Manager::Impl {
         if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) throw std::runtime_error("plugin dispatcher class");
         wake = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, this);
         if (!wake) throw std::runtime_error("plugin dispatcher window");
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        registry.Input().SetHudOverlayResolver([this](UiClient& c, MmsHandle overlay, HudSurface& out) {
+            return ResolveHudOverlay(c, overlay, out);
+        });
+#endif
+        registry.Input().SetCurveCommandGate([this] {
+            // Nested commands from tasks, rendering and storage callbacks
+            // cannot acquire a direct command's authority to edit the scene.
+            return !closing && !active && !editCallOwner && !physics_solver::Busy() &&
+                !dispatchingDx12Postprocess && !dx12Callback.client && !selectingDx12Material &&
+                !render.InCallback() && !notifyingEdit && !storage.InCallback() && !storage.Prepared() &&
+                (!edits || (!edits->InCallback() && !edits->HasPending()));
+        });
         registry.SetLayoutChanged([this](uint64_t revision) { layoutChanged = true; layoutRevision = revision; });
         registry.Refresh().SetWake([this] { return PostMessageW(wake, kRefreshDrain, 0, 0) != FALSE; });
         registry.SetPropertyStageBridge([this](UiClient& client, MmsHandle transaction,
@@ -727,6 +928,7 @@ struct Manager::Impl {
             });
         }
     }
+#include "timeline_selection_events.inc"
     MmsEventSubscriptionApiV1 EventApi(Instance& client) {
         MmsEventSubscriptionApiV1 api{}; api.h = Header<MmsEventSubscriptionApiV1>(); api.context = &client;
         api.getCapabilities = [](void* p, MmsEventCapabilitiesV1* out) -> MmsResult {
@@ -735,7 +937,8 @@ struct Manager::Impl {
                 if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                 if (!out || out->h.size < sizeof(MmsEventCapabilitiesV1)) return MMS_E_ARGUMENT;
                 if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
-                *out = {Header<MmsEventCapabilitiesV1>(), kSupportedEventMask, kMaxEventSubsPerPlugin, 0u, 0u, 0u};
+                const auto mask = kSupportedEventMask | host.SelectionMask(i);
+                *out = {Header<MmsEventCapabilitiesV1>(), mask, kMaxEventSubsPerPlugin, 0u, 0u, 0u};
                 return MMS_OK;
             });
         };
@@ -743,11 +946,14 @@ struct Manager::Impl {
             return Boundary([&]() -> MmsResult {
                 auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
                 if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
-                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                if (host.closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
                 if (host.registry.InCallback()) return MMS_E_BUSY;
                 if (!desc || !out || desc->h.size != sizeof(*desc) || desc->flags || desc->reserved ||
-                    !desc->eventMask || (desc->eventMask & ~kSupportedEventMask) || !desc->onEvent) return MMS_E_ARGUMENT;
+                    !desc->eventMask || (desc->eventMask & ~(kSupportedEventMask | kSelectionEventMask)) ||
+                    !desc->onEvent) return MMS_E_ARGUMENT;
                 if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
+                const auto selections = desc->eventMask & kSelectionEventMask;
+                if (selections && (selections & ~host.SelectionMask(i))) return MMS_E_UNSUPPORTED;
                 uint32_t count = 0;
                 for (const auto& [h, s] : host.eventSubs) if (s->owner == &i && s->active) ++count;
                 if (count >= kMaxEventSubsPerPlugin) return MMS_E_BUSY;
@@ -755,7 +961,17 @@ struct Manager::Impl {
                 auto sub = std::make_shared<EventSub>();
                 sub->owner = &i; sub->handle = handle; sub->eventMask = desc->eventMask;
                 sub->context = desc->context; sub->onEvent = desc->onEvent; sub->active = true;
+                // A subscription added after a loss must not replay it on restore.
+                sub->deviceLossEpoch = i.deviceLossEpoch;
+                sub->deviceRestoredGeneration = i.deviceRestoredGeneration;
                 host.eventSubs.emplace(handle, std::move(sub));
+                if (selections) {
+                    if (selections & kTimelineSelectionMask) ++host.keySelection.listeners;
+                    if (selections & kModelSelectionMask) ++host.modelSelection.listeners;
+                    if (selections & kRowSelectionMask) ++host.rowSelection.listeners;
+                    host.MarkSelectionDirty(selections);
+                    host.RetrySelectionPost();
+                }
                 *out = handle;
                 return MMS_OK;
             });
@@ -767,7 +983,7 @@ struct Manager::Impl {
                 if (host.registry.InCallback()) return MMS_E_BUSY;
                 auto it = host.eventSubs.find(handle);
                 if (it == host.eventSubs.end() || it->second->owner != &i) return MMS_E_NOT_FOUND;
-                it->second->active = false;
+                host.RetireSubscription(*it->second);
                 host.eventSubs.erase(it);
                 return MMS_OK;
             });
@@ -909,6 +1125,66 @@ struct Manager::Impl {
         ReleaseDC(nullptr, dc);
         return dpi > 0 ? uint32_t(dpi) : 96u;
     }
+    static bool QuerySystemHighContrast() noexcept {
+        HIGHCONTRASTW hc{};
+        hc.cbSize = sizeof(hc);
+        return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != 0 &&
+               (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    }
+    static bool QuerySystemReducedMotion() noexcept {
+        BOOL anim = TRUE;
+        if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0)) return false;
+        return anim == FALSE;
+    }
+    static bool IsDarkRgba(uint32_t rgba) noexcept {
+        const uint32_t r = rgba & 0xFFu, g = (rgba >> 8) & 0xFFu, b = (rgba >> 16) & 0xFFu;
+        return (r * 299u + g * 587u + b * 114u) < 128000u;
+    }
+    static MmsUiPaletteV1 DefaultSystemPalette() noexcept {
+        return {Header<MmsUiPaletteV1>(),
+            PackSysColorRgba(COLOR_WINDOW), PackSysColorRgba(COLOR_3DFACE),
+            PackSysColorRgba(COLOR_WINDOW), PackSysColorRgba(COLOR_WINDOWTEXT),
+            PackSysColorRgba(COLOR_GRAYTEXT), PackSysColorRgba(COLOR_HIGHLIGHT),
+            PackSysColorRgba(COLOR_HIGHLIGHTTEXT), PackSysColorRgba(COLOR_ACTIVEBORDER),
+            PackSysColorRgba(COLOR_HOTLIGHT), PackSysColorRgba(COLOR_GRAYTEXT)};
+    }
+    MmsUiThemeTokensV1 ResolveTheme() const noexcept {
+        const bool highContrast = QuerySystemHighContrast();
+        const bool reducedMotion = QuerySystemReducedMotion();
+        const MmsUiPaletteV1 sys = DefaultSystemPalette();
+        MmsUiThemeTokensV1 out{};
+        out.h = Header<MmsUiThemeTokensV1>();
+        out.themeRevision = themeRevision;
+        out.flags = (highContrast ? MMS_UI_THEME_HIGH_CONTRAST : 0u) |
+                    (reducedMotion ? MMS_UI_THEME_REDUCED_MOTION : 0u);
+        if (!highContrast && themeOverrideOwner) {
+            out.flags |= (themeOverride.flags & MMS_UI_THEME_DARK);
+            out.density = themeOverride.density;
+            out.source = MMS_UI_THEME_SOURCE_OVERRIDE;
+            out.popupBg = themeOverride.popupBg;
+            out.divider = themeOverride.divider;
+            out.success = themeOverride.success;
+            out.warning = themeOverride.warning;
+            out.error = themeOverride.error;
+            out.radiusSmallDip = themeOverride.radiusSmallDip;
+            out.radiusMediumDip = themeOverride.radiusMediumDip;
+            out.palette = themeOverride.palette;
+            out.palette.h = Header<MmsUiPaletteV1>();
+        } else {
+            if (IsDarkRgba(sys.windowBg)) out.flags |= MMS_UI_THEME_DARK;
+            out.density = MMS_UI_DENSITY_STANDARD;
+            out.source = highContrast ? MMS_UI_THEME_SOURCE_HIGH_CONTRAST : MMS_UI_THEME_SOURCE_HOST_DEFAULT;
+            out.popupBg = sys.windowBg;
+            out.divider = sys.border;
+            out.success = 0xFF388E3Cu;
+            out.warning = 0xFF0098F5u;
+            out.error = 0xFF2F2FD3u;
+            out.radiusSmallDip = 4.0f;
+            out.radiusMediumDip = 6.0f;
+            out.palette = sys;
+        }
+        return out;
+    }
     MmsUiStyleApiV1 StyleApi(Instance& client) {
         MmsUiStyleApiV1 api{}; api.h = Header<MmsUiStyleApiV1>(); api.context = &client;
         api.getMetrics = [](void* p, MmsUiStyleMetricsV1* out) -> MmsResult {
@@ -929,12 +1205,7 @@ struct Manager::Impl {
                 if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                 if (!out || out->h.size < sizeof(MmsUiPaletteV1)) return MMS_E_ARGUMENT;
                 if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
-                *out = {Header<MmsUiPaletteV1>(),
-                    PackSysColorRgba(COLOR_WINDOW), PackSysColorRgba(COLOR_3DFACE),
-                    PackSysColorRgba(COLOR_WINDOW), PackSysColorRgba(COLOR_WINDOWTEXT),
-                    PackSysColorRgba(COLOR_GRAYTEXT), PackSysColorRgba(COLOR_HIGHLIGHT),
-                    PackSysColorRgba(COLOR_HIGHLIGHTTEXT), PackSysColorRgba(COLOR_ACTIVEBORDER),
-                    PackSysColorRgba(COLOR_HOTLIGHT), PackSysColorRgba(COLOR_GRAYTEXT)};
+                *out = host.ResolveTheme().palette;
                 return MMS_OK;
             });
         };
@@ -953,6 +1224,510 @@ struct Manager::Impl {
                 if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                 if (!outDip || !std::isfinite(px)) return MMS_E_ARGUMENT;
                 *outDip = px * (96.0f / float(QuerySystemDpi()));
+                return MMS_OK;
+            });
+        };
+        api.getTheme = [](void* p, MmsUiThemeTokensV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!out || out->h.size < sizeof(MmsUiThemeTokensV1)) return MMS_E_ARGUMENT;
+                if (out->h.major != 1 || out->h.minor != 0) return MMS_E_VERSION;
+                *out = host.ResolveTheme();
+                return MMS_OK;
+            });
+        };
+        api.setThemeOverride = [](void* p, const MmsUiThemeOverrideV1* ov) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (i.stopping) return MMS_E_NOT_READY;
+                if (!ov || ov->h.size != sizeof(MmsUiThemeOverrideV1)) return MMS_E_ARGUMENT;
+                if (ov->h.major != 1 || ov->h.minor != 0) return MMS_E_VERSION;
+                if (ov->palette.h.size != sizeof(MmsUiPaletteV1)) return MMS_E_ARGUMENT;
+                if (ov->palette.h.major != 1 || ov->palette.h.minor != 0) return MMS_E_VERSION;
+                if ((ov->flags & ~MMS_UI_THEME_DARK) != 0u || ov->reserved != 0u ||
+                    ov->density > MMS_UI_DENSITY_SPACIOUS ||
+                    !std::isfinite(ov->radiusSmallDip) || ov->radiusSmallDip < 0.0f || ov->radiusSmallDip > 64.0f ||
+                    !std::isfinite(ov->radiusMediumDip) || ov->radiusMediumDip < 0.0f || ov->radiusMediumDip > 64.0f)
+                    return MMS_E_ARGUMENT;
+                if (host.themeOverrideOwner && host.themeOverrideOwner != &i) return MMS_E_CONFLICT;
+                host.themeOverrideOwner = &i;
+                host.themeOverride = *ov;
+                ++host.themeRevision;
+                return MMS_OK;
+            });
+        };
+        api.clearThemeOverride = [](void* p) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.themeOverrideOwner != &i) return MMS_E_NOT_FOUND;
+                host.themeOverrideOwner = nullptr;
+                host.themeOverride = {};
+                ++host.themeRevision;
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    static bool ValidKeymapToken(const char* buf, size_t maxBytes, std::string& out) {
+        if (!buf) return false;
+        const size_t len = strnlen(buf, maxBytes);
+        if (!len || len >= maxBytes) return false;
+        out.assign(buf, len);
+        return true;
+    }
+    static bool ValidKeymapString(MmsString s, std::string& out) {
+        if (!s.data || !s.bytes || s.bytes >= MMS_UI_KEYMAP_ID_MAX) return false;
+        std::string_view sv(s.data, s.bytes);
+        if (sv.find('\0') != std::string_view::npos) return false;
+        out.assign(sv.data(), sv.size());
+        return true;
+    }
+    static bool ValidKeymapChord(uint32_t key, uint32_t mods) noexcept {
+        constexpr uint32_t known = MMS_UI_KEYMOD_CTRL | MMS_UI_KEYMOD_SHIFT | MMS_UI_KEYMOD_ALT | MMS_UI_KEYMOD_META;
+        if (!key || key > 255) return false;
+        if (!(mods & ~known)) return true;
+        return key == VK_LBUTTON && !(mods & ~MMS_UI_KEYMOD_FUNCTION_MASK) &&
+            mods >= MMS_UI_KEYMOD_FUNCTION(1) && mods <= MMS_UI_KEYMOD_FUNCTION(24);
+    }
+    static bool HasCommandModifier(uint32_t mods) noexcept {
+        return (mods & (MMS_UI_KEYMOD_CTRL | MMS_UI_KEYMOD_ALT | MMS_UI_KEYMOD_META)) != 0;
+    }
+    static KeymapChord PrefixCounterpart(uint32_t key, uint32_t mods) noexcept {
+        if (!mods && key >= VK_F1 && key <= VK_F24)
+            return {VK_LBUTTON, MMS_UI_KEYMOD_FUNCTION(key - VK_F1 + 1)};
+        if (key == VK_LBUTTON && (mods & MMS_UI_KEYMOD_FUNCTION_MASK))
+            return {VK_F1 + (mods >> 8) - 1, 0};
+        return {};
+    }
+    void KeymapBindingsChanged() noexcept {
+        ++keymapRevision;
+        keymapIndex.reset();
+    }
+    // Keep query order intact. Scope changes only select between precomputed
+    // candidates, so repeated resolveKey calls need no allocation or row scan.
+    const KeymapIndex& EffectiveKeymap() {
+        if (keymapIndex) return *keymapIndex;
+        auto index = std::make_unique<KeymapIndex>();
+        index->rows.reserve(keymapBindings.size());
+        for (const auto& entry : keymapBindings) {
+            auto b = entry.binding;
+            const auto ov = keymapOverrides.find({b.commandId, b.scope});
+            if (ov != keymapOverrides.end()) {
+                if (!ov->second.virtualKey) continue;
+                b.virtualKey = ov->second.virtualKey;
+                b.modifiers = ov->second.modifiers;
+                b.flags |= MMS_UI_KEYMAP_FLAG_USER_OVERRIDE;
+            }
+            index->rows.push_back(b);
+            auto& bucket = index->scopes[b.scope][{b.virtualKey, b.modifiers}];
+            bucket.all.Add(index->rows);
+            if (HasCommandModifier(b.modifiers) && (b.flags & MMS_UI_KEYMAP_FLAG_ALLOW_IN_TEXT_INPUT))
+                bucket.text.Add(index->rows);
+        }
+        for (auto& b : index->rows) {
+            const auto& scope = index->scopes.at(b.scope);
+            if (scope.at({b.virtualKey, b.modifiers}).all.commands.size() > 1)
+                b.flags |= MMS_UI_KEYMAP_FLAG_CONFLICT;
+            const auto prefix = PrefixCounterpart(b.virtualKey, b.modifiers);
+            if (!prefix.first) continue;
+            const auto other = scope.find(prefix);
+            if (other == scope.end()) continue;
+            const auto& commands = other->second.all.commands;
+            if (commands.size() > 1 || !commands.count(b.commandId))
+                b.flags |= MMS_UI_KEYMAP_FLAG_PREFIX_CONFLICT;
+        }
+        keymapIndex = std::move(index);
+        return *keymapIndex;
+    }
+    MmsUiKeymapApiV1 KeymapApi(Instance& client) {
+        MmsUiKeymapApiV1 api{}; api.h = Header<MmsUiKeymapApiV1>(); api.context = &client;
+        api.registerBinding = [](void* p, const MmsUiKeyBindingV1* binding, MmsHandle* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!binding || !out || binding->h.size != sizeof(MmsUiKeyBindingV1) ||
+                    binding->h.major != 1 || binding->h.minor != 0)
+                    return MMS_E_ARGUMENT;
+                constexpr uint32_t kRegFlags = MMS_UI_KEYMAP_FLAG_ALLOW_IN_TEXT_INPUT | MMS_UI_KEYMAP_FLAG_REPEAT;
+                if (!ValidKeymapChord(binding->virtualKey, binding->modifiers) || (binding->flags & ~kRegFlags))
+                    return MMS_E_ARGUMENT;
+                if ((binding->flags & MMS_UI_KEYMAP_FLAG_ALLOW_IN_TEXT_INPUT) && !HasCommandModifier(binding->modifiers))
+                    return MMS_E_ARGUMENT;
+                std::string cmd, sc;
+                if (!ValidKeymapToken(binding->commandId, MMS_UI_KEYMAP_ID_MAX, cmd) ||
+                    !ValidKeymapToken(binding->scope, MMS_UI_KEYMAP_ID_MAX, sc))
+                    return MMS_E_ARGUMENT;
+                if (host.keymapBindings.size() >= MMS_UI_KEYMAP_MAX_BINDINGS) return MMS_E_MEMORY;
+                MmsUiKeyBindingV1 stored = *binding;
+                stored.h = Header<MmsUiKeyBindingV1>();
+                const MmsHandle handle = host.nextKeymapHandle++;
+                host.keymapBindings.push_back(KeymapEntry{handle, &i, stored});
+                host.KeymapBindingsChanged();
+                *out = handle;
+                return MMS_OK;
+            });
+        };
+        api.unregisterBinding = [](void* p, MmsHandle handle) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!handle) return MMS_E_ARGUMENT;
+                auto it = std::find_if(host.keymapBindings.begin(), host.keymapBindings.end(),
+                    [handle](const KeymapEntry& e) { return e.handle == handle; });
+                if (it == host.keymapBindings.end()) return MMS_E_NOT_FOUND;
+                if (it->owner != &i) return MMS_E_ARGUMENT;
+                host.keymapBindings.erase(it);
+                host.KeymapBindingsChanged();
+                return MMS_OK;
+            });
+        };
+        api.setActiveScopes = [](void* p, const MmsString* scopes, uint32_t count) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (count > MMS_UI_KEYMAP_MAX_SCOPES || (count && !scopes)) return MMS_E_ARGUMENT;
+                std::vector<std::string> next;
+                next.reserve(count);
+                for (uint32_t idx = 0; idx < count; ++idx) {
+                    std::string sc;
+                    if (!ValidKeymapString(scopes[idx], sc)) return MMS_E_ARGUMENT;
+                    next.push_back(std::move(sc));
+                }
+                host.keymapActiveScopes = std::move(next);
+                ++host.keymapRevision;
+                return MMS_OK;
+            });
+        };
+        api.resolveKey = [](void* p, uint32_t virtualKey, uint32_t modifiers, MmsUiKeyResolveResultV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!out || out->h.size != sizeof(MmsUiKeyResolveResultV1) ||
+                    out->h.major != 1 || out->h.minor != 0 || !ValidKeymapChord(virtualKey, modifiers))
+                    return MMS_E_ARGUMENT;
+                MmsUiKeyResolveResultV1 res{};
+                res.h = Header<MmsUiKeyResolveResultV1>();
+                res.keymapRevision = host.keymapRevision;
+                const bool textInputActive = std::any_of(host.keymapActiveScopes.begin(), host.keymapActiveScopes.end(),
+                    [](const std::string& sc) { return sc == "text_input"; });
+                if (textInputActive && !HasCommandModifier(modifiers)) {
+                    *out = res;
+                    return MMS_OK;
+                }
+                const auto& index = host.EffectiveKeymap();
+                for (const auto& scope : host.keymapActiveScopes) {
+                    const auto layer = index.scopes.find(scope);
+                    if (layer == index.scopes.end()) continue;
+                    const auto chord = layer->second.find({virtualKey, modifiers});
+                    if (chord == layer->second.end()) continue;
+                    const auto& choice = textInputActive ? chord->second.text : chord->second.all;
+                    if (choice.commands.empty()) continue;
+                    const auto& winner = index.rows[choice.winner];
+                    res.matched = 1;
+                    res.conflictCount = uint32_t(choice.commands.size() - 1);
+                    res.flags = winner.flags & ~MMS_UI_KEYMAP_FLAG_CONFLICT;
+                    if (res.conflictCount) res.flags |= MMS_UI_KEYMAP_FLAG_CONFLICT;
+                    std::memcpy(res.commandId, winner.commandId, sizeof(res.commandId));
+                    std::memcpy(res.scope, winner.scope, sizeof(res.scope));
+                    break;
+                }
+                *out = res;
+                return MMS_OK;
+            });
+        };
+        api.queryBindings = [](void* p, MmsString scopeFilter, MmsUiKeyBindingV1* out,
+                               uint32_t capacity, uint32_t* count, uint64_t* revision) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!count || (capacity && !out)) return MMS_E_ARGUMENT;
+                std::string filter;
+                if (scopeFilter.bytes) {
+                    if (!ValidKeymapString(scopeFilter, filter)) return MMS_E_ARGUMENT;
+                }
+                const auto& rows = host.EffectiveKeymap().rows;
+                const auto include = [&](const auto& b) { return filter.empty() || filter == b.scope; };
+                const auto total = uint32_t(std::count_if(rows.begin(), rows.end(), include));
+                *count = total;
+                if (revision) *revision = host.keymapRevision;
+                if (!out && !capacity) return MMS_OK;
+                if (capacity < total) return MMS_E_MEMORY;
+                if (total) std::copy_if(rows.begin(), rows.end(), out, include);
+                return MMS_OK;
+            });
+        };
+        api.setUserOverride = [](void* p, MmsString rawCmd, MmsString rawScope,
+                                 uint32_t virtualKey, uint32_t modifiers) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if ((virtualKey || modifiers) && !ValidKeymapChord(virtualKey, modifiers)) return MMS_E_ARGUMENT;
+                std::string cmd, sc;
+                if (!ValidKeymapString(rawCmd, cmd) || !ValidKeymapString(rawScope, sc)) return MMS_E_ARGUMENT;
+                host.keymapOverrides[{cmd, sc}] = KeymapOverride{virtualKey, modifiers};
+                host.KeymapBindingsChanged();
+                return MMS_OK;
+            });
+        };
+        api.clearUserOverride = [](void* p, MmsString rawCmd, MmsString rawScope) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                std::string cmd, sc;
+                if (!ValidKeymapString(rawCmd, cmd) || !ValidKeymapString(rawScope, sc)) return MMS_E_ARGUMENT;
+                const size_t erased = host.keymapOverrides.erase({cmd, sc});
+                if (!erased) return MMS_E_NOT_FOUND;
+                host.KeymapBindingsChanged();
+                return MMS_OK;
+            });
+        };
+        return api;
+    }
+    MmsUiProgressApiV1 ProgressApi(Instance& client) {
+        MmsUiProgressApiV1 api{};
+        api.h = Header<MmsUiProgressApiV1>();
+        api.context = &client;
+        api.begin = [](void* p, const MmsUiProgressDescV1* desc, MmsHandle* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!p || !desc || !out) return MMS_E_ARGUMENT;
+                auto& i = *static_cast<Instance*>(p);
+                auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                return progress_dialog::Begin(reinterpret_cast<uint64_t>(&i), *desc, *out, true);
+            });
+        };
+        api.update = [](void* p, MmsHandle handle, const MmsUiProgressUpdateV1* state) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!p || !state) return MMS_E_ARGUMENT;
+                auto& i = *static_cast<Instance*>(p);
+                auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                return progress_dialog::Update(reinterpret_cast<uint64_t>(&i), handle, *state);
+            });
+        };
+        api.end = [](void* p, MmsHandle handle, MmsResult finalResult, const char* finalTextUtf8) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!p) return MMS_E_ARGUMENT;
+                auto& i = *static_cast<Instance*>(p);
+                auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                return progress_dialog::End(reinterpret_cast<uint64_t>(&i), handle, finalResult, finalTextUtf8);
+            });
+        };
+        api.setTopmost = [](void* p, MmsHandle handle, uint32_t enabled) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                if (!p) return MMS_E_ARGUMENT;
+                auto& i = *static_cast<Instance*>(p);
+                auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
+                return progress_dialog::SetTopmost(reinterpret_cast<uint64_t>(&i), handle, enabled != 0);
+            });
+        };
+        return api;
+    }
+
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+#include "ui_overlay_window.inc"
+#endif
+    template<class F> static MmsResult WriteOverlay(void* context, F&& write) noexcept {
+        return Boundary([&]() -> MmsResult {
+            if (!context) return MMS_E_ARGUMENT;
+            auto& i = *static_cast<Instance*>(context);
+            auto& host = *i.host;
+            if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+            if (host.closing || i.stopping || i.ui.stopping) return MMS_E_NOT_READY;
+            if (host.writingOverlay || host.registry.InCallback() || host.registry.Input().Busy()) return MMS_E_BUSY;
+            // Win32 window management can deliver nested messages while a
+            // reference into uiOverlays is live. Reject edits and unloads.
+            OverlayWrite guard(host);
+#endif
+            return write(i, host);
+        });
+    }
+
+    MmsUiOverlayApiV1 OverlayApi(Instance& client) {
+        MmsUiOverlayApiV1 api{}; api.h = Header<MmsUiOverlayApiV1>(); api.context = &client;
+        api.createOverlay = [](void* p, const MmsUiOverlayDescV1* desc, MmsHandle* out) -> MmsResult {
+            return WriteOverlay(p, [&](Instance& i, Impl& host) -> MmsResult {
+                if (!desc || !out || desc->h.size != sizeof(MmsUiOverlayDescV1) ||
+                    desc->h.major != 1 || desc->h.minor != 0 || desc->reserved)
+                    return MMS_E_ARGUMENT;
+                constexpr uint32_t kKnownFlags =
+                    MMS_UI_OVERLAY_FLAG_VISIBLE | MMS_UI_OVERLAY_FLAG_CLICK_THROUGH |
+                    MMS_UI_OVERLAY_FLAG_TOPMOST | MMS_UI_OVERLAY_FLAG_PREMULTIPLIED_ARGB |
+                    MMS_UI_OVERLAY_FLAG_ALLOW_EXPORT;
+                if (desc->mode < MMS_UI_OVERLAY_CLIENT || desc->mode > MMS_UI_OVERLAY_DESKTOP_PET ||
+                    (desc->flags & ~kKnownFlags) ||
+                    desc->width < 1 || desc->width > MMS_UI_OVERLAY_MAX_DIM ||
+                    desc->height < 1 || desc->height > MMS_UI_OVERLAY_MAX_DIM)
+                    return MMS_E_ARGUMENT;
+                if (desc->mode == MMS_UI_OVERLAY_DESKTOP_PET && !desc->onRestoreEditor)
+                    return MMS_E_ARGUMENT;
+                if (host.uiOverlays.size() >= MMS_UI_OVERLAY_MAX_TOTAL) return MMS_E_MEMORY;
+                uint32_t ownedCount = 0;
+                for (const auto& o : host.uiOverlays) if (o.owner == &i) ++ownedCount;
+                if (ownedCount >= MMS_UI_OVERLAY_MAX_PER_PLUGIN) return MMS_E_MEMORY;
+                OverlayEntry e{};
+                e.handle = host.nextOverlayHandle++;
+                e.owner = &i;
+                e.mode = desc->mode;
+                e.flags = desc->flags;
+                e.x = desc->x; e.y = desc->y;
+                e.width = desc->width; e.height = desc->height;
+                e.dpi = 96;
+                e.zOrder = desc->zOrder;
+                e.frameRevision = 1;
+                e.restoreContext = desc->restoreContext;
+                e.onRestoreEditor = desc->onRestoreEditor;
+                host.uiOverlays.push_back(std::move(e));
+                ++host.overlayRevision;
+                *out = host.uiOverlays.back().handle;
+                return MMS_OK;
+            });
+        };
+        api.destroyOverlay = [](void* p, MmsHandle handle) -> MmsResult {
+            return WriteOverlay(p, [&](Instance& i, Impl& host) -> MmsResult {
+                if (!handle) return MMS_E_ARGUMENT;
+                auto it = std::find_if(host.uiOverlays.begin(), host.uiOverlays.end(),
+                    [handle](const OverlayEntry& e) { return e.handle == handle; });
+                if (it == host.uiOverlays.end()) return MMS_E_NOT_FOUND;
+                if (it->owner != &i) return MMS_E_ARGUMENT;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+                host.registry.Input().ResetOverlay(handle, true);
+#endif
+                host.uiOverlays.erase(it);
+                ++host.overlayRevision;
+                return MMS_OK;
+            });
+        };
+        api.setOverlayBounds = [](void* p, MmsHandle handle, int32_t x, int32_t y,
+                                  uint32_t width, uint32_t height, uint32_t flags) -> MmsResult {
+            return WriteOverlay(p, [&](Instance& i, Impl& host) -> MmsResult {
+                constexpr uint32_t kKnownFlags =
+                    MMS_UI_OVERLAY_FLAG_VISIBLE | MMS_UI_OVERLAY_FLAG_CLICK_THROUGH |
+                    MMS_UI_OVERLAY_FLAG_TOPMOST | MMS_UI_OVERLAY_FLAG_PREMULTIPLIED_ARGB |
+                    MMS_UI_OVERLAY_FLAG_ALLOW_EXPORT;
+                if (!handle || (flags & ~kKnownFlags) ||
+                    width < 1 || width > MMS_UI_OVERLAY_MAX_DIM ||
+                    height < 1 || height > MMS_UI_OVERLAY_MAX_DIM)
+                    return MMS_E_ARGUMENT;
+                auto it = std::find_if(host.uiOverlays.begin(), host.uiOverlays.end(),
+                    [handle](const OverlayEntry& e) { return e.handle == handle; });
+                if (it == host.uiOverlays.end()) return MMS_E_NOT_FOUND;
+                if (it->owner != &i) return MMS_E_ARGUMENT;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+                if (it->window && !it->window->SetBounds(*it, x, y, width, height, flags)) return MMS_E_FAILED;
+#endif
+                it->x = x; it->y = y; it->width = width; it->height = height; it->flags = flags;
+                ++it->frameRevision;
+                ++host.overlayRevision;
+                return MMS_OK;
+            });
+        };
+        api.submitPremultipliedFrame = [](void* p, MmsHandle handle, const MmsUiOverlayFrameV1* frame) -> MmsResult {
+            return WriteOverlay(p, [&](Instance& i, Impl& host) -> MmsResult {
+                if (!handle || !frame || frame->h.size != sizeof(MmsUiOverlayFrameV1) ||
+                    frame->h.major != 1 || frame->h.minor != 0 || frame->reserved ||
+                    !frame->bgraPremulPixels ||
+                    frame->width < 1 || frame->width > MMS_UI_OVERLAY_MAX_DIM ||
+                    frame->height < 1 || frame->height > MMS_UI_OVERLAY_MAX_DIM)
+                    return MMS_E_ARGUMENT;
+                const uint64_t minStride = uint64_t(frame->width) * 4ull;
+                if (frame->strideBytes < minStride) return MMS_E_ARGUMENT;
+                const uint64_t requiredBytes = uint64_t(frame->height) * uint64_t(frame->strideBytes);
+                if (requiredBytes > MMS_UI_OVERLAY_MAX_BYTES || frame->byteSize < requiredBytes)
+                    return MMS_E_ARGUMENT;
+                auto it = std::find_if(host.uiOverlays.begin(), host.uiOverlays.end(),
+                    [handle](const OverlayEntry& e) { return e.handle == handle; });
+                if (it == host.uiOverlays.end()) return MMS_E_NOT_FOUND;
+                if (it->owner != &i) return MMS_E_ARGUMENT;
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+                if (it->mode != MMS_UI_OVERLAY_CLIENT) {
+                    if (!it->window) it->window = std::make_unique<OverlayWindow>(host, handle);
+                    if (!it->window->Present(*it, *frame)) return MMS_E_FAILED;
+                } else
+#endif
+                {
+                    std::vector<uint8_t> copy(static_cast<size_t>(requiredBytes));
+                    std::memcpy(copy.data(), frame->bgraPremulPixels, copy.size());
+                    it->pixels = std::move(copy);
+                }
+                it->width = frame->width;
+                it->height = frame->height;
+                ++it->frameRevision;
+                ++host.overlayRevision;
+                return MMS_OK;
+            });
+        };
+        api.queryOverlayState = [](void* p, MmsHandle handle, MmsUiOverlayStateV1* out) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!handle || !out || out->h.size != sizeof(MmsUiOverlayStateV1) ||
+                    out->h.major != 1 || out->h.minor != 0)
+                    return MMS_E_ARGUMENT;
+                auto it = std::find_if(host.uiOverlays.begin(), host.uiOverlays.end(),
+                    [handle](const OverlayEntry& e) { return e.handle == handle; });
+                if (it == host.uiOverlays.end()) return MMS_E_NOT_FOUND;
+                if (it->owner != &i) return MMS_E_ARGUMENT;
+                MmsUiOverlayStateV1 st{};
+                st.h = Header<MmsUiOverlayStateV1>();
+                st.mode = it->mode; st.flags = it->flags;
+                st.x = it->x; st.y = it->y;
+                st.width = it->width; st.height = it->height;
+                st.dpi = it->dpi; st.zOrder = it->zOrder;
+                st.frameRevision = it->frameRevision;
+                *out = st;
+                return MMS_OK;
+            });
+        };
+        api.restoreNormalEditor = [](void* p, uint32_t reason) -> MmsResult {
+            return WriteOverlay(p, [&](Instance&, Impl& host) -> MmsResult {
+                if (reason < MMS_UI_OVERLAY_RESTORE_USER || reason > MMS_UI_OVERLAY_RESTORE_STOPPING)
+                    return MMS_E_ARGUMENT;
+                std::vector<std::pair<void*, void (MMS_CALL *)(void*, uint32_t)>> callbacks;
+                callbacks.reserve(host.uiOverlays.size());
+                bool changed = false;
+                for (auto& o : host.uiOverlays) {
+                    if (o.mode == MMS_UI_OVERLAY_DESKTOP_PET && (o.flags & MMS_UI_OVERLAY_FLAG_VISIBLE)) {
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+                        host.registry.Input().ResetOverlay(o.handle, false);
+                        if (o.window && o.window->hwnd) ShowWindow(o.window->hwnd, SW_HIDE);
+#endif
+                        o.flags &= ~MMS_UI_OVERLAY_FLAG_VISIBLE;
+                        ++o.frameRevision;
+                        changed = true;
+                        if (o.onRestoreEditor) callbacks.emplace_back(o.restoreContext, o.onRestoreEditor);
+                    }
+                }
+                if (changed) ++host.overlayRevision;
+                for (const auto& [ctx, cb] : callbacks) {
+                    try { cb(ctx, reason); } catch (...) {}
+                }
+                return MMS_OK;
+            });
+        };
+        api.queryDesktopPetActive = [](void* p, uint32_t* active, uint64_t* rev) -> MmsResult {
+            return Boundary([&]() -> MmsResult {
+                auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
+                if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                if (!active) return MMS_E_ARGUMENT;
+                uint32_t isActive = 0;
+                for (const auto& o : host.uiOverlays) {
+                    if (o.mode == MMS_UI_OVERLAY_DESKTOP_PET && (o.flags & MMS_UI_OVERLAY_FLAG_VISIBLE)) {
+                        isActive = 1;
+                        break;
+                    }
+                }
+                *active = isActive;
+                if (rev) *rev = host.overlayRevision;
                 return MMS_OK;
             });
         };
@@ -1376,6 +2151,45 @@ struct Manager::Impl {
         };
         return api;
     }
+    MmsResult CommitDataBlocks(MmsObjectRef target, DataBlocks& updates) {
+        if (updates.empty()) return MMS_OK;
+        // Charge the merged object once, excluding old versions of replaced keys.
+        // Each named owner also shares a payload budget across all objects.
+        uint64_t room = kMaxSchemaBlockBytes;
+        uint32_t count = 0;
+        std::map<std::string, uint64_t> ownerRoom;
+        const auto charge = [&](const DataBlockRecord& block, bool sameTarget) {
+            const auto bytes = block.payload.size();
+            if (sameTarget) {
+                if (++count > kMaxSchemaBlocks || bytes > room) return false;
+                room -= bytes;
+            }
+            auto owner = ownerRoom.find(block.ownerPlugin);
+            if (owner != ownerRoom.end()) {
+                if (bytes > owner->second) return false;
+                owner->second -= bytes;
+            }
+            return true;
+        };
+        for (const auto& [key, block] : updates) {
+            if (!block.ownerPlugin.empty()) ownerRoom.try_emplace(block.ownerPlugin, kMaxSchemaBlockBytes);
+            if (!charge(block, true)) return MMS_E_MEMORY;
+        }
+        for (const auto& [key, block] : dataBlocks) {
+            const bool same = key.lo == target.id.lo && key.hi == target.id.hi && key.gen == target.generation;
+            if (same && updates.count(key)) continue;
+            if (!charge(block, same)) return MMS_E_MEMORY;
+        }
+        // All allocations are complete. Transfer new nodes, then replace existing
+        // values without copying payloads or exposing a partially applied import.
+        dataBlocks.merge(updates);
+        for (auto& [key, block] : updates) {
+            auto& previous = dataBlocks.find(key)->second;
+            block.revision = previous.revision + 1;
+            previous = std::move(block);
+        }
+        return MMS_OK;
+    }
     MmsSchemaDataApiV1 SchemaDataApi(Instance& client) {
         MmsSchemaDataApiV1 api{}; api.h = Header<MmsSchemaDataApiV1>(); api.context = &client;
         api.registerSchema = [](void* p, const MmsSchemaDescV1* desc, MmsHandle* outSchema) -> MmsResult {
@@ -1422,20 +2236,13 @@ struct Manager::Impl {
                 if (sit == host.dataSchemas.end()) return MMS_E_NOT_FOUND;
                 if (sit->second.owner != &i) return MMS_E_ARGUMENT;
                 if (payload.bytes > sit->second.maxBytes) return MMS_E_MEMORY;
-                const DataBlockKey key{target.id.lo, target.id.hi, target.generation, sid};
-                uint64_t totalOwned = 0;
-                for (const auto& [k, b] : host.dataBlocks) {
-                    if (b.ownerPlugin == i.ui.id && !(k.lo == key.lo && k.hi == key.hi && k.gen == key.gen && k.schemaId == key.schemaId))
-                        totalOwned += b.payload.size();
-                }
-                if (payload.bytes > kMaxSchemaBlockBytes || totalOwned > kMaxSchemaBlockBytes - payload.bytes) return MMS_E_MEMORY;
-                auto& rec = host.dataBlocks[key];
-                const uint64_t nextRev = rec.schemaId.empty() ? 1ull : rec.revision + 1ull;
+                DataBlocks updates;
+                auto& rec = updates[{target.id.lo, target.id.hi, target.generation, sid}];
                 rec.schemaId = sid; rec.ownerPlugin = i.ui.id; rec.target = target;
-                rec.version = version; rec.flags = 0u; rec.revision = nextRev;
+                rec.version = version;
                 rec.payload.resize(size_t(payload.bytes));
                 if (payload.bytes) std::memcpy(rec.payload.data(), payload.data, size_t(payload.bytes));
-                return MMS_OK;
+                return host.CommitDataBlocks(target, updates);
             });
         };
         api.getBlock = [](void* p, MmsObjectRef target, MmsString schemaId, MmsDataBlockMetaV1* outMeta, MmsBytes* outPayload, MmsHandle* outLease) -> MmsResult {
@@ -1477,8 +2284,12 @@ struct Manager::Impl {
                 if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                 if (!outBlob || !outLease) return MMS_E_ARGUMENT;
                 std::vector<const DataBlockRecord*> matched;
+                uint64_t remaining = kMaxSchemaBlockBytes;
                 for (const auto& [k, b] : host.dataBlocks) {
-                    if (k.lo == target.id.lo && k.hi == target.id.hi && k.gen == target.generation) matched.push_back(&b);
+                    if (k.lo != target.id.lo || k.hi != target.id.hi || k.gen != target.generation) continue;
+                    if (matched.size() >= kMaxSchemaBlocks || b.payload.size() > remaining) return MMS_E_MEMORY;
+                    remaining -= b.payload.size();
+                    matched.push_back(&b);
                 }
                 std::vector<uint8_t> body;
                 const auto appendU32 = [&](uint32_t v) { const uint8_t* ptr = reinterpret_cast<const uint8_t*>(&v); body.insert(body.end(), ptr, ptr + 4); };
@@ -1514,7 +2325,7 @@ struct Manager::Impl {
                 auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
                 if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                 if (host.closing || i.stopping.load()) return MMS_E_NOT_READY;
-                if (!blob.data || blob.bytes < 16u || blob.bytes > kMaxSchemaBlockBytes) return MMS_E_ARGUMENT;
+                if (!blob.data || blob.bytes < 16u || blob.bytes > kMaxSchemaBlobBytes) return MMS_E_ARGUMENT;
                 const auto* raw = static_cast<const uint8_t*>(blob.data);
                 if (std::memcmp(raw, "MMSD", 4u) != 0) return MMS_E_ARGUMENT;
                 uint32_t ver = 0, cnt = 0, crc = 0;
@@ -1522,10 +2333,10 @@ struct Manager::Impl {
                 std::memcpy(&cnt, raw + 8u, 4u);
                 std::memcpy(&crc, raw + 12u, 4u);
                 if (ver != 1u) return MMS_E_VERSION;
-                if (cnt > 4096u || Fnv1a32(raw + 16u, size_t(blob.bytes - 16u)) != crc) return MMS_E_ARGUMENT;
+                if (cnt > kMaxSchemaBlocks || Fnv1a32(raw + 16u, size_t(blob.bytes - 16u)) != crc) return MMS_E_ARGUMENT;
                 size_t off = 16u;
-                std::vector<DataBlockRecord> parsed;
-                parsed.reserve(cnt);
+                uint64_t remaining = kMaxSchemaBlockBytes;
+                DataBlocks parsed;
                 for (uint32_t idx = 0; idx < cnt; ++idx) {
                     if (blob.bytes - off < 24u) return MMS_E_ARGUMENT;
                     uint32_t sLen = 0, oLen = 0, bVer = 0, bFlags = 0; uint64_t pLen = 0;
@@ -1534,24 +2345,20 @@ struct Manager::Impl {
                     std::memcpy(&bVer, raw + off, 4u); off += 4u;
                     std::memcpy(&bFlags, raw + off, 4u); off += 4u;
                     std::memcpy(&pLen, raw + off, 8u); off += 8u;
-                    if (!sLen || sLen > 256u || oLen > 256u || pLen > kMaxSchemaBlockBytes ||
+                    if (!sLen || sLen > kMaxSchemaNameBytes || oLen > kMaxSchemaNameBytes || pLen > remaining ||
                         uint64_t(sLen) + uint64_t(oLen) + pLen > blob.bytes - off) return MMS_E_ARGUMENT;
+                    remaining -= pLen;
                     DataBlockRecord rec{};
                     rec.schemaId.assign(reinterpret_cast<const char*>(raw + off), sLen); off += sLen;
                     rec.ownerPlugin.assign(reinterpret_cast<const char*>(raw + off), oLen); off += oLen;
                     rec.target = target; rec.version = bVer;
                     rec.flags = host.dataSchemas.count(rec.schemaId) ? (bFlags & ~MMS_DATA_BLOCK_UNKNOWN) : (bFlags | MMS_DATA_BLOCK_UNKNOWN);
                     rec.payload.assign(raw + off, raw + off + size_t(pLen)); off += size_t(pLen);
-                    parsed.push_back(std::move(rec));
+                    DataBlockKey key{target.id.lo, target.id.hi, target.generation, rec.schemaId};
+                    if (!parsed.emplace(std::move(key), std::move(rec)).second) return MMS_E_ARGUMENT;
                 }
                 if (off != blob.bytes) return MMS_E_ARGUMENT;
-                for (auto& rec : parsed) {
-                    const DataBlockKey key{target.id.lo, target.id.hi, target.generation, rec.schemaId};
-                    auto& dst = host.dataBlocks[key];
-                    rec.revision = dst.schemaId.empty() ? 1ull : dst.revision + 1ull;
-                    dst = std::move(rec);
-                }
-                return MMS_OK;
+                return host.CommitDataBlocks(target, parsed);
             });
         };
         api.releaseLease = [](void* p, MmsHandle lease) -> MmsResult {
@@ -1692,7 +2499,7 @@ struct Manager::Impl {
                 if (outCaps->h.major != 1 || outCaps->h.minor != 0) return MMS_E_VERSION;
                 const uint32_t threads = (std::max)(1u, std::thread::hardware_concurrency());
                 *outCaps = {Header<MmsComputeCapsV1>(), MMS_COMPUTE_CPU,
-                    threads, kMaxDeformersPerPlugin, MMS_DEFORMER_CAP_GPU_DX12};
+                    threads, kMaxDeformersPerPlugin, kDx12Deformers ? MMS_DEFORMER_CAP_GPU_DX12 : 0u};
                 return MMS_OK;
             });
         };
@@ -1713,12 +2520,15 @@ struct Manager::Impl {
                 if (desc->h.major != 1 || desc->h.minor != 0) return MMS_E_VERSION;
                 const auto did = String(desc->deformerId);
                 if (!ValidId(did)) return MMS_E_ARGUMENT;
+                if (!kDx12Deformers && !hasCpu) return MMS_E_UNSUPPORTED;
                 if (host.computeDeformers.count(did)) return MMS_E_CONFLICT;
                 uint32_t owned = 0;
-                for (const auto& [k, rec] : host.computeDeformers) if (rec.owner == &i) ++owned;
+                for (const auto& [k, rec] : host.computeDeformers) if (rec->owner == &i) ++owned;
                 if (owned >= kMaxDeformersPerPlugin) return MMS_E_BUSY;
                 const MmsHandle h = host.nextComputeDeformer++;
-                host.computeDeformers.emplace(did, DeformerRecord{&i, h, did, desc->stage, desc->order, desc->flags, desc->context, desc->evaluate, desc->evaluateGpuDx12});
+                const auto flags = kDx12Deformers ? desc->flags : desc->flags & ~MMS_DEFORMER_FLAG_GPU_DX12;
+                host.AddDeformer(did, {&i, h, desc->stage, desc->order, flags, desc->context,
+                    desc->evaluate, kDx12Deformers && hasGpu ? desc->evaluateGpuDx12 : nullptr});
                 *outHandle = h;
                 return MMS_OK;
             });
@@ -1728,7 +2538,8 @@ struct Manager::Impl {
                 auto& i = *static_cast<Instance*>(p); auto& host = *i.host;
                 if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                 for (auto it = host.computeDeformers.begin(); it != host.computeDeformers.end(); ++it) {
-                    if (it->second.handle == handle && it->second.owner == &i) {
+                    if (it->second->handle == handle && it->second->owner == &i) {
+                        host.RemoveDeformer(it->second);
                         host.computeDeformers.erase(it);
                         return MMS_OK;
                     }
@@ -1745,15 +2556,9 @@ struct Manager::Impl {
                     !input->vertexCount || input->vertexCount > kMaxDeformerVertices || output->vertexCount != input->vertexCount ||
                     !input->positions || !output->outPositions || (output->outNormals && !input->normals)) return MMS_E_ARGUMENT;
                 if (input->h.major != 1 || input->h.minor != 0 || output->h.major != 1 || output->h.minor != 0) return MMS_E_VERSION;
-                std::vector<DeformerRecord> chain;
-                for (const auto& [k, rec] : host.computeDeformers) {
-                    if (rec.stage == stage && rec.evaluate && rec.owner && !rec.owner->stopping.load()) chain.push_back(rec);
-                }
-                std::sort(chain.begin(), chain.end(), [](const DeformerRecord& a, const DeformerRecord& b) {
-                    return a.order != b.order ? a.order < b.order : a.handle < b.handle;
-                });
+                const auto snapshot = host.deformerStages[stage];
                 const size_t floats = size_t(input->vertexCount) * 3u;
-                if (chain.empty()) {
+                if (!snapshot || snapshot->cpu.empty()) {
                     if (output->outPositions != input->positions)
                         std::memcpy(output->outPositions, input->positions, floats * sizeof(float));
                     if (output->outNormals && output->outNormals != input->normals)
@@ -1761,15 +2566,21 @@ struct Manager::Impl {
                     output->changedCount = 0u;
                     return MMS_OK;
                 }
-                static thread_local std::vector<float> curPos, nextPos, curNorm, nextNorm;
+                // UI-thread callbacks may evaluate a second stage while borrowing the first stage's spans.
+                DeformerBuffers nested;
+                auto& buffers = host.deformerBuffers.borrowed ? nested : host.deformerBuffers;
+                struct ReleaseBuffers {
+                    DeformerBuffers& buffers;
+                    ~ReleaseBuffers() { buffers.borrowed = false; }
+                } release{buffers};
+                buffers.borrowed = true;
+                auto& curPos = buffers.curPos;
+                auto& nextPos = buffers.nextPos;
+                auto& curNorm = buffers.curNorm;
+                auto& nextNorm = buffers.nextNorm;
                 curPos.assign(input->positions, input->positions + floats);
-                nextPos.assign(curPos.begin(), curPos.end());
-                if (output->outNormals) {
-                    curNorm.assign(input->normals, input->normals + floats);
-                    nextNorm.assign(curNorm.begin(), curNorm.end());
-                }
+                if (output->outNormals) curNorm.assign(input->normals, input->normals + floats);
                 uint32_t totalChanged = 0u;
-                const size_t chainCount = chain.size();
                 static auto deformerQueryData = [](void*, MmsString dataId, void* outStruct, uint32_t outSize) -> MmsResult {
                     if (!dataId.data || !dataId.bytes) return MMS_E_ARGUMENT;
                     if ((outStruct == nullptr) != (outSize == 0)) return MMS_E_ARGUMENT;
@@ -1782,10 +2593,16 @@ struct Manager::Impl {
                     }
                     return MMS_E_UNSUPPORTED;
                 };
-                for (size_t idx = 0; idx < chainCount; ++idx) {
-                    const auto& rec = chain[idx];
+                for (const auto& entry : snapshot->cpu) {
+                    const auto& rec = *entry;
+                    if (!rec.owner || rec.owner->stopping.load()) continue;
                     const bool inPlace = (rec.flags & MMS_DEFORMER_FLAG_IN_PLACE_SAFE) != 0;
                     const bool chunkSafe = (rec.flags & MMS_DEFORMER_FLAG_THREAD_SAFE_CHUNK) != 0 && input->vertexCount >= 32768u;
+                    // A partial writer must see the latest values, including an earlier in-place edit.
+                    if (!inPlace) {
+                        nextPos.assign(curPos.begin(), curPos.end());
+                        if (output->outNormals) nextNorm.assign(curNorm.begin(), curNorm.end());
+                    }
                     float* dstPos = inPlace ? curPos.data() : nextPos.data();
                     float* dstNorm = output->outNormals ? (inPlace ? curNorm.data() : nextNorm.data()) : nullptr;
                     MmsResult r = MMS_OK;
@@ -1846,10 +2663,6 @@ struct Manager::Impl {
                     if (!inPlace) {
                         curPos.swap(nextPos);
                         if (output->outNormals) curNorm.swap(nextNorm);
-                        if (idx + 1u < chainCount && (chain[idx + 1u].flags & MMS_DEFORMER_FLAG_IN_PLACE_SAFE) == 0) {
-                            std::memcpy(nextPos.data(), curPos.data(), floats * sizeof(float));
-                            if (output->outNormals) std::memcpy(nextNorm.data(), curNorm.data(), floats * sizeof(float));
-                        }
                     }
                     totalChanged = (std::max)(totalChanged, stepChanged);
                 }
@@ -1869,32 +2682,7 @@ struct Manager::Impl {
                     !frame->vertexCount || frame->vertexStride < 12u ||
                     (frame->rangeCount && !frame->ranges)) return MMS_E_ARGUMENT;
                 if (frame->h.major != 1 || frame->h.minor != 0) return MMS_E_VERSION;
-                std::vector<DeformerRecord> chain;
-                for (const auto& [k, rec] : host.computeDeformers) {
-                    if (rec.stage == stage && (rec.flags & MMS_DEFORMER_FLAG_GPU_DX12) &&
-                        rec.evaluateGpuDx12 && rec.owner && !rec.owner->stopping.load()) {
-                        chain.push_back(rec);
-                    }
-                }
-                if (chain.empty()) return MMS_OK;
-                std::sort(chain.begin(), chain.end(), [](const DeformerRecord& a, const DeformerRecord& b) {
-                    return a.order != b.order ? a.order < b.order : a.handle < b.handle;
-                });
-                ++host.active;
-                MmsResult status = MMS_OK;
-                for (size_t idx = 0; idx < chain.size(); ++idx) {
-                    const auto& rec = chain[idx];
-                    status = Boundary([&] { return rec.evaluateGpuDx12(rec.context, frame); });
-                    if (status != MMS_OK) break;
-                    if (idx + 1u < chain.size()) {
-                        D3D12_RESOURCE_BARRIER uav{};
-                        uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-                        uav.UAV.pResource = frame->vertexBuffer;
-                        frame->commands->ResourceBarrier(1, &uav);
-                    }
-                }
-                --host.active;
-                return status;
+                return host.DispatchGpuDeformers(stage, *frame);
             });
         };
         return api;
@@ -2291,6 +3079,7 @@ struct Manager::Impl {
         } reset{*this};
         return call();
     }
+#include "manager_local_pose.inc"
     static MmsResult MMS_CALL SetAccessoryAttachmentBatch(void* context, const MmsAccessoryAttachmentBatchEditV1* request) {
         return Boundary([&]() -> MmsResult {
             if (!context) return MMS_E_ARGUMENT;
@@ -2557,6 +3346,10 @@ struct Manager::Impl {
     static LRESULT CALLBACK Window(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (message == WM_NCCREATE) { self = static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams); SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self)); }
+        if (self && (message == kSelectionDrain || (message == WM_TIMER && wp == kSelectionRetry))) {
+            self->DrainSelection(message == kSelectionDrain);
+            return 0;
+        }
         if (self && (message == kDrain || (message == WM_TIMER && wp == kTaskRetry))) {
             KillTimer(hwnd, kTaskRetry);
             Boundary([&] { self->Drain(); return MMS_OK; });
@@ -2723,7 +3516,7 @@ struct Manager::Impl {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
         if (closing || client.stopping) return MMS_E_NOT_READY;
         if (bool(record) != bool(retire)) return MMS_E_ARGUMENT;
-        if (dx12Video.generation || dispatchingDx12Postprocess) return MMS_E_BUSY;
+        if (dx12Video.generation || dispatchingDx12Postprocess || dx12RecordingWriter) return MMS_E_BUSY;
         if (slot && slot != &client) return MMS_E_BUSY;
         if (other == &client) return MMS_E_BUSY;
         client.dx12Record = record;
@@ -2748,15 +3541,58 @@ struct Manager::Impl {
         return false;
     }
 
-    void RetireDx12LayerProducer(Instance& client) noexcept {
-        const auto generation = std::exchange(client.dx12LayerProducerGeneration, uint64_t{});
+    // Registration is blocked during viewport callbacks, so the ordered
+    // clients stay valid until the next registration, start or stop.
+    MmsResult RefreshLayerProducers() noexcept {
+        if (!dx12LayerProducersDirty) return MMS_OK;
+        return Boundary([&] {
+            auto& clients = dx12LayerProducerClients;
+            clients.clear();
+            for (const auto& client : instances) {
+                if (!client->started || client->stopping || !client->dx12LayerProducer) continue;
+                if (!client->layerContract.replay) clients.push_back(client.get());
+            }
+            dx12LayerScheduleDirty = true;
+            dx12LayerProducersDirty = false;
+            return MMS_OK;
+        });
+    }
+
+    MmsResult PrepareLayerSchedule(Instance* owner) noexcept {
+        static_assert(layer_plan::NameCapacity == MMS_DX12_FRAME_LAYER_NAME_MAX);
+        if (owner && (!owner->started || owner->stopping || !owner->dx12LayerProducer ||
+                      !owner->layerContract.replay)) owner = nullptr;
+        if (dx12LayerScheduleDirty || dx12LayerSchedule.owner != owner) {
+            const auto result = Boundary([&]() -> MmsResult {
+                LayerSchedule<Instance> next;
+                next.Compile(dx12LayerProducerClients, owner);
+                if (!next.plan) {
+                    const auto& step = next.callbacks.at(next.plan.node);
+                    Write("DX12 layer dependency conflict: " + step.client->ui.id +
+                          " resource=" + next.plan.resource + " reason=" +
+                          std::to_string(static_cast<int>(next.plan.error)));
+                }
+                dx12LayerSchedule = std::move(next);
+                dx12LayerScheduleDirty = false;
+                return MMS_OK;
+            });
+            if (result != MMS_OK) return result;
+        }
+        return dx12LayerSchedule.plan ? MMS_OK : MMS_E_CONFLICT;
+    }
+
+    void RetireDx12LayerProducer(Instance& client, bool exporting = false) noexcept {
+        auto& used = exporting ? client.dx12ExportLayerGeneration : client.dx12LayerProducerGeneration;
+        const auto generation = std::exchange(used, uint64_t{});
         if (!generation || !client.dx12LayerProducerRetire) return;
+        retiringDx12Layer = true;
         ++active;
         Boundary([&] {
             client.dx12LayerProducerRetire(client.dx12LayerProducerUser, generation);
             return MMS_OK;
         });
         --active;
+        retiringDx12Layer = false;
     }
 
     MmsResult SetLayerProducer(Instance& client, int32_t order,
@@ -2764,7 +3600,8 @@ struct Manager::Impl {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
         if (closing || client.stopping) return MMS_E_NOT_READY;
         if (bool(record) != bool(retire)) return MMS_E_ARGUMENT;
-        if (dx12Callback.client || dispatchingDx12Postprocess) return MMS_E_BUSY;
+        if (dx12Video.generation || retiringDx12Layer || dx12Callback.client || dispatchingDx12Postprocess)
+            return MMS_E_BUSY;
         const bool replaced = record != client.dx12LayerProducer || retire != client.dx12LayerProducerRetire ||
             user != client.dx12LayerProducerUser;
         if (replaced) RetireDx12LayerProducer(client);
@@ -2772,6 +3609,7 @@ struct Manager::Impl {
         client.dx12LayerProducerRetire = retire;
         client.dx12LayerProducerUser = record ? user : nullptr;
         client.dx12LayerProducerOrder = order;
+        dx12LayerProducersDirty = true;
         if (dx12ViewportProjectChanged)
             Boundary([&] { dx12ViewportProjectChanged(false); return MMS_OK; });
         return MMS_OK;
@@ -2796,16 +3634,35 @@ struct Manager::Impl {
                 if (const MmsResult r = frame->retain(frame->lifetime, layer->depth); r != MMS_OK) return r;
             }
         }
-        MmsDx12FrameLayerV1 copy = *layer;
-        copy.h = MmsHeader{sizeof(MmsDx12FrameLayerV1), 1, 0};
-        for (auto& existing : dx12FrameLayers) {
-            if (LayerNameEquals(existing.name, copy.name)) {
-                existing = copy;
-                return MMS_OK;
-            }
+        // A slot is the first publication sequence, even after a replacement.
+        // Reposition only that index, keeping all queries allocation-free.
+        uint32_t slot = 0;
+        while (slot < dx12LayerCount && !LayerNameEquals(dx12FrameLayers[slot].name, layer->name)) ++slot;
+        if (slot == MMS_DX12_FRAME_LAYER_MAX) return MMS_E_BUSY;
+        uint32_t pos = slot;
+        if (slot == dx12LayerCount) {
+            ++dx12LayerCount;
+        } else {
+            pos = 0;
+            while (dx12LayerOrder[pos] != slot) ++pos;
         }
-        if (dx12FrameLayers.size() >= MMS_DX12_FRAME_LAYER_MAX) return MMS_E_BUSY;
-        dx12FrameLayers.push_back(copy);
+        dx12FrameLayers[slot] = *layer;
+        dx12LayerWriters[slot] = dx12RecordingWriter;
+        const auto before = [&](uint32_t a, uint32_t b) {
+            const auto x = dx12FrameLayers[a].order, y = dx12FrameLayers[b].order;
+            return x != y ? x < y : a < b;
+        };
+        auto& order = dx12LayerOrder;
+        while (pos && before(slot, order[pos - 1])) {
+            order[pos] = order[pos - 1];
+            --pos;
+        }
+        while (pos + 1 < dx12LayerCount && before(order[pos + 1], slot)) {
+            order[pos] = order[pos + 1];
+            ++pos;
+        }
+        order[pos] = slot;
+        dx12Callback.publishedLayer = true;
         return MMS_OK;
     }
 
@@ -2874,14 +3731,15 @@ struct Manager::Impl {
         const MmsDx12ViewportFrameV1& frame, const MmsDx12EffectClocksV1& clocks,
         const Dx12SceneTargetSink* targets = nullptr, const MmsSpan* styles = nullptr,
         const MmsSpan* materialShadows = nullptr, const MmsDx12SceneTargetsV1* outputs = nullptr,
-        const MmsSpan* postprocessImages = nullptr, const MmsDx12VideoSampleInfoV1* video = nullptr) noexcept {
+        const MmsSpan* postprocessImages = nullptr, const MmsDx12VideoSampleInfoV1* video = nullptr,
+        bool* publishedLayer = nullptr) noexcept {
         const auto previous = dx12Callback;
         dx12Callback = {client, &frame, &clocks, targets, styles, materialShadows, outputs, postprocessImages, video};
-        if (video) dx12Video.called = true;
         Dx12ReadbackHost::Callback readback(client->readback, frame.commands);
         ++active;
         const auto result = Boundary([&] { return record(user, &frame); });
         --active;
+        if (publishedLayer) *publishedLayer = dx12Callback.publishedLayer;
         dx12Callback = previous;
         return result;
     }
@@ -2959,6 +3817,23 @@ struct Manager::Impl {
         if (id == MMS_MESH_EXPORT_SERVICE && evaluations && evaluations->SupportsMeshExport()) {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, evaluations->MeshExportApi(i.evaluation));
+        }
+        if (id == MMS_RECOVERY_SERVICE) {
+            const MmsRecoveryApiV1 api{Header<MmsRecoveryApiV1>(), &i,
+                [](void* context, MmsRecoveryCheckV1 check, void* user) -> MmsResult {
+                    if (!context) return MMS_E_ARGUMENT;
+                    auto& client = *static_cast<Instance*>(context);
+                    auto& host = *client.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (check) {
+                        if (client.stopping || host.closing || client.started) return MMS_E_NOT_READY;
+                        if (client.recoveryCheck) return MMS_E_CONFLICT;
+                    } else if (host.active && !client.stopping) return MMS_E_BUSY;
+                    client.recoveryCheck = check;
+                    client.recoveryContext = check ? user : nullptr;
+                    return MMS_OK;
+                }};
+            return Table(major, minor, bytes, out, api);
         }
         if (id == MMS_PROJECT_EFFECTS_SERVICE) {
             const MmsProjectEffectsApiV1 api{Header<MmsProjectEffectsApiV1>(), &i,
@@ -3136,6 +4011,107 @@ struct Manager::Impl {
             return MMS_E_UNSUPPORTED;
 #endif
         }
+        if (id == MMS_UI_PAINT_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, registry.Paint().Api(i.ui));
+        }
+        if (id == MMS_UI_CANVAS_GEOMETRY_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (major != 1 || minor != 0) return MMS_E_VERSION;
+            if (!out || bytes < sizeof(MmsUiCanvasGeometryApiV1)) return MMS_E_ARGUMENT;
+            return Table(major, minor, bytes, out, registry.Input().CanvasGeometryApi(i.ui));
+        }
+        if (id == MMS_UI_WORKSPACE_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (!i.ui.workspaceAllowed) return MMS_E_UNSUPPORTED;
+            if (major != 1 || minor != 0) return MMS_E_VERSION;
+            if (!out || bytes < sizeof(MmsUiWorkspaceApiV1)) return MMS_E_ARGUMENT;
+            return Table(major, minor, bytes, out, registry.Input().WorkspaceApi(i.ui));
+        }
+        if (id == MMS_UI_SHELL_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (!i.ui.shellAllowed) return MMS_E_UNSUPPORTED;
+            if (major != 1 || minor != 0) return MMS_E_VERSION;
+            if (!out || bytes < sizeof(MmsUiShellApiV1)) return MMS_E_ARGUMENT;
+            return Table(major, minor, bytes, out, registry.Input().ShellApi(i.ui));
+        }
+        if (id == MMS_UI_POINTER_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+            return Table(major, minor, bytes, out, registry.Catalog().PointerApi(i.ui));
+        }
+        if (id == MMS_UI_INPUT_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (!i.inputAllowed) return MMS_E_UNSUPPORTED;
+            if (major != 1 || minor != 0) return MMS_E_VERSION;
+            if (!out || bytes < sizeof(MmsUiInputApiV1)) return MMS_E_ARGUMENT;
+            return Table(major, minor, bytes, out, registry.Input().Api(i.ui));
+        }
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        if (id == MMS_UI_HUD_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (!i.ui.hudAllowed) return MMS_E_UNSUPPORTED;
+            if (major != 1 || minor != 0) return MMS_E_VERSION;
+            if (!out || bytes < sizeof(MmsUiHudApiV1)) return MMS_E_ARGUMENT;
+            return Table(major, minor, bytes, out, registry.Input().HudApi(i.ui));
+        }
+        if (id == MMS_UI_GESTURE_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (!i.ui.gestureAllowed) return MMS_E_UNSUPPORTED;
+            if (major != 1 || minor != 0) return MMS_E_VERSION;
+            if (!out || bytes < sizeof(MmsUiGestureApiV1)) return MMS_E_ARGUMENT;
+            return Table(major, minor, bytes, out, registry.Input().GestureApi(i.ui));
+        }
+#endif
+        if (id == MMS_UI_CURVE_EDIT_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+            if (!i.ui.curveEditAllowed && !i.ui.curveSettingsAllowed) return MMS_E_UNSUPPORTED;
+            return Table(major, minor, bytes, out, registry.Input().CurveEditApi(i.ui));
+        }
+        if (id == MMS_UI_CURVE_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+            return Table(major, minor, bytes, out, registry.Catalog().CurveApi(i.ui));
+        }
+        if (id == MMS_POSE_SERVICE) {
+            if (closing || i.stopping || i.ui.stopping) return MMS_E_NOT_READY;
+            if (!i.poseRead && !i.poseEdit) return MMS_E_UNSUPPORTED;
+            if (!readLocalBones || !readBoneKeys || !readLocalMorphs || !readMorphKeys || !readTrackStates ||
+                !readDisplayKeys || !previewDisplayKeys)
+                return MMS_E_NOT_FOUND;
+            return Table(major, minor, bytes, out, MmsPoseApiV1{Header<MmsPoseApiV1>(), &i,
+                ReadLocalBones, ApplyLocalBones, ReadBoneKeys, ReadLocalMorphs, ApplyPoseBatch, ApplyBoneKeys,
+                ReadMorphKeys, ApplyMorphKeys, ReadTrackStates, ReadDisplayKeys, ApplyDisplayKeys, PreviewDisplayKeys});
+        }
+        if (id == MMS_SELECTION_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (!i.ui.selectionReadAllowed && !i.ui.selectionEditAllowed &&
+                !i.ui.membersReadAllowed && !i.ui.membersEditAllowed) return MMS_E_UNSUPPORTED;
+            return Table(major, minor, bytes, out, registry.Input().SelectionApi(i.ui));
+        }
+        if (id == MMS_UI_DISPLAY_EDIT_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+            if (!i.ui.displayEditAllowed) return MMS_E_UNSUPPORTED;
+            return Table(major, minor, bytes, out, registry.Input().DisplayEditApi(i.ui));
+        }
+        if (id == MMS_UI_TIMELINE_EDIT_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+            if (!i.ui.timelineEditAllowed) return MMS_E_UNSUPPORTED;
+            return Table(major, minor, bytes, out, registry.Input().TimelineEditApi(i.ui));
+        }
+        if (id == MMS_UI_TIMELINE_SERVICE) {
+            if (closing || i.stopping.load() || i.ui.stopping) return MMS_E_NOT_READY;
+            if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+            return Table(major, minor, bytes, out, registry.Catalog().TimelineApi(i.ui));
+        }
+        if (id == MMS_UI_GEOMETRY_SERVICE) {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
+            return Table(major, minor, bytes, out, registry.Catalog().GeometryApi(i.ui));
+        }
         if (id == "mms.ui.catalog") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, registry.Catalog().Api(i.ui));
@@ -3156,9 +4132,53 @@ struct Manager::Impl {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, StyleApi(i));
         }
+        if (id == MMS_UI_KEYMAP_SERVICE) {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, KeymapApi(i));
+        }
+        if (id == MMS_UI_OVERLAY_SERVICE) {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, OverlayApi(i));
+        }
+        if (id == MMS_UI_PROGRESS_SERVICE) {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, ProgressApi(i));
+        }
+        if (id == MMS_LOCALIZATION_SERVICE) {
+            if (closing || i.stopping.load()) return MMS_E_NOT_READY;
+            return Table(major, minor, bytes, out, GlobalLocalizationService().Api(i.localization));
+        }
         if (id == "mms.ui.canvas") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, CanvasApi(i));
+        }
+        if (id == MMS_BONE_CURVE_EDIT_SERVICE) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            if (!i.boneCurveEditAllowed) return MMS_E_UNSUPPORTED;
+            if (!edits || !evaluations || !evaluations->SupportsBoneCurveEdit()) return MMS_E_NOT_FOUND;
+            MmsBoneCurveEditApiV1 api{Header<MmsBoneCurveEditApiV1>(), &i};
+            api.preview = [](void* context, MmsHandle source, const MmsBoneCurveHandleV1* request,
+                             MmsBoneCurvePreviewV1* out) {
+                return Boundary([&]() -> MmsResult {
+                    if (!context) return MMS_E_ARGUMENT;
+                    auto& instance = *static_cast<Instance*>(context);
+                    auto& host = *instance.host;
+                    if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
+                    if (host.closing || instance.stopping || !host.evaluations) return MMS_E_NOT_READY;
+                    if (!instance.boneCurveEditAllowed) return MMS_E_UNSUPPORTED;
+                    return host.evaluations->PreviewBoneCurve(instance.evaluation, source, request, out);
+                });
+            };
+            api.stage = [](void* context, MmsHandle transaction, MmsHandle source, const MmsBoneCurveHandleV1* request) {
+                return Boundary([&]() -> MmsResult {
+                    if (!context) return MMS_E_ARGUMENT;
+                    auto& instance = *static_cast<Instance*>(context);
+                    if (!instance.boneCurveEditAllowed) return MMS_E_UNSUPPORTED;
+                    return instance.host->StageNativeMotion(instance, transaction, source, request,
+                        &EvaluationStore::StageBoneCurve);
+                });
+            };
+            return Table(major, minor, bytes, out, api);
         }
         if (id == "mms.animation.time") {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
@@ -3546,7 +4566,10 @@ struct Manager::Impl {
                     auto& host = *client.host;
                     if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
                     if (host.closing || client.stopping) return MMS_E_NOT_READY;
-                    if (host.dx12Video.owner == &client) return MMS_E_BUSY;
+                    if (host.dx12Video.owner == &client || (client.layerContract.request &&
+                        (host.dx12Video.generation || host.dx12Callback.client))) return MMS_E_BUSY;
+                    if (client.layerContract.request && client.dx12FramePrepare != callback)
+                        host.dx12LayerScheduleDirty = true;
                     client.dx12FramePrepare = callback;
                     client.dx12FramePrepareUser = callback ? user : nullptr;
                     return MMS_OK;
@@ -3643,6 +4666,14 @@ struct Manager::Impl {
         if (id == "mms.scene.evaluate" && evaluations) {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, evaluations->Api(i.evaluation));
+        }
+        if (id == MMS_TIMELINE_SERVICE && scene) {
+            if (closing || i.stopping) return MMS_E_NOT_READY;
+            if (!out || bytes < sizeof(MmsTimelineApiV1)) return MMS_E_ARGUMENT;
+            if (major != 1 || minor != 0) return MMS_E_VERSION;
+            MmsTimelineApiV1 api{};
+            if (const auto result = scene->TimelineApi(i.scene, api)) return result;
+            std::memcpy(out, &api, sizeof(api)); return MMS_OK;
         }
         if (id == "mms.scene" && scene) {
             if (!out || bytes < sizeof(MmsSceneApiV1)) return MMS_E_ARGUMENT;
@@ -3798,13 +4829,20 @@ struct Manager::Impl {
         // A modal/read-only callback can consume every posted wake while the
         // mutation gate is closed. Retain a bounded, non-recursive retry until
         // callbacks and project preparation finish. Do not run plugin code here.
-        bool failed = false;
+        bool pending = !pendingPropertyChanges.Empty();
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (tasks.empty() && pendingPropertyChanges.Empty()) KillTimer(wake, kTaskRetry);
-            else failed = !SetTimer(wake, kTaskRetry, 16, nullptr);
+            pending = pending || !tasks.empty();
         }
-        if (failed) Write("UI task retry timer unavailable; pending tasks retained");
+        if (!pending) {
+            std::lock_guard<std::mutex> lock(budgetedMutex);
+            pending = std::any_of(budgetedTasks.begin(), budgetedTasks.end(), [](const auto& entry) {
+                return entry.second->kind == MMS_TASK_UI && entry.second->status == MMS_TASK_PENDING;
+            });
+        }
+        if (!pending) KillTimer(wake, kTaskRetry);
+        else if (!SetTimer(wake, kTaskRetry, 16, nullptr))
+            Write("UI task retry timer unavailable; pending tasks retained");
     }
     void Drain() {
         if (GetCurrentThreadId() != thread || draining || active || render.InCallback() || registry.InCallback() || storage.InCallback() || storage.Prepared() ||
@@ -3892,6 +4930,8 @@ struct Manager::Impl {
     }
     void Event(uint32_t kind, MmsBytes payload = {}, uint32_t version = 0,
                MmsObjectRef object = {}) {
+        // Selection is a private snapshot delivered only by DrainSelection.
+        if (kind < 64 && (kSelectionEventMask & (1ull << kind))) return;
         if (GetCurrentThreadId() != thread || sending || active || render.InCallback() || registry.InCallback() || storage.InCallback() || storage.Prepared() ||
             (edits && edits->InCallback())) return;
         sending = true; struct Guard { bool& v; ~Guard() { v = false; } } guard{sending};
@@ -3959,48 +4999,49 @@ struct Manager::Impl {
         const uint64_t epoch = lossEpoch, lossGeneration = latestLossGeneration;
         const uint64_t generation = currentGeneration;
         const bool available = !deviceLost;
-        for (const auto& instance : instances) {
-            auto& i = *instance;
-            if (!i.started || i.stopping || i.deviceLossEpoch == epoch) continue;
-            if (deviceEventRevision != revision) return false;
-            MmsDeviceEventV1 payload{Header<MmsDeviceEventV1>(), lossGeneration, 0, 0};
-            MmsEventV1 event{};
-            event.h = Header<MmsEventV1>();
-            event.kind = MMS_EVENT_DEVICE_LOST;
-            event.payloadVersion = 1;
-            event.sequence = sequence++;
-            event.payload = {&payload, sizeof(payload)};
-            // Commit first: an exception still counts as attempted, and a later
-            // flush must not repeat this epoch for the same plugin.
-            i.deviceLossEpoch = epoch;
-            ++active;
-            const auto result = Boundary([&] { i.api.onEvent(i.instance, &event); return MMS_OK; });
-            --active;
-            // A log allocation failure must not interrupt delivery to the rest.
-            if (result) try { Write(i.ui.id + ": device lost event callback failed"); } catch (...) {}
-        }
-        if (deviceEventRevision != revision) return false;
-        if (!available) { deviceEventsPending = false; return true; }
-        // Every instance was offered the loss above; only now deliver the restore
-        // to the ones that have not seen this generation yet.
-        for (const auto& instance : instances) {
-            auto& i = *instance;
-            if (!i.started || i.stopping || i.deviceRestoredGeneration == generation) continue;
-            if (deviceEventRevision != revision) return false;
-            MmsDeviceEventV1 payload{Header<MmsDeviceEventV1>(), generation, 0, 0};
-            MmsEventV1 event{};
-            event.h = Header<MmsEventV1>();
-            event.kind = MMS_EVENT_DEVICE_RESTORED;
-            event.payloadVersion = 1;
-            event.sequence = sequence++;
-            event.payload = {&payload, sizeof(payload)};
-            i.deviceRestoredGeneration = generation;
-            ++active;
-            const auto result = Boundary([&] { i.api.onEvent(i.instance, &event); return MMS_OK; });
-            --active;
-            if (result) try { Write(i.ui.id + ": device restored event callback failed"); } catch (...) {}
-        }
-        if (deviceEventRevision != revision) return false;
+        const auto publish = [&](uint32_t kind) {
+            const bool lost = kind == MMS_EVENT_DEVICE_LOST;
+            const auto stamp = lost ? epoch : generation;
+            const auto limit = nextEventSub;
+            uint64_t eventSequence = 0;
+            const auto deliver = [&](Instance& i, EventSub* sub, uint64_t& observed) {
+                if (!i.started || i.stopping || observed == stamp) return;
+                if (!eventSequence) eventSequence = sequence++;
+                MmsDeviceEventV1 payload{Header<MmsDeviceEventV1>(), lost ? lossGeneration : generation, 0, 0};
+                MmsEventV1 event{Header<MmsEventV1>(), kind, 1, eventSequence, {}, {&payload, sizeof(payload)}};
+                // Commit this recipient before calling out. Exceptions and a
+                // reentrant restore must not cause a duplicate loss on retry.
+                observed = stamp;
+                ++active;
+                const auto result = Boundary([&] {
+                    if (sub) sub->onEvent(sub->context, &event);
+                    else i.api.onEvent(i.instance, &event);
+                    return MMS_OK;
+                });
+                --active;
+                if (sub) { ++sub->delivered; sub->lastSequence = eventSequence; }
+                if (result) try { Write(i.ui.id + (lost ? ": device lost event callback failed" :
+                                                          ": device restored event callback failed")); } catch (...) {}
+            };
+            for (const auto& instance : instances) {
+                if (deviceEventRevision != revision) return false;
+                auto& i = *instance;
+                deliver(i, nullptr, lost ? i.deviceLossEpoch : i.deviceRestoredGeneration);
+            }
+            // A callback can remove itself or another subscriber. Borrow only
+            // the current subscription and resume by handle, without a snapshot allocation.
+            for (MmsHandle cursor = 0; deviceEventRevision == revision;) {
+                const auto it = eventSubs.upper_bound(cursor);
+                if (it == eventSubs.end() || it->first >= limit) break;
+                const auto sub = it->second;
+                cursor = it->first;
+                if (!sub->active || !(sub->eventMask & (1ull << kind))) continue;
+                deliver(*sub->owner, sub.get(), lost ? sub->deviceLossEpoch : sub->deviceRestoredGeneration);
+            }
+            return deviceEventRevision == revision;
+        };
+        if (!publish(MMS_EVENT_DEVICE_LOST)) return false;
+        if (available && !publish(MMS_EVENT_DEVICE_RESTORED)) return false;
         deviceEventsPending = false;
         return true;
     }
@@ -4030,8 +5071,23 @@ struct Manager::Impl {
         }
     }
     bool StopOne(Instance& i) {
+        // Failed create/start also reach this path. Drop input callbacks even
+        // when another service or a failed stop forces us to keep the module.
+        i.ui.stopping = true;
+        i.ui.inputActive = false;
+        // A failed start or an outstanding lease can prevent later cleanup.
+        // Retire callbacks before any stop path can return or pump messages.
+        for (auto it = eventSubs.begin(); it != eventSubs.end();) {
+            if (it->second->owner == &i) { RetireSubscription(*it->second); it = eventSubs.erase(it); }
+            else ++it;
+        }
+        registry.Input().Retire(i.ui);
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+        DropOverlays(i);
+#endif
+        registry.Paint().Retire(i.ui);
         if (!physics_solver::RevokeOwner(&i)) return false;
-        i.stopping = true; i.ui.stopping = true; i.scene.stopping = true; i.storage.stopping = true; i.edit.stopping = true; i.status.stage = "stopping";
+        i.stopping = true; i.scene.stopping = true; i.storage.stopping = true; i.edit.stopping = true; i.status.stage = "stopping";
 #if !MMD_ORIGINAL_PROFILE
         simulation.DropOwner(&i);
 #endif
@@ -4040,10 +5096,13 @@ struct Manager::Impl {
         // service tables must not resurrect callbacks from stop/destroy.
         i.render.retired = true;
         render.DropClient(i.render.id);
+        i.localization.retired = true;
+        GlobalLocalizationService().DropClient(i.localization.id);
         Dx12ReadbackHost::Get().Retire(i.readback);
         if (dx12Pass == &i) dx12Pass = nullptr;
         if (dx12Preview == &i) dx12Preview = nullptr;
         RetireDx12LayerProducer(i);
+        if (i.dx12LayerProducer) dx12LayerProducersDirty = true;
         i.dx12LayerProducer = nullptr;
         i.dx12LayerProducerRetire = nullptr;
         i.dx12LayerProducerUser = nullptr;
@@ -4058,10 +5117,6 @@ struct Manager::Impl {
         if (edits && !edits->Retire(i.edit)) return false;
         if (i.stopFailed) return false;
         { std::lock_guard<std::mutex> lock(mutex); for (auto& [id, task] : tasks) if (task->owner == &i) task->cancel = true; }
-        for (auto it = eventSubs.begin(); it != eventSubs.end();) {
-            if (it->second->owner == &i) { it->second->active = false; it = eventSubs.erase(it); }
-            else ++it;
-        }
         for (auto it = canvasLeases.begin(); it != canvasLeases.end();) {
             if (it->second.owner == &i) it = canvasLeases.erase(it);
             else ++it;
@@ -4070,6 +5125,26 @@ struct Manager::Impl {
             if (it->second->owner == &i) it = uiCanvases.erase(it);
             else ++it;
         }
+        if (themeOverrideOwner == &i) {
+            themeOverrideOwner = nullptr;
+            themeOverride = {};
+            ++themeRevision;
+        }
+        {
+            const size_t before = keymapBindings.size();
+            keymapBindings.erase(std::remove_if(keymapBindings.begin(), keymapBindings.end(),
+                [&](const KeymapEntry& e) { return e.owner == &i; }), keymapBindings.end());
+            if (keymapBindings.size() != before) KeymapBindingsChanged();
+        }
+#if !defined(MMS_ENABLE_UI_GESTURES) || !MMS_ENABLE_UI_GESTURES
+        {
+            const size_t before = uiOverlays.size();
+            uiOverlays.erase(std::remove_if(uiOverlays.begin(), uiOverlays.end(),
+                [&](const OverlayEntry& e) { return e.owner == &i; }), uiOverlays.end());
+            if (uiOverlays.size() != before) ++overlayRevision;
+        }
+#endif
+        progress_dialog::CloseOwner(reinterpret_cast<uint64_t>(&i));
         for (auto it = topologyLeases.begin(); it != topologyLeases.end();) {
             if (it->second->owner == &i) it = topologyLeases.erase(it);
             else ++it;
@@ -4095,8 +5170,10 @@ struct Manager::Impl {
             else ++it;
         }
         for (auto it = computeDeformers.begin(); it != computeDeformers.end();) {
-            if (it->second.owner == &i) it = computeDeformers.erase(it);
-            else ++it;
+            if (it->second->owner == &i) {
+                RemoveDeformer(it->second);
+                it = computeDeformers.erase(it);
+            } else ++it;
         }
         for (auto it = animLayerLeases.begin(); it != animLayerLeases.end();) {
             if (it->second->owner == &i) it = animLayerLeases.erase(it);
@@ -4170,7 +5247,8 @@ struct Manager::Impl {
         while (!i.code.modules.empty()) i.code.modules.pop_back(); i.code.entry = nullptr; return true;
     }
     bool Stop() {
-        if (GetCurrentThreadId() != thread || dx12Video.generation || active || render.InCallback() || registry.InCallback() || storage.InCallback() || storage.Prepared() ||
+        if (GetCurrentThreadId() != thread || dx12Video.generation || active || render.InCallback() || registry.InCallback() ||
+            registry.Input().Busy() || registry.Input().Completing() || storage.InCallback() || storage.Prepared() ||
             (edits && edits->InCallback())) return false;
         if (!closing) {
             // Deliver committed property edits to every live subscriber before
@@ -4178,6 +5256,9 @@ struct Manager::Impl {
             // cannot complete, retain the manager and retry at a safe point.
             FlushPropertyChanges();
             if (!pendingPropertyChanges.Empty()) { WakePropertyChanges(); return false; }
+            // Cancel the last gesture while owner callbacks and context are
+            // still live. UI_CLOSING and stop may release plugin-owned state.
+            registry.Input().Cancel(MMS_UI_CANCEL_STOPPING);
             settingsTeardown = true;
             sceneEditSources->Retire();
             Event(MMS_EVENT_UI_CLOSING); SavePreferences(); closing = true;
@@ -4185,6 +5266,12 @@ struct Manager::Impl {
         KillTimer(wake, kRefreshRetry);
         for (const auto& i : instances) {
             i->stopping = true; i->ui.stopping = true; i->scene.stopping = true;
+            i->ui.inputActive = false;
+            registry.Input().Retire(i->ui);
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+            DropOverlays(*i);
+#endif
+            registry.Paint().Retire(i->ui);
 #if !MMD_ORIGINAL_PROFILE
             simulation.DropOwner(i.get());
 #endif
@@ -4201,7 +5288,7 @@ struct Manager::Impl {
         return complete;
     }
     void ConfigureInstance(Instance& i, const std::string& id, const fs::path& package) {
-        i.host = this; i.ui = {&registry, id}; i.render.id = id;
+        i.host = this; i.ui = {&registry, id}; i.render.id = id; i.localization.id = id;
         i.status = {id, "validated", {}, package};
         if (Dx12ReadbackHost::Get().Open(i.readback) != MMS_OK)
             throw std::runtime_error("readback owner allocation failed");
@@ -4216,9 +5303,10 @@ struct Manager::Impl {
 #endif
         i.storage.store = &storage; i.storage.id = id;
         i.edit.store = edits.get(); i.edit.id = id;
-        i.refresh.queue = &registry.Refresh(); i.refresh.owner = id;
+        i.refresh.queue = &registry.Refresh(); i.refresh.owner = id; i.refresh.ui = &i.ui;
     }
-    MmsResult AttachInternalPlugin(HMODULE module, const std::string& id) noexcept {
+    MmsResult AttachInternalPlugin(HMODULE module, const std::string& id, MemberAccess members,
+                                   const std::vector<std::string>& capabilities) noexcept {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
         if (closing || settingsTeardown) return MMS_E_NOT_READY;
         if (active || sending || draining || dx9ValidationActive || dx12Video.generation ||
@@ -4226,10 +5314,14 @@ struct Manager::Impl {
             notifyingEdit || editCallOwner || forwardingEdit || selectingDx12Material ||
             dispatchingDx12Postprocess || dx12Callback.client || physics_solver::Busy() ||
             (edits && (edits->InCallback() || edits->HasPending()))) return MMS_E_BUSY;
-        if (!module || !ValidId(id)) return MMS_E_ARGUMENT;
+        if (!module || !ValidId(id) || std::any_of(capabilities.begin(), capabilities.end(),
+            [](const auto& cap) { return !ValidId(cap); })) return MMS_E_ARGUMENT;
         for (const auto& existing : instances) if (existing->ui.id == id) {
             const auto source = existing->internalModule ? existing->internalModule : existing->code.entry;
-            if (source != module) return MMS_E_CONFLICT;
+            if (source != module || existing->internalCapabilities != capabilities ||
+                existing->ui.membersReadAllowed != (members != MemberAccess::None) ||
+                existing->poseRead != (members == MemberAccess::ReadWithLocalPose))
+                return MMS_E_CONFLICT;
             return existing->started && !existing->stopping ? MMS_OK : MMS_E_NOT_READY;
         }
         for (const auto& existing : failed) if (existing.id == id) return MMS_E_CONFLICT;
@@ -4250,7 +5342,12 @@ struct Manager::Impl {
             auto instance = std::make_unique<Instance>();
             auto& i = *instance;
             ConfigureInstance(i, id, retained->path.parent_path());
+            i.layerContract = LayerContract(capabilities);
+            if (!i.layerContract.valid) return MMS_E_ARGUMENT;
+            i.internalCapabilities = capabilities;
             i.trustedHostBridge = true;
+            i.ui.membersReadAllowed = members != MemberAccess::None;
+            i.poseRead = members == MemberAccess::ReadWithLocalPose;
             i.internalModule = module;
             i.code.entry = module;
             i.code.modules.push_back(std::move(retained));
@@ -4285,7 +5382,9 @@ struct Manager::Impl {
                 r = StartCallback(i, [&] { return i.api.start(i.instance); });
                 if (r != MMS_OK) return r;
                 i.started = true; i.status.stage = "started";
+                if (i.dx12LayerProducer) dx12LayerProducersDirty = true;
                 StartCallback(i, [&] { Write(id + ": internal plugin started"); return MMS_OK; });
+                i.ui.inputActive = true;
                 return MMS_OK;
             });
             if (result != MMS_OK) {
@@ -4312,8 +5411,21 @@ struct Manager::Impl {
         loadAttempted = true;
         auto discovered = Discover(root); for (const auto& d : discovered.diagnostics) Write(d);
         auto order = Resolve(discovered, [&](const std::string& d) { Write(d); }); std::set<std::string> started;
+        const ULONGLONG loadStartTick = GetTickCount64();
+        const uint64_t totalNative = static_cast<uint64_t>(order.size());
+        uint64_t loadedCount = 0;
+        std::unique_ptr<progress_dialog::ScopedProgress> pluginProgress;
         for (size_t index : order) {
             const auto& m = discovered.packages[index];
+            ++loadedCount;
+            if (!pluginProgress && (GetTickCount64() - loadStartTick) >= 400) {
+                pluginProgress = std::make_unique<progress_dialog::ScopedProgress>(
+                    "MikuMikuStudio", "Loading plugins...", false, true);
+            }
+            if (pluginProgress) {
+                const std::string label = m.entry.empty() ? (m.name.empty() ? m.id : m.name) : m.entry.filename().u8string();
+                pluginProgress->UpdateCount(loadedCount, totalNative, "Loading plugin DLL...", label.c_str(), true);
+            }
             if (m.kind == Manifest::Kind::LegacyMmdPlugin) continue;
             if (m.kind == Manifest::Kind::LegacyMme) {
                 const auto& legacy = LegacyMmeStatus();
@@ -4326,6 +5438,56 @@ struct Manager::Impl {
             }
             auto instance = std::make_unique<Instance>(); auto& i = *instance;
             ConfigureInstance(i, m.id, m.package);
+            i.layerContract = LayerContract(m.capabilities);
+            if (!i.layerContract.valid) {
+                failed.push_back({m.id, "failed", "Invalid DX12 layer declaration", m.package});
+                Write("Invalid DX12 layer declaration: " + m.id);
+                continue;
+            }
+            i.inputAllowed = std::find(m.capabilities.begin(), m.capabilities.end(), "ui.input") != m.capabilities.end();
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+            i.ui.gestureAllowed = i.inputAllowed && std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                              "ui.gesture") != m.capabilities.end();
+            i.ui.hudAllowed = i.inputAllowed && std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                         "ui.hud") != m.capabilities.end();
+#endif
+            i.ui.workspaceAllowed = i.inputAllowed && std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                               "ui.workspace.replace") != m.capabilities.end();
+            i.ui.shellAllowed = i.ui.workspaceAllowed && std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                                   "ui.shell") != m.capabilities.end();
+            i.boneCurveEditAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                "animation.bone_curve.edit") != m.capabilities.end();
+            i.ui.curveEditAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                              "ui.curve.edit") != m.capabilities.end();
+            i.ui.curveParametersAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                    "ui.curve.parameters") != m.capabilities.end();
+            i.ui.curveSettingsAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                  "ui.curve.settings") != m.capabilities.end();
+            i.ui.timelineEditAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                 "ui.timeline.edit") != m.capabilities.end();
+            i.ui.timelineScrollAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                   "ui.timeline.scroll") != m.capabilities.end();
+            i.ui.timelineSeekAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                 "ui.timeline.seek") != m.capabilities.end();
+            i.ui.timelineModeAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                 "ui.timeline.mode") != m.capabilities.end();
+            i.ui.selectionReadAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                  "selection.timeline.read") != m.capabilities.end();
+            i.ui.selectionEditAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                  "selection.timeline.edit") != m.capabilities.end();
+            i.poseBatchEdit = std::find(m.capabilities.begin(), m.capabilities.end(), "pose.batch.edit") != m.capabilities.end();
+            i.poseKeysEdit = std::find(m.capabilities.begin(), m.capabilities.end(), "pose.keys.edit") != m.capabilities.end();
+            i.poseFlagsEdit = std::find(m.capabilities.begin(), m.capabilities.end(), "pose.flags.edit") != m.capabilities.end();
+            i.poseRead = i.poseBatchEdit || i.poseKeysEdit || i.poseFlagsEdit ||
+                std::find(m.capabilities.begin(), m.capabilities.end(), "pose.read") != m.capabilities.end();
+            i.poseEdit = std::find(m.capabilities.begin(), m.capabilities.end(), "pose.edit") != m.capabilities.end();
+            i.ui.membersReadAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                               "selection.members.read") != m.capabilities.end();
+            i.ui.membersEditAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                               "selection.members.edit") != m.capabilities.end();
+            i.ui.selectionCommandAllowed = std::find(m.capabilities.begin(), m.capabilities.end(),
+                                                    "ui.command") != m.capabilities.end();
+            i.ui.displayEditAllowed = i.inputAllowed && i.poseKeysEdit && i.ui.selectionCommandAllowed;
             if (globalSettings && std::find(m.capabilities.begin(), m.capabilities.end(), "settings.global") != m.capabilities.end())
                 i.settingsManifestId = m.id;
             for (const auto& dep : m.dependencies) i.dependencies.push_back(dep.id);
@@ -4336,8 +5498,7 @@ struct Manager::Impl {
                 const auto paired = registry.Refresh().PropertyRefresh().BindClient(i.refresh, i.ui);
                 if (paired != MMS_OK) throw std::runtime_error("property refresh client pairing failed result=" + std::to_string(paired));
                 for (const auto& required : m.services) {
-                    // The service preflight must fit every published table,
-                    // including append-only evaluation 1.5 (288 bytes).
+                    // Required-service preflight has room for each complete 1.0 table.
                     alignas(8) unsigned char table[4096]{};
                     auto r = Query(i, Text(required.id), required.major, required.minor, sizeof(table), table);
                     if (r) throw std::runtime_error("required service unavailable: " + required.id + " result=" + std::to_string(r));
@@ -4364,6 +5525,8 @@ struct Manager::Impl {
                 if (r) throw std::runtime_error("start failed result=" + std::to_string(r));
                 i.started = true; i.status.stage = "started"; started.insert(m.id); Write(m.id + ": started");
                 instances.push_back(std::move(instance));
+                i.ui.inputActive = true;
+                if (i.dx12LayerProducer) dx12LayerProducersDirty = true;
             } catch (const std::exception& e) {
                 i.status.stage = "failed"; i.status.error = e.what(); Write(m.id + " " + Utf8(m.package.native()) + ": " + i.status.error);
                 auto error = i.status.error;
@@ -4398,8 +5561,9 @@ Manager::~Manager() {
     }
 }
 void Manager::Load(const fs::path& root) { impl_->Load(root); }
-MmsResult Manager::AttachInternalPlugin(HMODULE module, const std::string& id) noexcept {
-    return impl_->AttachInternalPlugin(module, id);
+MmsResult Manager::AttachInternalPlugin(HMODULE module, const std::string& id, MemberAccess members,
+                                        const std::vector<std::string>& capabilities) noexcept {
+    return impl_->AttachInternalPlugin(module, id, members, capabilities);
 }
 void Manager::SetRefreshGuard(std::function<bool()> guard) {
     if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("refresh configuration boundary");
@@ -4414,11 +5578,33 @@ void Manager::AdvanceRefreshEpoch() {
     if (GetCurrentThreadId() != impl_->thread) throw std::invalid_argument("refresh epoch thread");
     impl_->dx12Video.previewGeneration = 0;
     impl_->registry.Refresh().AdvanceProjectEpoch();
+    impl_->MarkSelectionDirty();
+    impl_->registry.Paint().Validate();
 }
 void Manager::NotifyHistoryPublication(uint64_t revision) noexcept {
+    impl_->MarkSelectionDirty();
     auto& properties = impl_->registry.Refresh().PropertyRefresh();
     properties.NotifyHistory(revision);
     properties.HistoryWakeResult(PostMessageW(impl_->wake, Impl::kRefreshDrain, 0, 0) != FALSE);
+}
+void Manager::NotifyTimelineSelection() noexcept {
+    if (GetCurrentThreadId() != impl_->thread) return;
+    impl_->MarkSelectionDirty();
+    impl_->RetrySelectionPost();
+}
+void Manager::NotifyModelSelection() noexcept {
+    if (GetCurrentThreadId() != impl_->thread) return;
+    impl_->MarkSelectionDirty(Impl::kModelSelectionMask);
+    impl_->RetrySelectionPost();
+}
+void Manager::NotifyRowSelection() noexcept {
+    if (GetCurrentThreadId() != impl_->thread) return;
+    impl_->MarkSelectionDirty(Impl::kRowSelectionMask);
+    impl_->RetrySelectionPost();
+}
+void Manager::RetryTimelineSelectionWake() noexcept {
+    if (GetCurrentThreadId() == impl_->thread && impl_->selectionDirty && !impl_->selectionTimer)
+        impl_->PostSelection();
 }
 void Manager::RecordDeviceLost(uint64_t generation) noexcept { impl_->RecordDeviceLost(generation); }
 void Manager::RecordDeviceRestored(uint64_t generation) noexcept { impl_->RecordDeviceRestored(generation); }
@@ -4429,6 +5615,23 @@ MmsResult Manager::DetachEditHost() noexcept { return Boundary([&] { return impl
 void Manager::SetEditPublished(std::function<void()> callback) {
     if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("edit observer configuration boundary");
     impl_->editPublished = std::move(callback);
+}
+void Manager::SetLocalPoseAccess(LocalPoseRead read, LocalPoseApply apply, BoneKeyRead keys,
+                                 LocalMorphRead morphs, PoseBatchApply batch, BoneKeysApply keysApply, MorphKeyRead morphKeys,
+                                 MorphKeysApply morphKeysApply, TrackStateRead tracks, DisplayKeyRead displays,
+                                 DisplayKeysApply displayKeysApply, DisplayKeysPreview preview) {
+    impl_->readLocalBones = std::move(read);
+    impl_->applyLocalBones = std::move(apply);
+    impl_->readBoneKeys = std::move(keys);
+    impl_->readMorphKeys = std::move(morphKeys);
+    impl_->readTrackStates = std::move(tracks);
+    impl_->readDisplayKeys = std::move(displays);
+    impl_->readLocalMorphs = std::move(morphs);
+    impl_->applyPoseBatch = std::move(batch);
+    impl_->applyBoneKeys = std::move(keysApply);
+    impl_->applyMorphKeys = std::move(morphKeysApply);
+    impl_->applyDisplayKeys = std::move(displayKeysApply);
+    impl_->previewDisplayKeys = std::move(preview);
 }
 void Manager::SetSceneObjectEdit(std::function<MmsResult(MmsObjectRef)> removeAccessory,
                                  std::function<MmsResult(const wchar_t*, MmsObjectRef&)> importAccessory,
@@ -4450,6 +5653,13 @@ std::unique_ptr<ScopedHostSceneEditSource> Manager::EnterHostSceneEditSource(std
     return impl_->EnterHostSceneEditSource(std::move(proof));
 }
 bool Manager::CanInvokeEdit() const noexcept { return impl_->CanInvokeEdit(); }
+bool Manager::CanPlanTimelineDraft() const noexcept {
+    return GetCurrentThreadId() == impl_->thread && !impl_->closing && !impl_->active &&
+        impl_->registry.Input().PlanningTimeline() && !physics_solver::Busy() &&
+        !impl_->render.InCallback() && !impl_->notifyingEdit &&
+        !impl_->storage.InCallback() && !impl_->storage.Prepared() &&
+        (!impl_->edits || (!impl_->edits->InCallback() && !impl_->edits->HasPending()));
+}
 void Manager::Drain() { impl_->Drain(); }
 bool Manager::FlushPropertyNotifications() noexcept {
     if (GetCurrentThreadId() != impl_->thread) return false;
@@ -4459,6 +5669,20 @@ bool Manager::FlushPropertyNotifications() noexcept {
 bool Manager::Stop() { return Boundary([&] { return impl_->Stop() ? MMS_OK : MMS_E_BUSY; }) == MMS_OK; }
 void Manager::Event(uint32_t kind, MmsBytes payload, uint32_t version, MmsObjectRef object) {
     impl_->Event(kind,payload,version,object);
+}
+bool Manager::CanRefreshRecovery() noexcept {
+    auto& host = *impl_;
+    if (GetCurrentThreadId() != host.thread || host.closing || InCallback()) return false;
+    bool ready = true;
+    for (const auto& client : host.instances) {
+        if (!client->started || client->stopping || !client->recoveryCheck) continue;
+        ++host.active;
+        const auto result = Boundary([&] { return client->recoveryCheck(client->recoveryContext); });
+        --host.active;
+        // Ask every participant in the same tick, even if another is busy.
+        if (result == MMS_E_BUSY) ready = false;
+    }
+    return ready;
 }
 uint64_t Manager::ProjectEffectsProvider() const noexcept {
     const auto& host = *impl_;
@@ -4481,12 +5705,31 @@ MmsResult Manager::InvokeProjectEffects(uint64_t provider,
     return MMS_E_NOT_READY;
 }
 UiRegistry& Manager::Ui() { return impl_->registry; }
+std::string Manager::ShortcutConflict(uint32_t key, uint32_t modifiers, bool viewport) const {
+    if (GetCurrentThreadId() != impl_->thread || impl_->closing || !Impl::ValidKeymapChord(key, modifiers))
+        return {};
+    const auto prefix = Impl::PrefixCounterpart(key, modifiers);
+    const auto& index = impl_->EffectiveKeymap();
+    for (const auto& [scope, chords] : index.scopes) {
+        if (viewport ? (scope != "global" && scope != "viewport.3d" && scope != "viewport.bone")
+                     : scope == "text_input") continue;
+        auto match = chords.find({key, modifiers});
+        if (match == chords.end() && prefix.first) match = chords.find(prefix);
+        if (match != chords.end()) return index.rows[match->second.all.winner].commandId;
+    }
+    return {};
+}
 RenderService& Manager::Render() { return impl_->render; }
 bool Manager::HasDx12ViewportPass() const noexcept {
     const auto& host = *impl_;
     const auto* pass = host.ActiveViewportPass();
     return GetCurrentThreadId() == host.thread && !host.closing && pass &&
         pass->started && !pass->stopping && !InCallback();
+}
+bool Manager::IsDx12PathTracingPreview(bool video) const noexcept {
+    if (!HasDx12ViewportPass()) return false;
+    const auto* pass = video ? impl_->dx12Video.owner : impl_->ActiveViewportPass();
+    return pass && pass == impl_->dx12Preview && pass->layerContract.previewEdges;
 }
 bool Manager::HasDx12VideoExportPass(uint32_t mode) const noexcept {
     return HasDx12ViewportPass() && (impl_->ActiveViewportPass()->dx12VideoModes & mode) != 0;
@@ -4518,6 +5761,10 @@ void Manager::EndDx12VideoExport(uint64_t generation) noexcept {
         ++host.active;
         Boundary([&] { video.owner->dx12Retire(video.owner->dx12User, generation); return MMS_OK; });
         --host.active;
+    }
+    // Keep registrations locked until every participating layer has dropped its export caches.
+    for (const auto& client : host.instances) {
+        if (client->dx12ExportLayerGeneration == generation) host.RetireDx12LayerProducer(*client, true);
     }
     video = {};
 }
@@ -4571,9 +5818,12 @@ void Manager::SetViewportBackendControl(std::function<MmsResult(bool)> callback)
 }
 bool Manager::HasDx9MaterialRecorder() const noexcept {
     const auto& host = *impl_;
-    return !host.closing && std::any_of(host.instances.begin(), host.instances.end(), [](const auto& client) {
+    if (host.closing || host.active || GetCurrentThreadId() != host.thread) return false;
+    const auto owner = std::find_if(host.instances.begin(), host.instances.end(), [](const auto& client) {
         return client->started && !client->stopping && client->dx9Record;
     });
+    // Match RecordDx9Material even when a registered recorder declined frame capture.
+    return owner != host.instances.end() && (!(*owner)->dx9FrameLifecycle || (*owner)->dx9FrameActive);
 }
 bool Manager::RecordDx9Material(MmsDx9MaterialDrawV1& draw) noexcept {
     auto& host = *impl_;
@@ -4661,6 +5911,7 @@ MmsResult Manager::RecordDx12ViewportPass(const MmsDx12ViewportFrameV1& frame,
         auto& video = host.dx12Video;
         if (!video.owner || video.generation != frame.deviceGeneration) return MMS_E_NOT_READY;
         client = video.owner;
+        video.called = true;
     }
     return host.InvokeViewport(client, client->dx12Record, client->dx12User, frame, clocks, nullptr, &styles,
         &materialShadows, &outputs, &postprocessImages, sample);
@@ -4677,6 +5928,7 @@ MmsResult Manager::RecordDx12ViewportPreprocess(const MmsDx12ViewportFrameV1& fr
         client = video.owner;
     }
     if (!client->dx12Preprocess) return MMS_E_NOT_FOUND;
+    if (sample) host.dx12Video.called = true;
     return host.InvokeViewport(client, client->dx12Preprocess, client->dx12PreprocessUser, frame, clocks, targets,
         nullptr, nullptr, nullptr, nullptr, sample);
 }
@@ -4697,48 +5949,114 @@ MmsResult Manager::PrepareDx12ViewportFrame(const MmsDx12ViewportFrameV1& frame,
         client = video.owner;
     }
     if (!client->dx12FramePrepare) return MMS_E_NOT_FOUND;
+    if (sample) host.dx12Video.called = true;
     return host.InvokeViewport(client, client->dx12FramePrepare, client->dx12FramePrepareUser, frame, clocks, targets,
         nullptr, nullptr, nullptr, nullptr, sample);
 }
 bool Manager::HasDx12LayerProducers() const noexcept {
-    const auto& host = *impl_;
+    auto& host = *impl_;
     if (GetCurrentThreadId() != host.thread || host.closing || InCallback()) return false;
+    if (!host.dx12LayerProducersDirty) return !host.dx12LayerProducerClients.empty();
+    // Record owns all allocations so an allocation failure aborts export.
     return std::any_of(host.instances.begin(), host.instances.end(), [](const auto& client) {
-        return client->started && !client->stopping && client->dx12LayerProducer;
+        return client->started && !client->stopping && client->dx12LayerProducer &&
+               !client->layerContract.replay;
     });
 }
 MmsResult Manager::RecordDx12LayerProducers(const MmsDx12ViewportFrameV1& frame,
     const MmsDx12EffectClocksV1& clocks, const MmsSpan& styles, const MmsSpan& materialShadows,
-    const MmsDx12VideoSampleInfoV1* sample) noexcept {
+    const MmsDx12VideoSampleInfoV1* sample, std::uint64_t radianceRevision,
+    const Dx12PostprocessCommandSink& sink) noexcept {
     auto& host = *impl_;
     if (GetCurrentThreadId() != host.thread) return MMS_E_THREAD;
     if (InCallback() || host.closing) return MMS_E_NOT_READY;
-    host.dx12LayerProducerClients.clear();
-    for (const auto& client : host.instances) {
-        if (client->started && !client->stopping && client->dx12LayerProducer)
-            host.dx12LayerProducerClients.push_back(client.get());
-    }
+    if (sample && (!host.dx12Video.generation || host.dx12Video.generation != frame.deviceGeneration))
+        return MMS_E_STALE;
+    if (const auto r = host.RefreshLayerProducers(); r != MMS_OK) return r;
     if (host.dx12LayerProducerClients.empty()) return MMS_E_NOT_FOUND;
-    std::stable_sort(host.dx12LayerProducerClients.begin(), host.dx12LayerProducerClients.end(),
-        [](const auto* a, const auto* b) { return a->dx12LayerProducerOrder < b->dx12LayerProducerOrder; });
     bool anyRecorded = false;
-    for (auto* client : host.dx12LayerProducerClients) {
-        client->dx12LayerProducerGeneration = frame.deviceGeneration;
-        const MmsResult r = host.InvokeViewport(client, client->dx12LayerProducer, client->dx12LayerProducerUser,
-            frame, clocks, nullptr, &styles, &materialShadows, nullptr, nullptr, sample);
-        if (r == MMS_OK) anyRecorded = true;
+    auto* materials = sample ? host.dx12Video.owner : host.ActiveViewportPass();
+    if (const auto result = host.PrepareLayerSchedule(materials); result != MMS_OK) return result;
+    host.dx12LayerWriters.fill(0);
+    auto layerFrame = frame;
+    layerFrame.recordOffscreen = nullptr;
+    const auto record = [&](size_t node, Impl::Instance* provider, MmsDx12ViewportFrameV1 target,
+                            bool prepare) -> MmsResult {
+        target.commands = sink.begin(sink.context);
+        if (!target.commands) return MMS_E_FAILED;
+        // A publication can replace an earlier producer's layer and move it in the sort order.
+        const auto count = host.dx12LayerCount;
+        decltype(host.dx12FrameLayers) layers;
+        decltype(host.dx12LayerOrder) order;
+        const auto writers = host.dx12LayerWriters;
+        std::copy_n(host.dx12FrameLayers.begin(), count, layers.begin());
+        std::copy_n(host.dx12LayerOrder.begin(), count, order.begin());
+        uint32_t request = 0;
+        if (frame.requestNextFrame) target.requestNextFrame = &request;
+        // A failed callback can still own device objects. Preview and export use separate queues.
+        if (sample) provider->dx12ExportLayerGeneration = target.deviceGeneration;
+        else provider->dx12LayerProducerGeneration = target.deviceGeneration;
+        bool published = false;
+        host.dx12RecordingWriter = node + 1;
+        const auto result = host.InvokeViewport(provider,
+            prepare ? provider->dx12FramePrepare : provider->dx12LayerProducer,
+            prepare ? provider->dx12FramePrepareUser : provider->dx12LayerProducerUser,
+            target, clocks, nullptr, &styles, &materialShadows, nullptr, nullptr, sample, &published);
+        host.dx12RecordingWriter = 0;
+        if (sink.finish(sink.context, result == MMS_OK && request <= 1)) {
+            if (request) *frame.requestNextFrame = 1;
+            anyRecorded = true;
+            return MMS_OK;
+        }
+        host.dx12LayerCount = count;
+        host.dx12LayerWriters = writers;
+        std::copy_n(layers.begin(), count, host.dx12FrameLayers.begin());
+        std::copy_n(order.begin(), count, host.dx12LayerOrder.begin());
+        // A preview-only catalog or an optional FX input may decline this sample.
+        if (!published && !request && (result == MMS_E_NOT_FOUND || result == MMS_E_NOT_READY))
+            return MMS_E_NOT_FOUND;
+        return result == MMS_OK || result == MMS_E_NOT_FOUND ? MMS_E_FAILED : result;
+    };
+    const auto abortExport = [sample](MmsResult result) {
+        return sample && result != MMS_OK && result != MMS_E_NOT_FOUND;
+    };
+    bool requested = false;
+    const auto published = [&](size_t writer, const std::string& name) {
+        for (uint32_t i = 0; i < host.dx12LayerCount; ++i)
+            if (host.dx12LayerWriters[i] == writer + 1 &&
+                Impl::LayerNameEquals(host.dx12FrameLayers[i].name, name.c_str())) return true;
+        return false;
+    };
+    const auto& schedule = host.dx12LayerSchedule;
+    for (const auto& step : schedule.plan.steps) {
+        const auto& callback = schedule.callbacks[step.node];
+        const bool prepare = callback.stage == LayerStage::Request;
+        const bool replay = callback.stage == LayerStage::Replay;
+        if (prepare && (!frame.recordOffscreen || !frame.vertices)) continue;
+        if (replay && !requested) continue;
+        if (!step.Ready(published)) {
+            if (sample) return MMS_E_FAILED;
+            continue;
+        }
+        auto target = replay ? frame : layerFrame;
+        if (prepare) target.recordSceneView = nullptr;
+        if (replay) target.sceneRevision = radianceRevision;
+        const auto result = record(step.node, callback.client, target, prepare);
+        if (abortExport(result)) return result;
+        if (prepare && result == MMS_OK) requested = true;
     }
-    return anyRecorded ? MMS_OK : MMS_E_NOT_READY;
+    return anyRecorded ? MMS_OK : MMS_E_NOT_FOUND;
 }
 void Manager::ClearDx12FrameLayers() noexcept {
     auto& host = *impl_;
     if (GetCurrentThreadId() != host.thread) return;
-    host.dx12FrameLayers.clear();
+    host.dx12LayerCount = 0;
 }
 MmsResult Manager::QueryDx12FrameLayer(const char* name, MmsDx12FrameLayerV1& out) const noexcept {
     if (!name || !*name) return MMS_E_ARGUMENT;
     const auto& host = *impl_;
-    for (const auto& layer : host.dx12FrameLayers) {
+    for (uint32_t i = 0; i < host.dx12LayerCount; ++i) {
+        const auto& layer = host.dx12FrameLayers[i];
         if (Impl::LayerNameEquals(layer.name, name)) {
             out = layer;
             return MMS_OK;
@@ -4748,14 +6066,12 @@ MmsResult Manager::QueryDx12FrameLayer(const char* name, MmsDx12FrameLayerV1& ou
 }
 MmsResult Manager::QueryDx12FrameLayers(MmsDx12FrameLayerListV1& out) const noexcept {
     const auto& host = *impl_;
-    out = {};
     out.h = MmsHeader{sizeof(MmsDx12FrameLayerListV1), 1, 0};
-    const uint32_t count = static_cast<uint32_t>(
-        std::min<size_t>(host.dx12FrameLayers.size(), MMS_DX12_FRAME_LAYER_MAX));
-    out.count = count;
-    for (uint32_t i = 0; i < count; ++i) out.layers[i] = host.dx12FrameLayers[i];
-    std::stable_sort(out.layers, out.layers + count,
-        [](const MmsDx12FrameLayerV1& a, const MmsDx12FrameLayerV1& b) { return a.order < b.order; });
+    out.count = host.dx12LayerCount;
+    out.reserved = 0;
+    for (uint32_t i = 0; i < out.count; ++i) out.layers[i] = host.dx12FrameLayers[host.dx12LayerOrder[i]];
+    if (out.count < MMS_DX12_FRAME_LAYER_MAX)
+        std::memset(out.layers + out.count, 0, (MMS_DX12_FRAME_LAYER_MAX - out.count) * sizeof(out.layers[0]));
     return MMS_OK;
 }
 void Manager::RetireDx12Viewport(uint64_t generation) noexcept {
@@ -4772,13 +6088,13 @@ void Manager::RetireDx12Viewport(uint64_t generation) noexcept {
     }
 }
 bool Manager::HasGpuDx12Deformers(uint32_t stage) const noexcept {
+    if (!kDx12Deformers) return false;
     const auto& host = *impl_;
     if (GetCurrentThreadId() != host.thread || host.closing || InCallback()) return false;
-    for (const auto& [k, rec] : host.computeDeformers) {
-        if (rec.stage == stage && (rec.flags & MMS_DEFORMER_FLAG_GPU_DX12) &&
-            rec.evaluateGpuDx12 && rec.owner && !rec.owner->stopping.load()) return true;
-    }
-    return false;
+    if (stage < MMS_DEFORMER_STAGE_PRE_SKIN || stage > MMS_DEFORMER_STAGE_POST_PHYSICS) return false;
+    const auto& current = host.deformerStages[stage];
+    return current && std::any_of(current->gpu.begin(), current->gpu.end(),
+        [](const auto& entry) { return entry->owner && !entry->owner->stopping.load(); });
 }
 MmsResult Manager::EvaluateGpuDx12Deformers(uint32_t stage, const MmsDx12DeformerFrameV1& frame) noexcept {
     auto& host = *impl_;
@@ -4789,32 +6105,7 @@ MmsResult Manager::EvaluateGpuDx12Deformers(uint32_t stage, const MmsDx12Deforme
         !frame.vertexCount || frame.vertexStride < 12u || (frame.rangeCount && !frame.ranges))
         return MMS_E_ARGUMENT;
     if (frame.h.major != 1 || frame.h.minor != 0) return MMS_E_VERSION;
-    std::vector<Impl::DeformerRecord> chain;
-    for (const auto& [k, rec] : host.computeDeformers) {
-        if (rec.stage == stage && (rec.flags & MMS_DEFORMER_FLAG_GPU_DX12) &&
-            rec.evaluateGpuDx12 && rec.owner && !rec.owner->stopping.load()) {
-            chain.push_back(rec);
-        }
-    }
-    if (chain.empty()) return MMS_OK;
-    std::sort(chain.begin(), chain.end(), [](const Impl::DeformerRecord& a, const Impl::DeformerRecord& b) {
-        return a.order != b.order ? a.order < b.order : a.handle < b.handle;
-    });
-    ++host.active;
-    MmsResult status = MMS_OK;
-    for (size_t idx = 0; idx < chain.size(); ++idx) {
-        const auto& rec = chain[idx];
-        status = Boundary([&] { return rec.evaluateGpuDx12(rec.context, &frame); });
-        if (status != MMS_OK) break;
-        if (idx + 1u < chain.size()) {
-            D3D12_RESOURCE_BARRIER uav{};
-            uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            uav.UAV.pResource = frame.vertexBuffer;
-            frame.commands->ResourceBarrier(1, &uav);
-        }
-    }
-    --host.active;
-    return status;
+    return host.DispatchGpuDeformers(stage, frame);
 }
 bool Manager::HasDx12Postprocess(uint32_t exportMode) const noexcept {
     const auto& host = *impl_;
@@ -4879,6 +6170,10 @@ bool Manager::HasDx12MaterialSelectors(std::uint32_t) const noexcept {
         if (client->started && !client->stopping && client->dx12MaterialSelect) return true;
     return false;
 }
+bool Manager::SelectingDxfxMaterial() const noexcept {
+    const auto* owner = impl_->selectingDx12Material;
+    return owner && owner->layerContract.materialEdges;
+}
 ID3D12PipelineState* Manager::SelectDx12Material(const MmsDx12MaterialDrawV1& draw,
                                                 bool* programReady, std::uint32_t) noexcept {
     auto& host = *impl_;
@@ -4887,14 +6182,14 @@ ID3D12PipelineState* Manager::SelectDx12Material(const MmsDx12MaterialDrawV1& dr
         if (!client->started || client->stopping || !client->dx12MaterialSelect) continue;
         if (programReady) *programReady = false;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> replacement;
-        host.selectingDx12Material = true;
+        host.selectingDx12Material = client.get();
         ++host.active;
         const auto result = Boundary([&] {
             Dx12ReadbackHost::Callback readback(client->readback);
             return client->dx12MaterialSelect(client->dx12MaterialUser, &draw, replacement.GetAddressOf());
         });
         --host.active;
-        host.selectingDx12Material = false;
+        host.selectingDx12Material = nullptr;
         if (programReady && *programReady) {
             if (result == MMS_OK && !replacement) return nullptr;
             *programReady = false;
@@ -4908,7 +6203,8 @@ ID3D12PipelineState* Manager::SelectDx12Material(const MmsDx12MaterialDrawV1& dr
 }
 MmsResult Manager::SaveUiPreferences() { return impl_->SavePreferences(); }
 StorageStore& Manager::Storage() { return impl_->storage; }
-bool Manager::ExecutingCallback() const { return impl_->active != 0 || physics_solver::Busy() || impl_->render.InCallback() || impl_->notifyingEdit || impl_->registry.InCallback() || impl_->storage.InCallback() ||
+bool Manager::ExecutingCallback() const { return impl_->active != 0 || physics_solver::Busy() || impl_->render.InCallback() || impl_->notifyingEdit || impl_->registry.InCallback() ||
+    impl_->registry.Input().Busy() || impl_->storage.InCallback() ||
     (impl_->edits && impl_->edits->InCallback()); }
 bool Manager::InCallback() const { return ExecutingCallback() || impl_->storage.Prepared(); }
 std::vector<PluginStatus> Manager::Status() const { auto result = impl_->failed; for (const auto& i : impl_->instances) result.push_back(i->status); return result; }

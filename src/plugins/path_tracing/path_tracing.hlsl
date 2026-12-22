@@ -33,6 +33,7 @@ cbuffer Frame : register(b0)
 struct Material
 {
     uint firstIndex;
+    uint packedFirstIndex;
     uint textureIndex;
     uint textureFlags;
     uint mode;
@@ -45,6 +46,9 @@ struct Material
     uint layerGroup, alphaObject;
     // MMS_DX12_VIEWPORT_MATERIAL_*_SELF_SHADOW from the host material flags.
     uint shadowFlags;
+    float shadowStrength, indirectStrength;
+    uint fxPaths;
+    float fxRoughness, fxIor, fxDispersion;
 };
 
 static const uint materialReceivesSelfShadow = 1u;
@@ -69,6 +73,13 @@ struct SceneLight
 };
 StructuredBuffer<SceneLight> sceneLights : register(t0, space1);
 StructuredBuffer<float> photometry : register(t1, space1);
+#ifdef LIGHTING_TAKEOVER
+Texture2D<float4> fxRadianceAtlas : register(t4, space1);
+static const uint fxRadianceMode = 256u;
+static const uint fxTileShift = 9u;
+static const uint fxPathsMode = 1u << 12;
+static const uint fxReflection = 1u, fxSpecular = 2u, fxTransmission = 4u, fxBacklight = 8u;
+#endif
 SamplerState textureSampler : register(s0);
 SamplerState clampSampler : register(s1);
 RWStructuredBuffer<float3> image : register(u0);
@@ -80,6 +91,8 @@ struct HistoryPixel
     float3 direct;
 };
 RWStructuredBuffer<HistoryPixel> history : register(u3);
+// Shared across accumulation frames and reused by the converged composite.
+RWStructuredBuffer<float2> layerOutput : register(u0, space1);
 #ifdef RAY_RECONSTRUCTION
 ByteAddressBuffer previousVertices : register(t2, space1);
 RWTexture2D<float4> rrColor : register(u4);
@@ -94,9 +107,10 @@ Texture2D<float4> rrResolved : register(t0, space2);
 StructuredBuffer<float3> renderedImage : register(t0);
 StructuredBuffer<uint4> guides : register(t1);
 StructuredBuffer<float3> directImage : register(t1);
-StructuredBuffer<uint4> compositeGuides : register(t2);
+StructuredBuffer<float2> layerInfo : register(t2);
 static const uint guideMixed = 0x80000000u;
 static const uint guideLambert = 0x40000000u;
+static const uint guideToon = 0x80000000u; // z, outside the 30-bit normal
 
 uint Random(inout uint state)
 {
@@ -722,6 +736,44 @@ float3 ScatterDiffuse(Surface surface, Surface neighbor, Material material, floa
     return fraction * diffuse * cosine * SurfaceVisibility(neighbor, direction, distance);
 }
 
+bool AccumulateToon(Material material)
+{
+    return material.mode == 0 && material.toonTexture != 0;
+}
+
+float3 ToonRamp(Material material, float grade)
+{
+    float3 ramp = baseTextures[NonUniformResourceIndex(material.toonTexture)]
+        .SampleLevel(clampSampler, float2(.5, 1 - saturate(grade)), 0).rgb;
+    return (material.textureFlags & 2u) ? max(0, ramp) : DecodeSrgb(saturate(ramp));
+}
+
+float ToonKeyGrade(Surface surface)
+{
+    // Use the smooth MMD normal for the ramp, even below the geometric horizon.
+    // A blocker selects the dark end of the ramp instead of multiplying it out.
+    float amount = saturate(.5 + .5 * dot(surface.normal, sunDirection));
+    return sunIntensity > 0 && any(sunColor > 0) ?
+        amount * SurfaceVisibility(surface, sunDirection, 1e5) : 0;
+}
+
+float3 ResolveToonDiffuse(Material material, float3 albedo, float keyGrade, float3 fill, out float3 direct)
+{
+    float3 key = albedo * sunColor * sunIntensity;
+    float3 band = ToonRamp(material, keyGrade);
+    direct = key * band;
+    fill = max(fill, 0);
+    float power = dot(fill, float3(.2126, .7152, .0722));
+    if (power <= 0) return direct;
+    // Both neutral and colored light move the lookup. Keep at least half
+    // the key band so crossing a hard threshold cannot erase the shadow.
+    float weight = power / (1 + power);
+    float3 lifted = ToonRamp(material, lerp(keyGrade, 1, weight));
+    float3 tint = 1 + fill;
+    tint /= max(tint.r, max(tint.g, tint.b));
+    return key * lerp(band, lifted, .5 * weight) * tint;
+}
+
 float3 ShadeToonDiffuse(float3 color, float3 ramp, float lit)
 {
     const float shadow = 1 - saturate(lit);
@@ -743,7 +795,7 @@ float3 ReflectDirect(Surface surface, Material material, float3 direction, float
     if (cosine <= 0 && !material.toonTexture) return 0;
     float visibility = cosine > 0 ? SurfaceVisibility(surface, direction, distance) : 1;
     float pdf;
-    if (!material.toonTexture)
+    if (!material.toonTexture || material.mode == 0)
     {
         float3 brdf = material.mode != 0 ?
             EvaluatePbr(surface, material, direction, 1 - diffusion, pdf) : surface.albedo;
@@ -753,9 +805,7 @@ float3 ReflectDirect(Surface surface, Material material, float3 direction, float
     // Use the interpolated ramp color for both the diffuse tint and shadow
     // hue so colored bands can change hue across their transitions.
     float amount = saturate(dot(surface.normal, direction) * .5 + .5) * visibility;
-    float3 ramp = baseTextures[NonUniformResourceIndex(material.toonTexture)]
-        .SampleLevel(clampSampler, float2(.5, 1 - amount), 0).rgb;
-    ramp = (material.textureFlags & 2u) ? max(0, ramp) : DecodeSrgb(saturate(ramp));
+    float3 ramp = ToonRamp(material, amount);
     float3 diffuse = surface.albedo * ramp;
     float3 specular = 0;
     if (material.mode != 0)
@@ -882,11 +932,17 @@ LightIncidence IncidentLight(SceneLight light, EmitterSample emitter, Surface su
     return arrival;
 }
 
-float3 SampleSceneLights(Surface surface, Surface neighbor, float3 diffusion, inout uint seed)
+float3 SampleSceneLights(Surface surface, Surface neighbor, float3 diffusion, inout uint seed,
+                         bool unitReceiver, bool shadedByFx, out float3 specular, out float3 backlight)
 {
-    if (lightCount == 0) return 0;
-    float draw = Uniform(seed);
-    uint lo = 0, hi = lightCount - 1;
+    specular = backlight = 0;
+    // DXFX12 evaluated the FX lights at the receiver and at any reprojected
+    // secondary hits. Keep only the path tracer's own lights at those points.
+    uint count = unitReceiver || shadedByFx ? lightCount - (useHistory >> 16) : lightCount;
+    if (count == 0) return 0;
+    float mass = count == lightCount ? 1 : sceneLights[count - 1].cdf;
+    float draw = Uniform(seed) * mass;
+    uint lo = 0, hi = count - 1;
     while (lo < hi)
     {
         uint mid = lo + (hi - lo) / 2;
@@ -907,7 +963,43 @@ float3 SampleSceneLights(Surface surface, Surface neighbor, float3 diffusion, in
     if (arrival.attenuation > 0)
     {
         float distance = arrival.distance < 1e5 ? arrival.distance - .003 : arrival.distance;
-        outgoing = ReflectDirect(surface, material, arrival.direction, distance, diffusion) * arrival.attenuation;
+        if (unitReceiver || (!shadedByFx && AccumulateToon(material)))
+        {
+            // The FX or the final Toon lookup supplies the surface's base color.
+            float cosine = AccumulateToon(material) ? saturate(dot(surface.normal, arrival.direction)) :
+                                                     LitCosine(surface, arrival.direction);
+            if (cosine > 0)
+                outgoing = cosine * SurfaceVisibility(surface, arrival.direction, distance) * arrival.attenuation;
+#ifdef LIGHTING_TAKEOVER
+            // Reuse the exact emitter, PDF and visibility of the diffuse draw.
+            // FX supplies Fresnel and the film/substrate weights at composition.
+            if (unitReceiver && (material.fxPaths & fxSpecular) && outgoing.x > 0)
+            {
+                float3 h = surface.view + arrival.direction;
+                float noH = saturate(dot(surface.normal, h) * rsqrt(max(dot(h, h), 1e-8)));
+                float noV = max(.001, dot(surface.normal, surface.view));
+                float noL = saturate(dot(surface.normal, arrival.direction));
+                float rough = clamp(material.fxRoughness, .045, 1);
+                float k = rough * rough * .5;
+                float ggx = GgxDistribution(noH, rough) / (4 * (noV * (1-k) + k) * (noL * (1-k) + k));
+                specular = light.color * outgoing * (ggx * mass / probability);
+            }
+            if (unitReceiver && (material.fxPaths & fxBacklight) && dot(surface.normal, arrival.direction) < 0)
+            {
+                // Start on the far side of a thin sheet so it cannot occlude itself.
+                Surface back = surface;
+                back.normal = -back.normal;
+                back.geometric = -back.geometric;
+                back.normalFacing = -back.normalFacing;
+                float cosineBack = LitCosine(back, arrival.direction);
+                if (cosineBack > 0)
+                    backlight = light.color * (cosineBack * SurfaceVisibility(back, arrival.direction, distance) *
+                                               arrival.attenuation * mass / probability);
+            }
+#endif
+        }
+        else
+            outgoing = ReflectDirect(surface, material, arrival.direction, distance, diffusion) * arrival.attenuation;
     }
     if (scatter)
     {
@@ -920,7 +1012,14 @@ float3 SampleSceneLights(Surface surface, Surface neighbor, float3 diffusion, in
                         * nearby.attenuation;
         }
     }
-    return light.color * outgoing / probability;
+    return light.color * outgoing * (mass / probability);
+}
+
+float3 SampleSceneLights(Surface surface, Surface neighbor, float3 diffusion, inout uint seed,
+                         bool unitReceiver = false, bool shadedByFx = false)
+{
+    float3 specular, backlight;
+    return SampleSceneLights(surface, neighbor, diffusion, seed, unitReceiver, shadedByFx, specular, backlight);
 }
 
 float3 SampleSurface(Surface surface, inout uint seed, float2 samplePoint, out float3 direction)
@@ -955,6 +1054,76 @@ float3 SampleSurface(Surface surface, inout uint seed, float2 samplePoint, out f
     return brdf * noL / max(1e-5, lerp(noL, specularPdf, specularChance));
 }
 
+#ifdef LIGHTING_TAKEOVER
+float4 SampleFxTile(uint2 origin, uint edge, float2 bary)
+{
+    if (edge == 1) return fxRadianceAtlas.Load(int3(origin, 0));
+    // The atlas rasterizer maps A,B,C to (0,0),(edge+.5,0),(0,edge+.5).
+    // Its covered texel centers form an integer grid with x+y <= edge-1.
+    // Project points near the boundary onto that grid before interpolation.
+    uint limit = edge - 1;
+    float2 p = bary * (edge + .5) - .5;
+    p = clamp(p - .5 * max(0, p.x + p.y - limit), 0, float(limit));
+    uint2 cell;
+    cell.x = min(uint(p.x), limit - 1);
+    cell.y = min(uint(p.y), limit - 1 - cell.x);
+    float2 f = p - cell;
+    // Split each square along its descending diagonal. The last row only
+    // contains lower triangles. None of the three loads can cross a seam.
+    bool upper = cell.x + cell.y + 1 < limit && f.x + f.y > 1;
+    float2 bc = upper ? 1 - f.yx : f;
+    float3 weights = float3(max(0, 1 - bc.x - bc.y), bc);
+    uint2 base = origin + cell;
+    float4 a = fxRadianceAtlas.Load(int3(base + (upper ? 1u : 0u), 0));
+    float4 b = fxRadianceAtlas.Load(int3(base + uint2(1,0), 0));
+    float4 c = fxRadianceAtlas.Load(int3(base + uint2(0,1), 0));
+    float3 rgb = a.rgb * weights.x + b.rgb * weights.y + c.rgb * weights.z;
+    return float4(rgb, dot(saturate(float3(a.a, b.a, c.a)), weights));
+}
+
+bool ReadFxRadiance(Surface hit, out float3 outgoing)
+{
+    outgoing = 0;
+    if (!(useHistory & fxRadianceMode) || hit.alpha < .999) return false;
+    // DXR reports a geometry-local primitive. Software BVH leaves already
+    // store the original global triangle number, even for sparse draws.
+    uint triangleId = hit.primitive;
+#ifndef SOFTWARE_TRACE
+    triangleId += materials[hit.material].firstIndex / 3;
+#endif
+    uint shift = (useHistory >> fxTileShift) & 7u;
+    uint width, height;
+    fxRadianceAtlas.GetDimensions(width, height);
+    uint columns = width >> shift;
+    uint2 tile = uint2(triangleId % columns, triangleId / columns);
+    float4 sampleColor = SampleFxTile(tile << shift, 1u << shift, hit.bary);
+    if (!all(isfinite(sampleColor)) || sampleColor.a < .999) return false;
+    outgoing = max(sampleColor.rgb, 0);
+    return true;
+}
+#endif
+
+// A secondary hit uses the same off-camera FX radiance for diffuse, reflected
+// and transmitted paths. The atlas already includes albedo, key and emission.
+float3 SecondaryRadiance(Surface next, inout uint seed)
+{
+    bool shadedByFx = false;
+    float3 outgoing = 0;
+#ifdef LIGHTING_TAKEOVER
+    shadedByFx = ReadFxRadiance(next, outgoing);
+#endif
+    float3 lamps = SampleSceneLights(next, next, 0, seed, false, shadedByFx);
+    if (!shadedByFx && AccumulateToon(materials[next.material]))
+        return ResolveToonDiffuse(materials[next.material], next.albedo, ToonKeyGrade(next), lamps, outgoing);
+    if (!shadedByFx)
+    {
+        float3 transmitted;
+        outgoing = DirectLight(next, next, 0, transmitted);
+        outgoing += transmitted;
+    }
+    return outgoing + lamps;
+}
+
 float3 IndirectLight(Surface surface, inout uint seed, float2 firstDirectionSample)
 {
     float3 radiance = 0;
@@ -964,21 +1133,168 @@ float3 IndirectLight(Surface surface, inout uint seed, float2 firstDirectionSamp
         float3 direction;
         float2 samplePoint = firstDirectionSample;
         if (bounce > 0) samplePoint = float2(Uniform(seed), Uniform(seed));
-        throughput *= SampleSurface(surface, seed, samplePoint, direction);
+        // FX and Toon receivers apply their own albedo after accumulation.
+#ifdef LIGHTING_TAKEOVER
+        const bool unitReceiver = true;
+#else
+        bool unitReceiver = AccumulateToon(materials[surface.material]);
+#endif
+        if (bounce == 0 && unitReceiver) direction = CosineHemisphere(surface.normal, samplePoint);
+        else
+            throughput *= SampleSurface(surface, seed, samplePoint, direction);
         if (!any(throughput > 0) || dot(surface.geometric, direction) <= 0) break;
         Surface next;
         if (!TraceSurface(OffsetSurface(surface, direction), direction, 1e5, true, seed, next))
             return radiance + throughput * Environment(direction, false);
-        float3 transmitted;
-        float3 reflected = DirectLight(next, next, 0, transmitted);
-        radiance += throughput * (reflected + transmitted + SampleSceneLights(next, next, 0, seed));
+        radiance += throughput * SecondaryRadiance(next, seed);
         surface = next;
     }
     return radiance;
 }
 
+#ifdef LIGHTING_TAKEOVER
+static const uint sceneDirectMode = 128u;
+
+struct FxPathSamples
+{
+    float3 reflection, transmission, specular, backlight;
+};
+
+// A negative sample requests the authored FX environment. A traced black
+// surface and a black HDR texel are both valid and must suppress that fallback.
+float3 TraceFxPath(Surface receiver, bool inside, float ior, uint seed)
+{
+    float3 direction = inside ? refract(-receiver.view, receiver.normal, rcp(ior)) :
+                                reflect(-receiver.view, receiver.normal);
+    float side = inside ? -1 : 1;
+    if (side * dot(direction, receiver.geometric) <= 0) return -1;
+    float3 origin = inside ? receiver.position - receiver.geometric * .002 : OffsetSurface(receiver, direction);
+    // Open sheets have no exit interface. A closed gem can undergo total
+    // internal reflection before the ray returns to air.
+    [loop] for (uint segment = 0; segment < 6; ++segment)
+    {
+        Surface hit;
+        if (!TraceSurface(origin, direction, 1e5, true, seed, hit))
+        {
+            if (all(environmentSize > 0)) return Environment(direction, false);
+            return -1;
+        }
+        if (!inside || hit.material != receiver.material)
+            return SecondaryRadiance(hit, seed);
+        // ReadSurface orients both normals against the incoming ray.
+        float3 exitDirection = refract(direction, hit.normal, ior);
+        inside = dot(exitDirection, exitDirection) < 1e-8;
+        direction = inside ? reflect(direction, hit.normal) : exitDirection;
+        if ((inside ? 1 : -1) * dot(direction, hit.geometric) <= 0) return -1;
+        origin = inside ? OffsetSurface(hit, direction) : hit.position - hit.geometric * .002;
+    }
+    return -1;
+}
+
+void SampleFxPaths(Surface receiver, Material material, uint seed, inout FxPathSamples paths)
+{
+    // Only split dispersive transmission. Use correlated random numbers across
+    // wavelengths so the sampled emitter and alpha tests do not tint a clear gem.
+    bool split = material.fxDispersion > 0;
+    uint first = (material.fxPaths & fxReflection) ? 0 : 1;
+    uint end = (material.fxPaths & fxTransmission) ? (split ? 4 : 2) : 1;
+    [loop] for (uint ray = first; ray < end; ++ray)
+    {
+        float ior = max(1, material.fxIor + (split ? (float(ray) - 2) * material.fxDispersion : 0));
+        float3 incoming = TraceFxPath(receiver, ray != 0, ior, seed ^ (ray ? 0x27d4eb2du : 0xc2b2ae35u));
+        if (ray == 0) paths.reflection = incoming;
+        else if (!split) paths.transmission = incoming;
+        else paths.transmission[ray - 1] = incoming[ray - 1];
+    }
+}
+
+void LightingSample(uint2 xy, uint seed, uint2 scramble, out float3 direct, out float3 indirect,
+                    out float3 sceneDirect, out FxPathSamples paths, out uint4 guide, out float coverage, out float depth)
+{
+    // DXFX12 shifts the object viewport by (+.5,+.5), so its pixel center
+    // projects at integer coordinates. The matrix already includes TAA jitter.
+    float2 ndc = float2(xy) / imageSize * float2(2, -2) + float2(-1, 1);
+    float4 near = mul(float4(ndc, 0, 1), inverseWvp);
+    float4 far = mul(float4(ndc, 1, 1), inverseWvp);
+    float3 origin = near.xyz / near.w;
+    float3 span = far.xyz / far.w - origin;
+    float rayLength = length(span);
+    float3 direction = normalize(span);
+    direct = float3(1, 0, 0);
+    indirect = 0;
+    sceneDirect = 0;
+    paths.reflection = paths.transmission = paths.specular = paths.backlight = -1;
+    guide = 0;
+    coverage = 0;
+    depth = 1;
+    Surface surface;
+    if (!TraceSurface(origin, direction, rayLength, false, seed, surface)) return;
+    float t = surface.distance / rayLength;
+    depth = saturate(t * near.w / ((1 - t) * far.w + t * near.w));
+    // A single screen-space sample cannot describe two receivers at the same pixel.
+    if (surface.alpha < 1 || FindCameraLayers(origin, direction, .001, rayLength, surface).count != 1) return;
+    Material material = materials[surface.material];
+    // Negative coverage carries the unshadowed half-Lambert coordinate for
+    // original Toon receivers. Preserve deterministic data outside the filter.
+    coverage = AccumulateToon(material) ? -(1 + saturate(.5 + .5 * dot(surface.normal, sunDirection))) :
+        1 + ((useHistory & sceneDirectMode) ? LitCosine(surface, sunDirection) : 0);
+    direct = float3(SurfaceVisibility(surface, sunDirection, 1e5), material.shadowStrength, material.indirectStrength);
+    if ((useHistory & fxPathsMode) && maxBounces && (material.fxPaths & (fxReflection | fxTransmission)))
+        SampleFxPaths(surface, material, seed, paths);
+    // Keep the receiver fixed even on steeply sloped surfaces. Only the
+    // incoming light direction changes across samples and accumulation frames.
+    // Independent sampling keeps the indirect paths identical when toggling the extra lights.
+    uint lightSeed = seed ^ 0x85ebca6bu;
+    float3 specularSum = 0, backlightSum = 0;
+    for (uint sample = 0; sample < samplesPerPixel; ++sample)
+    {
+        float2 directionSample = ScatterSample(historyFrames * samplesPerPixel + sample, scramble);
+        indirect += IndirectLight(surface, seed, directionSample);
+        if (useHistory & sceneDirectMode)
+        {
+            float3 specular, backlight;
+            sceneDirect += SampleSceneLights(surface, surface, 0, lightSeed, true, false, specular, backlight);
+            specularSum += specular;
+            backlightSum += backlight;
+        }
+    }
+    if (useHistory & sceneDirectMode)
+    {
+        if (material.fxPaths & fxSpecular) paths.specular = specularSum / samplesPerPixel;
+        if (material.fxPaths & fxBacklight) paths.backlight = backlightSum / samplesPerPixel;
+    }
+    // Unit reflectance keeps the denoiser independent of the receiver's base map.
+    guide = uint4(surface.material + 1, asuint(surface.distance),
+                  Pack(surface.normal * .5 + .5, 1023, 10), 0x00ffffffu);
+}
+
+// These planes ride with directOutput through convergence, outside the wide
+// diffuse filter. Each channel can independently fall back to its FX shader.
+void StoreFxPair(uint pixel, uint pair, float3 first, float3 second)
+{
+    uint count = imageSize.x * imageSize.y;
+    if (useHistory & 1u)
+    {
+        uint index = pixel + pair * count;
+        if (historyFrames > 0)
+        {
+            HistoryPixel previous = history[index];
+            float weight = 1.0 / (historyFrames + 1);
+            if (all(first >= 0) && all(previous.indirect >= 0))
+                first = lerp(previous.indirect, first, weight);
+            if (all(second >= 0) && all(previous.direct >= 0))
+                second = lerp(previous.direct, second, weight);
+        }
+        HistoryPixel stored = {first, second};
+        history[index] = stored;
+    }
+    directOutput[pixel + (pair * 2 - 1) * count] = first;
+    directOutput[pixel + (pair * 2) * count] = second;
+}
+#else
 void CameraSample(float3 origin, float3 direction, float rayLength, inout uint seed, float2 firstDirectionSample,
-                  out float3 direct, out float3 indirect, out uint4 guide, out float coverage
+                  out float3 direct, out float3 indirect, out uint4 guide, out float coverage, out float firstHit,
+                  out float4 toonLight
 #ifdef RAY_RECONSTRUCTION
                   , out Surface rrSurface
 #endif
@@ -986,6 +1302,8 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
 {
     direct = indirect = 0;
     guide = 0;
+    toonLight = 0;
+    firstHit = rayLength;
     float transmission = 1;
     float minDistance = .001, dominant = 0;
     float3 compositeAlbedo = 0;
@@ -1019,6 +1337,7 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
                 else sphereAdd = sphere;
             }
             float weight = transmission * surface.alpha;
+            if (weight > 0) firstHit = min(firstHit, surface.distance);
             float3 diffusion = 0;
             Surface neighbor = surface;
             float3 scatteredSun = 0;
@@ -1032,15 +1351,31 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
                 if (sunEnabled)
                     scatteredSun = sunColor * sunIntensity * ScatterDiffuse(surface, neighbor, material, sunDirection, 1e5, diffusion);
             }
-            float3 transmittedSun;
-            float3 reflected = DirectLight(surface, neighbor, diffusion, transmittedSun);
-            float3 scattered = scatteredSun + transmittedSun + SampleSceneLights(surface, neighbor, diffusion, seed) +
-                               IndirectLight(surface, seed, firstDirectionSample);
+            float3 reflected, scattered;
+            bool toon = AccumulateToon(material);
+            float3 fill = SampleSceneLights(surface, neighbor, diffusion, seed) +
+                          IndirectLight(surface, seed, firstDirectionSample);
+            if (toon)
+            {
+                float grade = ToonKeyGrade(surface);
+                // Mixed coverage and RR require resolved samples here. Opaque
+                // receivers also retain the ungraded light for the final pass.
+                float3 resolved = ResolveToonDiffuse(material, surface.albedo, grade, fill, reflected);
+                scattered = resolved - reflected;
+                toonLight = float4(fill, grade);
+            }
+            else
+            {
+                float3 transmittedSun;
+                reflected = DirectLight(surface, neighbor, diffusion, transmittedSun);
+                scattered = scatteredSun + transmittedSun + fill;
+            }
             if (any(sphereAdd > 0))
             {
                 const float3 styledDirect = MmdAddSphere(reflected, sphereAdd);
                 // Put the change caused by indirect light in the denoised channel.
-                scattered = max(0, MmdAddSphere(reflected + scattered, sphereAdd) - styledDirect);
+                scattered = MmdAddSphere(reflected + scattered, sphereAdd) - styledDirect;
+                if (!toon) scattered = max(0, scattered);
                 reflected = styledDirect;
             }
             direct += weight * reflected;
@@ -1052,7 +1387,7 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
                 rrSurface = surface;
             }
 #else
-            if (denoisePasses)
+            if (denoisePasses || toon)
             {
                 compositeAlbedo += weight * surface.albedo;
                 blended = blended || surface.alpha < 1;
@@ -1060,7 +1395,8 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
                 {
                     dominant = weight;
                     uint normal = Pack(surface.normal * 0.5 + 0.5, 1023, 10);
-                    if (material.mode == 0) normal |= guideLambert;
+                    if (toon && weight == 1 && !any(sphereAdd > 0)) normal |= guideToon;
+                    else if (material.mode == 0 && !toon) normal |= guideLambert;
                     guide = uint4(surface.material + 1, asuint(surface.distance), normal, 0);
                 }
             }
@@ -1073,13 +1409,16 @@ void CameraSample(float3 origin, float3 direction, float rayLength, inout uint s
         minDistance = asfloat(asuint(lastDistance) + 1);
     }
     coverage = 1 - transmission;
-    if (transmission > 0) direct += transmission * Environment(direction, true);
+    if (transmission > 0 && !(useHistory & 2u)) direct += transmission * Environment(direction, true);
     if (guide.x != 0)
     {
         if (blended) guide.x |= guideMixed;
-        guide.w = Pack(compositeAlbedo / coverage, 255, 8);
+        float3 albedo = compositeAlbedo / coverage;
+        guide.w = Pack((guide.z & guideToon) ? EncodeSrgb(albedo) : albedo, 255, 8);
     }
 }
+
+#endif
 
 #ifdef RAY_RECONSTRUCTION
 void WriteRrGuides(uint2 pixel, Surface surface, float3 direction, inout uint seed)
@@ -1136,10 +1475,24 @@ void Trace(uint3 id : SV_DispatchThreadID)
     uint scatterSeed = pixel ^ 0xa511e9b3u;
     const uint2 scramble = uint2(Random(scatterSeed), Random(scatterSeed)) << 8u;
     float3 direct = 0, indirect = 0;
-    float coverage = 0, guideCoverage = 0;
+    float coverage = 0, depth = 1;
     uint4 guide = 0;
+#ifdef LIGHTING_TAKEOVER
+    float3 sceneDirect;
+    FxPathSamples paths;
+    LightingSample(id.xy, seed, scramble, direct, indirect, sceneDirect, paths, guide, coverage, depth);
+    if (useHistory & fxPathsMode)
+    {
+        StoreFxPair(pixel, 1, paths.reflection, paths.transmission);
+        if (useHistory & sceneDirectMode) StoreFxPair(pixel, 2, paths.specular, paths.backlight);
+    }
+    layerOutput[pixel] = float2(depth, coverage);
+#else
+    float guideCoverage = 0;
     uint firstSurface = 0;
     bool mixed = false;
+    float4 toonLight = 0;
+    float3 toonAlbedo = 0;
     for (uint sample = 0; sample < samplesPerPixel; ++sample)
     {
 #ifdef RAY_RECONSTRUCTION
@@ -1154,51 +1507,112 @@ void Trace(uint3 id : SV_DispatchThreadID)
         float3 span = far.xyz / far.w - origin;
         uint4 sampleGuide;
         float3 sampleDirect, sampleIndirect;
-        float sampleCoverage;
+        float4 sampleLight;
+        float sampleCoverage, firstHit;
+        float rayLength = length(span);
         float2 firstDirectionSample = ScatterSample(historyFrames * samplesPerPixel + sample, scramble);
 #ifdef RAY_RECONSTRUCTION
         Surface rrSurface;
-        CameraSample(origin, normalize(span), length(span), seed, firstDirectionSample,
-                     sampleDirect, sampleIndirect, sampleGuide, sampleCoverage, rrSurface);
+        CameraSample(origin, normalize(span), rayLength, seed, firstDirectionSample,
+                     sampleDirect, sampleIndirect, sampleGuide, sampleCoverage, firstHit, sampleLight, rrSurface);
         if (sample == 0) WriteRrGuides(id.xy, rrSurface, normalize(span), seed);
 #else
-        CameraSample(origin, normalize(span), length(span), seed, firstDirectionSample,
-                     sampleDirect, sampleIndirect, sampleGuide, sampleCoverage);
+        CameraSample(origin, normalize(span), rayLength, seed, firstDirectionSample,
+                     sampleDirect, sampleIndirect, sampleGuide, sampleCoverage, firstHit, sampleLight);
+        if (sampleGuide.z & guideToon)
+        {
+            toonLight += sampleLight;
+            toonAlbedo += DecodeSrgb(Unpack(sampleGuide.w, 255, 8));
+        }
 #endif
+        if ((useHistory & 8u) && firstHit < rayLength)
+        {
+            // Unprojected endpoints carry reciprocal clip w. Reproject the
+            // first visible hit to D3D depth for both perspective and ortho.
+            float t = firstHit / rayLength;
+            float z = t * near.w / ((1 - t) * far.w + t * near.w);
+            depth = min(depth, saturate(z));
+        }
         direct += sampleDirect;
         indirect += sampleIndirect;
         coverage += sampleCoverage;
         if (sample == 0) firstSurface = sampleGuide.x;
-        else mixed = mixed || firstSurface != sampleGuide.x;
+        else mixed = mixed || firstSurface != sampleGuide.x || ((sampleGuide.z ^ guide.z) & guideToon);
         if (sampleCoverage > guideCoverage)
         {
             guideCoverage = sampleCoverage;
             guide = sampleGuide;
         }
     }
+    if (useHistory & (2u | 8u))
+    {
+        float alpha = coverage / samplesPerPixel;
+        if ((useHistory & 1u) && historyFrames > 0)
+        {
+            float2 previous = layerOutput[pixel];
+            depth = min(previous.x, depth);
+            alpha = lerp(previous.y, alpha, 1.0 / (historyFrames + 1));
+        }
+        layerOutput[pixel] = float2(depth, alpha);
+    }
+#endif
 #ifdef RAY_RECONSTRUCTION
+    if (useHistory & 16u) directOutput[pixel] = direct / samplesPerPixel;
     rrColor[id.xy] = float4(clamp((direct + indirect) / samplesPerPixel, 0, 65504), 1);
 #else
     HistoryPixel average;
     average.indirect = indirect / samplesPerPixel;
+#ifdef LIGHTING_TAKEOVER
+    // Visibility and material strengths are deterministic. Use the second
+    // history channel for stochastic scene lighting instead.
+    average.direct = sceneDirect / samplesPerPixel;
+#else
     average.direct = direct / samplesPerPixel;
+    if ((guide.z & guideToon) && !mixed)
+    {
+        // Only opaque, single-material samples can defer Toon until after
+        // temporal accumulation and spatial filtering. A negative material
+        // tag cannot collide with the radiance of an ordinary surface.
+        average.direct = float3(-float(guide.x), toonLight.w / samplesPerPixel,
+            float(Pack(EncodeSrgb(toonAlbedo / samplesPerPixel), 255, 8)));
+        average.indirect = toonLight.rgb / samplesPerPixel;
+    }
+    else guide.z &= ~guideToon;
+#endif
     if (useHistory & 1u)
     {
         if (historyFrames > 0)
         {
             HistoryPixel previous = history[pixel];
             float weight = 1.0 / (historyFrames + 1);
-            average.indirect = lerp(previous.indirect, average.indirect, weight);
-            average.direct = lerp(previous.direct, average.direct, weight);
+            if (previous.direct.x >= 0 && average.direct.x >= 0)
+            {
+                average.indirect = lerp(previous.indirect, average.indirect, weight);
+                average.direct = lerp(previous.direct, average.direct, weight);
+            }
+            else if (previous.direct.x == average.direct.x)
+            {
+                average.indirect = lerp(previous.indirect, average.indirect, weight);
+                average.direct.y = lerp(previous.direct.y, average.direct.y, weight);
+            }
         }
         history[pixel] = average;
     }
     image[pixel] = average.indirect;
+#ifdef LIGHTING_TAKEOVER
+    directOutput[pixel] = direct;
+    if (useHistory & sceneDirectMode) image[pixel + imageSize.x * imageSize.y] = average.direct;
+#else
     directOutput[pixel] = average.direct;
-    if (denoisePasses || (useHistory & 2u))
+#endif
+    if (denoisePasses)
     {
+#ifdef LIGHTING_TAKEOVER
+        guide.w |= uint(saturate(abs(coverage)) * 255) << 24;
+#else
         if (guide.x && mixed) guide.x |= guideMixed;
         guide.w |= uint(coverage * 255 / samplesPerPixel + 0.5) << 24;
+#endif
         guideOutput[pixel] = guide;
     }
 #endif
@@ -1209,11 +1623,13 @@ void Denoise(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= imageSize)) return;
     uint pixel = id.y * imageSize.x + id.x;
+    // Both radiance planes share a receiver and the same edge guides.
+    uint plane = id.z * imageSize.x * imageSize.y;
     uint4 center = guides[pixel];
-    float3 color = renderedImage[pixel];
+    float3 color = renderedImage[plane + pixel];
     if (center.x == 0)
     {
-        image[pixel] = color;
+        image[plane + pixel] = color;
         return;
     }
 
@@ -1241,6 +1657,7 @@ void Denoise(uint3 id : SV_DispatchThreadID)
         uint neighbor = uint(pos.y) * imageSize.x + uint(pos.x);
         uint4 other = guides[neighbor];
         if ((other.x & ~guideMixed) != (center.x & ~guideMixed)) continue;
+        if ((other.z ^ center.z) & guideToon) continue;
         float depthDiff = abs(asfloat(other.y) - depth);
         float depthWeight = saturate(1 - depthDiff / depthTolerance);
         float3 otherNormal = Unpack(other.z, 1023, 10) * 2 - 1;
@@ -1257,7 +1674,7 @@ void Denoise(uint3 id : SV_DispatchThreadID)
         // A partly covered sample can still share the dominant surface.
         // Give such neighbors less weight while retaining depth and color gates.
         float layerWeight = other.x == center.x ? 1 : 0.4;
-        float3 nearColor = renderedImage[neighbor];
+        float3 nearColor = renderedImage[plane + neighbor];
         if (filterIllumination) nearColor *= reflectance / max(otherAlbedo, 0.06);
         float tap = abs(x + y) / float(wideRadius + 1);
         float spatialWeight = wide ? 1 - tap * tap : localKernel[abs(x)] * localKernel[abs(y)];
@@ -1265,7 +1682,23 @@ void Denoise(uint3 id : SV_DispatchThreadID)
         total += weight;
         sum += nearColor * weight;
     }
-    image[pixel] = sum / total;
+    image[plane + pixel] = sum / total;
+}
+
+[numthreads(8, 8, 1)]
+void ResolveToon(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= imageSize)) return;
+    uint pixel = id.y * imageSize.x + id.x;
+    float3 tag = directOutput[pixel];
+    if (tag.x >= 0) return;
+    Material material = materials[uint(-tag.x) - 1];
+    float3 albedo = DecodeSrgb(Unpack(uint(tag.z), 255, 8));
+    // Resolve after filtering. Keep the direct AOV independent of fill.
+    float3 key;
+    float3 resolved = ResolveToonDiffuse(material, albedo, tag.y, image[pixel], key);
+    image[pixel] = resolved - key;
+    directOutput[pixel] = key;
 }
 
 float4 Fullscreen(uint vertex : SV_VertexID) : SV_Position
@@ -1274,19 +1707,88 @@ float4 Fullscreen(uint vertex : SV_VertexID) : SV_Position
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 
-float4 Composite(float4 position : SV_Position) : SV_Target
+#ifdef EXPORT_PATHS
+float4 ExportFxPath(uint pixel, uint plane, bool valid)
+{
+    float3 radiance = directImage[pixel + plane * imageSize.x * imageSize.y];
+    return valid && all(radiance >= 0) && all(isfinite(radiance)) ? float4(min(radiance, 65504), 1) : 0;
+}
+#endif
+
+// Unexposed linear data for subsequent material draws, outside the display blend stack.
+float4 ExportLighting(float4 position : SV_Position, out float4 indirect : SV_Target1
+#ifdef EXPORT_SCENE_LIGHTS
+                      , out float4 lights : SV_Target2, out float4 sun : SV_Target3
+#ifdef EXPORT_PATHS
+                      , out float4 reflection : SV_Target4, out float4 transmission : SV_Target5
+                      , out float4 specular : SV_Target6, out float4 backlight : SV_Target7
+#endif
+#elif defined(EXPORT_PATHS)
+                      , out float4 reflection : SV_Target2, out float4 transmission : SV_Target3
+#endif
+                      ) : SV_Target0
+{
+    uint pixel = uint(position.y) * imageSize.x + uint(position.x);
+    float2 hit = layerInfo[pixel];
+    float3 direct = directImage[pixel];
+    bool valid = abs(hit.y) >= 1;
+    // A=1 for ordinary surfaces and 2..3 for a Toon coordinate.
+    float receiver = hit.y < 0 ? 1 - hit.y : 1;
+    indirect = valid ? float4(clamp(renderedImage[pixel], 0, 65504), receiver) : 0;
+#ifdef EXPORT_SCENE_LIGHTS
+    lights = valid ? float4(clamp(renderedImage[pixel + imageSize.x * imageSize.y], 0, 65504), 1) : 0;
+    // Visibility is applied once by the receiver using its own shadow strength.
+    float cosine = hit.y < 0 ? saturate(-2 * hit.y - 3) : hit.y - 1;
+    sun = valid ? float4(clamp(sunColor * sunIntensity * cosine, 0, 65504), 1 + sunIntensity) : 0;
+#endif
+#ifdef EXPORT_PATHS
+    reflection = ExportFxPath(pixel, 1, valid);
+    transmission = ExportFxPath(pixel, 2, valid);
+#ifdef EXPORT_SCENE_LIGHTS
+    specular = ExportFxPath(pixel, 3, valid);
+    backlight = ExportFxPath(pixel, 4, valid);
+#endif
+#endif
+    return valid ? float4(saturate(direct.x), hit.x, direct.yz) : float4(1, hit.x, 0, 0);
+}
+
+float3 DisplayColor(float3 radiance)
+{
+    // Match the bridge's display curve for both the preview and the scene backdrop.
+    float3 x = max(0, min(radiance * (exposure * 0.8), 1024) - 0.004);
+    return saturate(x * (6.2 * x + 0.5) / (x * (6.2 * x + 1.7) + 0.06));
+}
+
+float4 EnvironmentBackground(float4 position : SV_Position) : SV_Target0
+{
+    float2 ndc = position.xy / imageSize * float2(2, -2) + float2(-1, 1);
+    float4 near = mul(float4(ndc, 0, 1), inverseWvp);
+    float4 far = mul(float4(ndc, 1, 1), inverseWvp);
+    float3 direction = normalize(far.xyz / far.w - near.xyz / near.w);
+    return float4(DisplayColor(Environment(direction, true)), 1);
+}
+
+float4 Composite(float4 position : SV_Position
+#ifdef LAYER_DEPTH
+                 , out float depth : SV_Target1
+#endif
+                 ) : SV_Target0
 {
 #ifdef RAY_RECONSTRUCTION
-    float3 radiance = rrResolved.Load(int3(position.xy, 0)).rgb;
-    float alpha = 1.0;
+    uint2 fullSize;
+    rrResolved.GetDimensions(fullSize.x, fullSize.y);
+    uint2 source = min(uint2(position.xy * imageSize / fullSize), imageSize - 1);
+    uint pixel = source.y * imageSize.x + source.x;
+    float3 radiance = (useHistory & 4u) ? directImage[pixel] : rrResolved.Load(int3(position.xy, 0)).rgb;
 #else
     uint pixel = uint(position.y) * imageSize.x + uint(position.x);
     float3 radiance = (useHistory & 4u) ? directImage[pixel] : (renderedImage[pixel] + directImage[pixel]);
-    float alpha = (useHistory & 2u) ? saturate(float(compositeGuides[pixel].w >> 24) / 255.0) : 1.0;
 #endif
-    // The bridge's filmic curve maps directly to display RGB. Calibrate its
-    // input for the linear radiance scale used by this tracer.
-    float3 x = max(0, min(radiance * (exposure * 0.8), 1024) - 0.004);
-    float3 display = x * (6.2 * x + 0.5) / (x * (6.2 * x + 1.7) + 0.06);
-    return float4(saturate(display), alpha);
+#ifdef LAYER_DEPTH
+    depth = layerInfo[pixel].x;
+#endif
+    float alpha = (useHistory & 2u) ? saturate(layerInfo[pixel].y) : 1.0;
+    // Host layers use straight alpha. Remove coverage before tone mapping.
+    if (useHistory & 2u) radiance = alpha > 0 ? radiance / alpha : 0;
+    return float4(DisplayColor(radiance), alpha);
 }

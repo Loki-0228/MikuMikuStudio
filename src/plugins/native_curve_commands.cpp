@@ -1,8 +1,11 @@
 #include "native_curve_commands.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "native_curve_write.hpp"
+#include "../animation/negative_value.hpp"
 #include "native_morph_curve_write.hpp"
 #include "native_bone_curve_write.hpp"
+#include "native_camera_interpolation.hpp"
+#include "native_bone_registration.hpp"
 #include "native_global_commands.hpp"
 #include "native_morph_commands.hpp"
 #include "native_history_commands.hpp"
@@ -101,6 +104,42 @@ bool WriteBoundBoneCurves(MMDApp& app, unsigned slot,
     std::wstring& error) noexcept {
     return CommitCurveWrite(app, kBoneCurveWriteHistoryLabel, int(slot), [&](auto& change) {
         return PlanBoneCurveWrite(app, slot, edits, display, change);
+    }, error);
+}
+
+bool CommitSignedValue(MMDApp& app, const negative_frames::ValueSource& source,
+                       const animation_curve::Track& track, std::wstring& error) noexcept {
+    const bool camera = source.slot == UINT32_MAX;
+    const auto action = camera ? kGlobalCurveWriteHistoryLabel : kBoneCurveWriteHistoryLabel;
+    return CommitCurveWrite(app, action, camera ? -1 : int(source.slot), [&](auto& change) {
+        return negative_frames::PlanValue(app, source, track, change);
+    }, error);
+}
+
+bool CommitRateHandle(MMDApp& app, bool camera, unsigned slot, unsigned channel, unsigned handle,
+                      bool link, unsigned x, unsigned y, std::wstring& error) noexcept {
+    if (bool(app.CameraMode()) != camera || (!camera && (slot >= kModelSlotCount || app.SelectedModelSlot() != slot)) ||
+        handle < 1 || handle > 2 || x > 127 || y > 127 || channel > (camera ? 6u : 5u)) return false;
+    const auto configure = [&](auto& options) {
+        options.handle = std::uint8_t(handle);
+        options.link = link;
+        const auto lanes = options.values.size();
+        options.channels = std::uint8_t(channel == lanes ? (1u << lanes) - 1 : 1u << channel);
+        for (auto& controls : options.values) {
+            controls[2 * (handle - 1)] = std::uint8_t(x);
+            controls[2 * (handle - 1) + 1] = std::uint8_t(y);
+        }
+    };
+    const auto action = camera ? kGlobalCurveWriteHistoryLabel : kBoneCurveWriteHistoryLabel;
+    return CommitCurveWrite(app, action, camera ? -1 : int(slot), [&](auto& change) {
+        if (camera) {
+            CameraInterpolationOptions options;
+            configure(options);
+            return PlanCameraInterpolationEdit(app, options, change);
+        }
+        BoneInterpolationOptions options;
+        configure(options);
+        return PlanBoneInterpolationEdit(app, slot, options, change);
     }, error);
 }
 }

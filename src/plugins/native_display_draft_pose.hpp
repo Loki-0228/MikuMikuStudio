@@ -1,0 +1,10 @@
+#pragma once
+#include "mikumikustudio/bone_definition_snapshot.hpp"
+#include "mikumikustudio/bone_transform_context.hpp"
+#include "mikumikustudio/viewport_corner_settings.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <vector>

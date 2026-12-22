@@ -1,10 +1,12 @@
 #include "ui_registry.hpp"
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <limits>
 
 namespace mikumikustudio::plugins {
 namespace {
+constexpr size_t maxSessions = 256, maxTargets = 64;
 // The host may replace its registry while an older native gesture still has
 // a cleanup callback. A process-wide token cannot unlock a replacement host.
 std::atomic<uint64_t> lastHostLayoutToken{0};
@@ -25,13 +27,19 @@ void AdvancePreview(LayoutPreviewInfo& info) noexcept {
 bool SameText(MmsString a, MmsString b) noexcept {
     return a.bytes == b.bytes && (!a.bytes || !std::memcmp(a.data, b.data, size_t(a.bytes)));
 }
+bool PreviewOwner(const ElementRecord& element, const UiClient& client) noexcept {
+    // Persistent groups have no live registrant after a preferences reload.
+    return element.owner ? element.owner == &client : SameText(element.desc.ownerPlugin, Text(client.id));
+}
 auto FindElement(const std::map<std::string, ElementRecord>& tree, MmsHandle handle) {
     return std::find_if(tree.begin(), tree.end(), [=](const auto& e) { return e.second.handle == handle; });
 }
 auto FindId(const std::map<std::string, ElementRecord>& tree, MmsString id) {
     return std::find_if(tree.begin(), tree.end(), [&](const auto& e) { return SameText(Text(e.first), id); });
 }
-uint32_t PreviewMount(const ElementRecord& element, const std::map<std::string, ElementRecord>& tree) noexcept {
+template<class Parent>
+uint32_t ResolveMount(const ElementRecord& element, const std::map<std::string, ElementRecord>& tree,
+                      Parent parentOf) noexcept {
     if (element.nativeObserved || (element.desc.capabilities & MMS_UI_DOCK)) return 0;
     if (element.desc.kind == MMS_UI_PANEL) {
         const auto parent = FindId(tree, element.desc.parentId);
@@ -40,7 +48,7 @@ uint32_t PreviewMount(const ElementRecord& element, const std::map<std::string, 
     }
     if (element.desc.kind != MMS_UI_BUTTON && element.desc.kind != MMS_UI_INPUT &&
         element.desc.kind != MMS_UI_GROUP && element.desc.kind != MMS_UI_SEPARATOR) return 0;
-    auto parent = element.desc.parentId;
+    auto parent = parentOf(element);
     for (size_t depth = 0; depth <= tree.size(); ++depth) {
         const auto found = FindId(tree, parent);
         if (found == tree.end()) return 0;
@@ -49,16 +57,19 @@ uint32_t PreviewMount(const ElementRecord& element, const std::map<std::string, 
         if (found->first == "mms.sidebar.left.extensions") return HostLayoutLeft;
         if (found->first == "mms.sidebar.right.extensions") return HostLayoutRight;
         if (found->second.nativeObserved || found->second.desc.kind != MMS_UI_GROUP) return 0;
-        parent = found->second.desc.parentId;
+        parent = parentOf(found->second);
     }
     return 0;
+}
+uint32_t PreviewMount(const ElementRecord& element, const std::map<std::string, ElementRecord>& tree) noexcept {
+    return ResolveMount(element, tree, [](const ElementRecord& e) { return e.desc.parentId; });
 }
 template<class T> MmsResult OutputHeader(const T* output, uint16_t minor = 0) noexcept {
     if (!output || output->h.size < sizeof(T)) return MMS_E_ARGUMENT;
     return output->h.major == 1 && output->h.minor == minor ? MMS_OK : MMS_E_VERSION;
 }
 template<class T> MmsResult InputSpan(MmsSpan span, uint32_t version = 1) noexcept {
-    if (!span.data || !span.count || span.count > 64 || span.stride != sizeof(T)) return MMS_E_ARGUMENT;
+    if (!span.data || !span.count || span.count > maxTargets || span.stride != sizeof(T)) return MMS_E_ARGUMENT;
     return span.recordVersion == version ? MMS_OK : MMS_E_VERSION;
 }
 template<class T> MmsResult InputRecord(MmsSpan span, size_t index, T& value, uint16_t minor = 0) noexcept {
@@ -79,7 +90,7 @@ MmsUiLayoutSessionApiV1 UiRegistry::LayoutSessionApi(UiClient& client) {
     api.queryCapabilities = [](void* context, MmsUiLayoutSessionCapsV1* out) -> MmsResult {
         SESSION_CALL(
             if (const auto result = OutputHeader(out)) return result;
-            *out = {Header<MmsUiLayoutSessionCapsV1>(), 15, HostLayoutAll, 64, 32, 256, 0};
+            *out = {Header<MmsUiLayoutSessionCapsV1>(), 15, HostLayoutAll, maxTargets, 32, maxSessions, 0};
             return MMS_OK;
         );
     };
@@ -89,7 +100,7 @@ MmsUiLayoutSessionApiV1 UiRegistry::LayoutSessionApi(UiClient& client) {
             const auto found = FindElement(registry.elements, handle);
             if (found == registry.elements.end()) return MMS_E_NOT_FOUND;
             const auto& element = found->second;
-            if (!SameText(element.desc.ownerPlugin, Text(client->id))) return MMS_E_ARGUMENT;
+            if (!PreviewOwner(element, *client)) return MMS_E_ARGUMENT;
             const auto mount = PreviewMount(element, registry.elements);
             if (!mount) return MMS_E_UNSUPPORTED;
             const auto caps = element.desc.capabilities;
@@ -185,6 +196,17 @@ MmsUiLayoutSessionApiV1 UiRegistry::LayoutSessionApi(UiClient& client) {
     return api;
 }
 
+uint32_t UiRegistry::PreviewMountMask(const ElementRecord& element,
+                                      const std::vector<LayoutPreviewValue>& candidate) const noexcept {
+    // Restoring a saved parent, changing the live group, or applying a
+    // pending claim may each affect a different host mount.
+    const auto current = ResolveMount(element, elements, [this](const auto& e) { return EffectiveParent(e); });
+    const auto proposed = ResolveMount(element, elements, [&](const auto& e) {
+        return PreviewParentOf(e, elements, &candidate);
+    });
+    return PreviewMount(element, elements) | current | proposed;
+}
+
 MmsResult UiRegistry::BeginHostLayout(uint32_t mounts, uint64_t& out) {
     if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
     if (callbackDepth_) return MMS_E_BUSY;
@@ -194,22 +216,34 @@ MmsResult UiRegistry::BeginHostLayout(uint32_t mounts, uint64_t& out) {
     // Fixed slots and in-place masks cannot fail after ownership is acquired.
     // Publish the barrier before Changed can reenter plugin or native work.
     for (unsigned slot = 0; slot != 5; ++slot) if (mounts & (1u << slot)) hostLayoutTokens_[slot] = token;
+    // Resolve every claim against the same tree. Revoking a parent first
+    // must not conceal a moved child held by a later, independent session.
+    static_assert(maxTargets <= 64);
+    std::array<uint64_t, maxSessions> conflicts{};
+    size_t index = 0;
     for (auto& [id, session] : layoutPreviews_) if (session.info.state == LayoutPreviewState::Active) {
-        bool changed = false, remaining = false;
-        for (auto& value : session.values) {
-            if (value.fields) {
-                const auto element = FindElement(elements, value.element);
-                if (element != elements.end() && (PreviewMount(element->second, elements) & mounts)) {
-                    value.fields = 0; changed = true;
-                }
-            }
+        for (size_t i = 0; i < session.values.size(); ++i) {
+            const auto& value = session.values[i];
+            if (!value.fields) continue;
+            const auto element = FindElement(elements, value.element);
+            if (element != elements.end() && (PreviewMountMask(element->second, session.values) & mounts))
+                conflicts[index] |= uint64_t{1} << i;
+        }
+        ++index;
+    }
+    index = 0;
+    for (auto& [id, session] : layoutPreviews_) if (session.info.state == LayoutPreviewState::Active) {
+        const auto conflict = conflicts[index++];
+        if (!conflict) continue;
+        bool remaining = false;
+        for (size_t i = 0; i < session.values.size(); ++i) {
+            auto& value = session.values[i];
+            if (conflict & (uint64_t{1} << i)) value.fields = 0;
             remaining |= value.fields != 0;
         }
-        if (changed) {
-            session.info.reasons |= MMS_LAYOUT_SESSION_HOST_INTERACTION;
-            AdvancePreview(session.info);
-            if (!remaining) session.info.state = LayoutPreviewState::Revoked;
-        }
+        session.info.reasons |= MMS_LAYOUT_SESSION_HOST_INTERACTION;
+        AdvancePreview(session.info);
+        if (!remaining) session.info.state = LayoutPreviewState::Revoked;
     }
     ReconcileParentPreviews(elements);
     Changed();
@@ -265,7 +299,7 @@ MmsString UiRegistry::PreviewParentOf(const ElementRecord& element,
 MmsString UiRegistry::EffectiveParent(const ElementRecord& element) const noexcept {
     return PreviewParentOf(element, elements);
 }
-bool UiRegistry::ValidParentPreview(const ElementRecord& element, MmsHandle parent,
+bool UiRegistry::ValidParentPreview(const UiClient& client, const ElementRecord& element, MmsHandle parent,
     const std::map<std::string, ElementRecord>& tree, const std::vector<LayoutPreviewValue>* candidate) const noexcept {
     const auto mount = PreviewMount(element, tree);
     if (!mount || mount == HostLayoutWorkspace || !(element.desc.capabilities & MMS_UI_MOVE)) return false;
@@ -277,7 +311,7 @@ bool UiRegistry::ValidParentPreview(const ElementRecord& element, MmsHandle pare
     };
     if (!isRoot(target->first) && (target->second.desc.kind != MMS_UI_GROUP ||
         !(target->second.desc.capabilities & MMS_UI_CONTAINER) ||
-        !SameText(target->second.desc.ownerPlugin, element.desc.ownerPlugin))) return false;
+        !PreviewOwner(target->second, client))) return false;
     auto current = FindElement(tree, element.handle);
     for (size_t depth = 0; depth <= tree.size(); ++depth) {
         if (current == tree.end() || current->second.nativeObserved) return false;
@@ -289,7 +323,7 @@ bool UiRegistry::ValidParentPreview(const ElementRecord& element, MmsHandle pare
                 current->second.desc.kind == MMS_UI_TOOLBAR;
         }
         if (depth && (current->second.desc.kind != MMS_UI_GROUP ||
-            !SameText(current->second.desc.ownerPlugin, element.desc.ownerPlugin))) return false;
+            !PreviewOwner(current->second, client))) return false;
         current = FindId(tree, PreviewParentOf(current->second, tree, candidate));
     }
     return false; // Includes a batch-created or cross-session cycle.
@@ -329,7 +363,7 @@ void UiRegistry::ReconcileParentPreviews(const std::map<std::string, ElementReco
                     }
                     if (valid && session.applied) {
                         const auto source = FindElement(tree, value.element);
-                        valid = source != tree.end() && ValidParentPreview(source->second, value.parent, tree);
+                        valid = source != tree.end() && ValidParentPreview(*session.owner, source->second, value.parent, tree);
                     }
                     if (!valid) { value.fields &= ~uint32_t(PreviewParent); changed = again = true; }
                 }
@@ -393,7 +427,9 @@ ControlLayoutVisibility UiRegistry::ControlVisibility(const ElementRecord& eleme
 }
 
 MmsResult UiRegistry::ValidateLayoutPreview(UiClient& client, const std::vector<LayoutPreviewValue>& values, bool apply) const {
-    if (client.registry != this || values.empty() || values.size() > 64) return MMS_E_ARGUMENT;
+    if (client.registry != this || values.empty() || values.size() > maxTargets) return MMS_E_ARGUMENT;
+    uint32_t occupied = 0;
+    for (unsigned slot = 0; slot != 5; ++slot) if (hostLayoutTokens_[slot]) occupied |= 1u << slot;
     for (size_t i = 0; i < values.size(); ++i) {
         const auto& value = values[i];
         if (!value.element || !value.fields || (value.fields & ~15u) || (!(value.fields & PreviewParent) && value.parent)) return MMS_E_ARGUMENT;
@@ -401,16 +437,16 @@ MmsResult UiRegistry::ValidateLayoutPreview(UiClient& client, const std::vector<
         const auto found = FindElement(elements, value.element);
         if (found == elements.end()) return MMS_E_NOT_FOUND;
         const auto& e = found->second;
-        if (!SameText(e.desc.ownerPlugin, Text(client.id))) return MMS_E_ARGUMENT;
+        if (!PreviewOwner(e, client)) return MMS_E_ARGUMENT;
         const auto mount = PreviewMount(e, elements);
         if (!mount) return MMS_E_UNSUPPORTED;
-        for (unsigned slot = 0; slot != 5; ++slot) if ((mount & (1u << slot)) && hostLayoutTokens_[slot]) return MMS_E_BUSY;
+        if (occupied && (PreviewMountMask(e, values) & occupied)) return MMS_E_BUSY;
         if (((value.fields & PreviewVisible) && !(e.desc.capabilities & MMS_UI_HIDE)) ||
             ((value.fields & PreviewSize) && !(e.desc.capabilities & MMS_UI_RESIZE)) ||
             ((value.fields & PreviewOrder) && !(e.desc.capabilities & MMS_UI_LAYOUT))) return MMS_E_UNSUPPORTED;
         if (value.fields & PreviewParent) {
             if (!(e.desc.capabilities & MMS_UI_MOVE) || mount == HostLayoutWorkspace) return MMS_E_UNSUPPORTED;
-            if (!ValidParentPreview(e, value.parent, elements, &values)) return MMS_E_ARGUMENT;
+            if (!ValidParentPreview(client, e, value.parent, elements, &values)) return MMS_E_ARGUMENT;
         }
         if (apply && (value.fields & PreviewSize)) {
             const auto& hints = e.effectiveHints;
@@ -425,7 +461,7 @@ MmsResult UiRegistry::ValidateLayoutPreview(UiClient& client, const std::vector<
         for (const auto& claim : session.values) if (claim.fields & PreviewParent) {
             if (std::any_of(values.begin(), values.end(), [&](const auto& v) { return v.element == claim.element && (v.fields & PreviewParent); })) continue;
             const auto source = FindElement(elements, claim.element);
-            if (source == elements.end() || !ValidParentPreview(source->second, claim.parent, elements, &values)) return MMS_E_ARGUMENT;
+            if (source == elements.end() || !ValidParentPreview(*session.owner, source->second, claim.parent, elements, &values)) return MMS_E_ARGUMENT;
         }
     return MMS_OK;
 }
@@ -441,7 +477,7 @@ MmsResult UiRegistry::BeginLayoutPreview(UiClient& client, const std::vector<Lay
             for (const auto& claim : session.values) for (const auto& target : targets)
                 if (claim.element == target.element && (claim.fields & target.fields)) return MMS_E_CONFLICT;
         }
-        if (owned >= 32 || layoutPreviews_.size() >= 256 || next_ == UINT64_MAX) return MMS_E_BUSY;
+        if (owned >= 32 || layoutPreviews_.size() >= maxSessions || next_ == UINT64_MAX) return MMS_E_BUSY;
         LayoutPreview candidate; candidate.owner = &client; candidate.values = targets;
         candidate.parents = CaptureParentDependencies(targets);
         const auto handle = next_;

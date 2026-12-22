@@ -1,7 +1,10 @@
 #include "native_camera_interpolation.hpp"
+#include "../animation/negative_selection.hpp"
+#include "../animation/negative_rate.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/frame_limits.hpp"
+#include "mikumikustudio/interpolation_link.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include <algorithm>
@@ -24,8 +27,8 @@ struct KeySnapshot {
     Key key;
 };
 
-// Only occupied keys belong to the track. Keep snapshots in slot order so a
-// target view can resolve a link without reading mutable live key contents.
+// Capture occupied keys in timeline order so adjacent curves are consecutive
+// even after slot reuse or growth.
 std::vector<KeySnapshot> CaptureKeys(const Key* pool, std::size_t capacity, bool requireMarkedKeys) {
     if (!pool || !capacity || capacity > mdl::KeyPoolLimit<Key>())
         throw std::invalid_argument("camera key pool bounds");
@@ -58,8 +61,14 @@ std::vector<KeySnapshot> CaptureKeys(const Key* pool, std::size_t capacity, bool
         if (!visited[slotIndex] && (pool[slotIndex].frame ||
             (requireMarkedKeys && pool[slotIndex].selected)))
             throw std::invalid_argument("orphan or marked unused camera key");
-    std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.slot < b.slot; });
     return keys;
+}
+
+// Validation and authoring resolve keys by slot without reading a live link.
+void OrderBySlot(std::vector<KeySnapshot>& keys) {
+    const auto bySlot = [](const auto& a, const auto& b) { return a.slot < b.slot; };
+    if (!std::is_sorted(keys.begin(), keys.end(), bySlot))
+        std::sort(keys.begin(), keys.end(), bySlot);
 }
 
 bool SameKey(Key a, Key b, bool selection) noexcept {
@@ -112,6 +121,7 @@ struct InterpolationChange final : HistoryChange, std::enable_shared_from_this<I
     std::size_t capacity;
     std::uint64_t generation = 1;
     bool published = false, applied = false;
+    bool signedSelection = false;
     std::vector<KeySnapshot> initialKeys;
     std::vector<Patch> patches;
     curve_host::TrackAuthoring authoring;
@@ -147,6 +157,7 @@ struct InterpolationChange final : HistoryChange, std::enable_shared_from_this<I
         bool IsCurrent() const noexcept override {
             try {
                 return !consumed && generation == source->generation && forward != source->applied &&
+                    (!first || source->signedSelection || !negative_frames::HasSelectedInterpolationKey(source->app, nullptr)) &&
                     source->Structure() && source->app.CameraKeys() == pool &&
                     mdl::KeyPoolCapacity(pool) == capacity && Matches(pool, capacity, before, first) &&
                     curves && curves->IsCurrent();
@@ -177,6 +188,7 @@ struct InterpolationChange final : HistoryChange, std::enable_shared_from_this<I
             if (!published && !Matches(pool, currentCapacity, initialKeys, true)) return MMS_E_STALE;
             auto candidate = std::make_unique<Candidate>(shared_from_this(), forward);
             candidate->before = CaptureKeys(pool, currentCapacity, false);
+            OrderBySlot(candidate->before);
             candidate->target = candidate->before;
             for (const auto& patch : patches) {
                 const auto found = std::lower_bound(candidate->target.begin(), candidate->target.end(), patch.slot,
@@ -211,40 +223,67 @@ struct InterpolationChange final : HistoryChange, std::enable_shared_from_this<I
 MmsResult PlanCameraInterpolationEdit(MMDApp& app, const CameraInterpolationOptions& options,
     std::shared_ptr<HistoryChange>& out) noexcept {
     out.reset();
-    if (options.channels & ~63u) return MMS_E_ARGUMENT;
+    if ((options.channels & ~63u) || options.handle > 2 || (!options.handle && options.link))
+        return MMS_E_ARGUMENT;
+    const unsigned first = options.handle == 2 ? 2 : 0;
+    const unsigned end = options.handle ? first + 2 : 4;
     for (unsigned channel = 0; channel < options.values.size(); ++channel)
         if (options.channels & (1u << channel))
-            for (auto value : options.values[channel]) if (value > 127) return MMS_E_ARGUMENT;
-    return Boundary([&]() -> MmsResult {
+            for (unsigned point = first; point < end; ++point)
+                if (options.values[channel][point] > 127) return MMS_E_ARGUMENT;
+    bool signedSelection = false;
+    const auto result = Boundary([&]() -> MmsResult {
         if (app.PlaybackActive() || app.FrameStepPlayback() || app.state.recordPlaybackStartPending ||
             app.SceneMutationInProgress() || !mdl::KeyPoolIdentity(app.CameraKeys())) return MMS_E_NOT_READY;
         if (!options.channels) return MMS_OK;
+        signedSelection = negative_frames::HasSelectedInterpolationKey(app, nullptr);
         auto* pool = app.CameraKeys();
         const auto capacity = mdl::KeyPoolCapacity(pool);
         bool selected = false;
-        for (std::size_t slot = 0; slot < capacity; ++slot) selected |= pool[slot].selected != 0;
+        for (std::size_t slot = 0; slot < capacity && !selected; ++slot) selected = pool[slot].selected != 0;
         if (!selected) return MMS_OK;
         auto initial = CaptureKeys(pool, capacity, true);
         std::vector<InterpolationChange::Patch> patches;
-        for (const auto& key : initial) {
-            if (!key.key.selected) continue;
+        for (std::size_t i = 0; i < initial.size(); ++i) {
+            const auto& key = initial[i];
+            // Gather the incoming mirror at its destination. A selected key
+            // may also be a neighbor, so constrain the mirror against its
+            // newly edited handle and emit only one patch for the key.
+            const Key* source = nullptr;
+            if (options.link && i != 0) {
+                if (options.handle == 2) source = &initial[i - 1].key;
+                else if (i + 1 < initial.size()) source = &initial[i + 1].key;
+                if (source && !source->selected) source = nullptr;
+            }
+            if (!key.key.selected && !source) continue;
             const auto before = ReadControls(key.key);
             auto after = before;
             std::uint8_t changed = 0;
-            for (unsigned channel = 0; channel < options.values.size(); ++channel)
-                if ((options.channels & (1u << channel)) && before[channel] != options.values[channel]) {
-                    after[channel] = options.values[channel];
-                    changed |= std::uint8_t(1u << channel);
-                }
+            for (unsigned channel = 0; channel < options.values.size(); ++channel) {
+                if (!(options.channels & (1u << channel))) continue;
+                const auto& values = options.values[channel];
+                if (key.key.selected)
+                    for (unsigned point = first; point < end; ++point)
+                        after[channel][point] = values[point];
+                if (source && (source->interpolation[first][channel] != values[first] ||
+                               source->interpolation[first + 1][channel] != values[first + 1]))
+                    interpolation_link::Mirror(after[channel], values, options.handle == 1);
+                if (after[channel] != before[channel]) changed |= std::uint8_t(1u << channel);
+            }
             if (changed) patches.push_back({key.slot, key.key.frame, changed, before, after});
         }
         if (patches.empty()) return MMS_OK;
+        OrderBySlot(initial);
         auto change = std::make_shared<InterpolationChange>(app);
+        change->signedSelection = signedSelection;
         change->initialKeys = std::move(initial);
         change->patches = std::move(patches);
         out = std::move(change);
         return MMS_OK;
     });
+    if (result || !signedSelection) return result;
+    return negative_frames::JoinRateEdit(app, UINT32_MAX, options.channels, options.handle,
+                                        options.link, options.values.data(), out);
 }
 }
 #endif

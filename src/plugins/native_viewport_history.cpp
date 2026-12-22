@@ -588,7 +588,7 @@ bool HandleBoundViewportMessage(MMDApp& a,HWND owner,UINT msg,WPARAM wp,LPARAM l
     if(msg==WM_MOUSEWHEEL){
         if (a.PlaybackActive() != 0) return false;
         const bool floating=owner && owner==a.FloatingWindow();
-        if (!floating && WheelClientX(owner, lp, a.MouseX()) <= a.SidebarWidth()) return false;
+        if (!floating && !IsSidebarHidden(&a) && WheelClientX(owner, lp, a.MouseX()) <= a.SidebarWidth()) return false;
         bool changed=false;
         const auto result=a.CameraMode()?AdjustViewportCameraWheel(a,*history,static_cast<std::int16_t>(HIWORD(wp)),floating,changed):
             AdjustViewportModelWheel(a,*history,static_cast<std::int16_t>(HIWORD(wp)),floating,changed);

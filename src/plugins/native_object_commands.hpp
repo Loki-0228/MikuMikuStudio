@@ -23,7 +23,10 @@ bool TryDeleteModelWithHistory(MMDApp*, HWND) noexcept;
 MmsResult RemoveAccessoryFromPlugin(MMDApp&, MmsObjectRef) noexcept;
 MmsResult RemoveModelFromPlugin(MMDApp&, MmsObjectRef) noexcept;
 bool TryImportBoundModel(MMDApp*, const wchar_t*, bool showInfo) noexcept;
-bool TryImportModelWithHistory(MMDApp*, const wchar_t*, bool showInfo, MmsResult&) noexcept;
+// Runs while the prepared model is still private. Failure drops it before journal admission.
+using ModelImportInitializer = MmsResult (*)(unsigned char* model, void* context) noexcept;
+bool TryImportModelWithHistory(MMDApp*, const wchar_t*, bool showInfo, MmsResult&,
+    ModelImportInitializer initialize = nullptr, void* context = nullptr) noexcept;
 bool TryImportBoundAccessory(MMDApp*, const wchar_t*) noexcept;
 MmsResult ImportAccessoryWithHistory(MMDApp*, const wchar_t*, std::string* diagnostic = nullptr) noexcept;
 MmsResult ImportAccessoryFromPlugin(MMDApp&, const wchar_t*, MmsObjectRef&) noexcept;

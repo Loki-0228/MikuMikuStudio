@@ -1,8 +1,15 @@
 #include "legacy_scene_history.hpp"
+#include "local_pose_host.hpp"
+#include "local_bone_sample.hpp"
+#include "native_history_commands.hpp"
+#include "scene_edit_source.hpp"
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
 #include "native_bone_registration.hpp"
+#include "native_morph_keys.hpp"
+#include "native_display_keys.hpp"
+#include <type_traits>
 #include "native_global_registration.hpp"
 #include "native_signed_key_delete.hpp"
 #include "../animation/negative_history.hpp"
@@ -10,6 +17,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/bone_curve.hpp"
+#include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/autosave.hpp"
@@ -28,13 +36,13 @@ namespace mikumikustudio::plugins {
 namespace {
 using Values = std::array<float, 7>;
 // Independently checked against the external header by the contract tests.
-constexpr std::array<size_t, 7> offsets{0x36C, 0x370, 0x374, 0x348, 0x34C, 0x350, 0xA1900};
+constexpr std::array<size_t, 7> CameraOffsets(LegacyMmdLayout layout) noexcept {
+    return {0x36C, 0x370, 0x374, 0x348, 0x34C, 0x350, layout.Offset(0xA1900)};
+}
 constexpr size_t fovOffset = 0x9F0B4;
 constexpr size_t projectionOffset = 0x354;
 const size_t cameraParentModelOffset = offsetof(MMDAppState, cameraParentModel);
 const size_t cameraParentBoneOffset = offsetof(MMDAppState, cameraParentBone);
-constexpr std::array<size_t, 8> cameraPoseOffsets{
-    offsets[0], offsets[1], offsets[2], offsets[3], offsets[4], offsets[5], offsets[6], fovOffset};
 Values Read(MMDApp& app) noexcept {
     return {app.CameraPositionX(), app.CameraPositionY(), app.CameraPositionZ(),
         app.CameraPitch(), app.CameraYaw(), app.CameraRoll(), app.CameraDistance()};
@@ -83,12 +91,16 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
     uint32_t boneCount = 0;
     uint64_t serial = 1;
     bool published = false, applied = false;
+    const bool input;
+    const bool mouse;
     Change(MMDApp& a, SharedHistory& h, uint64_t journal, Values oldValues, Values newValues, unsigned changed,
-           const std::shared_ptr<LegacySceneMemoryView>& v, const std::shared_ptr<const LegacySceneMemoryEdits>& e)
+           const std::shared_ptr<LegacySceneMemoryView>& v, const std::shared_ptr<const LegacySceneMemoryEdits>& e,
+           bool fromInput = false, bool fromMouse = false)
         : app(a), history(h), scene(a.SceneGeneration()), revision(a.SceneRevision()),
           pool(mdl::KeyPoolIdentity(a.CameraKeys())), binding(BoundNativePoseGeneration(&a)), journalRevision(journal),
           frame(a.CurrentFrame()), parentModel(a.CameraParentModel()), parentBone(a.CameraParentBone()),
-          watchMode(a.state.cameraReferenceMode), before(oldValues), after(newValues), mask(changed), view(v), edits(e) {
+          watchMode(a.state.cameraReferenceMode), before(oldValues), after(newValues), mask(changed), view(v), edits(e),
+          input(fromInput), mouse(fromMouse) {
         if (parentModel == -1) return;
         if (parentModel < 0 || unsigned(parentModel) >= kModelSlotCount || !a.ModelSlot(parentModel))
             throw std::invalid_argument("legacy camera parent model");
@@ -100,7 +112,7 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
         parent = RetainSceneObject(a, MMS_OBJECT_MODEL, unsigned(parentModel));
     }
     bool Structure() const noexcept {
-        if (thread != GetCurrentThreadId() || BoundNativePoseHistory(&app) != &history ||
+        if (thread != GetCurrentThreadId() || (input ? NativeHistory(&app) : BoundNativePoseHistory(&app)) != &history ||
             app.SceneGeneration() != scene || !pool || mdl::KeyPoolIdentity(app.CameraKeys()) != pool ||
             app.CameraParentModel() != parentModel || app.CameraParentBone() != parentBone ||
             app.state.cameraReferenceMode != watchMode) return false;
@@ -131,9 +143,12 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
         }
         bool IsCurrent() const noexcept override {
             if (consumed || source->serial != serial || forward == source->applied || !source->Structure() ||
-                !Ready(source->app, source->published) || BoundNativePoseGeneration(&source->app) != binding ||
+                !Ready(source->app, source->published, source->mouse && !source->published ? source->app.MainWindow() : nullptr) ||
+                BoundNativePoseGeneration(&source->app) != binding ||
                 source->app.CurrentFrame() != frame || !Equal(Read(source->app), expected)) return false;
             if (source->published) return true;
+            // Input owns its values. The projection has already been restored.
+            if (source->input) return source->InitialCurrent();
             try { return source->InitialCurrent() && view && edits && view->IsCurrent(*edits); }
             catch (...) { return false; }
         }
@@ -146,7 +161,7 @@ struct Change final : HistoryChange, std::enable_shared_from_this<Change> {
     MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
         out.reset(); return Boundary([&]() -> MmsResult {
             if (!Structure() || forward == applied || (!published && !InitialCurrent())) return MMS_E_STALE;
-            if (!Ready(app, published)) return MMS_E_BUSY;
+            if (!Ready(app, published, mouse && !published ? app.MainWindow() : nullptr)) return MMS_E_BUSY;
             if (serial == UINT64_MAX) return MMS_E_NOT_READY;
             if (!Finite(Read(app))) return MMS_E_ARGUMENT;
             auto candidate = std::make_unique<Candidate>(shared_from_this(), forward);
@@ -188,12 +203,26 @@ size_t BoneKeyAtFrame(const mdl::ModelRecord& model, unsigned bone, int frame) n
     const auto target = static_cast<uint32_t>(frame);
     for (size_t index = bone;;) {
         const auto& key = model.boneKeys[index];
-        if (key.frame == target) return index;
         const auto next = key.next;
-        if (key.frame > target || !next || next < model.boneCount || next >= capacity ||
-            model.boneKeys[next].previous != index || model.boneKeys[next].frame <= key.frame) return SIZE_MAX;
+        if (next && (next < model.boneCount || next >= capacity || model.boneKeys[next].previous != index ||
+                     model.boneKeys[next].frame <= key.frame)) return SIZE_MAX;
+        if (key.frame == target) return index;
+        if (key.frame > target || !next) return SIZE_MAX;
         index = next;
     }
+}
+bool SameAuthoredKey(const mdl::BoneKey& a, const mdl::BoneKey& b) noexcept {
+    // Timeline selection is independent of the stored motion.
+    return a.frame == b.frame && a.previous == b.previous && a.next == b.next &&
+        a.physicsDisabled == b.physicsDisabled &&
+        !std::memcmp(a.interpolation,b.interpolation,sizeof(a.interpolation)) &&
+        !std::memcmp(a.position,b.position,sizeof(a.position)) && !std::memcmp(a.rotation,b.rotation,sizeof(a.rotation));
+}
+bool BoneOwnerCurrent(MMDApp& app, unsigned slot, MmsObjectRef expected) noexcept {
+    const auto* raw = slot < kModelSlotCount ? app.ModelSlot(slot) : nullptr;
+    MmsObjectRef current{};
+    return raw && FindSceneObjectIdentity(raw,current) && current.id.lo == expected.id.lo &&
+        current.id.hi == expected.id.hi && current.generation == expected.generation;
 }
 // Exact structural bytes, without evaluated matrices, screen coordinates or
 // pose authoring. This is replay validation, not an inferred hash identity.
@@ -213,6 +242,27 @@ template<class Visit> void BoneStructure(const mdl::ModelRecord& model, Visit vi
     }
 #undef FIELD
 }
+// Dirty flags may never overlap any selection or another model's flags.
+// Recheck from live slots when committing and replaying a prepared change.
+MmsResult CheckBoneStorage(MMDApp& app, unsigned slot, const mdl::ModelRecord& model) noexcept {
+    if (!model.boneCount) return MMS_OK;
+    const auto dirty = reinterpret_cast<uintptr_t>(model.bonePhysicsState);
+    for (int i = 0; i < kModelSlotCount; ++i) {
+        const auto* other = mdl::Mdl(app.ModelSlot(i));
+        if (!other || !other->boneCount) continue;
+        if (unsigned(i) != slot && (model.boneTable == other->boneTable || model.boneKeys == other->boneKeys))
+            return MMS_E_UNSUPPORTED;
+        if (!dirty) continue;
+        const auto overlaps = [&](const void* start) {
+            if (!start) return false;
+            const auto address = reinterpret_cast<uintptr_t>(start);
+            return dirty <= address ? address - dirty < model.boneCount : dirty - address < other->boneCount;
+        };
+        if (overlaps(other->boneSelection) ||
+            (unsigned(i) != slot && overlaps(other->bonePhysicsState))) return MMS_E_STALE;
+    }
+    return MMS_OK;
+}
 struct BoneChange final : HistoryChange, std::enable_shared_from_this<BoneChange> {
     struct Delta {
         unsigned index = 0, mask = 0;
@@ -226,13 +276,17 @@ struct BoneChange final : HistoryChange, std::enable_shared_from_this<BoneChange
         mdl::BoneRecord* bones;
         unsigned char* dirty;
         unsigned count;
-        uint64_t keys;
+        uint64_t keys, sourceGeneration;
         std::shared_ptr<RetainedSceneObject> owner;
         std::vector<unsigned char> metadata;
         std::vector<Delta> deltas;
-        explicit Model(MMDApp& app, unsigned index) : slot(index), raw(app.ModelSlot(index)),
+        // The mark is shared by all pose channels, including scale. Do not
+        // let a later replay discard an intervening unregistered edit.
+        std::vector<std::pair<unsigned,bone_scale::Matrix>> flagScales;
+        Model(MMDApp& app, unsigned index, uint64_t generation) : slot(index), raw(app.ModelSlot(index)),
             bones(mdl::Mdl(raw)->boneTable), dirty(mdl::Mdl(raw)->bonePhysicsState), count(mdl::Mdl(raw)->boneCount),
-            keys(mdl::BoneKeyPoolIdentity(mdl::Mdl(raw)->boneKeys)), owner(RetainSceneObject(app, MMS_OBJECT_MODEL, index)) {
+            keys(mdl::BoneKeyPoolIdentity(mdl::Mdl(raw)->boneKeys)), sourceGeneration(generation),
+            owner(RetainSceneObject(app, MMS_OBJECT_MODEL, index)) {
             BoneStructure(*mdl::Mdl(raw), [&](const void* value, size_t bytes) {
                 const auto* first = static_cast<const unsigned char*>(value); metadata.insert(metadata.end(), first, first + bytes);
             });
@@ -241,7 +295,10 @@ struct BoneChange final : HistoryChange, std::enable_shared_from_this<BoneChange
             if (app.ModelSlot(slot) != raw || !owner || !owner->Present() || !SceneObjectPresent(raw, owner->Id())) return false;
             const auto& m = *mdl::Mdl(raw);
             if (m.boneTable != bones || m.bonePhysicsState != dirty || m.boneCount != count ||
-                !keys || mdl::BoneKeyPoolIdentity(m.boneKeys) != keys) return false;
+                !keys || mdl::BoneKeyPoolIdentity(m.boneKeys) != keys || CheckBoneStorage(app,slot,m) ||
+                (!flagScales.empty() && !LocalPoseStorageIsolated(app,slot))) return false;
+            for (const auto& [index,scale] : flagScales)
+                if (bone_scale::Pose(raw,int(index)) != scale) return false;
             size_t offset = 0; bool equal = true;
             BoneStructure(m, [&](const void* value, size_t bytes) {
                 if (offset > metadata.size() || bytes > metadata.size() - offset || std::memcmp(metadata.data() + offset, value, bytes)) equal = false;
@@ -278,12 +335,15 @@ struct BoneChange final : HistoryChange, std::enable_shared_from_this<BoneChange
         if (app.CameraMode() || app.CurrentFrame() != frame) return false;
         for (const auto& m : models) for (const auto& d : m.deltas) {
             const auto& model = *mdl::Mdl(m.raw);
+            const auto& expectedPose = applied ? d.after : d.before;
+            const auto pose = ReadBone(model, d.index);
+            if ((d.mask & 16) && !SameBone(pose,expectedPose)) return false;
+            if (!(d.mask & 15)) continue;
             if (d.keyIndex == SIZE_MAX || BoneKeyAtFrame(model, d.index, frame) != d.keyIndex ||
                 bone_curve::HasAuthoredTrack(m.raw, d.index)) return false;
             const auto& key = model.boneKeys[d.keyIndex];
             const auto& expectedKey = applied ? d.keyAfter : d.keyBefore;
-            const auto& expectedPose = applied ? d.after : d.before;
-            const auto pose = ReadBone(model, d.index);
+            if (!published && !SameAuthoredKey(key,expectedKey)) return false;
             for (unsigned axis = 0; axis < 3; ++axis) if (d.mask & (1u << axis)) {
                 if (std::memcmp(&key.position[axis], &expectedKey.position[axis], sizeof(float)) ||
                     std::memcmp(&pose.position[axis], &expectedPose.position[axis], sizeof(float))) return false;
@@ -298,8 +358,13 @@ struct BoneChange final : HistoryChange, std::enable_shared_from_this<BoneChange
         uint64_t current = 0;
         if (!Structure() || app.SceneRevision() != revision || app.CurrentFrame() != frame ||
             BoundNativePoseGeneration(&app) != binding || history.Revision(current) != MMS_OK || current != journalRevision) return false;
-        for (const auto& m : models) for (const auto& d : m.deltas)
-            if (!SameBone(ReadBone(*mdl::Mdl(m.raw), d.index), d.before)) return false;
+        // Reopening a retained object renews its generation. Only a published
+        // history entry may follow it across that transition.
+        for (const auto& m : models) {
+            if (!BoneOwnerCurrent(app, m.slot, {m.owner->Id(), m.sourceGeneration})) return false;
+            for (const auto& d : m.deltas)
+                if (!SameBone(ReadBone(*mdl::Mdl(m.raw), d.index), d.before)) return false;
+        }
         return OrdinaryCurrent();
     }
     struct Candidate final : PreparedHistoryChange {
@@ -310,24 +375,39 @@ struct BoneChange final : HistoryChange, std::enable_shared_from_this<BoneChange
         const uint64_t serial, binding;
         const int frame;
         std::vector<BonePose> expected;
+        int32_t mode;
+        std::vector<std::array<float,7>> backups;
         mutable resource_budget::Collector resources;
         uint64_t bytes = 0;
         bool consumed = false;
         Candidate(std::shared_ptr<BoneChange> s, bool f) : source(std::move(s)), forward(f), serial(source->serial),
-            binding(BoundNativePoseGeneration(&source->app)), frame(source->app.CurrentFrame()) {
+            binding(BoundNativePoseGeneration(&source->app)), frame(source->app.CurrentFrame()),
+            mode(source->app.PlaybackPhysicsMode()) {
             if (!source->published) { view = source->view.lock(); edits = source->edits.lock(); }
-            for (const auto& m : source->models) for (const auto& d : m.deltas) expected.push_back(ReadBone(*mdl::Mdl(m.raw), d.index));
+            for (const auto& m : source->models) for (const auto& d : m.deltas) {
+                expected.push_back(ReadBone(*mdl::Mdl(m.raw), d.index));
+                if (!m.flagScales.empty() && (d.mask & 16)) {
+                    auto& backup = backups.emplace_back();
+                    std::memcpy(backup.data(),m.bones[d.index].ikBackup,sizeof(backup));
+                }
+            }
         }
         bool IsCurrent() const noexcept override {
             if (consumed || source->serial != serial || source->applied == forward || !source->Structure() ||
                 !Ready(source->app, source->published) || BoundNativePoseGeneration(&source->app) != binding ||
                 source->app.CurrentFrame() != frame) return false;
-            size_t index = 0;
+            if (!backups.empty() && source->app.PlaybackPhysicsMode() != mode) return false;
+            size_t index = 0, flag = 0;
             for (const auto& m : source->models) {
                 if (!m.owner->CoversBookkeeping(resources)) return false;
-                for (const auto& d : m.deltas) if (!SameBone(ReadBone(*mdl::Mdl(m.raw), d.index), expected[index++])) return false;
+                for (const auto& d : m.deltas) {
+                    if (!SameBone(ReadBone(*mdl::Mdl(m.raw), d.index), expected[index++])) return false;
+                    if (!m.flagScales.empty() && (d.mask & 16) &&
+                        std::memcmp(backups[flag++].data(),m.bones[d.index].ikBackup,sizeof(backups[0]))) return false;
+                }
             }
             if (source->published) return source->OrdinaryCurrent();
+            if (source->ordinary) return source->InitialCurrent();
             try {
                 if (!source->InitialCurrent() || !view || !edits || !view->IsCurrent(*edits)) return false;
                 for (const auto& m : source->models) if (!view->BoneSourceCurrent(m.slot, *mdl::Mdl(m.raw), m.keys)) return false;
@@ -341,7 +421,7 @@ struct BoneChange final : HistoryChange, std::enable_shared_from_this<BoneChange
                 for (unsigned axis = 0; axis < 3; ++axis) if (d.mask & (1u << axis)) m.bones[d.index].trans[axis] = value.position[axis];
                 if (d.mask & 8) std::memcpy(m.bones[d.index].rotQuat, value.rotation.data(), sizeof(value.rotation));
                 if (d.mask & 16) m.dirty[d.index] = value.dirty;
-                if (source->ordinary) {
+                if (source->ordinary && (d.mask & 15)) {
                     auto& key = mdl::Mdl(m.raw)->boneKeys[d.keyIndex];
                     const auto& target = forward ? d.keyAfter : d.keyBefore;
                     for (unsigned axis = 0; axis < 3; ++axis)
@@ -371,12 +451,18 @@ struct BoneChange final : HistoryChange, std::enable_shared_from_this<BoneChange
         uint64_t bytes = sizeof(*this) + sizeof(LegacySceneMemoryView) + sizeof(LegacySceneMemoryEdits) + 12 * sizeof(void*);
         const auto add = [&](uint64_t n) { bytes = n > UINT64_MAX - bytes ? UINT64_MAX : bytes + n; };
         add(models.capacity() * sizeof(Model));
-        for (const auto& m : models) { add(m.metadata.capacity()); add(m.deltas.capacity() * sizeof(Delta)); }
+        for (const auto& m : models) {
+            add(m.metadata.capacity());
+            add(m.deltas.capacity() * sizeof(Delta));
+            add(m.flagScales.capacity() * sizeof(m.flagScales[0]));
+        }
         return bytes;
     }
 };
 #include "legacy_morph_history.inc"
 #include "legacy_light_history.inc"
+#include "legacy_global_key_history.inc"
+#include "legacy_editor_state_history.inc"
 // Compose participants that own disjoint fields or models. Validate each
 // candidate before the first native store.
 struct SceneChange final : HistoryChange, std::enable_shared_from_this<SceneChange> {
@@ -386,24 +472,57 @@ struct SceneChange final : HistoryChange, std::enable_shared_from_this<SceneChan
         uint64_t scene, revision;
         int frame;
         uint32_t maximumBefore, maximumAfter;
-        std::weak_ptr<LegacySceneMemoryView> view;
-        std::weak_ptr<const LegacySceneMemoryEdits> edits;
+        std::vector<MmsBoneKeySetV1> samples;
+        std::vector<MmsMorphKeySetV1> morphSamples;
+        std::vector<MmsDisplayKeySetV1> displaySamples;
     };
     std::optional<OrdinaryScope> ordinary;
+    MmsHandle sourceId = 0;
+    std::shared_ptr<SceneEditSourceProof> proof;
+    MmsResult CheckSource() const noexcept {
+        if (published || !sourceId) return MMS_OK;
+        if (!proof) return MMS_E_STALE;
+        MmsSceneEditSourceV1 info{{sizeof(info),1,0}};
+        if (auto r = proof->Query(info)) return r;
+        if (info.h.size != sizeof(info) || info.h.major != 1 || info.h.minor != 0 ||
+            info.source != sourceId || info.kind != MMS_SCENE_EDIT_SOURCE_HOST_COMMAND) return MMS_E_STALE;
+        constexpr auto required = MMS_SCENE_EDIT_SOURCE_READABLE | MMS_SCENE_EDIT_SOURCE_WRITABLE;
+        return info.flags == required ? MMS_OK : MMS_E_BUSY;
+    }
     std::vector<std::shared_ptr<HistoryChange>> children;
     bool published = false;
     bool Current() const noexcept {
+        if (CheckSource() != MMS_OK) return false;
         if (!ordinary) return true;
         const auto& scope = *ordinary;
         if (NativeHistory(&scope.app) != &scope.history || scope.app.SceneGeneration() != scope.scene ||
             scope.app.CameraMode() || !Ready(scope.app, published)) return false;
         if (published) return true;
         if (scope.app.SceneRevision() != scope.revision || scope.app.CurrentFrame() != scope.frame) return false;
-        try {
-            auto view = scope.view.lock();
-            auto edits = scope.edits.lock();
-            return view && edits && view->IsCurrent(*edits);
-        } catch (...) { return false; }
+        for (const auto& h : scope.samples) {
+            if (!BoneOwnerCurrent(scope.app,h.modelSlot,h.object)) return false;
+            const auto& model = *mdl::Mdl(scope.app.ModelSlot(h.modelSlot));
+            if (!model.boneKeys || model.boneCount != h.boneCount ||
+                mdl::BoneKeyPoolIdentity(model.boneKeys) != h.poolGeneration ||
+                mdl::BoneKeyCapacity(model.boneKeys) != h.capacity ||
+                CheckBoneStorage(scope.app,h.modelSlot,model)) return false;
+        }
+        for (const auto& h : scope.morphSamples) {
+            if (!BoneOwnerCurrent(scope.app,h.modelSlot,h.object)) return false;
+            const auto& model = *mdl::Mdl(scope.app.ModelSlot(h.modelSlot));
+            if (!model.morphKeys || model.morphCount != h.morphCount ||
+                mdl::MorphKeyPoolIdentity(model.morphKeys) != h.poolGeneration ||
+                mdl::MorphKeyCapacity(model.morphKeys) != h.capacity ||
+                CheckMorphStorage(scope.app,h.modelSlot,model)) return false;
+        }
+        for (const auto& h : scope.displaySamples) {
+            if (!BoneOwnerCurrent(scope.app,h.modelSlot,h.object)) return false;
+            const auto& model = *mdl::Mdl(scope.app.ModelSlot(h.modelSlot));
+            if (!model.displayKeys || model.ikChainCount != h.ikCount || model.boneOrderCount != h.parentCount ||
+                mdl::KeyPoolIdentity(model.displayKeys) != h.poolGeneration ||
+                mdl::KeyPoolCapacity(model.displayKeys) != h.capacity) return false;
+        }
+        return true;
     }
     struct Candidate final : PreparedHistoryChange {
         std::shared_ptr<SceneChange> source;
@@ -430,11 +549,17 @@ struct SceneChange final : HistoryChange, std::enable_shared_from_this<SceneChan
                     scope.app.state.lastRegisteredFrame = forward ? scope.maximumAfter : scope.maximumBefore;
             }
             source->published = true;
+            source->proof.reset();
             consumed = true;
         }
         bool TargetRetainedBytes(uint64_t& out) const noexcept override { out = bytes; return true; }
     };
-    uint64_t OwnBytes() const noexcept { return sizeof(*this) + 4 * sizeof(void*) + children.capacity() * sizeof(children[0]); }
+    uint64_t OwnBytes() const noexcept {
+        return sizeof(*this) + 4 * sizeof(void*) + children.capacity() * sizeof(children[0]) +
+            (ordinary ? ordinary->samples.capacity() * sizeof(MmsBoneKeySetV1) +
+                        ordinary->morphSamples.capacity() * sizeof(MmsMorphKeySetV1) +
+                        ordinary->displaySamples.capacity() * sizeof(MmsDisplayKeySetV1) : 0);
+    }
     MmsResult Prepare(bool forward, std::unique_ptr<PreparedHistoryChange>& out) override {
         out.reset(); return Boundary([&]() -> MmsResult {
             if (!Current()) return MMS_E_STALE;
@@ -461,120 +586,44 @@ struct SceneChange final : HistoryChange, std::enable_shared_from_this<SceneChan
         for (const auto& child : children) if (child->RequiresPhysicsReset()) return true;
         return false;
     }
+    HistoryEffects Effects() const noexcept override {
+        if (!ordinary || ordinary->morphSamples.empty()) return HistoryEffects::All;
+        auto effects = HistoryEffects::None;
+        for (const auto& child : children) effects = effects | child->Effects();
+        return effects;
+    }
 };
 bool IsBoneKeyBlock(const LegacySceneMemoryEdits::Block& block) noexcept {
     return block.storageType && *block.storageType == typeid(mdl::BoneKey);
 }
-MmsResult PlanOrdinaryBoneKeys(MMDApp& app, SharedHistory& history,
-        const std::shared_ptr<LegacySceneMemoryView>& view, const std::shared_ptr<const LegacySceneMemoryEdits>& edits,
-        std::shared_ptr<HistoryChange>& out) {
-    constexpr auto stride = sizeof(mdl::BoneKey);
-    using Block = LegacySceneMemoryEdits::Block;
-    struct Input { const Block* keys = nullptr; const Block* flags = nullptr; };
-    std::map<unsigned, Input> models;
-    for (const auto& block : edits->Blocks()) {
-        const bool keyBlock = IsBoneKeyBlock(block);
-        if (!block.allocationIndex || !block.changedPointers.empty() ||
-            (!keyBlock && (!block.storageType || *block.storageType != typeid(mdl::ModelRecord))))
-            return MMS_E_UNSUPPORTED;
-        unsigned slot = kModelSlotCount;
-        for (unsigned index = 0; index < kModelSlotCount; ++index) {
-            const auto* model = mdl::Mdl(app.ModelSlot(index));
-            if (!model || !model->boneKeys) continue;
-            const auto source = keyBlock ? reinterpret_cast<uintptr_t>(model->boneKeys) : reinterpret_cast<uintptr_t>(model);
-            if (source != block.sourceIdentity) continue;
-            if (slot != kModelSlotCount) return MMS_E_STALE;
-            slot = index;
-        }
-        if (slot == kModelSlotCount) return MMS_E_STALE;
-        auto& input = models[slot];
-        auto*& target = keyBlock ? input.keys : input.flags;
-        if (target) return MMS_E_STALE;
-        target = &block;
-    }
-    auto change = std::make_shared<SceneChange>();
-    const auto maximum = app.state.lastRegisteredFrame;
-    change->ordinary.emplace(SceneChange::OrdinaryScope{app, history, app.SceneGeneration(), app.SceneRevision(),
-        app.CurrentFrame(), maximum, maximum, view, edits});
-    for (const auto& [slot, input] : models) {
-        if (!input.keys) return MMS_E_UNSUPPORTED;
-        const auto& block = *input.keys;
-        const auto& model = *mdl::Mdl(app.ModelSlot(slot));
-        const auto capacity = mdl::BoneKeyCapacity(model.boneKeys);
-        const auto bytes = capacity * stride;
-        if (block.elementBytes != stride || block.snapshotCount > capacity || block.sourceCapacityBytes != bytes ||
-            block.before.size() != bytes || block.after.size() != bytes ||
-            !view->BoneSourceCurrent(slot, model, mdl::BoneKeyPoolIdentity(model.boneKeys))) return MMS_E_STALE;
-        std::vector<BoneKeyPayloadEdit> payloads;
-        for (const auto& span : block.changed) {
-            if (!span.bytes || span.offset >= bytes || span.bytes > bytes - span.offset) return MMS_E_STALE;
-            const auto last = (span.offset + span.bytes - 1) / stride;
-            for (auto index = span.offset / stride; index <= last; ++index) {
-                if (!payloads.empty() && payloads.back().slot == index) continue;
-                payloads.push_back({static_cast<unsigned>(index), Load<mdl::BoneKey>(block.before, index * stride),
-                    Load<mdl::BoneKey>(block.after, index * stride)});
-            }
-        }
-        if (input.flags) {
-            const auto& flags = *input.flags;
-            const auto start = offsetof(mdl::ModelRecord, keyVisitMap);
-            const auto end = start + sizeof(model.keyVisitMap);
-            if (flags.elementBytes != sizeof(model) || flags.snapshotCount != 1 ||
-                flags.sourceCapacityBytes != sizeof(model) || flags.before.size() != sizeof(model) ||
-                flags.after.size() != sizeof(model)) return MMS_E_STALE;
-            for (const auto& span : flags.changed) {
-                if (span.offset < start || span.offset >= end || span.bytes > end - span.offset)
-                    return MMS_E_UNSUPPORTED;
-                for (size_t offset = span.offset; offset < span.offset + span.bytes; ++offset) {
-                    const auto index = static_cast<unsigned>(offset - start);
-                    const auto patch = std::lower_bound(payloads.begin(), payloads.end(), index,
-                        [](const auto& edit, unsigned value) { return edit.slot < value; });
-                    // The public occupancy map is derived from reachable keys.
-                    // Accept matching claims without writing the native scratch map.
-                    if (index < model.boneCount || patch == payloads.end() || patch->slot != index ||
-                        flags.before[offset] != (patch->before.frame != 0) ||
-                        flags.after[offset] != (patch->after.frame != 0))
-                        return MMS_E_UNSUPPORTED;
-                }
-            }
-        }
-        std::shared_ptr<HistoryChange> child;
-        uint32_t registeredMaximum = 0;
-        if (auto result = PlanBoneKeyPayload(app, slot, payloads, child, registeredMaximum)) return result;
-        auto& largest = change->ordinary->maximumAfter;
-        largest = (std::max)(largest, registeredMaximum);
-        if (child) change->children.push_back(std::move(child));
-    }
-    if (!change->children.empty()) out = std::move(change);
-    return MMS_OK;
-}
 MmsResult PlanBoneBlocks(MMDApp& app, SharedHistory& history,
         const std::shared_ptr<LegacySceneMemoryView>& view, const std::shared_ptr<const LegacySceneMemoryEdits>& edits,
-        std::shared_ptr<HistoryChange>& out, bool ordinary = false) {
+        std::shared_ptr<HistoryChange>& out) {
     using Block = LegacySceneMemoryEdits::Block;
-    struct Inputs { const Block* bones = nullptr; const Block* dirty = nullptr; };
+    struct Inputs { const Block* bones = nullptr; const Block* dirty = nullptr; uint64_t generation = 0; };
     std::map<unsigned, Inputs> inputs;
     for (const auto& block : edits->Blocks()) {
-        if (!block.allocationIndex) {
-            if (ordinary) return MMS_E_UNSUPPORTED;
-            continue;
-        }
-        if (block.storageType && *block.storageType == typeid(mdl::MorphRecord)) continue;
-        if (ordinary && (!block.storageType || *block.storageType != typeid(mdl::BoneRecord))) return MMS_E_UNSUPPORTED;
+        if (!block.allocationIndex) continue;
+        if (block.storageType && (*block.storageType == typeid(mdl::MorphRecord) ||
+            *block.storageType == typeid(mdl::LightKey) ||
+            *block.storageType == typeid(mdl::SelfShadowKey) ||
+            *block.storageType == typeid(mdl::GravityKey) ||
+            *block.storageType == typeid(mdl::AccessoryKey) ||
+            *block.storageType == typeid(mdl::AccessoryRecord) ||
+            *block.storageType == typeid(mdl::ModelRecord) ||
+            *block.storageType == typeid(mdl::ModelMaterialRecord) ||
+            *block.storageType == typeid(mdl::RigidRecord) ||
+            *block.storageType == typeid(mdl::JointRecord))) continue;
+        if (IsBoneKeyBlock(block)) return MMS_E_UNSUPPORTED;
         if (!block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
-        unsigned found = kModelSlotCount; bool dirty = false;
-        for (unsigned slot = 0; slot < kModelSlotCount; ++slot) if (const auto* m = mdl::Mdl(app.ModelSlot(slot))) {
-            const bool boneMatch = block.sourceIdentity == reinterpret_cast<uintptr_t>(m->boneTable) &&
-                block.storageType && *block.storageType == typeid(mdl::BoneRecord);
-            const bool dirtyMatch = block.sourceIdentity == reinterpret_cast<uintptr_t>(m->bonePhysicsState) &&
-                block.storageType && *block.storageType == typeid(unsigned char);
-            if (!boneMatch && !dirtyMatch) continue;
-            if (found != kModelSlotCount) return MMS_E_UNSUPPORTED;
-            found = slot; dirty = dirtyMatch;
-        }
-        if (found == kModelSlotCount) return MMS_E_UNSUPPORTED;
+        unsigned found = kModelSlotCount;
+        MmsObjectRef object{};
+        if (!view->BoneBlockOwner(block,found,object)) return MMS_E_UNSUPPORTED;
+        if (!BoneOwnerCurrent(app,found,object)) return MMS_E_STALE;
+        const bool dirty = *block.storageType != typeid(mdl::BoneRecord);
         auto& input = inputs[found]; auto*& target = dirty ? input.dirty : input.bones;
         if (target) return MMS_E_UNSUPPORTED;
+        input.generation = object.generation;
         target = &block;
         const auto& m = *mdl::Mdl(app.ModelSlot(found));
         const auto stride = dirty ? size_t(1) : sizeof(mdl::BoneRecord);
@@ -583,39 +632,35 @@ MmsResult PlanBoneBlocks(MMDApp& app, SharedHistory& history,
             block.sourceCapacityBytes != bytes || block.before.size() != bytes || block.after.size() != bytes) return MMS_E_STALE;
         for (const auto& span : block.changed) for (size_t byte = span.offset; byte < span.offset + span.bytes; ++byte) {
             const auto offset = byte % stride;
-            if (!dirty && (offset < 0x148 || offset >= 0x164)) return MMS_E_UNSUPPORTED;
+            if (dirty && block.after[byte] > 1) return MMS_E_ARGUMENT;
+            if (!dirty && (offset < offsetof(mdl::BoneRecord,trans) ||
+                offset >= offsetof(mdl::BoneRecord,rotQuat) + sizeof(mdl::BoneRecord::rotQuat))) return MMS_E_UNSUPPORTED;
         }
     }
     if (inputs.empty()) return MMS_OK;
     uint64_t revision = 0; if (auto result = history.Revision(revision)) return result;
-    auto change = std::make_shared<BoneChange>(app, history, revision, view, edits, ordinary);
+    auto change = std::make_shared<BoneChange>(app, history, revision, view, edits, false);
     for (const auto& [slot, input] : inputs) {
         const auto& m = *mdl::Mdl(app.ModelSlot(slot));
-        if (!view->BoneSourceCurrent(slot, m, mdl::BoneKeyPoolIdentity(m.boneKeys))) return MMS_E_STALE;
-        change->models.emplace_back(app, slot);
+        if (auto r = CheckBoneStorage(app,slot,m)) return r;
+        if (!view->BoneSourceCurrent(slot, m, mdl::BoneKeyPoolIdentity(m.boneKeys)))
+            return MMS_E_STALE;
+        change->models.emplace_back(app, slot, input.generation);
         auto& model = change->models.back();
         for (unsigned index = 0; index < m.boneCount; ++index) {
             BoneChange::Delta delta; delta.index = index; delta.before = delta.after = ReadBone(m, index);
             if (input.bones) {
                 const auto base = index * sizeof(mdl::BoneRecord);
                 for (unsigned axis = 0; axis < 3; ++axis) {
-                    delta.after.position[axis] = Load<float>(input.bones->after, base + 0x148 + axis * sizeof(float));
+                    delta.after.position[axis] = Load<float>(input.bones->after, base + offsetof(mdl::BoneRecord,trans) + axis * sizeof(float));
                     if (std::memcmp(&delta.before.position[axis], &delta.after.position[axis], sizeof(float))) delta.mask |= 1u << axis;
                 }
-                std::memcpy(delta.after.rotation.data(), input.bones->after.data() + base + 0x154, sizeof(delta.after.rotation));
+                std::memcpy(delta.after.rotation.data(), input.bones->after.data() + base + offsetof(mdl::BoneRecord,rotQuat), sizeof(delta.after.rotation));
                 if (std::memcmp(delta.before.rotation.data(), delta.after.rotation.data(), sizeof(delta.after.rotation))) delta.mask |= 8;
             }
             if (input.dirty) { delta.after.dirty = input.dirty->after[index]; if (delta.before.dirty != delta.after.dirty) delta.mask |= 16; }
             if (!FiniteBone(delta.before) || !FiniteBone(delta.after)) return MMS_E_ARGUMENT;
             if (!delta.mask) continue;
-            if (ordinary) {
-                delta.keyIndex = BoneKeyAtFrame(m, index, app.CurrentFrame());
-                if (delta.keyIndex == SIZE_MAX || bone_curve::HasAuthoredTrack(model.raw, index)) return MMS_E_UNSUPPORTED;
-                delta.keyBefore = delta.keyAfter = m.boneKeys[delta.keyIndex];
-                for (unsigned axis = 0; axis < 3; ++axis)
-                    if (delta.mask & (1u << axis)) delta.keyAfter.position[axis] = delta.after.position[axis];
-                if (delta.mask & 8) std::memcpy(delta.keyAfter.rotation, delta.after.rotation.data(), sizeof(delta.keyAfter.rotation));
-            }
             model.deltas.push_back(delta);
         }
     }
@@ -632,13 +677,14 @@ MmsResult PlanCameraBlock(MMDApp& app, SharedHistory& history,
             block.elementBytes != sizeof(MMDAppState) || block.sourceCapacityBytes != sizeof(MMDAppState) ||
             block.before.size() != sizeof(MMDAppState) || block.after.size() != sizeof(MMDAppState)) return MMS_E_STALE;
         if (!block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+        const auto offsets = CameraOffsets(view->Layout());
         unsigned mask = 0;
         for (const auto& span : block.changed) for (size_t byte = span.offset; byte < span.offset + span.bytes; ++byte) {
             bool allowed = false;
             for (unsigned i = 0; i < offsets.size(); ++i) if (byte >= offsets[i] && byte - offsets[i] < sizeof(float)) {
                 allowed = true; mask |= 1u << i; break;
             }
-            if (!allowed && !(allowLight && LightByte(byte))) return MMS_E_UNSUPPORTED;
+            if (!allowed && !(allowLight && (LightByte(byte) || EnvScalarByte(byte, view->Layout()) || ViewToggleByte(byte, view->Layout()) || SessionParamByte(byte, view->Layout()) || WorkspaceParamByte(byte, view->Layout()) || EditorStateByte(byte, view->Layout()) || PathBlockByte(byte, view->Layout()) || WindowUiStateByte(byte, view->Layout()) || RootArrayMirrorByte(byte, view->Layout()) || RuntimeMiscByte(byte, view->Layout()) || RootMirror2Byte(byte, view->Layout()) || KeyStateByte(byte, view->Layout()) || UiLatchByte(byte, view->Layout())))) return MMS_E_UNSUPPORTED;
         }
         if (!mask) return MMS_OK;
         Values before, after;
@@ -664,6 +710,8 @@ MmsResult Admission(MMDApp& app, SharedHistory& history,
     if (auto result = history.CheckNativeEdit()) return result;
     if ((ordinary ? NativeHistory(&app) : BoundNativePoseHistory(&app)) != &history) return MMS_E_NOT_READY;
     if (!view || !edits) return MMS_E_ARGUMENT;
+    // Drag-time key frames are display values, not a writable scene baseline.
+    if (edits->ContainsPreviewKeys()) return MMS_E_BUSY;
     if (!view->IsCurrent(*edits) || edits->SceneOwnerIdentity() != reinterpret_cast<uintptr_t>(&app.state) ||
         edits->SceneGeneration() != app.SceneGeneration() || edits->SceneRevision() != app.SceneRevision() ||
         edits->SceneFrame() != app.CurrentFrame()) return MMS_E_STALE;
@@ -892,29 +940,89 @@ MmsResult PlanOrdinaryCameraKeys(MMDApp& app, SharedHistory& history,
     return MMS_OK;
 }
 }
+#include "bone_key_batch_host.inc"
+#include "pose_batch_host.inc"
 bool OrdinaryPluginSceneEditReady(MMDApp& app, bool replay, void* allowedCapture) noexcept {
     return Ready(app, replay, allowedCapture);
 }
-MmsResult PlanLegacyOrdinaryBoneEdit(MMDApp& app, SharedHistory& history,
-        const std::shared_ptr<LegacySceneMemoryView>& view,
-        const std::shared_ptr<const LegacySceneMemoryEdits>& edits, std::shared_ptr<HistoryChange>& out) noexcept {
-    out.reset(); return Boundary([&]() -> MmsResult {
-        if (auto result = Admission(app, history, view, edits, true)) return result;
-        if (app.CameraMode() || !edits->Meshes().empty()) return MMS_E_UNSUPPORTED;
-        if (std::any_of(edits->Blocks().begin(), edits->Blocks().end(), IsBoneKeyBlock))
-            return PlanOrdinaryBoneKeys(app, history, view, edits, out);
-        auto all = std::make_shared<SceneChange>();
-        std::shared_ptr<HistoryChange> bones;
-        if (auto result = PlanBoneBlocks(app, history, view, edits, bones, true)) return result;
-        if (bones) all->children.push_back(std::move(bones));
-        std::shared_ptr<HistoryChange> morphs;
-        if (auto result = PlanMorphBlocks(app, history, view, edits, morphs, true)) return result;
-        if (morphs) all->children.push_back(std::move(morphs));
-        if (all->children.size() == 1) out = all->children.front();
-        else if (!all->children.empty()) out = std::move(all);
-        return MMS_OK;
-    });
+void LegacyCameraInput::Begin(MMDApp& app, void* root, LegacyMmdLayout selected, bool allow, bool fromMouse, bool release) noexcept {
+    layout = selected;
+    mouse = fromMouse;
+    before = Read(app);
+    parentModel = app.CameraParentModel();
+    parentBone = app.CameraParentBone();
+    watchMode = app.state.cameraReferenceMode;
+    pool = mdl::KeyPoolIdentity(app.CameraKeys());
+    allowed = allow && pool && app.CameraMode() && !app.state.followCameraEnabled && Finite(before) &&
+        Ready(app, false, mouse ? app.MainWindow() : nullptr);
+    projectedMode = (release || ((!mouse || allowed) && app.CameraMode())) ? 1 : 0;
+    after = before;
+    Project(root);
 }
+void LegacyCameraInput::Project(void* root) noexcept {
+    auto* bytes = static_cast<unsigned char*>(root);
+    mode = bytes[0x328];
+    bytes[0x328] = projectedMode;
+    const auto offsets = CameraOffsets(layout);
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        auto* field = bytes + offsets[i];
+        std::memcpy(&saved[i], field, sizeof(float));
+        std::memcpy(field, &after[i], sizeof(float));
+    }
+    active = true;
+}
+
+bool LegacyCameraInput::Restore(void* root) noexcept {
+    auto* bytes = static_cast<unsigned char*>(root);
+    allowed = allowed && bytes[0x328] == projectedMode;
+    bytes[0x328] = mode;
+    after = before;
+    const auto offsets = CameraOffsets(layout);
+    for (size_t i = 0; i < offsets.size(); ++i) {
+        auto* field = bytes + offsets[i];
+        std::memcpy(&after[i], field, sizeof(float));
+        std::memcpy(field, &saved[i], sizeof(float));
+    }
+    active = false;
+    return allowed && !Equal(before, after);
+}
+
+bool LegacyCameraInput::Current(MMDApp& app) const noexcept {
+    return pool == mdl::KeyPoolIdentity(app.CameraKeys()) && app.CameraParentModel() == parentModel &&
+        app.CameraParentBone() == parentBone && app.state.cameraReferenceMode == watchMode && Equal(Read(app), after);
+}
+
+bool LegacyCameraInput::Preview(MMDApp& app, const LegacyCameraInput& sample) noexcept {
+    if (!Current(app) || sample.layout.version != layout.version || !sample.allowed || !Equal(sample.before, after) ||
+        !Finite(sample.after) || !app.CameraMode() || app.state.followCameraEnabled ||
+        !Ready(app, false, app.MainWindow()) || (app.CameraPerspective() &&
+        (!sample.after[6] || !std::isfinite(-2.f / sample.after[6])))) return false;
+    after = sample.after;
+    Write(app, after, 127);
+    return true;
+}
+
+void LegacyCameraInput::Rollback(MMDApp& app) const noexcept {
+    if (Current(app)) Write(app, before, 127);
+}
+
+MmsResult LegacyCameraInput::Plan(MMDApp& app, SharedHistory& history, uint64_t journal,
+                                  std::shared_ptr<HistoryChange>& out) const {
+    if (!Finite(before) || !Finite(after)) return MMS_E_ARGUMENT;
+    if (app.CameraPerspective() && (!after[6] || !std::isfinite(-2.f / after[6]))) return MMS_E_ARGUMENT;
+    if (!Ready(app, false, mouse ? app.MainWindow() : nullptr) || NativeHistory(&app) != &history || BoundNativePoseHistory(&app) ||
+        pool != mdl::KeyPoolIdentity(app.CameraKeys()) || app.CameraParentModel() != parentModel ||
+        app.CameraParentBone() != parentBone || app.state.cameraReferenceMode != watchMode) return MMS_E_STALE;
+    unsigned mask = 0;
+    for (unsigned i = 0; i < saved.size(); ++i)
+        if (before[i] != after[i]) mask |= 1u << i;
+    if (!mask) return MMS_OK;
+    auto change = std::make_shared<Change>(app, history, journal, before, after, mask, nullptr, nullptr, true, mouse);
+    if (!change->InitialCurrent()) return MMS_E_STALE;
+    out = std::move(change);
+    return MMS_OK;
+}
+
 MmsResult PlanLegacySceneCameraEdit(MMDApp& app, SharedHistory& history,
         const std::shared_ptr<LegacySceneMemoryView>& view,
         const std::shared_ptr<const LegacySceneMemoryEdits>& edits, std::shared_ptr<HistoryChange>& out) noexcept {
@@ -938,18 +1046,70 @@ MmsResult PlanLegacyOrdinaryCameraModeEdit(MMDApp& app, SharedHistory& history,
         if (edits->Blocks().empty()) return MMS_OK;
         if (edits->Blocks().size() != 1) return MMS_E_UNSUPPORTED;
         const auto& block = edits->Blocks().front();
-        if (block.allocationIndex && block.storageType && *block.storageType == typeid(mdl::CameraKey) &&
-            block.changedPointers.empty()) {
-            kind = LegacyCameraModeEdit::Keys;
-            return PlanOrdinaryCameraKeys(app, history, block, out);
+        if (block.allocationIndex && block.storageType && block.changedPointers.empty()) {
+            if (*block.storageType == typeid(mdl::CameraKey)) {
+                kind = LegacyCameraModeEdit::Keys;
+                return PlanOrdinaryCameraKeys(app, history, block, out);
+            }
+            if (*block.storageType == typeid(mdl::LightKey)) {
+                kind = LegacyCameraModeEdit::Keys;
+                return PlanOrdinaryGlobalKeys<mdl::LightKey>(app, history, block, out);
+            }
+            if (*block.storageType == typeid(mdl::SelfShadowKey)) {
+                kind = LegacyCameraModeEdit::Keys;
+                return PlanOrdinaryGlobalKeys<mdl::SelfShadowKey>(app, history, block, out);
+            }
+            if (*block.storageType == typeid(mdl::GravityKey)) {
+                kind = LegacyCameraModeEdit::Keys;
+                return PlanOrdinaryGlobalKeys<mdl::GravityKey>(app, history, block, out);
+            }
+            if (*block.storageType == typeid(mdl::AccessoryKey)) {
+                kind = LegacyCameraModeEdit::Keys;
+                return PlanOrdinaryAccessoryKeys(app, history, block, out);
+            }
+            if (*block.storageType == typeid(mdl::AccessoryRecord)) {
+                kind = LegacyCameraModeEdit::Pose;
+                return PlanOrdinaryAccessoryRecord(app, history, block, out);
+            }
+            if (*block.storageType == typeid(mdl::ModelRecord)) {
+                kind = LegacyCameraModeEdit::Pose;
+                return PlanOrdinaryModelRecord(app, history, block, out);
+            }
+            if (*block.storageType == typeid(mdl::ModelMaterialRecord)) {
+                kind = LegacyCameraModeEdit::Pose;
+                return PlanOrdinaryMaterialRecords(app, history, block, out);
+            }
+            if (*block.storageType == typeid(mdl::RigidRecord)) {
+                kind = LegacyCameraModeEdit::Pose;
+                return PlanOrdinaryRigidRecords(app, history, block, out);
+            }
+            if (*block.storageType == typeid(mdl::JointRecord)) {
+                kind = LegacyCameraModeEdit::Pose;
+                return PlanOrdinaryJointRecords(app, history, block, out);
+            }
         }
         if (block.allocationIndex || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
         if (block.sourceIdentity != reinterpret_cast<uintptr_t>(&app.state) || !block.storageType ||
             *block.storageType != typeid(MMDAppState) || block.snapshotCount != 1 ||
             block.elementBytes != sizeof(MMDAppState) || block.sourceCapacityBytes != sizeof(MMDAppState) ||
             block.before.size() != sizeof(MMDAppState) || block.after.size() != sizeof(MMDAppState)) return MMS_E_STALE;
+        const auto offsets = CameraOffsets(view->Layout());
+        const std::array<size_t, 8> cameraPoseOffsets{
+            offsets[0], offsets[1], offsets[2], offsets[3], offsets[4], offsets[5], offsets[6], fovOffset};
         uint32_t cameraMask = 0;
         bool lighting = false;
+        bool envScalar = false;
+        bool viewToggle = false;
+        bool sessionParam = false;
+        bool workspaceParam = false;
+        bool editorState = false;
+        bool pathBlock = false;
+        bool windowUiState = false;
+        bool rootArrayMirror = false;
+        bool runtimeMisc = false;
+        bool rootMirror2 = false;
+        bool keyState = false;
+        bool uiLatch = false;
         bool parentChanged = false;
         for (const auto& span : block.changed) for (size_t byte = span.offset; byte < span.offset + span.bytes; ++byte) {
             if (LightByte(byte)) {
@@ -961,6 +1121,18 @@ MmsResult PlanLegacyOrdinaryCameraModeEdit(MMDApp& app, SharedHistory& history,
                 lighting = true;
                 continue;
             }
+            if (EnvScalarByte(byte, view->Layout())) { envScalar = true; continue; }
+            if (ViewToggleByte(byte, view->Layout())) { viewToggle = true; continue; }
+            if (SessionParamByte(byte, view->Layout())) { sessionParam = true; continue; }
+            if (WorkspaceParamByte(byte, view->Layout())) { workspaceParam = true; continue; }
+            if (EditorStateByte(byte, view->Layout())) { editorState = true; continue; }
+            if (PathBlockByte(byte, view->Layout())) { pathBlock = true; continue; }
+            if (WindowUiStateByte(byte, view->Layout())) { windowUiState = true; continue; }
+            if (RootArrayMirrorByte(byte, view->Layout())) { rootArrayMirror = true; continue; }
+            if (RuntimeMiscByte(byte, view->Layout())) { runtimeMisc = true; continue; }
+            if (RootMirror2Byte(byte, view->Layout())) { rootMirror2 = true; continue; }
+            if (KeyStateByte(byte, view->Layout())) { keyState = true; continue; }
+            if (UiLatchByte(byte, view->Layout())) { uiLatch = true; continue; }
             if (byte == projectionOffset) { cameraMask |= 1u << 8; continue; }
             if ((byte >= cameraParentModelOffset && byte - cameraParentModelOffset < sizeof(int32_t)) ||
                 (byte >= cameraParentBoneOffset && byte - cameraParentBoneOffset < sizeof(int32_t))) {
@@ -976,8 +1148,70 @@ MmsResult PlanLegacyOrdinaryCameraModeEdit(MMDApp& app, SharedHistory& history,
             }
             cameraMask |= 1u << field;
         }
-        if (!cameraMask && !parentChanged) return PlanLightBlock(app, history, view, edits, block, out, true);
-        if (lighting) return MMS_E_UNSUPPORTED;
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && !sessionParam && !workspaceParam && !editorState && !pathBlock && !windowUiState && !rootArrayMirror && !runtimeMisc && !rootMirror2 && !keyState && uiLatch) {
+            kind = LegacyCameraModeEdit::Light;
+            return PlanUiLatchBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && !sessionParam && !workspaceParam && !editorState && !pathBlock && !windowUiState && !rootArrayMirror && !runtimeMisc && !rootMirror2 && keyState) {
+            if (uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanKeyStateBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && !sessionParam && !workspaceParam && !editorState && !pathBlock && !windowUiState && !rootArrayMirror && !runtimeMisc && rootMirror2) {
+            if (keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanRootMirror2Block(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && !sessionParam && !workspaceParam && !editorState && !pathBlock && !windowUiState && !rootArrayMirror && runtimeMisc) {
+            if (rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanRuntimeMiscBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && !sessionParam && !workspaceParam && !editorState && !pathBlock && !windowUiState && rootArrayMirror) {
+            if (runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanRootArrayMirrorBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && !sessionParam && !workspaceParam && !editorState && !pathBlock && windowUiState) {
+            if (rootArrayMirror || runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanWindowUiStateBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && !sessionParam && !workspaceParam && !editorState && pathBlock) {
+            if (windowUiState || rootArrayMirror || runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanPathBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && !sessionParam && !workspaceParam && editorState) {
+            if (pathBlock || windowUiState || rootArrayMirror || runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanEditorStateBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && !sessionParam && workspaceParam) {
+            if (editorState || pathBlock || windowUiState || rootArrayMirror || runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanWorkspaceParamBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && !viewToggle && sessionParam) {
+            if (workspaceParam || editorState || pathBlock || windowUiState || rootArrayMirror || runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanSessionParamBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && !envScalar && viewToggle) {
+            if (sessionParam || workspaceParam || editorState || pathBlock || windowUiState || rootArrayMirror || runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanViewToggleBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged && !lighting && envScalar) {
+            if (viewToggle || sessionParam || workspaceParam || editorState || pathBlock || windowUiState || rootArrayMirror || runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            kind = LegacyCameraModeEdit::Light;
+            return PlanEnvScalarBlock(app, history, view, block, out, true);
+        }
+        if (!cameraMask && !parentChanged) {
+            if (envScalar || viewToggle || sessionParam || workspaceParam || editorState || pathBlock || windowUiState || rootArrayMirror || runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
+            return PlanLightBlock(app, history, view, edits, block, out, true);
+        }
+        if (lighting || envScalar || viewToggle || sessionParam || workspaceParam || editorState || pathBlock || windowUiState || rootArrayMirror || runtimeMisc || rootMirror2 || keyState || uiLatch) return MMS_E_UNSUPPORTED;
         if (app.CameraParentModel() != Load<int32_t>(block.before, cameraParentModelOffset) ||
             app.CameraParentBone() != Load<int32_t>(block.before, cameraParentBoneOffset) ||
             app.state.cameraReferenceMode != Load<unsigned char>(block.before, 0x378)) return MMS_E_STALE;
@@ -1026,6 +1260,65 @@ MmsResult PlanLegacySceneEdit(MMDApp& app, SharedHistory& history,
             std::shared_ptr<HistoryChange> light;
             if (auto result = PlanLightBlock(app, history, view, edits, block, light)) return result;
             if (light) all->children.push_back(std::move(light));
+            std::shared_ptr<HistoryChange> envScalar;
+            if (auto result = PlanEnvScalarBlock(app, history, view, block, envScalar, false)) return result;
+            if (envScalar) all->children.push_back(std::move(envScalar));
+            std::shared_ptr<HistoryChange> viewToggle;
+            if (auto result = PlanViewToggleBlock(app, history, view, block, viewToggle, false)) return result;
+            if (viewToggle) all->children.push_back(std::move(viewToggle));
+            std::shared_ptr<HistoryChange> sessionParam;
+            if (auto result = PlanSessionParamBlock(app, history, view, block, sessionParam, false)) return result;
+            if (sessionParam) all->children.push_back(std::move(sessionParam));
+            std::shared_ptr<HistoryChange> workspaceParam;
+            if (auto result = PlanWorkspaceParamBlock(app, history, view, block, workspaceParam, false)) return result;
+            if (workspaceParam) all->children.push_back(std::move(workspaceParam));
+            std::shared_ptr<HistoryChange> editorState;
+            if (auto result = PlanEditorStateBlock(app, history, view, block, editorState, false)) return result;
+            if (editorState) all->children.push_back(std::move(editorState));
+            std::shared_ptr<HistoryChange> pathBlock;
+            if (auto result = PlanPathBlock(app, history, view, block, pathBlock, false)) return result;
+            if (pathBlock) all->children.push_back(std::move(pathBlock));
+            std::shared_ptr<HistoryChange> windowUiState;
+            if (auto result = PlanWindowUiStateBlock(app, history, view, block, windowUiState, false)) return result;
+            if (windowUiState) all->children.push_back(std::move(windowUiState));
+            std::shared_ptr<HistoryChange> rootArrayMirror;
+            if (auto result = PlanRootArrayMirrorBlock(app, history, view, block, rootArrayMirror, false)) return result;
+            if (rootArrayMirror) all->children.push_back(std::move(rootArrayMirror));
+            std::shared_ptr<HistoryChange> runtimeMisc;
+            if (auto result = PlanRuntimeMiscBlock(app, history, view, block, runtimeMisc, false)) return result;
+            if (runtimeMisc) all->children.push_back(std::move(runtimeMisc));
+            std::shared_ptr<HistoryChange> rootMirror2;
+            if (auto result = PlanRootMirror2Block(app, history, view, block, rootMirror2, false)) return result;
+            if (rootMirror2) all->children.push_back(std::move(rootMirror2));
+            std::shared_ptr<HistoryChange> keyState;
+            if (auto result = PlanKeyStateBlock(app, history, view, block, keyState, false)) return result;
+            if (keyState) all->children.push_back(std::move(keyState));
+            std::shared_ptr<HistoryChange> uiLatch;
+            if (auto result = PlanUiLatchBlock(app, history, view, block, uiLatch, false)) return result;
+            if (uiLatch) all->children.push_back(std::move(uiLatch));
+        }
+        for (const auto& block : edits->Blocks()) if (block.allocationIndex && block.storageType && block.changedPointers.empty()) {
+            std::shared_ptr<HistoryChange> globalKey;
+            if (*block.storageType == typeid(mdl::LightKey)) {
+                if (auto result = PlanOrdinaryGlobalKeys<mdl::LightKey>(app, history, block, globalKey, false)) return result;
+            } else if (*block.storageType == typeid(mdl::SelfShadowKey)) {
+                if (auto result = PlanOrdinaryGlobalKeys<mdl::SelfShadowKey>(app, history, block, globalKey, false)) return result;
+            } else if (*block.storageType == typeid(mdl::GravityKey)) {
+                if (auto result = PlanOrdinaryGlobalKeys<mdl::GravityKey>(app, history, block, globalKey, false)) return result;
+            } else if (*block.storageType == typeid(mdl::AccessoryKey)) {
+                if (auto result = PlanOrdinaryAccessoryKeys(app, history, block, globalKey, false)) return result;
+            } else if (*block.storageType == typeid(mdl::AccessoryRecord)) {
+                if (auto result = PlanOrdinaryAccessoryRecord(app, history, block, globalKey, false)) return result;
+            } else if (*block.storageType == typeid(mdl::ModelRecord)) {
+                if (auto result = PlanOrdinaryModelRecord(app, history, block, globalKey, false)) return result;
+            } else if (*block.storageType == typeid(mdl::ModelMaterialRecord)) {
+                if (auto result = PlanOrdinaryMaterialRecords(app, history, block, globalKey, false)) return result;
+            } else if (*block.storageType == typeid(mdl::RigidRecord)) {
+                if (auto result = PlanOrdinaryRigidRecords(app, history, block, globalKey, false)) return result;
+            } else if (*block.storageType == typeid(mdl::JointRecord)) {
+                if (auto result = PlanOrdinaryJointRecords(app, history, block, globalKey, false)) return result;
+            }
+            if (globalKey) all->children.push_back(std::move(globalKey));
         }
         std::shared_ptr<HistoryChange> bones;
         if (auto result = PlanBoneBlocks(app, history, view, edits, bones)) return result;

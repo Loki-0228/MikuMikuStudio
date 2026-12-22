@@ -390,6 +390,15 @@ MmsResult PlanSignedKeyDeletion(MMDApp& app,SharedHistory& history,bool automati
     });
 }
 
+// Preserve native accessory slots (including holes) for ordinary retiming.
+// A storage transfer is needed only after passing a selected key's root.
+static bool NeedsEnvironmentExchange(const SignedEnvironmentMove& move,int offset) noexcept {
+    if(move.accessories.empty())return true;
+    const auto& roots=move.zeroOffsets;
+    const auto split=std::lower_bound(roots.begin(),roots.end(),0);
+    return offset>0 ? split!=roots.end()&&*split<=offset :
+                      split!=roots.begin()&&*(split-1)>=offset;
+}
 static MmsResult PlanSignedKeyMoveImpl(MMDApp& app,SharedHistory& history,int offset,std::shared_ptr<HistoryChange>& out,bool mouse) noexcept {
     out.reset();
     negative_frames::DeletionSelection selection;
@@ -403,7 +412,8 @@ static MmsResult PlanSignedKeyMoveImpl(MMDApp& app,SharedHistory& history,int of
         const bool ordinary = !BoundNativePoseHistory(&app);
         if (app.CameraMode()) {
             if (ordinary) change->UseOrdinaryCameraTimeline();
-            if (gesture && gesture->EnvironmentMove()) {
+            const auto* environment=gesture ? gesture->EnvironmentMove() : nullptr;
+            if (environment && NeedsEnvironmentExchange(*environment,offset)) {
                 const auto budget = (std::min)(history.MaxBytes(), signed_key_delete::preparationLimit);
                 if (auto result = negative_frames::PlanEnvironmentGestureMove(app, offset, *gesture, budget,
                     change->globals, change->negative)) return result;

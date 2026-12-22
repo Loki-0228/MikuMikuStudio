@@ -39,6 +39,9 @@ public:
         // Each actual invocation, including cached entries, must obtain a fresh
         // lease. Empty means either installing or code-owning session retired.
         Execution Enter() const noexcept;
+        // Both the installer and the package supplying the implementation
+        // must be able to revoke the endpoint before unloading.
+        bool Uses(const void* context) const noexcept;
     };
     class Lease {
         std::shared_ptr<State> state_;

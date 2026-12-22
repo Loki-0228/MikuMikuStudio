@@ -1,4 +1,5 @@
 #include "scene_identity.hpp"
+#include "scene_element_identity.hpp"
 #include "scene_live_index.hpp"
 #include "scene_geometry.hpp"
 #include "scene_definitions.hpp"
@@ -9,13 +10,17 @@
 #include "mikumikustudio/bone_layout.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/text_encoding.hpp"
+#include "mikumikustudio/texture_lookup.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 #include "native_pose_scope.hpp"
+#include "local_pose_host.hpp"
+#include "local_bone_sample.hpp"
 #include "native_bone_registration.hpp"
+#include "native_bone_curve_write.hpp"
 #include "native_model_keys.hpp"
 #include "native_morph_keys.hpp"
 #include "native_signed_key_delete.hpp"
@@ -54,6 +59,9 @@
 #include "mikumikustudio/mesh_definition_snapshot.hpp"
 #include "mikumikustudio/bone_transform_context.hpp"
 #include "../animation/negative_key_sampling.hpp"
+#include "../animation/bone_curve_limits.hpp"
+#include "../animation/value_handle.hpp"
+#include "../animation/camera_distance.hpp"
 #include "../animation/negative_history.hpp"
 #include "../animation/accessory_key_sampling.hpp"
 #endif
@@ -66,6 +74,10 @@
 #include <new>
 #include <set>
 #include <tuple>
+#if !MMD_ORIGINAL_PROFILE
+#include "timeline_view_host.inc"
+#include "timeline_selection_host.inc"
+#endif
 
 namespace mikumikustudio::plugins {
 namespace {
@@ -108,7 +120,7 @@ template<class T> void AppendMotionRecord(std::vector<T>& records, const T& valu
 struct SignedMotionKey {
     int bone;
     MmsBoneMotionKeyV1 key;
-    std::shared_ptr<const void> author;
+    negative_frames::authoring::Ptr author;
     uint64_t authorBytes;
 };
 
@@ -171,7 +183,8 @@ MmsResult CaptureBoneMotion(MMDApp& app, const unsigned char* source, uint64_t l
             AppendMotionRecord(motion->keys, negative->key, bytes, limit);
             if(negative->author) {
                 ChargeBoneMotion(bytes,negative->authorBytes,1,limit);
-                AppendMotionRecord(motion->negativeAuthors,negative->author,bytes,limit);
+                const auto index = static_cast<uint32_t>(motion->keys.size() - 1);
+                AppendMotionRecord(motion->negativeAuthors, {index, negative->author}, bytes, limit);
             }
         }
         uint32_t slot = bone, previousSlot = 0, previousFrame = 0;
@@ -270,6 +283,42 @@ void CaptureMotionParent(MMDApp& app, int slot, int index, bool registerElements
 namespace {
 
 namespace camera_author = negative_frames::authoring;
+negative_frames::sampling::Values CameraValueEndpoint(const MmsCameraMotionKeyV1& key) {
+    negative_frames::sampling::Values values{};
+    std::copy_n(key.position, 3, values.begin());
+    std::copy_n(key.rotation, 3, values.begin() + 3);
+    values[6] = key.distance;
+    values[7] = key.fovDegrees;
+    values[8] = key.orthographic;
+    return values;
+}
+
+// A pasted destination may retain a curve for a predecessor that is no
+// longer adjacent. Match the same signed interval as the playback sampler.
+bool HasActiveCameraValues(const MMDApp& app, const MmsCameraMotionKeyV1* rows, size_t count) {
+    struct Search {
+        const MmsCameraMotionKeyV1* begin;
+        const MmsCameraMotionKeyV1* end;
+        bool found = false;
+    } search{rows, rows + count};
+    negative_frames::VisitRegisteredCameraKeys(app, &search, [](void* context, const auto& source) {
+        auto& state = *static_cast<Search*>(context);
+        if (state.found || !source.curves || !source.curves->Data().valueOverrides) return;
+        const auto* right = std::lower_bound(state.begin, state.end, source.frame,
+            [](const auto& row, int frame) { return row.frame < frame; });
+        if (right == state.begin || right == state.end || right->frame != source.frame) return;
+        const auto& left = *(right - 1);
+        const auto from = CameraValueEndpoint(left), to = CameraValueEndpoint(*right);
+        for (const auto& lane : source.curves->Data().lanes)
+            if (negative_frames::sampling::detail::MatchesInterval(*source.curves,
+                    lane, left.frame, right->frame, from, to)) {
+                state.found = true;
+                break;
+            }
+    });
+    return search.found;
+}
+
 struct FrozenCameraAuthors {
     std::vector<curve_editor::Channel> positive;
     std::map<int32_t, camera_author::CurvesPtr> negative;
@@ -301,21 +350,45 @@ struct FrozenCameraAuthors {
         }
     }
 
-    MmsResult Sample(int32_t left, int32_t right, double frame, int32_t floor, MmsCameraMotionSampleV1& out) const {
+    static MmsResult SampleValues(const CameraSamplePoint& point, const camera_author::Curves& curves,
+        MmsCameraMotionSampleV1& out) {
+        // A sparse author owns only the open interval between its two
+        // registrations. Exact keys and the bridge to zero stay registered.
+        if (point.left.frame == point.right.frame || point.right.frame >= 0) return MMS_E_NOT_FOUND;
+        if (auto status = point.SampleRegistered(out)) return status;
+        negative_frames::sampling::Values sampled{};
+        std::copy_n(out.position, 3, sampled.begin());
+        std::copy_n(out.rotationRadians, 3, sampled.begin() + 3);
+        sampled[6] = out.distance;
+        sampled[7] = out.fovDegrees;
+        if (!negative_frames::sampling::detail::ApplyValues(camera_author::Family::Camera, curves,
+            point.left.frame, point.right.frame, point.Frame(), sampled,
+            CameraValueEndpoint(point.left), CameraValueEndpoint(point.right)))
+            return MMS_E_FAILED;
+        std::copy_n(sampled.begin(), 3, out.position);
+        std::copy_n(sampled.begin() + 3, 3, out.rotationRadians);
+        out.distance = sampled[6];
+        out.fovDegrees = sampled[7];
+        return MMS_OK;
+    }
+
+    MmsResult Sample(const CameraSamplePoint& point, MmsCameraMotionSampleV1& out) const {
+        const auto left = point.left.frame, right = point.right.frame;
         std::array<double, 11> values{};
-        if (floor >= 0 || left == 0) {
+        if (point.floor >= 0 || left == 0) {
             if (positive.empty()) return MMS_E_NOT_FOUND;
-            if (!curve_host::SampleCameraAuthoring(positive, (std::max)(0., frame), (std::max)(0, floor), values))
+            if (!curve_host::SampleCameraAuthoring(positive, (std::max)(0., point.Frame()), (std::max)(0, point.floor), values))
                 return MMS_E_FAILED;
         } else {
             // The destination owns an open interval; exact or clamped access
             // uses the selected row's author. Zero has no incoming author.
             const auto found = negative.find(right);
             if (found == negative.end()) return MMS_E_NOT_FOUND;
+            if (found->second->Data().valueOverrides) return SampleValues(point, *found->second, out);
             negative_frames::sampling::Values sampled{};
-            const int discrete = right == left ? left : floor;
+            const int discrete = right == left ? left : point.floor;
             if (!negative_frames::sampling::detail::Authored(camera_author::Family::Camera,
-                *found->second, right == left ? double(left) : frame, sampled, &discrete)) return MMS_E_FAILED;
+                *found->second, right == left ? double(left) : point.Frame(), sampled, &discrete)) return MMS_E_FAILED;
             std::copy_n(sampled.begin(), values.size(), values.begin());
         }
         std::copy_n(values.begin(), 3, out.position);
@@ -395,6 +468,7 @@ MmsResult CaptureCameraMotion(MMDApp& app, uint64_t limit, EvaluationData& data,
         uint64_t limit;
         bool valid = true;
         bool overridePresent = false;
+        bool fullOverridePresent = false;
     };
     SignedCapture signedKeys{app, motion->keys.data(), negativeCount, parentDigest, registerElements,
         authors.get(), bytes, limit};
@@ -418,13 +492,15 @@ MmsResult CaptureCameraMotion(MMDApp& app, uint64_t limit, EvaluationData& data,
         if (source.curveOverride) {
             row.flags |= MMS_CAMERA_MOTION_KEY_CURVE_OVERRIDE;
             captured.overridePresent = true;
+            if (!source.curves) { captured.valid = false; return; }
+            const auto& track = source.curves->Data();
+            captured.fullOverridePresent |= !track.valueOverrides;
             if (captured.authors) {
-                if (!source.curves) { captured.valid = false; return; }
                 ChargeBoneMotion(captured.bytes, source.curves->RetainedBytes(), 1, captured.limit);
                 ChargeBoneMotion(captured.bytes, 1, sizeof(camera_author::CurvesPtr) + 64, captured.limit);
                 captured.authors->negative.emplace(row.frame, source.curves);
-                const auto& lanes = source.curves->Data().lanes;
-                captured.authors->CollectParents(lanes[9].track, lanes[10].track, captured.bytes, captured.limit);
+                if (!track.valueOverrides)
+                    captured.authors->CollectParents(track.lanes[9].track, track.lanes[10].track, captured.bytes, captured.limit);
             }
         }
         if (source.nativeControls) {
@@ -442,9 +518,14 @@ MmsResult CaptureCameraMotion(MMDApp& app, uint64_t limit, EvaluationData& data,
     });
     if (!signedKeys.valid || signedKeys.remaining) return MMS_E_FAILED;
     if (signedKeys.overridePresent) motion->info.flags |= MMS_CAMERA_MOTION_CURVE_OVERRIDE;
-    motion->playbackCurveOverride |= signedKeys.overridePresent;
+    motion->playbackCurveOverride |= signedKeys.fullOverridePresent;
     const auto firstNative = motion->keys.begin() + negativeCount;
     std::sort(motion->keys.begin(), firstNative, [](const auto& a, const auto& b) { return a.frame < b.frame; });
+    // Identity-only recaptures and sources that own the authors never need
+    // this extra pass. Ordinary sources can sample dormant overrides directly.
+    if (registerElements && !withAuthors && !motion->playbackCurveOverride &&
+        signedKeys.overridePresent && negativeCount > 1)
+        motion->playbackCurveOverride = HasActiveCameraValues(app, motion->keys.data(), negativeCount);
 
     size_t slot = 0;
     for (auto it = firstNative; it != motion->keys.end(); ++it) {
@@ -494,8 +575,8 @@ MmsResult CaptureCameraMotion(MMDApp& app, uint64_t limit, EvaluationData& data,
                 authors->parents = std::move(parents);
             }
             motion->sampleAuthors = [frozen = std::shared_ptr<const FrozenCameraAuthors>(std::move(authors))]
-                (int32_t left, int32_t right, double frame, int32_t floor, MmsCameraMotionSampleV1& out) {
-                return frozen->Sample(left, right, frame, floor, out);
+                (const CameraSamplePoint& point, MmsCameraMotionSampleV1& out) {
+                return frozen->Sample(point, out);
             };
         }
     }
@@ -784,6 +865,8 @@ unsigned CurrentModelSlot(MMDApp& app, MmsObjectRef object) {
     }
     return slot;
 }
+
+#include "bone_curve_edit_host.inc"
 
 MmsResult ValidateCapturedBoneRows(MMDApp& app, const std::vector<BoneMotionBatchInput>& models,
     std::vector<ModelBoneMotionRange>& ranges, bool staged) {
@@ -1461,57 +1544,8 @@ MmsResult ReplaceCapturedEnvironmentTail(MMDApp& app, const EnvironmentMotionDat
     return CommitMotionChange(app, *history, kEnvironmentMotionRangeHistoryLabel, std::move(change));
 }
 
-bool ValidOrthoDistances(double minimum, double maximum) noexcept {
-    const float nearest = float(minimum > 0 ? minimum : maximum);
-    return (minimum > 0 || maximum < 0) && nearest != 0 && std::isfinite(-2.f / nearest);
-}
-
-bool ValidOrthoDistanceSegment(const animation_curve::Key& l, const animation_curve::Key& r, int from, int to) noexcept {
-    using animation_curve::Interpolation;
-    if (r.interpolation == Interpolation::Step) return ValidOrthoDistances(l.value, l.value);
-    const double span = double(r.frame) - l.frame;
-    double a = (double(from) - l.frame) / span, b = (double(to) - l.frame) / span;
-    if (r.interpolation == Interpolation::Linear) {
-        a = l.value + a * (r.value - l.value); b = l.value + b * (r.value - l.value);
-        return ValidOrthoDistances((std::min)(a,b), (std::max)(a,b));
-    }
-    const auto bezier = [](double v0, double v1, double v2, double v3, double t) {
-        const double s = 1. - t;
-        return v0*s*s*s + 3*v1*s*s*t + 3*v2*s*t*t + v3*t*t*t;
-    };
-    const auto parameter = [&](double x) {
-        if (x == 0 || x == 1) return x;
-        double low = 0, high = 1;
-        for (unsigned step = 0; step < 48; ++step) {
-            const double middle = (low + high) / 2;
-            if (bezier(0, l.outWeight, 1.-r.inWeight, 1, middle) < x) low = middle;
-            else high = middle;
-        }
-        return (low + high) / 2;
-    };
-    a = parameter(a); b = parameter(b);
-    const double v0 = l.value, v1 = v0 + l.outSlope*l.outWeight*span;
-    const double v3 = r.value, v2 = v3 - r.inSlope*r.inWeight*span;
-    const double first = bezier(v0,v1,v2,v3,a), last = bezier(v0,v1,v2,v3,b);
-    double minimum = (std::min)(first,last), maximum = (std::max)(first,last);
-    const auto include = [&](double t) {
-        if (a < t && t < b) {
-            const double extent = bezier(v0,v1,v2,v3,t);
-            minimum = (std::min)(extent,minimum); maximum = (std::max)(extent,maximum);
-        }
-    };
-    // The cubic's derivative roots cover zero crossings that would be
-    // missed by checking only the submitted keys.
-    const double p = v3 - 3*v2 + 3*v1 - v0, q = 2*(v2 - 2*v1 + v0), s = v1 - v0;
-    if (p == 0) {
-        if (q != 0) include(-s/q);
-    } else if (const double discriminant = q*q - 4*p*s; discriminant >= 0) {
-        const double root = -0.5*(q + std::copysign(std::sqrt(discriminant),q));
-        if (root == 0) include(-q/(2*p));
-        else { include(root/p); include(s/root); }
-    }
-    return ValidOrthoDistances(minimum,maximum);
-}
+using camera_distance::ValidOrthoDistances;
+using camera_distance::ValidOrthoDistanceSegment;
 
 bool ValidOrthoCameraTrack(const camera_author::Track& track, int first, int last) {
     const auto& mode = track.lanes[MMS_CAMERA_CURVE_ORTHOGRAPHIC].track;
@@ -1736,9 +1770,233 @@ MmsResult ReplaceCapturedPositiveCameraCurves(MMDApp& app, const CameraMotionDat
     return CommitMotionChange(app,*history,kPositiveCameraCurveHistoryLabel,std::move(change));
 }
 #endif
-std::vector<unsigned char> previous;
 bool opaqueIdentity = false;
-std::map<const void*, GeometryDigests> geometryDigests;
+
+struct BindCounts {
+    int models = 0, accessories = 0;
+
+    explicit BindCounts(const MMDApp& app) noexcept {
+        for (int slot = 0; slot < kModelSlotCount; ++slot) models += app.ModelSlot(slot) != nullptr;
+        for (int slot = 0; slot < 255; ++slot) accessories += app.AccessorySlot(slot) != nullptr;
+    }
+    BindCounts() = default;
+    int Rank(uint32_t kind, int order, int split) const noexcept {
+        return kind == MMS_OBJECT_MODEL ? order + (std::min)(split, accessories) :
+            order + 1 + (order < split ? 0 : models);
+    }
+};
+
+struct BindSources {
+    const void *vertices = nullptr, *indices = nullptr, *bones = nullptr, *materials = nullptr;
+    const void *morphs = nullptr, *rigids = nullptr;
+    uint32_t vertexCount = 0, indexCount = 0, boneCount = 0, materialCount = 0;
+    uint32_t morphCount = 0, rigidCount = 0;
+    static constexpr uint64_t rigidUsers = MMS_CHANNEL_RIGIDS | MMS_CHANNEL_SHAPES | MMS_CHANNEL_JOINTS | MMS_CHANNEL_MORPHS;
+    int rank = 0;
+    bool visible = false;
+    uint64_t textures = 0;
+
+    void Read(const MMDApp& app, const void* token, uint32_t kind, uint64_t channels, BindCounts counts) noexcept {
+        const int split = app.state.accessoryRenderSplitOrder;
+        if (kind == MMS_OBJECT_MODEL) {
+            const auto& m = *mdl::Mdl(static_cast<const unsigned char*>(token));
+            visible = m.loadComplete != 0;
+            rank = counts.Rank(kind, m.comboSelIndex, split);
+            if (channels & MMS_CHANNEL_BONES) {
+                bones = m.boneTable;
+                boneCount = m.boneCount;
+            }
+            if (channels & MMS_CHANNEL_MORPHS) {
+                morphs = m.morphs;
+                morphCount = m.morphCount;
+            }
+            // Impulse definitions reference rigid IDs even when the caller
+            // requested only morphs. Poll table identity without walking rows.
+            if (channels & rigidUsers) {
+                rigids = m.rigidTable;
+                rigidCount = m.rigidCount;
+            }
+            if (channels & MMS_CHANNEL_MESH) {
+                vertices = m.physicsMode == 2 ? static_cast<const void*>(m.pmxVertices) : m.rawVertices;
+                indices = m.indices;
+                vertexCount = m.vertexCount;
+                indexCount = m.indexCount;
+            }
+            // Triangle material IDs also depend on the material table.
+            if (channels & (MMS_CHANNEL_MATERIALS | MMS_CHANNEL_MESH)) {
+                materials = m.materials;
+                materialCount = m.materialCount;
+            }
+        } else {
+            const auto& a = *static_cast<const mdl::AccessoryRecord*>(token);
+            visible = a.visible != 0;
+            rank = counts.Rank(kind, a.order, split);
+            if (channels & MMS_CHANNEL_MESH) vertices = a.mesh;
+            if (channels & (MMS_CHANNEL_MATERIALS | MMS_CHANNEL_MESH)) {
+                materials = a.materials;
+                materialCount = a.materialCount;
+            }
+        }
+        if (channels & MMS_CHANNEL_TEXTURES)
+            textures = texture_lookup_detail::generation.load(std::memory_order_relaxed);
+    }
+
+    uint64_t Changes(const BindSources& now) const noexcept {
+        uint64_t mask = 0;
+        if (visible != now.visible || rank != now.rank) mask |= MMS_CHANNEL_DRAW_ORDER;
+        if (bones != now.bones || boneCount != now.boneCount) mask |= MMS_CHANNEL_BONES | MMS_CHANNEL_BINDING;
+        if (morphs != now.morphs || morphCount != now.morphCount) mask |= MMS_CHANNEL_MORPHS;
+        if (rigids != now.rigids || rigidCount != now.rigidCount) mask |= rigidUsers;
+        if (vertices != now.vertices || vertexCount != now.vertexCount || indices != now.indices || indexCount != now.indexCount)
+            mask |= MMS_CHANNEL_MESH | MMS_CHANNEL_BINDING;
+        if (materials != now.materials || materialCount != now.materialCount)
+            mask |= MMS_CHANNEL_MATERIALS | MMS_CHANNEL_TEXTURES | MMS_CHANNEL_MESH;
+        if (textures != now.textures) mask |= MMS_CHANNEL_TEXTURES;
+        return mask;
+    }
+};
+
+struct BindDetails {
+    std::vector<unsigned char> metadata;
+    std::shared_ptr<const std::vector<unsigned char>> bones;
+    GeometryDigests channels;
+};
+// Each published slot borrows a map node and a stable identity entry.
+// Forget/replace/reset retire the slot before either node can be reused.
+struct BindObservation {
+    const void* token = nullptr;
+    const SceneIdentity::Entry* identity = nullptr;
+    MmsObjectRef object{};
+    size_t index = 0;
+    MmsSceneRevisionsV1 stamps{Header<MmsSceneRevisionsV1>()};
+    BindSources sources;
+    std::shared_ptr<const BindDetails> details;
+};
+struct BindBaseline {
+    const MMDApp* app = nullptr;
+    uint64_t generation = 0;
+    BindCounts counts;
+    std::map<const void*, BindObservation> objects;
+    std::vector<BindObservation*> slots;
+    static size_t Index(uint32_t kind, uint32_t slot) noexcept {
+        return (kind == MMS_OBJECT_MODEL ? 0u : kModelSlotCount) + slot;
+    }
+    void Forget(const void* token) noexcept {
+        const auto found = objects.find(token);
+        if (found == objects.end()) return;
+        slots[found->second.index] = nullptr;
+        objects.erase(found);
+    }
+    void Clear() noexcept {
+        slots.clear();
+        objects.clear(); app = nullptr;
+    }
+};
+BindBaseline bindBaseline;
+
+struct BindPublication final : SceneData::Publication {
+    BindBaseline next;
+    uint64_t version = revision;
+
+    explicit BindPublication(const MMDApp& app) {
+        next.app = &app;
+        next.generation = app.SceneGeneration();
+        next.counts = BindCounts(app);
+        next.slots.resize(kModelSlotCount + 255u);
+    }
+
+    // Only the scalar draw state is common to every capture. Unselected
+    // rows share the previous immutable details without copying any arrays.
+    BindObservation* Stage(const void* token, uint32_t kind, uint32_t slot, const SceneIdentity::Entry& entry) {
+        auto [it, added] = next.objects.try_emplace(token);
+        if (!added) return nullptr;
+        auto& row = it->second;
+        const auto index = BindBaseline::Index(kind, slot);
+        const auto old = bindBaseline.objects.find(token);
+        if (old != bindBaseline.objects.end() && Same(old->second.object, entry.object) &&
+            bindBaseline.app == next.app && bindBaseline.generation == next.generation) {
+            row = old->second;
+        } else {
+            row.token = token;
+            row.identity = &entry;
+            row.object = entry.object;
+            row.stamps.structureRevision = row.stamps.meshRevision = row.stamps.materialRevision = revision + 1;
+            row.stamps.poseRevision = 1;
+        }
+        const auto previousRank = row.sources.rank;
+        const auto previousVisibility = row.sources.visible;
+        row.sources.Read(*next.app, token, kind, MMS_CHANNEL_DRAW_ORDER, next.counts);
+        if (row.index != index || row.sources.rank != previousRank || row.sources.visible != previousVisibility) {
+            row.stamps.structureRevision = revision + 1;
+            row.stamps.dirtyChannels |= row.stamps.observedChannels & MMS_CHANNEL_DRAW_ORDER;
+        }
+        row.stamps.observedChannels |= MMS_CHANNEL_DRAW_ORDER;
+        row.index = index;
+        next.slots[index] = &row;
+        if (row.stamps.structureRevision == revision + 1) version = revision + 1;
+        return &row;
+    }
+
+    void Observe(BindObservation& row, MmsObjectV1& object, std::shared_ptr<BindDetails> details) {
+        auto& s = row.stamps;
+        auto& current = details->channels;
+        uint64_t observed = MMS_CHANNEL_DRAW_ORDER;
+        if (details->bones) observed |= MMS_CHANNEL_BONES;
+        for (const auto& entry : current) observed |= entry.first;
+        const auto changed = revision + 1;
+        if (row.details) {
+            const auto& old = *row.details;
+            if (old.metadata != details->metadata ||
+                (old.bones && details->bones && *old.bones != *details->bones))
+                s.structureRevision = changed;
+            if (!details->bones) details->bones = old.bones;
+            for (const auto& [key, digest] : old.channels) {
+                const auto [at, inserted] = current.try_emplace(key, digest);
+                if (inserted || at->second == digest) continue;
+                if (key == bindTopologyDigest) s.topologyRevision = s.meshRevision = changed;
+                else if (key == MMS_CHANNEL_MESH) s.vertexRevision = s.meshRevision = changed;
+                else if (key == MMS_CHANNEL_BINDING) s.bindingRevision = s.meshRevision = changed;
+                else if (key == MMS_CHANNEL_TEXTURES) s.textureRevision = s.materialRevision = changed;
+                else if (key == MMS_CHANNEL_MATERIALS) s.materialRevision = changed;
+                else s.structureRevision = changed;
+            }
+        }
+        // First observation establishes the detail key without invalidating
+        // unrelated clients. Partial reads never acknowledge omitted channels.
+        if ((observed & MMS_CHANNEL_MESH) && !s.vertexRevision) s.vertexRevision = s.topologyRevision = s.meshRevision;
+        if ((observed & MMS_CHANNEL_BINDING) && !s.bindingRevision) s.bindingRevision = s.meshRevision;
+        if ((observed & MMS_CHANNEL_TEXTURES) && !s.textureRevision) s.textureRevision = s.materialRevision;
+        // Several channels share native storage. Preserve outstanding users of
+        // a replaced table before the partial read adopts its new address.
+        auto latest = row.sources;
+        latest.Read(*next.app, row.token, object.kind, observed, next.counts);
+        s.dirtyChannels |= row.sources.Changes(latest) & s.observedChannels;
+        s.observedChannels |= observed;
+        s.dirtyChannels &= ~observed;
+        row.sources = latest;
+        row.details = std::move(details);
+        if (s.structureRevision == changed || s.meshRevision == changed || s.materialRevision == changed) version = changed;
+        object.structureRevision = s.structureRevision;
+        object.meshRevision = s.meshRevision;
+        object.materialRevision = s.materialRevision;
+        object.poseRevision = s.poseRevision;
+    }
+    void Commit() noexcept override {
+        if (version != revision) {
+            for (const auto& [token, row] : next.objects) {
+                if (row.stamps.vertexRevision == version || row.stamps.bindingRevision == version)
+                    ++row.identity->skinBindingRevision;
+            }
+        }
+        revision = version;
+        bindBaseline.app = next.app;
+        bindBaseline.generation = next.generation;
+        bindBaseline.counts = next.counts;
+        bindBaseline.objects.swap(next.objects);
+        bindBaseline.slots = std::move(next.slots);
+        next.objects.clear();
+    }
+};
 void Identity(float* matrix) { std::fill(matrix, matrix + 16, 0.f); matrix[0] = matrix[5] = matrix[10] = matrix[15] = 1; }
 template<class T> void Append(std::vector<unsigned char>& bytes, const T& value) {
     static_assert(std::is_trivially_copyable<T>::value, "identity scalar");
@@ -1755,8 +2013,28 @@ struct Reader {
     }
 };
 const void* Token(const MMDApp& app, uint32_t kind, uint32_t slot) {
-    if (slot >= 255 || (kind != MMS_OBJECT_MODEL && kind != MMS_OBJECT_ACCESSORY)) throw std::invalid_argument("identity object slot");
+    if (slot >= (kind == MMS_OBJECT_MODEL ? kModelSlotCount : 255u) || (kind != MMS_OBJECT_MODEL && kind != MMS_OBJECT_ACCESSORY)) throw std::invalid_argument("identity object slot");
     return kind == MMS_OBJECT_MODEL ? static_cast<const void*>(app.ModelSlot(slot)) : app.AccessorySlot(slot);
+}
+MmsResult QueryBindRevisions(MMDApp* app, MmsObjectRef object, uint32_t kind, uint32_t slot,
+                             MmsSceneRevisionsV1& out) noexcept {
+    if (!app || app->sceneRecoveryPending || app->SceneMutationInProgress() || !app->WindowLayoutReady())
+        return MMS_E_NOT_READY;
+    if (kind == MMS_OBJECT_MODEL && slot >= kModelSlotCount) return MMS_E_ARGUMENT;
+    const auto* token = Token(*app, kind, slot);
+    if (!token) return MMS_E_STALE;
+    if (bindBaseline.app != app || bindBaseline.generation != app->SceneGeneration()) return MMS_E_NOT_READY;
+    const auto* row = bindBaseline.slots[BindBaseline::Index(kind, slot)];
+    if (!row) return MMS_E_NOT_READY;
+    if (row->token != token || !Same(row->object, object) || !row->identity ||
+        !row->identity->published || !row->identity->present || !Same(row->identity->object, object))
+        return MMS_E_STALE;
+    auto result = row->stamps;
+    BindSources current;
+    current.Read(*app, token, kind, result.observedChannels, bindBaseline.counts);
+    result.dirtyChannels |= row->sources.Changes(current) & result.observedChannels;
+    out = result;
+    return MMS_OK;
 }
 void EnsureBones(const void* token, uint32_t kind) {
     identities.Get(token);
@@ -1764,6 +2042,30 @@ void EnsureBones(const void* token, uint32_t kind) {
         const auto* model = mdl::Mdl(static_cast<const unsigned char*>(token));
         for (uint32_t i = 0; i < model->boneCount; ++i) identities.Element(token, MMS_CHANNEL_BONES, i);
     }
+}
+MmsResult CaptureBindBones(const void* token, const mdl::ModelRecord& model, SceneData& data,
+                           std::vector<MmsBoneV1>& bones, std::vector<unsigned char>& fingerprint) {
+    if (model.boneCount && !model.boneTable) return MMS_E_NOT_READY;
+    bones.resize(model.boneCount);
+    fingerprint.reserve(size_t(model.boneCount) * 112);
+    // Resolve each identity once, including parents stored after their children.
+    for (uint32_t i = 0; i < model.boneCount; ++i)
+        bones[i].id = bones[i].sourceId = identities.Element(token, MMS_CHANNEL_BONES, i);
+    for (uint32_t i = 0; i < model.boneCount; ++i) {
+        const auto& source = model.boneTable[i]; auto& bone = bones[i]; bone.h = Header<MmsBoneV1>();
+        bone.name = data.Keep(Utf8(text_encoding::BoneName(source, false))); bone.flags = source.flags;
+        for (auto* matrix : {bone.local, bone.world, bone.bindWorld, bone.inverseBindWorld}) Identity(matrix);
+        const bool parent = source.parent >= 0 && uint32_t(source.parent) < model.boneCount;
+        if (parent) bone.parentId = bones[source.parent].id;
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            bone.world[12 + axis] = bone.bindWorld[12 + axis] = source.position[axis];
+            bone.inverseBindWorld[12 + axis] = -source.position[axis];
+            bone.local[12 + axis] = source.position[axis] - (parent ? model.boneTable[source.parent].position[axis] : 0);
+        }
+        Append(fingerprint, bone.id); Append(fingerprint, bone.parentId); Append(fingerprint, bone.name);
+        Append(fingerprint, bone.flags); Append(fingerprint, bone.bindWorld);
+    }
+    return MMS_OK;
 }
 MmsResult Capture(MMDApp* app, const MmsSceneQueryV1& query, std::shared_ptr<const SceneData>& out) {
     if (!app || app->SceneMutationInProgress() || !app->WindowLayoutReady()) return MMS_E_NOT_READY;
@@ -1778,97 +2080,82 @@ MmsResult Capture(MMDApp* app, const MmsSceneQueryV1& query, std::shared_ptr<con
         const auto requestedTime = Normalize(query.time);
         if (requestedTime.numerator != data->time.numerator || requestedTime.denominator != data->time.denominator) return MMS_E_NOT_READY;
     }
-    auto nextDigests = geometryDigests; bool geometryChanged = false;
-    std::vector<unsigned char> fingerprint;
-    int modelCount = 0, accessoryCount = 0;
-    for (int slot = 0; slot < kModelSlotCount; ++slot) modelCount += app->ModelSlot(slot) != nullptr;
-    for (int slot = 0; slot < 255; ++slot) accessoryCount += app->AccessorySlot(slot) != nullptr;
-    const int split = app->state.accessoryRenderSplitOrder;
-    const int beforeModels = (std::min)(split, accessoryCount);
-    for (uint32_t kind : {MMS_OBJECT_MODEL, MMS_OBJECT_ACCESSORY}) for (uint32_t slot = 0; slot < 255; ++slot) {
-        const void* token = Token(*app, kind, slot); if (!token) continue;
-        EnsureBones(token, kind);
-        SceneData::Channels record;
-        auto& object = record.object; object.h = Header<MmsObjectV1>(); object.object = identities.Get(token).object;
-        object.kind = kind; Identity(object.world);
-        std::vector<MmsBoneV1> bones;
-        if (kind == MMS_OBJECT_MODEL) {
-            const auto& model = *mdl::Mdl(static_cast<const unsigned char*>(token));
-            object.name = data->Keep(Utf8(text_encoding::ModelName(model, false)));
-            object.sourcePath = data->Keep(Utf8(model.path)); object.visible = model.loadComplete != 0;
-            if (model.boneCount && !model.boneTable) return MMS_E_NOT_READY;
-            bones.resize(model.boneCount);
-            for (uint32_t i = 0; i < model.boneCount; ++i) {
-                const auto& source = model.boneTable[i]; auto& bone = bones[i]; bone.h = Header<MmsBoneV1>();
-                bone.id = bone.sourceId = identities.Element(token, MMS_CHANNEL_BONES, i);
-                bone.name = data->Keep(Utf8(text_encoding::BoneName(source, false))); bone.flags = source.flags;
-                for (auto* matrix : {bone.local, bone.world, bone.bindWorld, bone.inverseBindWorld}) Identity(matrix);
-                const bool parent = source.parent >= 0 && uint32_t(source.parent) < model.boneCount;
-                if (parent) bone.parentId = identities.Element(token, MMS_CHANNEL_BONES, uint32_t(source.parent));
-                for (unsigned axis = 0; axis < 3; ++axis) {
-                    bone.world[12 + axis] = bone.bindWorld[12 + axis] = source.position[axis];
-                    bone.inverseBindWorld[12 + axis] = -source.position[axis];
-                    bone.local[12 + axis] = source.position[axis] - (parent ? model.boneTable[source.parent].position[axis] : 0);
-                }
-                Append(fingerprint, bone.id); Append(fingerprint, bone.parentId); Append(fingerprint, bone.name);
-                Append(fingerprint, bone.flags); Append(fingerprint, bone.bindWorld);
+    std::map<MmsId, uint64_t, IdLess> selected;
+    for (size_t i = 0; i < query.objects.count; ++i) {
+        MmsObjectRef ref;
+        std::memcpy(&ref, static_cast<const unsigned char*>(query.objects.data) + i * query.objects.stride, sizeof(ref));
+        if (Empty(ref.id) || !ref.generation || !selected.emplace(ref.id, ref.generation).second)
+            return MMS_E_ARGUMENT;
+    }
+    auto pending = std::make_unique<BindPublication>(*app);
+    const auto counts = pending->next.counts;
+    const auto size = size_t(counts.models + counts.accessories);
+    data->objects.reserve(selected.empty() ? size : (std::min)(size, selected.size()));
+    for (uint32_t kind : {MMS_OBJECT_MODEL, MMS_OBJECT_ACCESSORY}) {
+        const uint32_t slots = kind == MMS_OBJECT_MODEL ? kModelSlotCount : 255;
+        for (uint32_t slot = 0; slot < slots; ++slot) {
+            const void* token = Token(*app, kind, slot);
+            if (!token) continue;
+            const auto& identity = identities.Get(token);
+            auto* row = pending->Stage(token, kind, slot, identity);
+            if (!row) return MMS_E_NOT_READY; // The same native object cannot occupy two slots.
+            if (!selected.empty()) {
+                const auto match = selected.find(identity.object.id);
+                if (match == selected.end() || match->second != identity.object.generation) continue;
             }
-        } else {
-            const auto& accessory = *static_cast<const mdl::AccessoryRecord*>(token);
-            object.sourcePath = data->Keep(Utf8(accessory.sourcePath));
-            if (!std::memchr(accessory.name, 0, sizeof accessory.name)) return MMS_E_NOT_READY;
-            const auto label = accessory.name[0] ? text_encoding::Display(accessory.name) : fs::path(accessory.sourcePath).stem().native();
-            if (accessory.name[0] && label.empty()) return MMS_E_NOT_READY;
-            object.name = data->Keep(Utf8(label)); object.visible = accessory.visible;
-            // Stage zero is source binding space. Scene attachment transforms
-            // belong to the evaluated stages and are not read from live bones.
-        }
-        Append(fingerprint, object.object); Append(fingerprint, kind); Append(fingerprint, object.visible);
-        Append(fingerprint, object.name); Append(fingerprint, object.sourcePath);
-        const int rank = kind == MMS_OBJECT_MODEL ?
-            mdl::Mdl(static_cast<const unsigned char*>(token))->comboSelIndex + beforeModels :
-            static_cast<const mdl::AccessoryRecord*>(token)->order + 1 +
-                (static_cast<const mdl::AccessoryRecord*>(token)->order < split ? 0 : modelCount);
-        Append(fingerprint, rank);
-        record.values.emplace(MMS_CHANNEL_BONES, data->Keep(std::move(bones)));
-        bool selected = query.objects.count == 0;
-        for (size_t i = 0; !selected && i < query.objects.count; ++i) {
-            MmsObjectRef requested;
-            std::memcpy(&requested, static_cast<const unsigned char*>(query.objects.data) + i * query.objects.stride, sizeof(requested));
-            selected = Same(requested, object.object);
-        }
-        if (selected) {
+
+            auto details = std::make_shared<BindDetails>();
+            auto& record = data->objects.emplace_back();
+            auto& object = record.object;
+            object.h = Header<MmsObjectV1>();
+            object.object = identity.object;
+            object.kind = kind;
+            object.visible = row->sources.visible;
+            Identity(object.world);
+            if (kind == MMS_OBJECT_MODEL) {
+                const auto& model = *mdl::Mdl(static_cast<const unsigned char*>(token));
+                object.name = data->Keep(Utf8(text_encoding::ModelName(model, false)));
+                object.sourcePath = data->Keep(Utf8(model.path));
+            } else {
+                const auto& accessory = *static_cast<const mdl::AccessoryRecord*>(token);
+                object.sourcePath = data->Keep(Utf8(accessory.sourcePath));
+                if (!std::memchr(accessory.name, 0, sizeof accessory.name)) return MMS_E_NOT_READY;
+                const auto label = accessory.name[0] ? text_encoding::Display(accessory.name) : fs::path(accessory.sourcePath).stem().native();
+                if (accessory.name[0] && label.empty()) return MMS_E_NOT_READY;
+                object.name = data->Keep(Utf8(label));
+            }
+            Append(details->metadata, object.name);
+            Append(details->metadata, object.sourcePath);
+            if (query.channels & (MMS_CHANNEL_BONES | MMS_CHANNEL_BINDING)) {
+                auto bytes = std::make_shared<std::vector<unsigned char>>();
+                std::vector<MmsBoneV1> bones;
+                if (kind == MMS_OBJECT_MODEL) {
+                    const auto& model = *mdl::Mdl(static_cast<const unsigned char*>(token));
+                    if (auto r = CaptureBindBones(token, model, *data, bones, *bytes)) return r;
+                }
+                details->bones = std::move(bytes);
+                record.values.emplace(MMS_CHANNEL_BONES, data->Keep(std::move(bones)));
+            }
             if (query.channels & MMS_CHANNEL_DRAW_ORDER) {
                 record.values.emplace(MMS_CHANNEL_DRAW_ORDER,
-                    data->Keep(std::vector<MmsDrawOrderV1>{{Header<MmsDrawOrderV1>(), rank, slot}}));
+                    data->Keep(std::vector<MmsDrawOrderV1>{{Header<MmsDrawOrderV1>(), row->sources.rank, slot}}));
             }
-            GeometryDigests current;
-            const auto geometry = CaptureBindGeometry(identities, *data, record, token, kind, query.channels,
-                                                      current, app->Renderer());
-            if (geometry != MMS_OK) return geometry;
-            const auto definitions = CaptureBindDefinitions(identities, *data, record, token, kind, query.channels, current);
-            if (definitions != MMS_OK) return definitions;
-            auto& baseline = nextDigests[token];
-            for (const auto& entry : current) {
-                const auto found = baseline.find(entry.first);
-                if (found != baseline.end() && found->second != entry.second) geometryChanged = true;
-                baseline[entry.first] = entry.second;
-            }
+            if (auto r = CaptureBindGeometry(identities, *data, record, token, kind, query.channels,
+                                             details->channels, app->Renderer())) return r;
+            if (auto r = CaptureBindDefinitions(identities, *data, record, token, kind, query.channels,
+                                                details->channels)) return r;
+            pending->Observe(*row, object, std::move(details));
         }
-        data->objects.push_back(std::move(record));
     }
-    if (fingerprint != previous || geometryChanged) { ++revision; previous = std::move(fingerprint); }
-    geometryDigests.swap(nextDigests);
-    data->revision = data->structure = revision; data->pose = 1;
+    if (pending->next.objects.size() != bindBaseline.objects.size()) pending->version = revision + 1;
+    data->revision = data->structure = pending->version;
+    data->pose = 1;
 #if !MMD_ORIGINAL_PROFILE
     // Transactions begin against the published history revision. Per-object
     // structural and mesh revisions still track the bind-geometry fingerprint.
     if (auto result = ReadEditRevision(app, data->revision)) return result;
 #endif
-    for (auto& record : data->objects) {
-        record.object.structureRevision = revision; record.object.meshRevision = revision;
-        record.object.materialRevision = revision; record.object.poseRevision = 1;
-    }
+    data->publication = std::move(pending);
     out = std::move(data); return MMS_OK;
 }
 #if !MMD_ORIGINAL_PROFILE
@@ -2392,7 +2679,53 @@ std::shared_ptr<SceneStore> CreateSceneStore(MMDApp* app) {
         [live](const MmsSceneNameQueryV1& query, MmsSceneNameInfoV1& out, std::string& text) {
             return live->Name(query, out, text);
         },
-        [live](MmsObjectRef object, std::string& text) { return live->SourcePath(object, text); }};
+        [live](MmsObjectRef object, std::string& text) { return live->SourcePath(object, text); },
+        [app](MmsObjectRef object, uint32_t kind, uint32_t slot, MmsSceneRevisionsV1& out) {
+            return QueryBindRevisions(app, object, kind, slot, out);
+        }};
+#if !MMD_ORIGINAL_PROFILE
+    access.timeline = [app](MmsTimelineViewV1& out, std::vector<MmsTimelineKeyV1>* keys) {
+        return CaptureTimelineView(app, out, keys);
+    };
+    access.modelTracks = [app](MmsModelTracksV1& out, std::vector<MmsModelTrackV1>* tracks,
+                                std::vector<MmsModelTimelineKeyV1>* keys) -> MmsResult {
+        if (auto r = CaptureModelTracks(app, out, tracks, keys)) return r;
+        out.object = identities.Get(app->ModelSlot(out.view.modelSlot)).object;
+        return MMS_OK;
+    };
+    access.modelTrackLabels = [app](const MmsModelTrackLabelsV1& query, uint32_t& groups,
+                                    std::vector<MmsModelTrackLabelV1>& labels, std::string& text) -> MmsResult {
+        if (!app) return MMS_E_NOT_READY;
+        if (app->SceneMutationInProgress() || app->sceneRecoveryPending || bake::UiLocked()) return MMS_E_BUSY;
+        const auto slot = app->SelectedModelSlot();
+        const auto model = !app->CameraMode() && slot < kModelSlotCount ? app->ModelSlot(slot) : nullptr;
+        if (!model || !Same(query.object, identities.Get(model).object)) return MMS_E_STALE;
+        return CaptureModelTrackLabels(app, *mdl::Mdl(model), query, groups, labels, text);
+    };
+    access.accessoryTracks = [app](MmsAccessoryTracksV1& out, MmsAccessoryTrackV1* tracks) -> MmsResult {
+        if (!app) return MMS_E_NOT_READY;
+        if (app->SceneMutationInProgress() || app->sceneRecoveryPending || bake::UiLocked()) return MMS_E_BUSY;
+        timeline_rows::detail::AccessoryOrder list;
+        list.Capture(*app);
+        out.count = list.count;
+        out.listScroll = list.Clamp(app->DisplayObjectListScrollPosition());
+        out.selectedSlot = UINT32_MAX;
+        for (unsigned i = 0; i < out.count; ++i) {
+            const unsigned slot = list.slots[i];
+            if (slot == app->state.selectedObjectSlot) out.selectedSlot = slot;
+            if (!tracks) continue;
+            const auto* item = app->AccessorySlot(slot);
+            const auto* keys = app->AccessoryKeys(slot);
+            const auto cursor = app->AccessoryTrackCursor(slot);
+            const bool active = app->AccessoryTrackActive(slot) != 0;
+            if (!keys || (active && cursor >= mdl::KeyPoolCapacity(keys))) return MMS_E_STALE;
+            const auto flags = (item->rowSelected ? MMS_TIMELINE_ACCESSORY_SELECTED : 0u) |
+                               (active ? MMS_TIMELINE_ACCESSORY_ACTIVE : 0u);
+            tracks[i] = {identities.Get(item).object, slot, item->order, cursor, flags};
+        }
+        return MMS_OK;
+    };
+#endif
     return std::make_shared<SceneStore>([app](const auto& query, auto& out) { return Capture(app, query, out); },
         [](MmsId id) { return identities.Known(id); },
         [app](uint64_t generation, const MmsTextureV1& texture, const MmsRenderImageApiV1& images, MmsHandle* out) {
@@ -2518,7 +2851,7 @@ std::shared_ptr<EvaluationStore> CreateEvaluationStore(MMDApp* app) {
             source = app->SelectedModel();
             if (!source) return MMS_E_NOT_FOUND;
         } else {
-            for (uint32_t kind : {MMS_OBJECT_MODEL, MMS_OBJECT_ACCESSORY}) for (uint32_t slot = 0; slot < 255; ++slot) {
+            for (uint32_t kind : {MMS_OBJECT_MODEL, MMS_OBJECT_ACCESSORY}) for (uint32_t slot = 0; slot < (kind == MMS_OBJECT_MODEL ? kModelSlotCount : 255u); ++slot) {
                 const auto* token = Token(*app, kind, slot); if (!token) continue;
                 const auto* entry = identities.Retained(token);
                 if (!entry || !entry->present || !entry->published || !Same(entry->object.id, query.object.id)) continue;
@@ -2581,6 +2914,7 @@ std::shared_ptr<EvaluationStore> CreateEvaluationStore(MMDApp* app) {
         }
         if (bones) {
             std::shared_ptr<BoneMotionSnapshot> motion;
+            data->boneSceneRevision = app->SceneRevision();
             try { motion = BoneMotionSnapshot::Capture(source, limit - bytes); }
             catch (const std::length_error&) { return MMS_E_MEMORY; }
             if (motion->RetainedBytes() > limit - bytes) return MMS_E_MEMORY;
@@ -2594,6 +2928,9 @@ std::shared_ptr<EvaluationStore> CreateEvaluationStore(MMDApp* app) {
                     target.flags |= MMS_EVALUATION_BONE_DERIVED;
                 if (!target.flags) target.flags = MMS_EVALUATION_BONE_LOCAL;
             }
+            data->boneCurves = [motion](uint32_t bone, bool& quaternion) {
+                return motion->FindCurves(int(bone), quaternion);
+            };
             data->sample = [motion = std::move(motion)](uint32_t bone, double frame, MmsBoneChannelsV1& out) {
                 BoneMotionSample sample;
                 switch (motion->SampleChannels(int(bone), frame, sample)) {
@@ -2782,22 +3119,55 @@ std::shared_ptr<EvaluationStore> CreateEvaluationStore(MMDApp* app) {
        }, [app](const std::vector<BoneMotionBatchInput>& bones, const std::vector<MorphMotionBatchInput>& morphs,
                 std::shared_ptr<HistoryChange>& staged) {
            return app ? StageCapturedMotionBatch(*app, bones, morphs, staged) : MMS_E_NOT_READY;
+       }, [app](const EvaluationData& source, uint32_t bone, const MmsBoneCurveHandleV1& request,
+                MmsBoneCurvePreviewV1& preview, std::shared_ptr<HistoryChange>* staged) {
+           return app ? EditCapturedBoneCurve(*app, source, bone, request, preview, staged) : MMS_E_NOT_READY;
        });
 #endif
 }
-void ForgetSceneObject(const void* token) {
-    if (build_profile::original) {
-        // Recording snapshots also retain runtime identities in this profile.
-        identities.Forget(token);
-        return;
-    }
+void RefreshSceneBindCounts(const MMDApp& app) noexcept {
+    if (bindBaseline.app == &app) bindBaseline.counts = BindCounts(app);
+}
+uint64_t ReadSkinBindingRevision(const void* token, MmsObjectRef expected, uint64_t& value) noexcept {
     const auto* entry = identities.Retained(token);
-    const bool visible = (entry && entry->present) || geometryDigests.count(token) != 0;
-    identities.Forget(token); geometryDigests.erase(token);
-    if (visible) { ++revision; previous.clear(); }
+    // Geometry preparation runs before a range gets its first identity.
+    // Only an existing entry can carry an invalidation at that point.
+    if (!entry || !entry->published || !entry->present ||
+        (expected.generation && !Same(entry->object, expected))) return 0;
+    value = entry->skinBindingRevision;
+    return entry->object.generation;
+}
+void InvalidateSceneBind(const void* token, uint64_t channels) noexcept {
+    if (channels & (MMS_CHANNEL_MESH | MMS_CHANNEL_BINDING)) {
+        if (const auto* entry = identities.Retained(token)) ++entry->skinBindingRevision;
+    }
+    const auto found = bindBaseline.objects.find(token);
+    if (found == bindBaseline.objects.end()) return;
+    auto& s = found->second.stamps;
+    // Preserve snapshot revision semantics: multiple writes before the next
+    // successful observation coalesce, and a failed capture cannot clear them.
+    s.dirtyChannels |= channels & s.observedChannels;
+}
+void ForgetSceneObject(const void* token) {
+    const auto* entry = identities.Retained(token);
+    const bool visible = (entry && entry->present) || bindBaseline.objects.count(token) != 0;
+    bindBaseline.Forget(token);
+    identities.Forget(token);
+    if (visible && !build_profile::original) ++revision;
 }
 MmsObjectRef SceneObjectIdentity(const void* token) { return identities.Get(token).object; }
 #if !MMD_ORIGINAL_PROFILE
+#include "local_pose_host.inc"
+void RememberBoneFocus(const void* model, int index) noexcept {
+    if (index < 0) return;
+    // Selection changes can precede the first published scene lease.
+    try { identities.Get(model).focusedBone = index; }
+    catch (...) {} // An unavailable identity must never redirect focus.
+}
+int LastBoneFocus(const void* model) noexcept {
+    const auto* entry = identities.Retained(model);
+    return entry && entry->present && entry->published ? entry->focusedBone : -1;
+}
 MmsResult MeasureSceneObjectIdentityPreparation(const void* token,std::uint64_t& bytes) noexcept {
     return identities.MeasureGetPreparation(token,bytes);
 }
@@ -2806,6 +3176,15 @@ bool FindSceneObjectIdentity(const void* token, MmsObjectRef& out) noexcept {
     const auto* entry = identities.Retained(token);
     if (!entry || !entry->present || !entry->published) return false;
     out = entry->object;
+    return true;
+}
+bool FindSceneElementIdentity(const void* token, uint32_t channel, uint32_t index, MmsId& out) noexcept {
+    if (!channel || (channel & (channel - 1))) return false;
+    const auto* entry = identities.Retained(token);
+    if (!entry || !entry->present || !entry->published) return false;
+    const auto it = entry->elements.find((uint64_t(channel) << 32) | index);
+    if (it == entry->elements.end() || Empty(it->second)) return false;
+    out = it->second;
     return true;
 }
 bool FindSceneElementIndex(const void* token, uint32_t channel, MmsId element, uint32_t& sourceIndex) noexcept {
@@ -2840,12 +3219,12 @@ std::unique_ptr<PreparedHistoryChange> PrepareObjectPresence(const void* token, 
     };
     return std::make_unique<Candidate>(identities.PreparePresence(token, present));
 }
-void ResetSceneIdentity() { identities.Clear(); opaqueIdentity = false; previous.clear(); geometryDigests.clear(); ++revision; }
+void ResetSceneIdentity() { bindBaseline.Clear(); identities.Clear(); opaqueIdentity = false; ++revision; }
 void SaveSceneIdentity(const MMDApp& app, pmm_extension::Document& document) {
     if (build_profile::original || opaqueIdentity) return;
     std::vector<uint8_t> bytes;
     Append(bytes, uint32_t(1)); const size_t countOffset = bytes.size(); Append(bytes, uint32_t(0)); uint32_t count = 0;
-    for (uint32_t kind : {MMS_OBJECT_MODEL, MMS_OBJECT_ACCESSORY}) for (uint32_t slot = 0; slot < 255; ++slot) {
+    for (uint32_t kind : {MMS_OBJECT_MODEL, MMS_OBJECT_ACCESSORY}) for (uint32_t slot = 0; slot < (kind == MMS_OBJECT_MODEL ? kModelSlotCount : 255u); ++slot) {
         const auto* token = Token(app, kind, slot); if (!token) continue;
         EnsureBones(token, kind); const auto& entry = identities.Get(token);
         Append(bytes, kind); Append(bytes, slot); Append(bytes, entry.object.id.lo); Append(bytes, entry.object.id.hi);
@@ -2883,7 +3262,7 @@ void LoadSceneIdentity(MMDApp& app, const pmm_extension::Document& document,
             if (token) restored.push_back({token, std::move(entry), !adapted});
         }
         if (reader.offset != record->value.size()) return MMS_E_ARGUMENT;
-        identities.Replace(restored); previous.clear(); geometryDigests.clear(); ++revision; return MMS_OK;
+        identities.Replace(restored); bindBaseline.Clear(); ++revision; return MMS_OK;
     });
     // A transient allocation failure cannot leave a valid old positional
     // record beside the adapted standard model. Saving that opaque record

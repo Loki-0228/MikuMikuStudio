@@ -70,6 +70,7 @@ struct BoneRegistrationOptions {
     int physicsMode = 2;
     bool automaticInterpolation = false;
     bool physicsEnabled = false;
+    bool ordinaryCommand = false;
 };
 struct BoneDeletionTarget {
     unsigned bone;
@@ -111,6 +112,10 @@ MmsResult PlanBoneRegistration(MMDApp&, unsigned modelSlot,
 struct BoneKeyPayloadEdit {
     unsigned slot;
     mdl::BoneKey before, after;
+    // Native deltas name the track and both sides' occupancy. Only a raw
+    // legacy projection infers those facts from the linked pool.
+    unsigned bone = UINT32_MAX;
+    bool insert = false, remove = false;
 };
 // Overwrite, splice, retime or unlink keys through the legacy snapshot.
 // The caller publishes the greatest newly registered frame across models.
@@ -174,6 +179,10 @@ struct BoneInterpolationOptions {
     // contain x1/y1/x2/y2 in 0..127. A zero mask is a no-op.
     std::uint8_t channels = 0;
     std::array<bone_scale::Curve, 5> values{};
+    // 0 applies the whole curve. A drag writes only handle 1 (start) or
+    // 2 (end), optionally mirroring changed handles across the join.
+    std::uint8_t handle = 0;
+    bool link = false;
 };
 // Edits marked existing keys, including marked frame-zero heads. Does not
 // retime, change marks/metadata, seek, or overwrite the current authored pose

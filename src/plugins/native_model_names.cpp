@@ -289,6 +289,12 @@ struct NativeModelNamesPlan::State final : HistoryChange, std::enable_shared_fro
             for (auto& u : unicode) { auto* old = *u.target; *u.target = u.handoff.release(); u.handoff.reset(old); }
             for (const auto& w : writes) std::memcpy(w.target, w.value, w.size);
             if (hasSidecars) sidecars.Publish();
+            // The English name can supply the object's display name when the native one is empty.
+            const auto& oldName = state->before.model;
+            const auto& newName = state->after.model;
+            const bool renamed = oldName.wide != newName.wide || oldName.fixed != newName.fixed;
+            InvalidateSceneBind(state->object, MMS_CHANNEL_BONES | MMS_CHANNEL_MORPHS |
+                                (renamed ? MMS_CHANNEL_DRAW_ORDER : 0));
             // Native model metadata needs a separate model-file save. Keep
             // the existing sticky close reminder, including after traversal;
             // undo must not clear a reminder set by another model edit.

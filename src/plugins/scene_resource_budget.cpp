@@ -44,7 +44,15 @@ void DisplayRegistry(const mdl::ModelRecord& model, Collector& out) {
     std::lock_guard<std::mutex> lock(mdl::displayCapacityMutex);
     const auto found = mdl::displayCapacities.find(model.groupNames);
     const auto faces = found == mdl::displayCapacities.end() ? model.facialFrameCount : found->second.faces;
-    if (found != mdl::displayCapacities.end()) out.Add(&*found, 1, sizeof(*found) + 4 * sizeof(void*));
+    if (found != mdl::displayCapacities.end()) {
+        out.Add(&*found, 1, sizeof(*found) + 4 * sizeof(void*));
+        if (const auto& names = found->second.origins) {
+            out.Array(names.get(), 1);
+            out.Vector(names->bones);
+            out.Vector(names->morphs);
+            out.Vector(names->frames);
+        }
+    }
     const auto row = [&](const mdl::FrameGroup* p) {
         const auto entry = mdl::displayIndices.find(p);
         if (entry != mdl::displayIndices.end()) out.Add(&*entry, 1, sizeof(*entry) + 4 * sizeof(void*));
@@ -129,8 +137,30 @@ void Joint(const btTypedConstraint* joint, Collector& out) {
     else if (typeid(*joint) == typeid(btHingeConstraint)) out.Add(joint, 1, sizeof(btHingeConstraint));
     else { out.Array(joint, 1); out.MissingResource(PhysicsStorage); }
 }
+void ModelEdits(const mdl::ModelRecord& m, Collector& out) {
+    for (auto* text : m.pmxTextBuffers) out.RawText(text);
+    if (m.boneTable) for (std::uint32_t i = 0; i < m.boneCount; ++i) {
+        out.RawText(m.boneTable[i].jpText); out.RawText(m.boneTable[i].enText);
+    }
+    if (m.morphs) for (std::uint32_t i = 0; i < m.morphCount; ++i) {
+        out.RawText(m.morphs[i].jpText); out.RawText(m.morphs[i].enText);
+    }
+    text_encoding::MeasureResources(m, out);
+    out.Array(m.boneKeys, mdl::BoneKeyCapacity(m)); out.Array(m.morphKeys, mdl::MorphKeyCapacity(m.morphKeys));
+    const auto displays = mdl::KeyPoolCapacity(m.displayKeys); out.Array(m.displayKeys, displays);
+    if (m.displayKeys) for (std::size_t i = 0; i < displays; ++i) {
+        Table(out, m.displayKeys[i].ikStates, m.ikChainCount);
+        Table(out, m.displayKeys[i].selectorStates, m.boneOrderCount);
+    }
+    native_history::MeasureResources(m, out); mdl::MeasureBoneKeyStorage(m, out);
+    KeyRegistry(m.displayKeys, out);
+    const auto* p = reinterpret_cast<const unsigned char*>(&m);
+    bone_scale::MeasureResources(p, out); bone_curve::MeasureResources(p, out);
+    morph_curve::MeasureResources(p, out);
+}
 void Model(const mdl::ModelRecord& m, Collector& out) {
-    out.Array(&m, 1);
+    out.Array(&m, 1); DisplayRegistry(m, out);
+    ModelEdits(m, out);
     // PMD stores each WORD at an even WORD offset; PMX uses uint32 indices.
     out.Add(m.indices, m.indexCount, sizeof(std::uint32_t));
     Table(out, static_cast<const mdl::ModelMaterialRecord*>(m.materials), m.materialCount);
@@ -152,24 +182,17 @@ void Model(const mdl::ModelRecord& m, Collector& out) {
     Table(out, m.materialMorphPools.multiplicative, m.materialCount);
     if (m.morphTableGap) out.MissingResource(NativeOpaque);
     if (m.poseTraceBuffer) { out.Add(m.poseTraceBuffer, 1, 0x3B3760); out.MissingResource(NativeOpaque); }
-    for (auto* text : m.pmxTextBuffers) out.RawText(text);
     if (m.boneTable) for (std::uint32_t i = 0; i < m.boneCount; ++i) {
-        const auto& b = m.boneTable[i]; out.RawText(b.jpText); out.RawText(b.enText); Table(out, b.ikLinks, b.ikLinkCount);
+        const auto& b = m.boneTable[i]; Table(out, b.ikLinks, b.ikLinkCount);
     }
     if (m.ikChains) for (std::uint32_t i = 0; i < m.ikChainCount; ++i) Table(out, m.ikChains[i].links, m.ikChains[i].linkCount);
     if (m.morphs) for (std::uint32_t i = 0; i < m.morphCount; ++i) {
-        const auto& v = m.morphs[i]; out.RawText(v.jpText); out.RawText(v.enText);
+        const auto& v = m.morphs[i];
         Table(out, v.vertexEntries, v.offsetCount); Table(out, v.boneEntries, v.boneCount);
         Table(out, v.groupEntries, v.groupCount); Table(out, v.materialEntries, v.materialCount);
         for (unsigned j = 0; j < 5; ++j) Table(out, v.uvEntries[j], v.uvCounts[j]);
         if (v.impulseEntries || (v.impulse2Entries && v.type != 10)) out.MissingResource(NativeOpaque);
         if (v.type == 10) Table(out, reinterpret_cast<const pmx21::Impulse*>(v.impulse2Entries), v.offsetCount);
-    }
-    out.Array(m.boneKeys, mdl::BoneKeyCapacity(m)); out.Array(m.morphKeys, mdl::MorphKeyCapacity(m.morphKeys));
-    const auto displays = mdl::KeyPoolCapacity(m.displayKeys); out.Array(m.displayKeys, displays);
-    if (m.displayKeys) for (std::size_t i = 0; i < displays; ++i) {
-        Table(out, m.displayKeys[i].ikStates, m.ikChainCount);
-        Table(out, m.displayKeys[i].selectorStates, m.boneOrderCount);
     }
     Table(out, m.rigidTable, m.rigidCount); Table(out, m.jointTable, m.jointCount);
     if (m.rigidTable) for (std::uint32_t i = 0; i < m.rigidCount; ++i) {
@@ -180,12 +203,9 @@ void Model(const mdl::ModelRecord& m, Collector& out) {
         out.RawText(m.jointTable[i].jpText); out.RawText(m.jointTable[i].enText);
     }
     out.VertexBuffer(m.vertexBuffer); out.VertexBuffer(m.vertexBuffer2); out.IndexBuffer(m.indexBuffer);
-    native_history::MeasureResources(m, out); mdl::MeasureBoneKeyStorage(m, out);
-    KeyRegistry(m.displayKeys, out); DisplayRegistry(m, out);
     const auto* p = reinterpret_cast<const unsigned char*>(&m);
-    bone_scale::MeasureResources(p, out); bone_curve::MeasureResources(p, out);
-    morph_curve::MeasureResources(p, out); model_vertex_cache::MeasureResources(p, out);
-    text_encoding::MeasureResources(m, out); native_mesh::MeasureResources(&m, out);
+    model_vertex_cache::MeasureResources(p, out);
+    native_mesh::MeasureResources(&m, out);
     physics_scale::MeasureResources(p, out); skinning::MeasureResources(p, out);
     mmv4mms::MeasureResources(p, out);
     pmx21::MeasureResources(p, out);

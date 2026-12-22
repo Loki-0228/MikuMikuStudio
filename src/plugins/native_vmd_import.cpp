@@ -7,6 +7,7 @@
 #include "../model/vmd_import_target.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "native_history_commands.hpp"
+#include "native_global_commands.hpp"
 #include "native_morph_commands.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/autosave.hpp"
@@ -124,6 +125,7 @@ MmsResult PlanVmd(MMDApp& app,const char* ansiPath,const wchar_t* widePath,std::
             }
             if(ignored)runtime_log::Write("VMD accessory tracks ignored: %u unmatched names",ignored);
         }
+        decoded.source.evaluateAtPlayhead = true;
         std::shared_ptr<HistoryChange> change;if(auto result=PlanGlobalKeyPaste(app,decoded.source,change))return result;if(!change)return MMS_OK;
         if(mapping){auto wrapper=std::make_shared<VmdMappedChange>();wrapper->inner=std::move(change);wrapper->mapping=std::move(mapping);out=std::move(wrapper);}
         else out=std::move(change);return MMS_OK;
@@ -193,9 +195,11 @@ bool TryImportBoundVmd(MMDApp* app,const char* ansiPath,const wchar_t* widePath,
             RefreshBoundMorphReadout(*app);
             curve_host::NotifyModelRegistered(app,false);curve_host::NotifyModelRegistered(app,true);
         }
-        if(!modelMode)for(auto kind:{curve_host::Kind::Camera,curve_host::Kind::Light,curve_host::Kind::Shadow})curve_host::NotifyRegistered(app,kind);
+        if (!modelMode) {
+            for(auto kind:{curve_host::Kind::Camera,curve_host::Kind::Light,curve_host::Kind::Shadow})curve_host::NotifyRegistered(app,kind);
+            RefreshBoundGlobalReadout(*app);
+        }
         for(unsigned slot=0;slot<matched.size();++slot)if(matched[slot])curve_host::NotifyRegistered(app,curve_host::Kind::Accessory,int(slot));
-        if(std::any_of(matched.begin(),matched.end(),[](bool value){return value;}))SyncAccessoryEditPanel(app);
         SelectionReeval(app);if(app->MainWindow()&&app->Renderer())PanelPaint(app);
         return MMS_OK;
     });

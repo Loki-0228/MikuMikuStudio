@@ -1,6 +1,7 @@
 #include "scene_definitions.hpp"
 #include "scene_digest.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/pmx21_morph.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include <btBulletDynamicsCommon.h>
 #include <cmath>
@@ -117,12 +118,36 @@ MmsResult Morphs(SceneIdentity& ids, SceneData& data, SceneData::Channels& recor
         if (!pmx && !i) morph.flags |= MMS_MORPH_BASE;
         digest.Add(&morph.id, sizeof(morph.id)); digest.Add(&morph.kind, sizeof(morph.kind)); digest.Add(&morph.flags, sizeof(morph.flags));
         digest.Add(&morph.name.bytes, sizeof(morph.name.bytes)); digest.Add(morph.name.data, size_t(morph.name.bytes));
-        if (morph.kind == MMS_MORPH_GROUP) {
+        if (source.impulseEntries || (source.impulse2Entries && morph.kind != MMS_MORPH_IMPULSE))
+            return MMS_E_UNSUPPORTED;
+        if (morph.kind == MMS_MORPH_GROUP || morph.kind == MMS_MORPH_FLIP) {
             if (!Available(source.groupCount, source.groupEntries)) return MMS_E_FAILED;
             std::vector<MmsMorphGroupElementV1> elements(size_t(source.groupCount));
             for (size_t n = 0; n < elements.size(); ++n) {
-                const auto& e = source.groupEntries[n]; if (e.morphIndex < 0 || uint32_t(e.morphIndex) >= count) return MMS_E_FAILED;
+                const auto& e = source.groupEntries[n];
+                if (e.morphIndex < 0 || uint32_t(e.morphIndex) >= count || !std::isfinite(e.weight)) return MMS_E_FAILED;
                 elements[n].morph = ids.Element(token, MMS_CHANNEL_MORPHS, uint32_t(e.morphIndex)); elements[n].weight = e.weight;
+            }
+            Elements(data, morph, digest, std::move(elements));
+        } else if (morph.kind == MMS_MORPH_IMPULSE) {
+            const auto* entries = reinterpret_cast<const pmx21::Impulse*>(source.impulse2Entries);
+            if (!Available(source.offsetCount, entries)) return MMS_E_FAILED;
+            std::vector<MmsMorphImpulseElementV1> elements(size_t(source.offsetCount));
+            for (size_t n = 0; n < elements.size(); ++n) {
+                const auto& e = entries[n];
+                if (e.rigid < -1 || (e.rigid >= 0 && uint32_t(e.rigid) >= model->rigidCount) || e.local > 1)
+                    return MMS_E_FAILED;
+                auto& row = elements[n];
+                if (e.rigid >= 0) {
+                    if (!model->rigidTable) return MMS_E_NOT_READY;
+                    row.rigid = ids.Element(token, MMS_CHANNEL_RIGIDS, uint32_t(e.rigid));
+                }
+                row.local = e.local;
+                for (size_t axis = 0; axis < 3; ++axis) {
+                    if (!std::isfinite(e.velocity[axis]) || !std::isfinite(e.torque[axis])) return MMS_E_FAILED;
+                    row.velocity[axis] = e.velocity[axis];
+                    row.torque[axis] = e.torque[axis];
+                }
             }
             Elements(data, morph, digest, std::move(elements));
         } else if (morph.kind == MMS_MORPH_VERTEX) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mms/physics_backend.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -44,6 +45,8 @@ MmsResult Unregister(const void* owner, MmsHandle) noexcept;
 bool RevokeOwner(const void* owner) noexcept;
 bool Busy() noexcept;
 MmsHandle Active() noexcept;
+// Changes when the current thread registers, removes or selects a provider.
+std::uint64_t RoutingRevision() noexcept;
 // Engine-specific settings (service 1.4). Solvers that registered an
 // MmsPhysicsSolverWithSettingsV1 table and advertised
 // MMS_PHYSICS_CAP_ENGINE_SETTINGS expose a schema document and accept a values
@@ -56,9 +59,12 @@ std::string EngineSettingsSchemaJson(MmsHandle);
 // Calls applySettings(user, json). Empty json passes NULL and resets the
 // solver to its defaults. Returns MMS_E_BUSY inside another solver callback.
 MmsResult ApplyEngineSettings(MmsHandle, std::string_view json) noexcept;
+// Last values accepted by this registration. Empty means plugin defaults.
+std::string AppliedEngineSettings(MmsHandle);
 // True when the registration advertised MMS_PHYSICS_CAP_MESH_HULLS; the host
 // then populates meshHulls on MmsPhysicsSceneV1 passed to create.
 bool WantsMeshHulls(MmsHandle) noexcept;
+bool SupportsIncrementalSync(MmsHandle) noexcept;
 bool IsRegistered(MmsHandle) noexcept;
 bool SupportsOfflineBake(MmsHandle) noexcept;
 bool OfflineBakeOnly(MmsHandle) noexcept;

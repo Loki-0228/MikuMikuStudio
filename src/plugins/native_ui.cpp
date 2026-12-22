@@ -1,5 +1,8 @@
 #include "native_ui.hpp"
 #include "native_ui_catalog.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "ui_input.hpp"
+#endif
 #include "native_ui_overflow.hpp"
 #include "native_property_input.hpp"
 #include <native_ui/layout.hpp>
@@ -10,6 +13,7 @@
 #include <cstdio>
 #include <array>
 #include "mikumikustudio/ui_control_layout.hpp"
+#include "mikumikustudio/trackbar_wheel.hpp"
 #include "mikumikustudio/menu_command_ids.hpp"
 
 namespace mikumikustudio::plugins {
@@ -64,12 +68,13 @@ struct NativeUi::Impl {
     std::map<unsigned, std::pair<std::string, uint64_t>> dispatch;
     struct Control {
         HWND window = nullptr, parent = nullptr; MmsHandle element = 0; uint64_t instance = 0;
+        HWND savedMount = nullptr;
         bool stateVisible = true, layoutVisible = true;
         bool tooltipEnabled = true;
         std::shared_ptr<const ButtonStateContent> content, tooltipContent;
         std::unique_ptr<NativePropertyInput> input;
         std::vector<HWND> inputTipWindows;
-        bool inputTips = false;
+        bool inputTips = false, buttonTips = false;
     };
     std::map<std::string, Control> controls;
     struct PanelState {
@@ -122,6 +127,7 @@ struct NativeUi::Impl {
     uint32_t dpi = 96;
     native_ui::PanelBuffer workspaceBuffer, bodyBuffer;
     int workspaceHeight = 0, panelScrollX = 0, panelScrollY = 0, panelWidth = 0, panelHeight = 0;
+#include "native_ui_floating.inc"
     ControlMount* Mount(HWND window) noexcept {
         for (auto& mount : mounts) if (window && mount.window == window) return &mount;
         return nullptr;
@@ -135,7 +141,8 @@ struct NativeUi::Impl {
         if (IsWindow(workspace)) DestroyWindow(workspace);
         for (auto& mount : mounts) if (IsWindow(mount.window)) DestroyWindow(mount.window);
     }
-    Impl(UiRegistry& r, HWND window, Log output): registry(r), client{&r, "mms"}, log(std::move(output)), main(window) {
+    Impl(UiRegistry& r, HWND window, Log output, NativeEditorLayout editorLayout)
+        : registry(r), client{&r, "mms"}, log(std::move(output)), main(window) {
         try {
         WNDCLASSW wc{}; wc.hInstance = GetModuleHandleW(nullptr); wc.lpfnWndProc = Window; wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
         const wchar_t* classes[] = {L"MMS.PluginAbi.Toolbar.V1", L"MMS.PluginAbi.Properties.V1", L"MMS.PluginAbi.Side.Left.V1", L"MMS.PluginAbi.Side.Right.V1"};
@@ -177,9 +184,12 @@ struct NativeUi::Impl {
         if (!SetWindowSubclass(main, Lifetime, reinterpret_cast<UINT_PTR>(this), reinterpret_cast<DWORD_PTR>(this))) {
             throw std::runtime_error("plugin popup lifetime hook");
         }
-        catalogObserver = std::make_unique<NativeUiCatalog>(registry, main);
+        catalogObserver = std::make_unique<NativeUiCatalog>(registry, main, std::move(editorLayout));
+        AttachFloatingHost();
         ObserveCatalog();
         } catch (...) {
+            DetachFloatingHost();
+            DestroyAllFloatingPanels();
             catalogObserver.reset();
             if (IsWindow(main)) RemoveWindowSubclass(main, Lifetime, reinterpret_cast<UINT_PTR>(this));
             registry.Refresh().SetLayout({}); registry.Refresh().SetValidatedStateContent({}); registry.Refresh().SetPropertyData({});
@@ -187,6 +197,8 @@ struct NativeUi::Impl {
         }
     }
     ~Impl() {
+        DetachFloatingHost();
+        DestroyAllFloatingPanels();
         catalogObserver.reset();
         if (IsWindow(main)) RemoveWindowSubclass(main, Lifetime, reinterpret_cast<UINT_PTR>(this));
         registry.Refresh().SetLayout({});
@@ -235,11 +247,7 @@ struct NativeUi::Impl {
         if (message == WM_NCDESTROY) RemoveWindowSubclass(window, Lifetime, id);
         return DefSubclassProc(window, message, wp, lp);
     }
-    void DestroyControl(Control& control) noexcept {
-        registry.Refresh().InvalidateTarget(control.element);
-        if (control.input) control.input->Cancel();
-        const HWND focus = GetFocus();
-        if (focus && (focus == control.window || IsChild(control.window, focus))) SetFocus(main);
+    void RemoveControlTips(Control& control) noexcept {
         if (tooltip && control.window) {
             for (bool rectangle : {false, true}) {
                 auto tool = Tool(control, rectangle);
@@ -250,6 +258,15 @@ struct NativeUi::Impl {
                 SendMessageW(tooltip, TTM_DELTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
             }
         }
+        control.inputTipWindows.clear();
+        control.inputTips = control.buttonTips = false;
+    }
+    void DestroyControl(Control& control) noexcept {
+        registry.Refresh().InvalidateTarget(control.element);
+        if (control.input) control.input->Cancel();
+        const HWND focus = GetFocus();
+        if (focus && (focus == control.window || IsChild(control.window, focus))) SetFocus(main);
+        RemoveControlTips(control);
         if (control.input) { control.input.reset(); control.window = nullptr; }
         if (control.window) DestroyWindow(control.window);
         control = {};
@@ -262,11 +279,41 @@ struct NativeUi::Impl {
         tool.uFlags = TTF_SUBCLASS | (rectangle ? 0 : TTF_IDISHWND);
         return tool;
     }
-    bool AddTips(const Control& control) {
+    bool AddTips(Control& control) {
         for (bool rectangle : {false, true}) {
             auto tool = Tool(control, rectangle); tool.lpszText = const_cast<wchar_t*>(L"");
-            if (!SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool))) return false;
+            if (control.tooltipContent) {
+                const auto& text = control.tooltipEnabled ? control.tooltipContent->description : control.tooltipContent->help;
+                tool.lpszText = const_cast<wchar_t*>(text.c_str());
+            }
+            if (!SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool))) {
+                RemoveControlTips(control);
+                return false;
+            }
         }
+        control.buttonTips = true;
+        return true;
+    }
+    bool MoveControl(Control& control, HWND parent) {
+        // Both mounts are siblings owned by this adapter. Never reparent
+        // plugin factory windows, foreign controls, or stale registrations.
+        const auto original = control.parent;
+        const auto revisionBefore = registry.Revision();
+        if (!Mount(original) || !Mount(parent) || GetParent(control.window) != original)
+            throw std::runtime_error("invalid control mount");
+        registry.SuspendGeometry();
+        registry.Refresh().SuspendTargets();
+        // A mount transition can synchronously trigger IME or focus messages.
+        // Cancel queued blur submissions while retaining the completed draft.
+        if (control.input) control.input->LayoutVisible(false, true);
+        if (registry.Revision() != revisionBefore) { DeferPresentation(); return false; }
+        if (!SetParent(control.window, parent) || GetParent(control.window) != parent)
+            throw std::runtime_error("cannot move plugin control between mounts");
+        // Tooltip keys include the former parent. Keep the original child,
+        // registration, instance and command identity while changing them.
+        RemoveControlTips(control);
+        control.parent = parent;
+        if (registry.Revision() != revisionBefore) { DeferPresentation(); return false; }
         return true;
     }
     MmsResult SyncInputTips(Control& control, const std::function<MmsResult()>& revalidate = {}) {
@@ -523,6 +570,11 @@ struct NativeUi::Impl {
         if (msg == WM_NCCREATE) { self = static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams); SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self)); }
         if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
         const NativeWork work(*self);
+        if ((hwnd == self->workspace || hwnd == self->body) &&
+            (msg == WM_MOVE || msg == WM_SIZE || (msg == WM_ENABLE && !wp) ||
+             (msg == WM_WINDOWPOSCHANGED && lp &&
+              (reinterpret_cast<const WINDOWPOS*>(lp)->flags & SWP_HIDEWINDOW))))
+            self->registry.PanelContainerChanged(hwnd);
         if (msg == WM_NOTIFY && lp && reinterpret_cast<NMHDR*>(lp)->hwndFrom == self->tooltip &&
             reinterpret_cast<NMHDR*>(lp)->code == TTN_GETDISPINFOW) {
             auto& info = *reinterpret_cast<NMTTDISPINFOW*>(lp);
@@ -561,12 +613,21 @@ struct NativeUi::Impl {
             if (result) { self->registry.SuspendGeometry(); self->registry.Refresh().SuspendTargets(); self->DeferPresentation(); }
             return 0;
         }
+        // Trackbar notifications reuse SB_* codes. Only a window scrollbar
+        // sends WM_*SCROLL with no control handle.
+        if ((msg == WM_VSCROLL || msg == WM_HSCROLL) && lp) return 0;
+        // A focused child may forward a wheel after the pointer has left.
+        // Never move a captured control's container under the gesture.
+        if (msg == WM_MOUSEWHEEL && (hwnd == self->body || self->Mount(hwnd))) {
+            if (GetCapture() || !ui::WheelTargetsPanel(hwnd, lp)) return 0;
+        }
         if (hwnd == self->body && (msg == WM_VSCROLL || msg == WM_HSCROLL || msg == WM_MOUSEWHEEL)) {
             const bool horizontal = msg == WM_HSCROLL; int& position = horizontal ? self->panelScrollX : self->panelScrollY;
             SCROLLINFO info{sizeof(info), SIF_ALL}; GetScrollInfo(hwnd, horizontal ? SB_HORZ : SB_VERT, &info); int to = position;
             if (msg == WM_MOUSEWHEEL) to -= GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 28;
             else switch (LOWORD(wp)) { case SB_LINEUP: to -= 28; break; case SB_LINEDOWN: to += 28; break; case SB_PAGEUP: to -= info.nPage; break; case SB_PAGEDOWN: to += info.nPage; break; case SB_THUMBTRACK: to = info.nTrackPos; break; default: break; }
             const int next = std::clamp(to, 0, std::max(0, info.nMax - int(info.nPage) + 1));
+            if (msg == WM_MOUSEWHEEL && position == next) return 0;
             if (position != next) ++self->layoutContext;
             position = next; Boundary([&] { self->Layout(); if (self->layoutResult == MMS_OK) self->ObserveCatalog(); return MMS_OK; }); return 0;
         }
@@ -580,6 +641,7 @@ struct NativeUi::Impl {
             if (msg == WM_MOUSEWHEEL) to -= GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 28;
             else switch (LOWORD(wp)) { case SB_LINEUP: to -= 28; break; case SB_LINEDOWN: to += 28; break; case SB_PAGEUP: to -= extent; break; case SB_PAGEDOWN: to += extent; break; case SB_THUMBTRACK: to = info.nTrackPos; break; default: break; }
             const int next = std::clamp(to, 0, std::max(0, content - extent));
+            if (msg == WM_MOUSEWHEEL && position == next) return 0;
             if (position != next) ++self->layoutContext;
             position = next;
             Boundary([&] { self->Layout(); if (self->layoutResult == MMS_OK) self->ObserveCatalog(); return MMS_OK; }); return 0;
@@ -787,6 +849,11 @@ struct NativeUi::Impl {
         return state == panelStates.end() || !CurrentPanel(saved.id, state->second) || state->second.visible;
     }
     MmsResult SelectPanel() {
+        if (registry.Input().Busy() || registry.Input().Completing()) {
+            registry.Input().LeavePanel(body);
+            DeferPresentation();
+            return MMS_E_BUSY;
+        }
         if (registry.InCallback() || propertyInputWorkDepth || refreshing) { DeferPresentation(); return MMS_E_BUSY; }
         const auto sourceRevision = registry.Revision(), sourceContext = layoutContext;
         const HWND sourceTabs = tabs;
@@ -800,6 +867,19 @@ struct NativeUi::Impl {
         std::string targetId;
         for (const auto& [id, e] : registry.elements) if (e.handle == target && e.desc.kind == MMS_UI_PANEL) { targetId = id; break; }
         if (targetId.empty()) return MMS_E_STALE;
+        const auto generation = registry.elements.at(targetId).desc.generation;
+        UiRegistry::SurfacePresentation mounted{};
+        const bool retained = registry.ExistingSurface(targetId, mounted);
+        const auto sameTarget = [&] {
+            const auto e = registry.elements.find(targetId);
+            UiRegistry::SurfacePresentation view;
+            return e != registry.elements.end() && e->second.handle == target &&
+                e->second.desc.kind == MMS_UI_PANEL && e->second.desc.generation == generation &&
+                (!retained || (registry.ExistingSurface(targetId, view) && view.instance == mounted.instance &&
+                               view.window == mounted.window));
+        };
+        if (activePanel != targetId && !registry.Input().LeavePanel(body)) return MMS_E_BUSY;
+        if (tabs != sourceTabs || layoutContext != sourceContext || !sameTarget()) return MMS_E_STALE;
         panelRestore.reset();
         const auto intent = ++layoutContext; // Even selecting the same page is user intent.
         uint64_t token = 0;
@@ -809,15 +889,31 @@ struct NativeUi::Impl {
         } interaction{registry, token};
         if (const auto r = registry.BeginHostLayout(HostLayoutWorkspace, token)) return r;
         const auto current = [&]() {
-            const auto e = registry.elements.find(targetId);
             return layoutContext == intent && tabs == sourceTabs && IsWindow(sourceTabs) &&
-                registry.IsHostLayoutCurrent(HostLayoutWorkspace, token) && e != registry.elements.end() &&
-                e->second.handle == target && e->second.desc.kind == MMS_UI_PANEL;
+                registry.IsHostLayoutCurrent(HostLayoutWorkspace, token) && sameTarget();
         };
         if (!current()) return MMS_E_STALE;
         if (const auto r = SyncPanelTabs()) return r;
         if (!current()) return MMS_E_STALE;
         const bool selectTarget = PanelVisible(targetId) && std::find(panelOrder.begin(), panelOrder.end(), targetId) != panelOrder.end();
+        UiRegistry::SurfacePresentation old{};
+        const bool switching = selectTarget && targetId != activePanel && registry.ExistingSurface(activePanel, old);
+        const auto previous = activePanel;
+        const auto recover = [&](MmsResult error) -> MmsResult {
+            UiRegistry::SurfacePresentation prior;
+            if (!switching || !current() || !PanelVisible(previous) ||
+                !registry.ExistingSurface(previous, prior) || prior.instance != old.instance ||
+                prior.window != old.window) return error;
+            // Reuse the exact old page. Replay only layout, never the user's
+            // input, and never resurrect an interrupted selection or drag.
+            activePanel = previous;
+            Layout();
+            if (layoutResult || !current() || activePanel != previous ||
+                !registry.ExistingSurface(previous, prior) || !prior.visible || prior.instance != old.instance)
+                return error;
+            ObserveCatalog();
+            return MMS_OK;
+        };
         if (selectTarget) activePanel = targetId;
         // Host takeover advances the registry even when no preview existed.
         // Refresh the complete retained adapter before accepting STATE/LAYOUT
@@ -827,9 +923,14 @@ struct NativeUi::Impl {
         else Layout();
         if (!current()) return MMS_E_STALE;
         if (revision != registry.Revision()) return MMS_E_NOT_READY;
-        if (layoutResult) return layoutResult;
+        if (layoutResult) return recover(layoutResult);
+        if (const auto error = panelErrors.find(targetId); switching && error != panelErrors.end())
+            return recover(error->second);
         ObserveCatalog();
-        return selectTarget && activePanel == targetId && PanelEnabled(targetId) ? registry.FocusSurface(targetId) : MMS_OK;
+        if (!current()) return MMS_E_STALE;
+        if (selectTarget && activePanel == targetId && PanelEnabled(targetId))
+            if (auto r = registry.FocusSurface(targetId)) return recover(r);
+        return MMS_OK;
     }
     std::wstring PanelCaption(const std::string& id) const {
         const auto state = panelStates.find(id);
@@ -1009,7 +1110,7 @@ struct NativeUi::Impl {
     MmsResult SyncPanelTabs() {
         const auto syncSerial = ++panelTabsSyncSerial;
         std::vector<std::string> wanted; std::vector<std::wstring> labels;
-        for (const auto& id : Children("mms.workspace.tabs.extensions")) if (PanelVisible(id)) { wanted.push_back(id); labels.push_back(PanelCaption(id)); }
+        for (const auto& id : Children("mms.workspace.tabs.extensions")) if (PanelVisible(id) && !IsPanelDetached(id)) { wanted.push_back(id); labels.push_back(PanelCaption(id)); }
         // Prepare replacement ownership and verification buffers before any
         // tab message. Publication below uses only swaps and existing nodes.
         auto nextOrder = wanted;
@@ -1234,15 +1335,27 @@ struct NativeUi::Impl {
             else if (visibility == ControlLayoutVisibility::Visible ||
                 (visibility == ControlLayoutVisibility::TemporaryHidden && controls.count(id))) out.push_back(id); }
     }
-    HWND ControlHost(const ElementRecord& element) const {
-        auto parent = String(registry.EffectiveParent(element));
-        for (size_t depth = 0; depth <= registry.elements.size(); ++depth) {
-            for (const auto& mount : mounts) if (parent == mount.anchor) return mount.window;
-            const auto found = registry.elements.find(parent);
-            if (found == registry.elements.end() || found->second.desc.kind != MMS_UI_GROUP) return nullptr;
-            parent = String(registry.EffectiveParent(found->second));
-        }
-        return nullptr;
+    HWND ControlHost(const ElementRecord& element, HWND* savedMount = nullptr) const {
+        bool preview = false;
+        const auto resolve = [&](bool effective) -> HWND {
+            const auto* current = &element;
+            for (size_t depth = 0; depth <= registry.elements.size(); ++depth) {
+                const auto saved = current->desc.parentId;
+                const auto parent = effective ? registry.EffectiveParent(*current) : saved;
+                // The normal path returns the descriptor's borrowed string.
+                // A preview of any ancestor may require a second traversal.
+                preview |= parent.data != saved.data || parent.bytes != saved.bytes;
+                const auto id = String(parent);
+                for (const auto& mount : mounts) if (id == mount.anchor) return mount.window;
+                const auto found = registry.elements.find(id);
+                if (found == registry.elements.end() || found->second.desc.kind != MMS_UI_GROUP) return nullptr;
+                current = &found->second;
+            }
+            return nullptr;
+        };
+        const auto host = resolve(true);
+        if (savedMount) *savedMount = preview ? resolve(false) : host;
+        return host;
     }
     bool HostVisible(const Control& control) const noexcept {
         const auto* mount = Mount(control.parent);
@@ -1540,9 +1653,15 @@ struct NativeUi::Impl {
             const auto commandId = Id(id, e);
             auto& control = controls[id];
             const bool input = e.desc.kind == MMS_UI_INPUT;
-            const HWND parent = ControlHost(e);
+            HWND savedMount = nullptr;
+            const HWND parent = ControlHost(e, &savedMount);
             if (!parent) throw std::runtime_error("unavailable plugin control mount");
-            if (control.window && (input != bool(control.input) || control.parent != parent)) DestroyControl(control);
+            // A committed move invalidates drafts and refresh tickets even
+            // when the preview already placed the HWND at the destination.
+            if (control.window && (input != bool(control.input) || control.savedMount != savedMount))
+                DestroyControl(control);
+            if (control.window && control.parent != parent && !MoveControl(control, parent)) return;
+            control.savedMount = savedMount;
             control.parent = parent;
             if (input) {
                 if (!control.input) {
@@ -1574,8 +1693,9 @@ struct NativeUi::Impl {
                     parent, reinterpret_cast<HMENU>(UINT_PTR(commandId)), GetModuleHandleW(nullptr), nullptr);
                 if (!control.window) throw std::runtime_error("cannot create plugin button");
                 SendMessageW(control.window, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
-                if (!separator && !AddTips(control)) { DestroyControl(control); throw std::runtime_error("cannot create plugin button tips"); }
             }
+            if (e.desc.kind != MMS_UI_SEPARATOR && !control.buttonTips && !AddTips(control))
+                throw std::runtime_error("cannot create plugin button tips");
             if (Caption(control.window) != caption) SetWindowTextW(control.window, caption.c_str());
             EnableWindow(control.window, state.enabled); ShowWindow(control.window, show && !overflowIds.count(id) ? SW_SHOWNA : SW_HIDE);
             if (control.tooltipContent) {
@@ -1622,6 +1742,12 @@ struct NativeUi::Impl {
                     state->id, state->element, id});
             return catalogObserver->Observe(aliases);
         });
+#if !MMD_ORIGINAL_PROFILE
+        if (result) {
+            registry.Catalog().InvalidateEditorGeometry();
+            registry.Input().Cancel(MMS_UI_CANCEL_STALE);
+        } else registry.Input().Validate();
+#endif
         if (result && log) try { log("UI catalog publication refused result=" + std::to_string(result)); } catch (...) {}
     }
     void LayoutPanels(std::map<std::string, UiRegistry::Geometry>& geometry, bool& applied, HostLayoutPaint& paint) {
@@ -1639,13 +1765,27 @@ struct NativeUi::Impl {
         }
         panelScrollX = std::clamp(panelScrollX, 0, std::max(0, panelWidth - availableWidth)); panelScrollY = std::clamp(panelScrollY, 0, std::max(0, panelHeight - availableHeight));
         bool failed = false;
-        for (const auto& id : Children("mms.workspace.tabs.extensions")) {
+        auto pages = Children("mms.workspace.tabs.extensions");
+        // A newly selected page can precede the current one in tab order.
+        // Hide the outgoing view first, including on preview or layout changes.
+        const auto selected = std::find(pages.begin(), pages.end(), activePanel);
+        if (selected != pages.end()) std::rotate(selected, selected + 1, pages.end());
+        for (const auto& id : pages) {
+            if (IsPanelDetached(id)) continue;
             bool shown = workspaceHeight > 0 && id == activePanel && PanelVisible(id);
             auto size = PanelSize(registry.elements.at(id));
             MmsUiRectV1 rect{-panelScrollX, -panelScrollY, uint32_t(std::max(int(std::ceil(size.width * dpi / 96)), availableWidth)), uint32_t(std::max(int(std::ceil(size.height * dpi / 96)), availableHeight))};
             MmsResult result = MMS_OK;
             UiRegistry::SurfacePresentation existing;
             const bool mountedBefore = registry.ExistingSurface(id, existing);
+            const bool leaving = !shown && mountedBefore &&
+                (existing.visible || (GetWindowLongPtrW(existing.window, GWL_STYLE) & WS_VISIBLE));
+            if (leaving) {
+                if (!registry.Input().LeavePanel(body)) { applied = false; layoutResult = MMS_E_BUSY; return; }
+                const auto focus = GetFocus();
+                if (focus && (focus == existing.window || IsChild(existing.window, focus)))
+                    SetFocus(workspaceHeight > 0 && IsWindowVisible(tabs) ? tabs : main);
+            }
             const auto prior = panelStates.find(id);
             const bool retainedBefore = prior != panelStates.end() &&
                 prior->second.element == registry.elements.at(id).handle;
@@ -1665,6 +1805,7 @@ struct NativeUi::Impl {
                 }
                 if (panelErrors[id] != result && log) log("surface " + id + " returned " + std::to_string(result));
                 panelErrors[id] = result;
+                if (leaving) return;
                 if (shown) { failed = true; SetWindowTextW(failure, (L"无法打开插件面板（" + std::to_wstring(result) + L"），切换页签后重试。").c_str()); }
             } else if (attempted) {
                 panelErrors.erase(id); UiRegistry::SurfacePresentation view;
@@ -1788,7 +1929,7 @@ struct NativeUi::Impl {
                 item.width = bounds->second.width; item.height = bounds->second.height;
                 item.visible = bounds->second.visible; item.layoutRefresh = true;
                 out.push_back(std::move(item));
-            } else if (element.desc.kind == MMS_UI_PANEL && !panelErrors.count(id)) {
+            } else if (element.desc.kind == MMS_UI_PANEL && !panelErrors.count(id) && !IsPanelDetached(id)) {
                 UiRegistry::SurfacePresentation view;
                 if (!registry.ExistingSurface(id, view)) continue;
                 if (!Presentation(element, view.window, view.instance, view.visible && bounds->second.visible, out)) return false;
@@ -1866,6 +2007,8 @@ struct NativeUi::Impl {
         auto& flow = overflow.layout;
         overflowIds = std::move(overflow.hidden);
         const int toolbarContent = int(std::ceil(std::max(flow.content.height, overflow.menu ? 32.0f : 0.0f) * dpi / 96));
+        const auto toolbarExtentDip = toolbar_overflow::ContentExtent(flow);
+        const int toolbarContentWidth = visible && centralWidth > 0 ? int(std::ceil(toolbarExtentDip.width * dpi / 96)) : 0;
         const int toolbarExtent = visible && centralWidth > 0 ? std::min(toolbarContent, maximum) : 0;
         // All mounts use one retained tree and object set. Only the main
         // toolbar opts into command overflow; other hosts clip and scroll.
@@ -1901,6 +2044,8 @@ struct NativeUi::Impl {
         contentHeight = toolbarContent; height = toolbarExtent;
         propertyContentHeight = propertyContent; propertyHeight = propertyExtent;
         mounts[ToolbarMount].bounds = {x, 0, x + width, height};
+        mounts[ToolbarMount].contentWidth = toolbarContentWidth;
+        mounts[ToolbarMount].contentHeight = toolbarContent;
         mounts[PropertyMount].bounds = {x, propertyTop, x + width, propertyBottom};
         mounts[ToolbarMount].shown = visible && width > 0 && height > 0;
         mounts[PropertyMount].shown = visible && propertyVisible && width > 0 && propertyHeight > 0;
@@ -1922,10 +2067,11 @@ struct NativeUi::Impl {
                 std::max(0L, mount.bounds.right - mount.bounds.left), extent) && applied;
             RECT client{}; applied = GetClientRect(mount.window, &client) && applied;
             const bool side = &mount == &mounts[LeftMount] || &mount == &mounts[RightMount];
+            const bool horzCapable = side || (&mount == &mounts[ToolbarMount]);
             // Horizontal and vertical bars can change each other's client
             // extent. Start with the least required pair, so two old bars do
             // not keep each other alive after the content shrinks to fit.
-            if (side) {
+            if (horzCapable) {
                 const auto style = GetWindowLongPtrW(mount.window, GWL_STYLE);
                 const int fullWidth = std::max(0L, client.right) + (style & WS_VSCROLL ? scrollWidth : 0);
                 const int fullHeight = std::max(0L, client.bottom) + (style & WS_HSCROLL ? scrollHeight : 0);
@@ -1937,35 +2083,35 @@ struct NativeUi::Impl {
                 client.right = std::max(0, fullWidth - (vertical ? scrollWidth : 0));
                 client.bottom = std::max(0, fullHeight - (horizontal ? scrollHeight : 0));
             }
-            bool scrollStable = !side;
+            bool scrollStable = !horzCapable;
             // Validate pages against the real client after both changes. The
-            // original strips retain their original single vertical pass.
-            for (int pass = 0; pass < (side ? 4 : 1); ++pass) {
+            // property strip retains its original single vertical pass.
+            for (int pass = 0; pass < (horzCapable ? 4 : 1); ++pass) {
                 const RECT requestedClient = client;
                 SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS};
-                if (side) {
+                if (horzCapable) {
                     info.nMin = 0; info.nMax = std::max(0, mount.contentWidth - 1); info.nPage = std::max(0L, client.right);
                     info.nPos = std::clamp(mount.scrollX, 0, std::max(0, mount.contentWidth - int(info.nPage)));
                     applied = paint.Scroll(mount.window, SB_HORZ, info) && applied;
                 }
                 info = {sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS};
-                info.nMin = 0; info.nMax = std::max(0, mount.contentHeight - 1); info.nPage = side ? std::max(0L, client.bottom) : extent;
+                info.nMin = 0; info.nMax = std::max(0, mount.contentHeight - 1); info.nPage = horzCapable ? std::max(0L, client.bottom) : extent;
                 info.nPos = std::clamp(mount.scroll, 0, std::max(0, mount.contentHeight - int(info.nPage)));
                 applied = paint.Scroll(mount.window, SB_VERT, info) && applied;
                 applied = GetClientRect(mount.window, &client) && applied;
-                if (side && EqualRect(&client, &requestedClient)) { scrollStable = true; break; }
+                if (horzCapable && EqualRect(&client, &requestedClient)) { scrollStable = true; break; }
             }
             applied = scrollStable && applied;
             mount.clientWidth = std::max(0L, client.right); mount.clientHeight = std::max(0L, client.bottom);
             mount.scroll = std::clamp(mount.scroll, 0, std::max(0, mount.contentHeight - mount.clientHeight));
-            mount.scrollX = side ? std::clamp(mount.scrollX, 0, std::max(0, mount.contentWidth - mount.clientWidth)) : 0;
+            mount.scrollX = horzCapable ? std::clamp(mount.scrollX, 0, std::max(0, mount.contentWidth - mount.clientWidth)) : 0;
         }
         RECT toolbarClient{}; applied = GetClientRect(toolbar, &toolbarClient) && applied;
         const int menuRight = std::max(0L, toolbarClient.right);
         const int menuWidth = std::min(menuRight, MulDiv(32, dpi, 96));
-        const int menuHeight = std::min(height, MulDiv(24, dpi, 96));
+        const int menuHeight = std::max(0, std::min(int(toolbarClient.bottom), MulDiv(24, dpi, 96)));
         const bool menuVisible = overflow.menu && visible && menuWidth > 0 && menuHeight > 0;
-        applied = paint.Queue(moves, overflowButton, {menuRight - menuWidth, 0, menuRight, menuHeight}) && applied;
+        applied = paint.Queue(moves, overflowButton, {std::max(0, menuRight - menuWidth), 0, menuRight, menuHeight}) && applied;
         if (!menuVisible && GetFocus() == overflowButton) SetFocus(main);
         applied = paint.Visible(overflowButton, menuVisible) && applied;
         const auto place = [&](const native_ui::TreeResult& arranged, ControlMount& mount) {
@@ -2025,6 +2171,7 @@ struct NativeUi::Impl {
             applied = paint.Visible(mount.window, mount.shown) && applied;
         }
         if (const auto r = SyncPanelTabs()) { layoutResult = r; return height + workspaceHeight; }
+        PruneFloatingPanels();
         workspaceHeight = panelWidth = panelHeight = 0;
         if (visible && width > 0 && !activePanel.empty() && registry.elements.count(activePanel)) {
             const auto& e = registry.elements.at(activePanel); const auto factory = registry.surfaces.find(String(e.desc.surfaceId));
@@ -2148,7 +2295,8 @@ struct NativeUi::Impl {
         Refresh(); return true;
     }
 };
-NativeUi::NativeUi(UiRegistry& r, HWND window, Log log): impl_(std::make_unique<Impl>(r, window, std::move(log))) {}
+NativeUi::NativeUi(UiRegistry& r, HWND window, Log log, NativeEditorLayout editorLayout)
+    : impl_(std::make_unique<Impl>(r, window, std::move(log), std::move(editorLayout))) {}
 NativeUi::~NativeUi() = default;
 void NativeUi::Refresh() { impl_->Refresh(); impl_->ObserveCatalog(); }
 bool NativeUi::Command(unsigned id) { return impl_->Command(id); }

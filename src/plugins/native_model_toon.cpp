@@ -212,6 +212,7 @@ struct NativeModelToonPlan::State final : HistoryChange, std::enable_shared_from
             if (first) state->cachePublication->Publish();
             const auto& names = forward ? state->after : state->before;
             std::memcpy(mdl::Mdl(state->object)->pmdToonFileNames, names.data(), sizeof(names));
+            InvalidateSceneBind(state->object, MMS_CHANNEL_MATERIALS | MMS_CHANNEL_TEXTURES);
             state->app.EnhancedModelDirty() = 1;
             state->applied = forward; state->published = true; ++state->serial; consumed = true;
         }

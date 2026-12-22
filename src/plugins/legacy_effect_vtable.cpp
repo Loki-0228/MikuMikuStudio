@@ -46,7 +46,14 @@ struct Slot {
 struct Registry {
     std::mutex mutex;
     std::map<void*, std::shared_ptr<Owner>> owners;
-    std::map<HMODULE, std::shared_ptr<Owner>> modules;
+    // Independent entry DLLs can import the same helper. A return address
+    // inside that helper alone cannot identify an installing session.
+    std::map<HMODULE, std::vector<std::shared_ptr<Owner>>> modules;
+    std::shared_ptr<Owner> UniqueOwner(HMODULE module) const {
+        const auto it = modules.find(module);
+        if (it == modules.end() || it->second.size() != 1) return {};
+        return it->second.front();
+    }
     std::map<std::pair<void**, unsigned>, Slot> slots;
     std::array<void*, 79> firstOriginal{};
     std::array<bool, 79> initialized{};
@@ -200,13 +207,16 @@ extern "C" __declspec(dllexport) bool __cdecl MMSRegisterLegacyEffectOwner(
         auto& state = State();
         std::lock_guard<std::mutex> lock(state.mutex);
         if (state.owners.count(token)) return false;
-        for (size_t i = 0; i < count; ++i) if (!modules[i] || state.modules.count(modules[i])) return false;
+        for (size_t i = 0; i < count; ++i) if (!modules[i]) return false;
         auto owner = std::make_shared<Owner>();
         owner->token = token; owner->window = window; owner->message = message;
         auto owners = state.owners;
         auto bindings = state.modules;
         owners.emplace(token, owner);
-        for (size_t i = 0; i < count; ++i) bindings.emplace(modules[i], owner);
+        for (size_t i = 0; i < count; ++i) {
+            auto& users = bindings[modules[i]];
+            if (users.empty() || users.back() != owner) users.push_back(owner);
+        }
         state.owners.swap(owners);
         state.modules.swap(bindings);
         return true;
@@ -249,9 +259,8 @@ extern "C" __declspec(dllexport) void* __cdecl MMSInstallLegacyEffectHook(
         {
             auto& state = State();
             std::lock_guard<std::mutex> lock(state.mutex);
-            const auto entry = state.modules.find(callerModule);
-            if (entry == state.modules.end() || entry->second->retiring) return nullptr;
-            installing = entry->second;
+            installing = state.UniqueOwner(callerModule);
+            if (!installing || installing->retiring) return nullptr;
             prepare = installing->prepare;
         }
         // The host may capture substantial scene data. No provider registry
@@ -278,12 +287,12 @@ extern "C" __declspec(dllexport) void* __cdecl MMSInstallLegacyEffectHook(
         if (!ModuleAt(reinterpret_cast<const void*>(&MMSInstallLegacyEffectHook), true)) return nullptr;
         auto& state = State();
         std::lock_guard<std::mutex> lock(state.mutex);
-        const auto owner = state.modules.find(callerModule);
-        if (owner == state.modules.end() || owner->second != installing || owner->second->retiring) return nullptr;
-        replacement->owner = owner->second;
-        if (const auto codeOwner = state.modules.find(replacement->module); codeOwner != state.modules.end()) {
-            if (codeOwner->second->retiring) return nullptr;
-            if (codeOwner->second != owner->second) replacement->codeOwner = codeOwner->second;
+        if (state.UniqueOwner(callerModule) != installing || installing->retiring) return nullptr;
+        replacement->owner = installing;
+        if (state.modules.count(replacement->module)) {
+            const auto codeOwner = state.UniqueOwner(replacement->module);
+            if (!codeOwner || codeOwner->retiring) return nullptr;
+            if (codeOwner != installing) replacement->codeOwner = codeOwner;
         }
         auto [found, inserted] = state.slots.try_emplace({table, index});
         auto& slot = found->second;
@@ -366,8 +375,11 @@ extern "C" __declspec(dllexport) bool __cdecl MMSForgetLegacyEffectOwner(void* t
     for (const auto& [key, slot] : state.slots)
         for (const auto& replacement : slot.replacements)
             if (replacement->Uses(found->second)) return false;
-    for (auto it = state.modules.begin(); it != state.modules.end();)
-        if (it->second == found->second) it = state.modules.erase(it); else ++it;
+    for (auto it = state.modules.begin(); it != state.modules.end();) {
+        auto& users = it->second;
+        users.erase(std::remove(users.begin(), users.end(), found->second), users.end());
+        if (users.empty()) it = state.modules.erase(it); else ++it;
+    }
     state.owners.erase(found);
     return true;
 }

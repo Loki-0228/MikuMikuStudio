@@ -348,6 +348,8 @@ template<class K> struct PastePart final:GlobalPastePart,std::enable_shared_from
     struct Patch {unsigned slot;K before,after;};std::vector<Patch> patches;
     std::vector<int> registrationFrames;
     std::vector<Parent> parents;
+    struct ImportPose { int frame; Pose before; };
+    std::optional<ImportPose> imported;
     explicit PastePart(MMDApp& a):app(a),identity(mdl::KeyPoolIdentity(Pool<K>(a))),capacity(mdl::KeyPoolCapacity(Pool<K>(a))),authoring(a,TrackKind<K>()){}
     bool Structure() const noexcept {
         if(mdl::KeyPoolIdentity(Pool<K>(app))!=identity||mdl::KeyPoolCapacity(Pool<K>(app))<capacity)return false;
@@ -383,6 +385,10 @@ template<class K> struct PastePart final:GlobalPastePart,std::enable_shared_from
             growth->Publish();auto* keys=Pool<K>(source->app);
             for(const auto& patch:source->patches){auto target=forward?patch.after:patch.before;target.selected=keys[patch.slot].selected;keys[patch.slot]=target;}
             curves->Publish(keys);WritePose<K>(source->app,after);
+            if constexpr (std::is_same_v<K,mdl::CameraKey>) {
+                if (before.mode != after.mode || before.values[6] != after.values[6] || before.values[7] != after.values[7])
+                    source->app.cameraProjectionRefreshPending = true;
+            }
             ++source->generation;owned=true;
         }
         void PublishSelection() noexcept override {
@@ -418,7 +424,16 @@ template<class K> struct PastePart final:GlobalPastePart,std::enable_shared_from
             if(!FinitePose(evaluated))return MMS_E_ARGUMENT;
             const auto targetValue=sample(candidate->curves,[&](unsigned i){return candidate->Target(i);});
             if(!FinitePose(targetValue))return MMS_E_ARGUMENT;
-            if(evaluated==candidate->before)candidate->after=targetValue;
+            // At the import frame the saved draft is part of the edit. Undo
+            // restores it only while the imported pose is still displayed.
+            // Elsewhere follow the track unless the user made another edit.
+            const bool atImport = imported && candidate->frame == imported->frame;
+            if (imported && generation == 1 &&
+                (!atImport || !forward || !(candidate->before == imported->before))) return MMS_E_STALE;
+            if (atImport && forward && candidate->before == imported->before)
+                candidate->after = targetValue;
+            else if (evaluated == candidate->before)
+                candidate->after = atImport && !forward ? imported->before : targetValue;
             if(!FinitePose(candidate->after))return MMS_E_ARGUMENT;
             if constexpr(std::is_same_v<K,mdl::CameraKey>){
                 const auto parent=[&](int model,int bone){if(model<-1)throw std::invalid_argument("camera parent");if(model>=0)candidate->parents.emplace_back(app,model,bone);};
@@ -432,16 +447,19 @@ template<class K> struct PastePart final:GlobalPastePart,std::enable_shared_from
         AddBytes(bytes,registrationFrames.capacity(),sizeof(int));AddBytes(bytes,authoring.RetainedBytes());return bytes;
     }
 };
-template<class K,class S,class Fill> MmsResult PlanPastePart(MMDApp& app,const std::vector<S>& records,unsigned offset,Fill fill,GlobalPasteFamilyResult& out) noexcept {
+template<class K,class S,class Fill> MmsResult PlanPastePart(MMDApp& app,const std::vector<S>& records,const GlobalPasteSource& source,Fill fill,GlobalPasteFamilyResult& out) noexcept {
     out={};if(records.empty())return MMS_OK;
+    const unsigned offset = source.frameOffset;
     if(offset>unsigned(frame_limits::maximum))return MMS_E_ARGUMENT;
     if(app.PlaybackActive()||app.FrameStepPlayback()||app.state.recordPlaybackStartPending||app.SceneMutationInProgress())return MMS_E_NOT_READY;
     if(!mdl::KeyPoolIdentity(Pool<K>(app)))return MMS_E_NOT_READY;
     return Boundary([&]() -> MmsResult {
-        if(!FinitePose(ReadPose<K>(app)))return MMS_E_ARGUMENT;
+        const auto initialPose = ReadPose<K>(app);
+        if(!FinitePose(initialPose))return MMS_E_ARGUMENT;
         auto* keys=Pool<K>(app);const auto capacity=mdl::KeyPoolCapacity(keys);
         const auto chain=Chain<K>(capacity,[&](unsigned i){return keys[i];});
         auto part=std::make_shared<PastePart<K>>(app);std::map<unsigned,typename PastePart<K>::Patch> planned;
+        if (source.evaluateAtPlayhead) part->imported = typename PastePart<K>::ImportPose{app.CurrentFrame(), initialPose};
         part->registrationFrames.reserve(records.size());
         std::size_t targetCapacity=capacity;
         const auto read=[&](unsigned i) -> K {const auto found=planned.find(i);return found!=planned.end()?found->second.after:i<capacity?keys[i]:K{};};
@@ -474,7 +492,7 @@ template<class K,class S,class Fill> MmsResult PlanPastePart(MMDApp& app,const s
         if constexpr(std::is_same_v<K,mdl::CameraKey>){
             const auto parent=[&](int model,int bone){if(model==-1)return;Parent dependency(app,model,bone);
                 if(std::none_of(part->parents.begin(),part->parents.end(),[&](const auto& old){return old.slot==dependency.slot;}))part->parents.push_back(std::move(dependency));};
-            const auto pose=ReadPose<K>(app);parent(pose.parentModel,pose.parentBone);
+            parent(initialPose.parentModel,initialPose.parentBone);
             for(const auto& entry:chain)parent(entry.key.parentModel,entry.key.parentBone);
             for(const auto& patch:part->patches)if(!patch.slot||patch.after.frame)parent(patch.after.parentModel,patch.after.parentBone);
         }
@@ -533,7 +551,7 @@ template<class K,class Fill> MmsResult Plan(MMDApp& app,int frame,Fill fill,cons
 }
 
 MmsResult PlanCameraKeyPastePart(MMDApp& app,const GlobalPasteSource& source,GlobalPasteFamilyResult& out) noexcept {
-    return PlanPastePart<mdl::CameraKey>(app,source.cameras,source.frameOffset,[](mdl::CameraKey& key,const mdl::CameraClipboardRecord& value){
+    return PlanPastePart<mdl::CameraKey>(app,source.cameras,source,[](mdl::CameraKey& key,const mdl::CameraClipboardRecord& value){
         if(!std::isfinite(value.distance)||value.fov<1||value.fov>179||value.perspective>1||value.parentModel<-1)throw std::invalid_argument("camera paste value");
         for(unsigned i=0;i<3;++i)if(!std::isfinite(value.eye[i])||!std::isfinite(value.target[i]))throw std::invalid_argument("camera paste pose");
         for(auto byte:value.interpolation)if(byte>127)throw std::invalid_argument("camera paste interpolation");
@@ -543,13 +561,13 @@ MmsResult PlanCameraKeyPastePart(MMDApp& app,const GlobalPasteSource& source,Glo
     },out);
 }
 MmsResult PlanLightKeyPastePart(MMDApp& app,const GlobalPasteSource& source,GlobalPasteFamilyResult& out) noexcept {
-    return PlanPastePart<mdl::LightKey>(app,source.lights,source.frameOffset,[](mdl::LightKey& key,const mdl::LightClipboardRecord& value){
+    return PlanPastePart<mdl::LightKey>(app,source.lights,source,[](mdl::LightKey& key,const mdl::LightClipboardRecord& value){
         for(unsigned i=0;i<3;++i)if(!std::isfinite(value.direction[i])||!std::isfinite(value.color[i]))throw std::invalid_argument("light paste value");
         std::memcpy(key.direction,value.direction,sizeof(key.direction));std::memcpy(key.color,value.color,sizeof(key.color));key.selected=1;
     },out);
 }
 MmsResult PlanShadowKeyPastePart(MMDApp& app,const GlobalPasteSource& source,GlobalPasteFamilyResult& out) noexcept {
-    return PlanPastePart<mdl::SelfShadowKey>(app,source.shadows,source.frameOffset,[](mdl::SelfShadowKey& key,const mdl::ShadowClipboardRecord& value){
+    return PlanPastePart<mdl::SelfShadowKey>(app,source.shadows,source,[](mdl::SelfShadowKey& key,const mdl::ShadowClipboardRecord& value){
         if(value.mode>2||!std::isfinite(value.distance)||value.distance<0||value.distance>1)throw std::invalid_argument("shadow paste value");
         key.mode=value.mode;key.distance=value.distance;key.selected=1;
     },out);

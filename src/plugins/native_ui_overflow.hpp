@@ -91,4 +91,17 @@ inline Result Arrange(const native_ui::Node& original, const std::map<std::strin
     out.menu = reserved;
     return out;
 }
+// Compute the actual outer bounds across all visible placed items in DIPs.
+// Used by command bars so sequential items that are not opted into menu folding
+// still expose accurate horizontal/vertical scroll extents when pushed past the window edge.
+inline native_ui::Size ContentExtent(const native_ui::TreeResult& layout) noexcept {
+    float width = std::max(0.0f, layout.content.width);
+    float height = std::max(0.0f, layout.content.height);
+    for (const auto& item : layout.items) {
+        if (!item.visible) continue;
+        width = std::max(width, item.rect.x + item.rect.width);
+        height = std::max(height, item.rect.y + item.rect.height);
+    }
+    return {width, height};
+}
 }
