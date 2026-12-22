@@ -20,6 +20,7 @@ struct EditableAction {
     int command;
     const wchar_t *group[3];
     const wchar_t *label[3];
+    const wchar_t *description[3];
 };
 // A shortcut the legacy input pump or another window consumes directly.
 // These are listed read-only so the settings page can show the complete

@@ -41,10 +41,13 @@ struct Observation {
     Camera source{};
     ViewportObservation view{};
 
-    bool current(MMDApp* owner) const noexcept {
+    bool contextCurrent(MMDApp* owner) const noexcept {
         return app == owner && window == app->MainWindow() && generation == app->SceneGeneration() &&
             camera == bool(app->CameraMode()) && parent == app->CameraParentModel() && bone == app->CameraParentBone() &&
-            reference == app->CameraReferenceMode() && projection == app->CameraPerspective() && source == Source(app);
+            reference == app->CameraReferenceMode() && projection == app->CameraPerspective();
+    }
+    bool current(MMDApp* owner) const noexcept {
+        return contextCurrent(owner) && source == Source(app);
     }
 };
 struct Sequence {
@@ -97,6 +100,15 @@ bool ReadViewportObservation(MMDApp* app, ViewportObservation& out) noexcept {
         app->sceneRecoveryPending || !active.current(app)) return false;
     out = active.view;
     return true;
+}
+
+bool ViewportObservationCurrent(MMDApp* app) noexcept {
+    return app && active.app == app && !sequence.id && active.current(app);
+}
+
+void UpdateViewportObservationSource(MMDApp* app) noexcept {
+    if (!app || active.app != app || sequence.id || !active.contextCurrent(app)) return;
+    active.source = Source(app);
 }
 
 bool ResetViewportObservation(MMDApp* app) noexcept {

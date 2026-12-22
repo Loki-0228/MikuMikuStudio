@@ -1560,6 +1560,26 @@ void HandleViewportBonePress(MMDApp* app, bool additive) {
     }
 }
 
+bool PickBoneAtViewportPoint(MMDApp* app, int clientX, int clientY) {
+    if (!app || app->CameraMode() || app->PlaybackActive() != 0)
+        return false;
+    const RECT view = app->ViewportRect();
+    if (clientX < view.left || clientX >= view.right ||
+        clientY < view.top || clientY >= view.bottom)
+        return false;
+    const int savedX = app->MouseX();
+    const int savedY = app->MouseY();
+    app->MouseX() = clientX;
+    app->MouseY() = clientY;
+    const bool picked = PickBoneAtCursor(app, false);
+    app->MouseX() = savedX;
+    app->MouseY() = savedY;
+    if (picked) {
+        try { updates::RequestViewport(app, false); } catch (...) {}
+    }
+    return picked;
+}
+
 // ---- test seam (hidden-window viewport box-select input) --------------------
 // The frame driver's poll starts, updates and ends the viewport bone box from
 // the thread key state and the foreground window.  A hidden test window can

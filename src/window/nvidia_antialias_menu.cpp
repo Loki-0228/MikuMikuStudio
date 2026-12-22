@@ -3,19 +3,143 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "nvidia_antialias_uninstall_dialog.hpp"
+#include <cwchar>
+#include <iterator>
+#include <string>
 
 namespace mikumikustudio::nvidia_antialias_menu {
 namespace {
-constexpr UINT kAboutCommand = 201;
+constexpr ULONG_PTR kOwnedPluginsMenuData = 0x4E564141504C5547ULL; // "NVAAPLUG"
+constexpr ULONG_PTR kOwnedSeparatorData = 0x4E56414153455031ULL;   // "NVAASEP1"
 
-HMENU FindHelp(MMDApp* app) {
-    const HMENU bar = app->FullscreenMode() ? app->state.savedMenu : GetMenu(app->MainWindow());
-    for (int i = 0; i < GetMenuItemCount(bar); ++i) {
-        const HMENU popup = GetSubMenu(bar, i);
-        if (popup && GetMenuState(popup, kAboutCommand, MF_BYCOMMAND) != UINT(-1))
-            return popup;
+const wchar_t* PluginsMenuLabel(int language) noexcept {
+    return language == 2 ? L"插件 (&P)"
+        : language == 1 ? L"Plugins (&P)"
+        : L"プラグイン (&P)";
+}
+
+bool IsPluginsMenuTitle(const wchar_t* text) noexcept {
+    if (!text) return false;
+    return wcscmp(text, L"插件 (&P)") == 0 ||
+        wcscmp(text, L"Plugins (&P)") == 0 ||
+        wcscmp(text, L"プラグイン (&P)") == 0;
+}
+
+HMENU MenuBar(MMDApp* app) noexcept {
+    return app->FullscreenMode() ? app->state.savedMenu : GetMenu(app->MainWindow());
+}
+
+void RemoveEntries(HMENU menu) {
+    if (!menu) return;
+    if (GetMenuState(menu, kInstallCommand, MF_BYCOMMAND) != UINT(-1))
+        DeleteMenu(menu, kInstallCommand, MF_BYCOMMAND);
+    if (GetMenuState(menu, kUninstallCommand, MF_BYCOMMAND) != UINT(-1))
+        DeleteMenu(menu, kUninstallCommand, MF_BYCOMMAND);
+    for (int i = GetMenuItemCount(menu) - 1; i >= 0; --i) {
+        MENUITEMINFOW item{sizeof(item)};
+        item.fMask = MIIM_FTYPE | MIIM_DATA;
+        if (GetMenuItemInfoW(menu, static_cast<UINT>(i), TRUE, &item) &&
+            (item.fType & MFT_SEPARATOR) &&
+            item.dwItemData == kOwnedSeparatorData) {
+            DeleteMenu(menu, static_cast<UINT>(i), MF_BYPOSITION);
+        }
+    }
+}
+
+int FindOwnedPluginsMenu(HMENU bar) noexcept {
+    if (!bar) return -1;
+    for (int i = 0, n = GetMenuItemCount(bar); i < n; ++i) {
+        MENUITEMINFOW item{sizeof(item)};
+        item.fMask = MIIM_DATA | MIIM_SUBMENU;
+        if (GetMenuItemInfoW(bar, static_cast<UINT>(i), TRUE, &item) &&
+            item.hSubMenu && item.dwItemData == kOwnedPluginsMenuData) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+HMENU FindNativePluginsMenu(HMENU bar) noexcept {
+    if (!bar) return nullptr;
+    for (int i = 0, n = GetMenuItemCount(bar); i < n; ++i) {
+        wchar_t label[64]{};
+        MENUITEMINFOW item{sizeof(item)};
+        item.fMask = MIIM_SUBMENU | MIIM_DATA | MIIM_STRING;
+        item.dwTypeData = label;
+        item.cch = static_cast<UINT>(std::size(label));
+        if (GetMenuItemInfoW(bar, static_cast<UINT>(i), TRUE, &item) &&
+            item.hSubMenu && item.dwItemData != kOwnedPluginsMenuData &&
+            IsPluginsMenuTitle(label)) {
+            return item.hSubMenu;
+        }
     }
     return nullptr;
+}
+
+void RemoveOwnedPluginsMenu(MMDApp* app, HMENU bar, bool& barChanged) {
+    const int ownedPos = FindOwnedPluginsMenu(bar);
+    if (ownedPos < 0) return;
+    const HMENU ownedPopup = GetSubMenu(bar, ownedPos);
+    RemoveEntries(ownedPopup);
+    if (!ownedPopup || GetMenuItemCount(ownedPopup) == 0) {
+        RemoveMenu(bar, static_cast<UINT>(ownedPos), MF_BYPOSITION);
+        if (ownedPopup) DestroyMenu(ownedPopup);
+        barChanged = true;
+    }
+    (void)app;
+}
+
+HMENU EnsurePluginsMenu(MMDApp* app, HMENU bar, bool offerInstall, bool& barChanged) {
+    if (!bar) return nullptr;
+    HMENU nativePlugins = FindNativePluginsMenu(bar);
+    if (nativePlugins) {
+        RemoveOwnedPluginsMenu(app, bar, barChanged);
+        return nativePlugins;
+    }
+    const int ownedPos = FindOwnedPluginsMenu(bar);
+    if (!offerInstall) {
+        RemoveOwnedPluginsMenu(app, bar, barChanged);
+        return nullptr;
+    }
+    if (ownedPos >= 0) {
+        const wchar_t* desired = PluginsMenuLabel(app->EnglishUI());
+        wchar_t current[64]{};
+        MENUITEMINFOW readItem{sizeof(readItem)};
+        readItem.fMask = MIIM_STRING;
+        readItem.dwTypeData = current;
+        readItem.cch = static_cast<UINT>(std::size(current));
+        if (!GetMenuItemInfoW(bar, static_cast<UINT>(ownedPos), TRUE, &readItem) ||
+            wcscmp(current, desired) != 0) {
+            MENUITEMINFOW item{sizeof(item)};
+            item.fMask = MIIM_STRING;
+            item.dwTypeData = const_cast<wchar_t*>(desired);
+            SetMenuItemInfoW(bar, static_cast<UINT>(ownedPos), TRUE, &item);
+            barChanged = true;
+        }
+        return GetSubMenu(bar, ownedPos);
+    }
+    HMENU created = CreatePopupMenu();
+    if (!created) return nullptr;
+    UINT insertAt = static_cast<UINT>(GetMenuItemCount(bar));
+    for (UINT i = 0; i < insertAt; ++i) {
+        MENUITEMINFOW existing{sizeof(existing)};
+        existing.fMask = MIIM_FTYPE;
+        if (GetMenuItemInfoW(bar, i, TRUE, &existing) && (existing.fType & MFT_RIGHTJUSTIFY)) {
+            insertAt = i;
+            break;
+        }
+    }
+    MENUITEMINFOW item{sizeof(item)};
+    item.fMask = MIIM_SUBMENU | MIIM_STRING | MIIM_DATA;
+    item.hSubMenu = created;
+    item.dwTypeData = const_cast<wchar_t*>(PluginsMenuLabel(app->EnglishUI()));
+    item.dwItemData = kOwnedPluginsMenuData;
+    if (!InsertMenuItemW(bar, insertAt, TRUE, &item)) {
+        DestroyMenu(created);
+        return nullptr;
+    }
+    barChanged = true;
+    return created;
 }
 
 const wchar_t* InstallLabel(int language, bool installed) {
@@ -34,46 +158,56 @@ const wchar_t* UninstallLabel(int language) {
         : L"NVIDIA 両面描画の修正をアンインストール…";
 }
 
-void RemoveEntries(HMENU help) {
-    if (GetMenuState(help, kInstallCommand, MF_BYCOMMAND) != UINT(-1))
-        DeleteMenu(help, kInstallCommand, MF_BYCOMMAND);
-    if (GetMenuState(help, kUninstallCommand, MF_BYCOMMAND) != UINT(-1))
-        DeleteMenu(help, kUninstallCommand, MF_BYCOMMAND);
+void AppendOwnedSeparator(HMENU menu) {
+    MENUITEMINFOW sep{sizeof(sep)};
+    sep.fMask = MIIM_FTYPE | MIIM_DATA;
+    sep.fType = MFT_SEPARATOR;
+    sep.dwItemData = kOwnedSeparatorData;
+    InsertMenuItemW(menu, static_cast<UINT>(GetMenuItemCount(menu)), TRUE, &sep);
 }
 
 void Refresh(MMDApp* app) {
-    const HMENU help = FindHelp(app);
-    if (!help) return;
-    // Rebuild both entries so labels follow the language and installed state.
-    RemoveEntries(help);
-    if (!nvidia_antialias_fix::ShouldOfferInstall()) return;
-    bool installed = false;
-    std::wstring error;
-    // An unreadable state keeps the install command visible. Running it reports
-    // the same driver error instead of leaving the user without an entry.
-    nvidia_antialias_fix::QueryInstalled(installed, error, app->EnglishUI());
-    InsertMenuW(help, kAboutCommand, MF_BYCOMMAND | MF_STRING, kInstallCommand,
-        InstallLabel(app->EnglishUI(), installed));
-    // The fix is bound to this executable path, so an installed program still
-    // needs an explicit way to reapply the setting after replacing its EXE.
-    if (installed)
-        InsertMenuW(help, kAboutCommand, MF_BYCOMMAND | MF_STRING, kUninstallCommand,
-            UninstallLabel(app->EnglishUI()));
+    const HMENU bar = MenuBar(app);
+    if (!bar) return;
+    const bool offerInstall = nvidia_antialias_fix::ShouldOfferInstall();
+    bool barChanged = false;
+    const HMENU plugins = EnsurePluginsMenu(app, bar, offerInstall, barChanged);
+    if (plugins) {
+        // Rebuild both entries so labels follow the language and installed state.
+        RemoveEntries(plugins);
+        if (offerInstall) {
+            bool installed = false;
+            std::wstring error;
+            // An unreadable state keeps the install command visible. Running it reports
+            // the same driver error instead of leaving the user without an entry.
+            nvidia_antialias_fix::QueryInstalled(installed, error, app->EnglishUI());
+            if (GetMenuItemCount(plugins) > 0) AppendOwnedSeparator(plugins);
+            AppendMenuW(plugins, MF_STRING, kInstallCommand,
+                InstallLabel(app->EnglishUI(), installed));
+            // The fix is bound to this executable path, so an installed program still
+            // needs an explicit way to reapply the setting after replacing its EXE.
+            if (installed)
+                AppendMenuW(plugins, MF_STRING, kUninstallCommand,
+                    UninstallLabel(app->EnglishUI()));
+        }
+    }
+    if (barChanged && !app->FullscreenMode())
+        DrawMenuBar(app->MainWindow());
 }
 
 std::wstring ResultText(int language, bool uninstall, bool wasInstalled) {
     if (uninstall)
         return language == 2
-            ? L"NVIDIA 双面绘制补丁已卸载。下次启动 MMS 时生效。保留 MMSNvidiaAAFix.dll 可通过帮助菜单重新安装。"
+            ? L"NVIDIA 双面绘制补丁已卸载。下次启动 MMS 时生效。保留 plugins\\MMSNvidiaAAFix.dll 可通过插件菜单重新安装。"
             : language == 1
-            ? L"The NVIDIA double-sided rendering fix has been uninstalled. The change takes effect the next time MMS starts. Keep MMSNvidiaAAFix.dll to reinstall it from Help."
-            : L"NVIDIA 両面描画の修正をアンインストールしました。次回の MMS 起動時に反映されます。MMSNvidiaAAFix.dll を残しておくと、ヘルプから再インストールできます。";
+            ? L"The NVIDIA double-sided rendering fix has been uninstalled. The change takes effect the next time MMS starts. Keep plugins\\MMSNvidiaAAFix.dll to reinstall it from Plugins."
+            : L"NVIDIA 両面描画の修正をアンインストールしました。次回の MMS 起動時に反映されます。plugins\\MMSNvidiaAAFix.dll を残しておくと、プラグインから再インストールできます。";
     if (!wasInstalled)
         return language == 2
-            ? L"NVIDIA 双面绘制修复已安装，下次启动 MMS 时生效。\n该设置只作用于当前目录的 MikuMikuDance.exe；换用其他目录的程序时，需要在那个目录重新安装。\n保留 MMSNvidiaAAFix.dll 才能继续使用帮助菜单中的安装和卸载。"
+            ? L"NVIDIA 双面绘制修复已安装，下次启动 MMS 时生效。\n该设置只作用于当前目录的 MikuMikuDance.exe；换用其他目录的程序时，需要在那个目录重新安装。\n保留 plugins\\MMSNvidiaAAFix.dll 才能继续使用插件菜单中的安装和卸载。"
             : language == 1
-            ? L"The NVIDIA double-sided rendering fix is installed. It takes effect the next time MMS starts.\nThe setting applies only to MikuMikuDance.exe in this folder; a copy in another folder needs its own installation.\nKeep MMSNvidiaAAFix.dll to keep the install and uninstall commands available."
-            : L"NVIDIA 両面描画の修正をインストールしました。次回の MMS 起動時に反映されます。\nこの設定はこのフォルダーの MikuMikuDance.exe にだけ適用されます。別のフォルダーのプログラムには、そのフォルダーでもう一度インストールしてください。\nインストールとアンインストールの項目を残すには MMSNvidiaAAFix.dll を保持してください。";
+            ? L"The NVIDIA double-sided rendering fix is installed. It takes effect the next time MMS starts.\nThe setting applies only to MikuMikuDance.exe in this folder; a copy in another folder needs its own installation.\nKeep plugins\\MMSNvidiaAAFix.dll to keep the install and uninstall commands available."
+            : L"NVIDIA 両面描画の修正をインストールしました。次回の MMS 起動時に反映されます。\nこの設定はこのフォルダーの MikuMikuDance.exe にだけ適用されます。別のフォルダーのプログラムには、そのフォルダーでもう一度インストールしてください。\nインストールとアンインストールの項目を残すには plugins\\MMSNvidiaAAFix.dll を保持してください。";
     return language == 2
         ? L"NVIDIA 双面绘制修复已重新应用，下次启动 MMS 时生效。\n如果仍出现白边，请确认「显示 → 抗锯齿」使用 MMD 原始（MSAA），并确认运行的是当前目录的 MikuMikuDance.exe。"
         : language == 1
@@ -82,11 +216,14 @@ std::wstring ResultText(int language, bool uninstall, bool wasInstalled) {
 }
 }
 
+void RefreshMenu(MMDApp* app) {
+    if (build_profile::original || !app || !app->MainWindow()) return;
+    Refresh(app);
+}
+
 bool HandleMessage(MMDApp* app, UINT message, WPARAM wp, LPARAM lp) {
     if (build_profile::original || !app || !app->MainWindow()) return false;
-    if (message == WM_INITMENU) {
-        Refresh(app);
-    } else if (message == WM_COMMAND && HIWORD(wp) == 0 && lp == 0 &&
+    if (message == WM_COMMAND && HIWORD(wp) == 0 && lp == 0 &&
         (LOWORD(wp) == kInstallCommand || LOWORD(wp) == kUninstallCommand)) {
         const bool uninstall = LOWORD(wp) == kUninstallCommand;
         std::wstring error;

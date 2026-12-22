@@ -45,7 +45,20 @@ void DrawControlText(MMDApp* app, HWND hwnd, HDC hdc, RECT rc) {
     fontSpec.lfCharSet = DEFAULT_CHARSET;
     HFONT font = CreateFontIndirectW(&fontSpec);
     HGDIOBJ previous = SelectObject(hdc, font);
-    DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    const bool multiline = (GetWindowLongW(hwnd, GWL_STYLE) & BS_MULTILINE) != 0;
+    if (multiline) {
+        RECT calc = rc;
+        DrawTextW(hdc, text, -1, &calc, DT_CENTER | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+        const int textH = calc.bottom - calc.top;
+        const int boxH = rc.bottom - rc.top;
+        if (textH < boxH) {
+            rc.top += (boxH - textH) / 2;
+            rc.bottom = rc.top + textH;
+        }
+        DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+    } else {
+        DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
     SelectObject(hdc, previous);
     DeleteObject(font);
 }

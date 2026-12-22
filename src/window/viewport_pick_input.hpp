@@ -4,7 +4,9 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_duplicate.hpp"
+#include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/shortcut_settings.hpp"
+#include "mikumikustudio/viewport_corner_settings.hpp"
 #include "../plugins/native_viewport_history.hpp"
 
 namespace mikumikustudio {
@@ -23,22 +25,28 @@ class ViewportPickInput {
     bool consumeAltRelease = false;
     POINT start{};
     const mdl::ModelRecord* source = nullptr;
-    int bone = -1;
+    bool boneMode = false;
 
-    static bool Available(MMDApp& app) {
-        return !app.CameraMode() && !app.PlaybackActive() && !app.sceneRecoveryPending &&
-            !app.ViewportLockedByPlugin() && !app.externalBonePick.active() &&
-            !app.RecordingWindow() && !app.SceneMutationInProgress() && !bake::UiLocked() &&
-            !SceneSaveBlocksEdits() && !model_duplicate::IsViewportModelPickPending() &&
-            app.SelectedModelSlot() < kModelSlotCount && app.SelectedModel();
+    static bool Available(MMDApp& app, bool pickBone) {
+        if (app.PlaybackActive() || app.sceneRecoveryPending ||
+            app.ViewportLockedByPlugin() || app.externalBonePick.active() ||
+            app.RecordingWindow() || app.SceneMutationInProgress() || bake::UiLocked() ||
+            SceneSaveBlocksEdits() || model_duplicate::IsViewportModelPickPending())
+            return false;
+        if (!pickBone) return true;
+        return !app.CameraMode() && app.SelectedModelSlot() < kModelSlotCount && app.SelectedModel();
     }
     bool CanStart(MMDApp& app, HWND owner, POINT point, unsigned button, WPARAM wp) {
+        boneMode = viewport_corner_settings::ShortcutViewportPickBoneEnabled();
         if (GetCapture() || (app.FloatingWindow() && owner != app.FloatingWindow()) ||
-            !PtInRect(&app.ViewportRect(), point) || !Available(app) ||
+            !PtInRect(&app.ViewportRect(), point) || !Available(app, boneMode) ||
             !shortcut_settings::MatchesSurfacePick(button, wp)) return false;
+        if (!boneMode) {
+            source = nullptr;
+            return true;
+        }
         source = mdl::Mdl(app.SelectedModel());
-        bone = source->selectedBone;
-        return source->boneTable && bone >= 0 && static_cast<uint32_t>(bone) < source->boneCount;
+        return source && source->boneTable && source->boneCount > 0;
     }
     bool Dragged(POINT point) const {
         const auto dx = std::int64_t(point.x) - start.x;
@@ -46,9 +54,13 @@ class ViewportPickInput {
         return dx * dx + dy * dy > 16;
     }
     void Pick(MMDApp& app, HWND owner, POINT point) const {
-        if (Available(app) && mdl::Mdl(app.SelectedModel()) == source &&
-            source->selectedBone == bone && PtInRect(&app.ViewportRect(), point))
-            model_duplicate::HandleViewportSurfacePick(&app, owner, point.x, point.y);
+        if (!Available(app, boneMode) || !PtInRect(&app.ViewportRect(), point)) return;
+        if (boneMode) {
+            if (mdl::Mdl(app.SelectedModel()) == source)
+                PickBoneAtViewportPoint(&app, point.x, point.y);
+            return;
+        }
+        model_duplicate::HandleViewportShortcutModelPick(&app, owner, point.x, point.y);
     }
 
 public:
@@ -92,7 +104,7 @@ public:
                 left = Left::Drag;
                 // Hand a box drag back to the existing move/release handlers
                 // without selecting the bone underneath the initial press.
-                if (GetCapture() == owner && Available(app) &&
+                if (GetCapture() == owner && Available(app, false) &&
                     (app.EditMode() == ViewportEditMode::BoneBox ||
                      (app.EditMode() == ViewportEditMode::Bone && (wp & (MK_SHIFT | MK_CONTROL))))) {
                     left = Left::Idle;

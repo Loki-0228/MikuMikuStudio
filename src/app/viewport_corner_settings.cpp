@@ -230,6 +230,20 @@ std::atomic<bool>& ModelComboViewportPickValue() noexcept {
     return enabled;
 }
 
+bool ReadShortcutViewportPickBoneEnabled() noexcept {
+    try {
+        std::string section;
+        if (system_settings::ReadSection("viewport", section) == system_settings::Result::Ok)
+            return settings_json::Bool(settings_json::Object(section), "shortcutViewportPickBoneEnabled", false);
+    } catch (...) {}
+    return false;
+}
+
+std::atomic<bool>& ShortcutViewportPickBoneValue() noexcept {
+    static std::atomic<bool> enabled{ReadShortcutViewportPickBoneEnabled()};
+    return enabled;
+}
+
 bool ReadVideoExportFrameProgressEnabled() noexcept {
     try {
         std::string section;
@@ -293,6 +307,18 @@ bool SetModelComboViewportPickEnabled(bool enabled) noexcept {
     return true;
 }
 
+bool ShortcutViewportPickBoneEnabled() noexcept {
+    return ShortcutViewportPickBoneValue().load(std::memory_order_relaxed);
+}
+
+bool SetShortcutViewportPickBoneEnabled(bool enabled) noexcept {
+    if (system_settings::WriteSection("viewport", enabled
+        ? "{\"shortcutViewportPickBoneEnabled\":true}" : "{\"shortcutViewportPickBoneEnabled\":false}") != system_settings::Result::Ok)
+        return false;
+    ShortcutViewportPickBoneValue().store(enabled, std::memory_order_relaxed);
+    return true;
+}
+
 bool VideoExportFrameProgressEnabled() noexcept {
     return VideoExportFrameProgressValue().load(std::memory_order_relaxed);
 }
@@ -319,6 +345,7 @@ void Reload() {
     LegIkPoleValue().store(ReadLegIkPoleEnabled(), std::memory_order_relaxed);
     MultiKeyBatchDragValue().store(ReadMultiKeyBatchDragEnabled(), std::memory_order_relaxed);
     ModelComboViewportPickValue().store(ReadModelComboViewportPickEnabled(), std::memory_order_relaxed);
+    ShortcutViewportPickBoneValue().store(ReadShortcutViewportPickBoneEnabled(), std::memory_order_relaxed);
     VideoExportFrameProgressValue().store(ReadVideoExportFrameProgressEnabled(), std::memory_order_relaxed);
 }
 bool SaveGuideOpacity() {

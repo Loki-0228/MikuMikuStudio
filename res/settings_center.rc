@@ -15,18 +15,16 @@ BEGIN
 END
 
 // Shortcut editor. Uses the dialog font like the other settings windows so
-// rows, hotkey field and buttons scale together with the interface scale.
-9282 DIALOGEX 0, 0, 346, 254
+// the 4-column ListView, hints and buttons scale together with interface scale.
+9282 DIALOGEX 0, 0, 520, 276
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Keyboard shortcuts"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "", 110, 8, 8, 120, 13
-    LISTBOX 101, 8, 23, 330, 148, LBS_NOTIFY | WS_VSCROLL | WS_BORDER | LBS_NOINTEGRALHEIGHT | WS_TABSTOP
-    LTEXT "", 111, 8, 179, 58, 13
-    CONTROL "", 102, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 68, 177, 120, 15
-    COMBOBOX 103, 68, 177, 196, 145, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL | NOT WS_VISIBLE
-    LTEXT "", 112, 8, 198, 330, 30
-    DEFPUSHBUTTON "", IDOK, 232, 232, 48, 15
-    PUSHBUTTON "", IDCANCEL, 290, 232, 48, 15
+    LTEXT "", 110, 8, 8, 504, 12
+    CONTROL "", 101, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 8, 23, 504, 198
+    LTEXT "", 112, 8, 227, 504, 22
+    PUSHBUTTON "", 104, 8, 253, 64, 15
+    DEFPUSHBUTTON "", IDOK, 404, 253, 52, 15
+    PUSHBUTTON "", IDCANCEL, 460, 253, 52, 15
 END

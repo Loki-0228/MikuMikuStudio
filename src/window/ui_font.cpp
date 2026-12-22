@@ -137,23 +137,95 @@ void ApplyTemplateUiFont(MMDApp* app, HWND control, int percent, int buttonWidth
     for (const auto& entry : fonts)
         if (entry.scaled == current) owned = true;
     if (!owned) return;
-    if (buttonWidth > 0 && (percent < 100 || ui_scale::Percent() > 100)) {
+    if (buttonWidth > 0) {
         wchar_t type[16]{}, text[256]{};
         GetClassNameW(control, type, 16);
         const int length = _wcsicmp(type, L"Button") == 0 ? GetWindowTextW(control, text, 256) : 0;
         if (length > 0) {
-            const auto dc = GetDC(control);
-            if (dc) {
-                const auto previous = SelectObject(dc, base);
-                SIZE extent{};
-                if (GetTextExtentPoint32W(dc, text, length, &extent) && extent.cx > 0) {
-                    const auto style = GetWindowLongW(control, GWL_STYLE) & BS_TYPEMASK;
-                    const bool check = (style >= BS_CHECKBOX && style <= BS_AUTO3STATE) || style == BS_AUTORADIOBUTTON;
-                    const int padding = check ? GetSystemMetrics(SM_CXMENUCHECK) + 5 : 8;
-                    percent = std::min(percent, std::max(55, (buttonWidth - padding) * 100 / int(extent.cx)));
+            const LONG fullStyle = GetWindowLongW(control, GWL_STYLE);
+            const auto style = fullStyle & BS_TYPEMASK;
+            const bool isGroup = (style == BS_GROUPBOX);
+            const bool isPushLike = (fullStyle & BS_PUSHLIKE) != 0;
+            const bool isCheck = !isPushLike &&
+                ((style >= BS_CHECKBOX && style <= BS_AUTO3STATE) || style == BS_AUTORADIOBUTTON);
+            if (!isGroup) {
+                const auto dc = GetDC(control);
+                if (dc) {
+                    RECT rc{};
+                    GetClientRect(control, &rc);
+                    const int paddingX = isCheck ? GetSystemMetrics(SM_CXMENUCHECK) + 5 : 6;
+                    const int availW = std::max(1, buttonWidth - paddingX);
+                    const int availH = std::max(1, static_cast<int>(rc.bottom - rc.top) - 2);
+                    const auto measurePercent = [&](int targetPct, bool wrap) -> bool {
+                        LOGFONTW lf{};
+                        if (GetObjectW(base, sizeof(lf), &lf) != sizeof(lf)) return false;
+                        lf.lfHeight = MulDiv(lf.lfHeight, targetPct, 100);
+                        lf.lfWidth = MulDiv(lf.lfWidth, targetPct, 100);
+                        if (lf.lfHeight == 0) lf.lfHeight = -1;
+                        HFONT testFont = CreateFontIndirectW(&lf);
+                        if (!testFont) return false;
+                        const auto prev = SelectObject(dc, testFont);
+                        RECT calc{0, 0, availW, 0};
+                        const UINT flags = wrap
+                            ? (DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX)
+                            : (DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                        DrawTextW(dc, text, length, &calc, flags);
+                        SelectObject(dc, prev);
+                        DeleteObject(testFont);
+                        return (calc.right - calc.left) <= availW &&
+                               (!wrap || (calc.bottom - calc.top) <= availH);
+                    };
+
+                    int bestSingle = 55;
+                    if (measurePercent(percent, false)) {
+                        bestSingle = percent;
+                    } else {
+                        int lo = 55, hi = percent - 1;
+                        while (lo <= hi) {
+                            const int mid = (lo + hi) / 2;
+                            if (measurePercent(mid, false)) {
+                                bestSingle = mid;
+                                lo = mid + 1;
+                            } else {
+                                hi = mid - 1;
+                            }
+                        }
+                    }
+
+                    bool useWrap = false;
+                    int chosen = bestSingle;
+                    const bool canWrap = !isCheck && availH >= 16 && (wcschr(text, L' ') || wcschr(text, L'-') || wcschr(text, L'\n'));
+                    if (bestSingle < percent && canWrap) {
+                        int bestWrap = 0;
+                        int lo = bestSingle + 1, hi = percent;
+                        while (lo <= hi) {
+                            const int mid = (lo + hi) / 2;
+                            if (measurePercent(mid, true)) {
+                                bestWrap = mid;
+                                lo = mid + 1;
+                            } else {
+                                hi = mid - 1;
+                            }
+                        }
+                        if (bestWrap > bestSingle) {
+                            chosen = bestWrap;
+                            useWrap = true;
+                        }
+                    }
+
+                    if (!isCheck) {
+                        const bool hasMulti = (fullStyle & BS_MULTILINE) != 0;
+                        if (useWrap && !hasMulti) {
+                            SetWindowLongW(control, GWL_STYLE, fullStyle | BS_MULTILINE);
+                            InvalidateRect(control, nullptr, TRUE);
+                        } else if (!useWrap && hasMulti) {
+                            SetWindowLongW(control, GWL_STYLE, fullStyle & ~BS_MULTILINE);
+                            InvalidateRect(control, nullptr, TRUE);
+                        }
+                    }
+                    percent = std::min(percent, chosen);
+                    ReleaseDC(control, dc);
                 }
-                SelectObject(dc, previous);
-                ReleaseDC(control, dc);
             }
         }
     }

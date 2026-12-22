@@ -1598,9 +1598,24 @@ void ApplyPickedModelSlot(MMDApp* app, HWND combo, HWND parent, int slot) noexce
     if (!app || !combo || !parent || !IsWindow(combo) || !IsWindow(parent)) return;
     const int row = FindComboRowForModelSlot(app, combo, parent, slot);
     if (row < 0) return;
+    const int ctrlId = GetDlgCtrlID(combo);
+    const bool wasModelMode = !app->CameraMode();
+    const ViewportEditMode savedEditMode = app->EditMode();
     if (SendMessageW(combo, CB_SETCURSEL, row, 0) != row) return;
-    SendMessageW(parent, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(combo), CBN_SELCHANGE),
+    SendMessageW(parent, WM_COMMAND, MAKEWPARAM(ctrlId, CBN_SELCHANGE),
                  reinterpret_cast<LPARAM>(combo));
+    // Viewport picking switches only the active object without forcing Select mode.
+    if (ctrlId == panel::kMainComboModel && !app->CameraMode()) {
+        const ViewportEditMode targetMode =
+            wasModelMode && savedEditMode != ViewportEditMode::Camera &&
+                    savedEditMode != ViewportEditMode::Light
+                ? savedEditMode
+                : ViewportEditMode::None;
+        if (app->EditMode() != targetMode) {
+            app->EditMode() = targetMode;
+            RefreshBoneModePanel(app);
+        }
+    }
 }
 
 void BeginViewportModelPick(MMDApp* app, HWND combo, HWND parent) noexcept {
@@ -1769,6 +1784,20 @@ bool HandleViewportModelPickClick(MMDApp* app, void* hwndPtr, int clientX, int c
     CancelViewportModelPick();
     if (const auto* hit = ChooseViewportHit(app, hwnd, clientX, clientY, hits))
         ApplyPickedModelSlot(app, pending.combo, pending.parent, hit->slot);
+    return true;
+}
+
+bool HandleViewportShortcutModelPick(MMDApp* app, void* hwndPtr, int clientX, int clientY) noexcept {
+    if (!app || app->PlaybackActive() || app->ViewportLockedByPlugin() || !hwndPtr) return false;
+    const HWND main = app->MainWindow();
+    const HWND combo = main ? GetDlgItem(main, panel::kMainComboModel) : nullptr;
+    if (!main || !combo || !IsWindow(combo)) return false;
+    const auto hwnd = static_cast<HWND>(hwndPtr);
+    const auto hits = ViewportHits(app, hwnd, clientX, clientY);
+    if (hits.empty()) return false;
+    const auto* hit = ChooseViewportHit(app, hwnd, clientX, clientY, hits);
+    if (!hit || app->PlaybackActive()) return false;
+    ApplyPickedModelSlot(app, combo, main, hit->slot);
     return true;
 }
 

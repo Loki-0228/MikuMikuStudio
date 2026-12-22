@@ -249,6 +249,11 @@ bool ResetAppState(MMDApp* app) {
     // pair again.
     app->ViewOffsetX() = 0.0f;
     app->ViewOffsetY() = 0.0f;
+    app->state.followCameraEnabled = 0;
+    CheckMenuItem(GetMenu(hwnd), 0xF7, 0u);
+    SendMessageA(GetDlgItem(hwnd, panel::kFollowCameraCheckbox), BM_SETCHECK, 0, 0);
+    if (HWND floating = app->FloatingWindow(); floating && floating != hwnd)
+        SendMessageA(GetDlgItem(floating, panel::kFollowCameraCheckbox), BM_SETCHECK, 0, 0);
     app->state.accessoryRenderSplitOrder = 1;
     app->CurrentFrame() = 0;
     app->CameraDistance() = -45.0f;

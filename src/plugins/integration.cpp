@@ -432,6 +432,7 @@ void NotifyProjectClosedEvent(MMDApp* app) {
 }
 void NotifyLanguageChangedEvent(MMDApp* app) {
     if (!manager || owner != app) return;
+    if (ui) ui->Refresh();
     MmsCodeEventV1 payload{Header<MmsCodeEventV1>(), app->EnglishUI(), 0};
     QueueBusinessEvent(app, MMS_EVENT_LANGUAGE_CHANGED, 1, &payload, sizeof(payload));
 }

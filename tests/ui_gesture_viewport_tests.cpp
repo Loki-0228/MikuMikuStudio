@@ -16,6 +16,10 @@
 #include <cstring>
 #include <memory>
 
+namespace mikumikustudio {
+void ConsumeRightButtonDrag(MMDApp* app);
+}
+
 using namespace mikumikustudio;
 namespace {
 int failures;
@@ -115,6 +119,58 @@ void Exercise(MMDApp* app, HWND combo, Triangle& front) {
     Check(input.Send(MMS_UI_GESTURE_BEGIN, 68, 85) && input.Send(MMS_UI_GESTURE_UPDATE, 113, 115) &&
           !zoom.Same(Frame(app)) && input.Send(MMS_UI_GESTURE_CANCEL, 113, 115) && zoom.Same(Frame(app)),
           "empty-space drag orbits and cancel returns to committed zoom");
+    const auto yawBefore = app->CameraYaw(), pitchBefore = app->CameraPitch();
+    const auto inputActiveBefore = app->ViewportInputActive();
+    const auto rightButtonBefore = app->state.rightMouseButtonState;
+    const auto prevMouseX = app->PreviousMouseX(), prevMouseY = app->PreviousMouseY();
+    const auto mouseX = app->MouseX(), mouseY = app->MouseY();
+    app->ViewportInputActive() = 1;
+    app->state.rightMouseButtonState = 3;
+    app->PreviousMouseX() = 200;
+    app->PreviousMouseY() = 200;
+    app->MouseX() = 225;
+    app->MouseY() = 210;
+    ConsumeRightButtonDrag(app);
+    const auto afterRightDrag = Frame(app);
+    ViewportObservation kept{};
+    Check(ReadViewportObservation(app, kept) &&
+          Near(afterRightDrag.projection._11, zoom.projection._11) &&
+          Near(afterRightDrag.projection.m[offsetRow][0], zoom.projection.m[offsetRow][0]) &&
+          Near(afterRightDrag.projection.m[offsetRow][1], zoom.projection.m[offsetRow][1]) &&
+          app->CameraYaw() != yawBefore && app->CameraPitch() != pitchBefore,
+          "right-click orbit preserves touchpad pan and zoom");
+    app->CameraYaw() = yawBefore;
+    app->CameraPitch() = pitchBefore;
+    app->ViewportInputActive() = inputActiveBefore;
+    app->state.rightMouseButtonState = rightButtonBefore;
+    app->PreviousMouseX() = prevMouseX;
+    app->PreviousMouseY() = prevMouseY;
+    app->MouseX() = mouseX;
+    app->MouseY() = mouseY;
+    // Simulate an external authored camera change (e.g. keyframe/preset)
+    // invalidating the observation, followed by a right-click drag which must
+    // not resurrect the stale observation.
+    app->CameraYaw() = yawBefore + 0.1f;
+    Check(!ReadViewportObservation(app, kept), "external camera edit invalidates observation");
+    app->ViewportInputActive() = 1;
+    app->state.rightMouseButtonState = 3;
+    app->PreviousMouseX() = 200;
+    app->PreviousMouseY() = 200;
+    app->MouseX() = 210;
+    app->MouseY() = 205;
+    ConsumeRightButtonDrag(app);
+    Check(!ReadViewportObservation(app, kept), "right-click drag does not resurrect invalidated observation");
+    app->CameraYaw() = yawBefore;
+    app->CameraPitch() = pitchBefore;
+    app->ViewportInputActive() = inputActiveBefore;
+    app->state.rightMouseButtonState = rightButtonBefore;
+    app->PreviousMouseX() = prevMouseX;
+    app->PreviousMouseY() = prevMouseY;
+    app->MouseX() = mouseX;
+    app->MouseY() = mouseY;
+    // Re-apply a pinch/pan and verify explicit reset still clears it.
+    Check(input.Send(MMS_UI_GESTURE_BEGIN, 192, 264, 320, 264) &&
+          input.Send(MMS_UI_GESTURE_END, 160, 320, 416, 320), "re-apply pan and pinch for reset");
     Check(ResetViewportObservation(app) && initial.Same(Frame(app)) && !ResetViewportObservation(app),
           "explicit reset returns to authored view");
     Check(app->CameraYaw() == 0 && app->CameraPitch() == 0 && app->CameraDistance() == -10 &&

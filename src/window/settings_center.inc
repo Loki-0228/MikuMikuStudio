@@ -18,7 +18,7 @@ constexpr int navId = 601, headerTitleId = 602, headerDescId = 603, footerHintId
 constexpr UINT guideOpacity = 60001, keysEdit = 60002, keysImport = 60003,
     keysExport = 60004, settingsImport = 60005, settingsExport = 60006, legIkPole = 60007,
     silhouetteHull = 60009, multiKeyBatchDrag = 60010, modelComboViewportPick = 60011,
-    videoExportFrameProgress = 60013;
+    videoExportFrameProgress = 60013, shortcutViewportPickBone = 60014;
 
 struct Caption { const wchar_t* zh; const wchar_t* en; const wchar_t* ja; };
 const wchar_t* Local(MMDApp* app, Caption text) {
@@ -258,6 +258,12 @@ void RefreshPage(HWND dlg, CenterState& state) {
             L"Insert [Viewport Pick] in model dropdowns",
             L"モデル選択に [ビューポート吸取] を表示"}, 1);
         if (viewport_corner_settings::ModelComboViewportPickEnabled())
+            allRows.back().flags |= MFS_CHECKED;
+        AddRow(allRows, state.app, shortcutViewportPickBone,
+            {L"快捷键视口吸取骨骼（关闭时吸取并切换物体）",
+             L"Shortcut viewport pick selects bone (off: pick and switch model)",
+             L"ショートカット吸取でボーンを選択（オフ時はモデルを切替）"}, 1);
+        if (viewport_corner_settings::ShortcutViewportPickBoneEnabled())
             allRows.back().flags |= MFS_CHECKED;
         AddRow(allRows, state.app, videoExportFrameProgress, {L"视频导出显示单帧进度条",
             L"Show single-frame progress bar during video export",
@@ -525,6 +531,13 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 MessageBoxW(dlg, Local(state->app, {L"未能保存模型下拉框视口吸取入口设置。",
                     L"Could not save the model dropdown viewport pick setting.",
                     L"モデル選択のビューポート吸取設定を保存できませんでした。"}), Local(state->app, title), MB_OK | MB_ICONERROR);
+            }
+        } else if (row.command == shortcutViewportPickBone) {
+            if (!viewport_corner_settings::SetShortcutViewportPickBoneEnabled(IsDlgButtonChecked(dlg, id) == BST_CHECKED)) {
+                CheckDlgButton(dlg, id, viewport_corner_settings::ShortcutViewportPickBoneEnabled() ? BST_CHECKED : BST_UNCHECKED);
+                MessageBoxW(dlg, Local(state->app, {L"未能保存快捷键视口吸取模式设置。",
+                    L"Could not save the shortcut viewport pick mode setting.",
+                    L"ショートカットのビューポート吸取モード設定を保存できませんでした。"}), Local(state->app, title), MB_OK | MB_ICONERROR);
             }
         } else if (row.command == videoExportFrameProgress) {
             if (!viewport_corner_settings::SetVideoExportFrameProgressEnabled(IsDlgButtonChecked(dlg, id) == BST_CHECKED)) {

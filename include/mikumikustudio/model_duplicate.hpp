@@ -37,6 +37,7 @@ struct ModelLinkEntry {
 #if !MMD_ORIGINAL_PROFILE
 bool HandleContextMenu(MMDApp* app, void* targetHwnd, std::intptr_t lParam) noexcept;
 bool HandleViewportSurfacePick(MMDApp* app, void* hwnd, int clientX, int clientY) noexcept;
+bool HandleViewportShortcutModelPick(MMDApp* app, void* hwnd, int clientX, int clientY) noexcept;
 void InstallModelComboViewportPickHook(MMDApp* app, void* comboHwnd) noexcept;
 bool IsViewportModelPickPending() noexcept;
 void CancelViewportModelPick() noexcept;
@@ -63,6 +64,7 @@ void ShowSurfaceAttachDialog(MMDApp* app) noexcept;
 #else
 inline bool HandleContextMenu(MMDApp*, void*, std::intptr_t) noexcept { return false; }
 inline bool HandleViewportSurfacePick(MMDApp*, void*, int, int) noexcept { return false; }
+inline bool HandleViewportShortcutModelPick(MMDApp*, void*, int, int) noexcept { return false; }
 inline void InstallModelComboViewportPickHook(MMDApp*, void*) noexcept {}
 inline bool IsViewportModelPickPending() noexcept { return false; }
 inline void CancelViewportModelPick() noexcept {}

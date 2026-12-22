@@ -386,6 +386,7 @@ void HandleViewportToolRelease(MMDApp*);
 void ReleaseLeftButtonState(MMDApp* app, bool physicallyHeld);
 void HandleViewportRightDoubleClick(MMDApp*);
 void HandleViewportBonePress(MMDApp*, bool additive);
+bool PickBoneAtViewportPoint(MMDApp*, int clientX, int clientY);
 void MouseInteractionEnd(MMDApp*);                // mouse position update
 void ModeRotate(MMDApp*, int axis);               // modes 1..3 view-axis bone rotation
 void ModeTranslate(MMDApp*, int axis);            // modes 4..6 local-axis bone rotation

@@ -12,6 +12,7 @@ class MMDApp;
 namespace nvidia_antialias_menu {
 inline constexpr unsigned kInstallCommand = 34920;
 inline constexpr unsigned kUninstallCommand = 34921;
+void RefreshMenu(MMDApp* app);
 bool HandleMessage(MMDApp* app, UINT message, WPARAM wp, LPARAM lp);
 }
 }

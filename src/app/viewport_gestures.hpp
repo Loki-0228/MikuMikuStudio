@@ -18,6 +18,8 @@ struct ViewportObservation {
     float yaw{}, pitch{}, x{}, y{}, zoom{1};
 };
 bool ReadViewportObservation(MMDApp*, ViewportObservation&) noexcept;
+bool ViewportObservationCurrent(MMDApp*) noexcept;
+void UpdateViewportObservationSource(MMDApp*) noexcept;
 void SetupFrameWorldTransform(MMDApp*, const ViewportObservation*);
 
 namespace model_duplicate {

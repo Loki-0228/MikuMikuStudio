@@ -416,7 +416,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (!audioPress && pickInput.BeginLeft(s, hwnd, wParam, lParam)) return 0;
     }
 #endif
-    if (msg == WM_INITMENU) { plugin_menu::Refresh(app); plugins::Refresh(app); }
+    if (msg == WM_INITMENU) { plugin_menu::Refresh(app); plugins::Refresh(app); nvidia_antialias_menu::RefreshMenu(app); }
     // Opening a submenu of the displayed Help popup must leave that popup as it
     // was drawn. Restoring its parked settings rows here re-lays the visible
     // menu out in its long form before the submenu appears.

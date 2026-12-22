@@ -39,6 +39,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "mikumikustudio/bottom_panel_resize.hpp"
 #include "ui_controls.inc"
 
 namespace mikumikustudio {
@@ -632,6 +633,9 @@ void LocalizeUI(MMDApp* app) {
     // actually in (the box-select state has its own wording) and re-derives the
     // four check states from MMDApp::EditMode().
     RefreshBoneModePanel(app);
+    if (!build_profile::original && s.MainWindow()) {
+        ResizeBottomPanelControls(app);
+    }
 }
 
 }  // namespace mikumikustudio

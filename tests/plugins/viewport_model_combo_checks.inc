@@ -175,6 +175,14 @@ void TestViewportModelCombo(bool remap) {
     app->ViewportRect() = {200, 100, 600, 400};
     auto* previous = g_Block;
     g_Block = app.get();
+    // Alt+Right-Click is unset by default on first launch.
+    if (!remap) {
+        CHECK(shortcut_settings::SurfacePickChord() == 0);
+    }
+    const WORD altRightChord = MAKEWORD(VK_RBUTTON, HOTKEYF_ALT);
+    CHECK(system_settings::WriteSection("shortcuts", R"({"viewport.surfacePick":)" + std::to_string(altRightChord) + "}") == system_settings::Result::Ok);
+    shortcut_settings::Reload();
+    CHECK(shortcut_settings::SurfacePickChord() == altRightChord);
     for (bool floating : {false, true}) {
         app->FloatingWindow() = floating ? observed.window : nullptr;
         const auto dispatch = floating ? MicWndProc : MainWndProc;
@@ -262,42 +270,82 @@ void TestViewportModelCombo(bool remap) {
             dispatch(observed.window, WM_RBUTTONUP, 0, MAKELPARAM(x, 160));
             CHECK(GetCapture() != observed.window);
         };
+        const auto mode = app->EditMode();
+        const auto checkModelSwitchedWithoutSelectMode = [&](int expectedRow, ViewportEditMode expectedMode) {
+            CHECK(GetCapture() != observed.window);
+            CHECK(app->CameraYaw() == 0.f);
+            CHECK(observed.changes == 1 && observed.row == expectedRow);
+            CHECK(app->EditMode() == expectedMode);
+            CHECK(bone.trans[1] == 0.f && !first.physicsState[0] && history.UndoCount() == 0);
+        };
+        // Default shortcut pick switches to the clicked model without forcing Select mode.
+        CHECK(!viewport_corner_settings::ShortcutViewportPickBoneEnabled());
+        app->EditMode() = ViewportEditMode::None;
+        for (UINT message : {WM_RBUTTONDOWN, WM_RBUTTONDBLCLK}) {
+            observed.changes = 0;
+            observed.row = -1;
+            app->SetSelectedModelSlot(7);
+            app->EditMode() = ViewportEditMode::None;
+            pressRight(message, true);
+            CHECK(app->EditMode() == ViewportEditMode::None && GetCapture() == observed.window);
+            dispatch(observed.window, WM_MOUSEMOVE, MK_RBUTTON, MAKELPARAM(360, 160));
+            releaseRight();
+            checkModelSwitchedWithoutSelectMode(2, ViewportEditMode::None);
+        }
+        // In bone pick mode, shortcut pick selects a bone even without Select mode active.
+        CHECK(viewport_corner_settings::SetShortcutViewportPickBoneEnabled(true));
+        observed.changes = 0;
+        app->SetSelectedModelSlot(7);
+        app->EditMode() = ViewportEditMode::None;
+        unsigned char boneSel[2]{};
+        std::uint32_t boneKeyIdx[2]{};
+        std::uint32_t morphKeyIdx[2]{};
+        first.m->boneSelection = boneSel;
+        first.m->boneKeyIndices = boneKeyIdx;
+        first.m->morphKeyIndices = morphKeyIdx;
+        first.m->selectedBone = -1;
+        first.bones[0].flags |= mdl::kBoneFlagVisible;
+        first.bones[0].type = mdl::BoneType::RotateMove;
+        first.bones[0].selState = 359;
+        first.bones[0].selState2 = 160;
+        pressRight(WM_RBUTTONDOWN, true);
+        releaseRight(359);
+        CHECK(app->EditMode() == ViewportEditMode::None && first.m->selectedBone == 0 && boneSel[0] == 1);
+        CHECK(bone.trans[1] == 0.f && history.UndoCount() == 0 && observed.changes == 0);
+        first.m->boneSelection = nullptr;
+        first.m->boneKeyIndices = nullptr;
+        first.m->morphKeyIndices = nullptr;
+        CHECK(viewport_corner_settings::SetShortcutViewportPickBoneEnabled(false));
+        app->EditMode() = mode;
+        app->SetSelectedModelSlot(7);
+        first.m->selectedBone = 0;
         const auto checkAttachment = [&] {
             CHECK(GetCapture() != observed.window);
             CHECK(app->CameraYaw() == 0.f);
-            CHECK(std::fabs(bone.trans[0]) < .0001f && std::fabs(bone.trans[1] + .75f) < .0001f &&
-                  std::fabs(bone.trans[2] - 1.f) < .0001f);
-            CHECK(first.physicsState[0] && history.UndoCount() == 1);
-            CHECK(history.History(false) == MMS_OK && bone.trans[1] == 0.f && !first.physicsState[0]);
-            CHECK(history.History(true) == MMS_OK && std::fabs(bone.trans[1] + .75f) < .0001f);
-            CHECK(history.History(false) == MMS_OK && bone.trans[1] == 0.f);
+            CHECK(observed.changes == 1 && observed.row == 2);
+            CHECK(app->EditMode() == mode);
         };
-        // Windows substitutes DBLCLK for the second DOWN in a rapid pair.
-        const auto mode = app->EditMode();
-        for (UINT message : {WM_RBUTTONDOWN, WM_RBUTTONDBLCLK}) {
-            pressRight(message, true);
-            CHECK(app->EditMode() == mode && GetCapture() == observed.window);
-            dispatch(observed.window, WM_MOUSEMOVE, MK_RBUTTON, MAKELPARAM(360, 160));
-            releaseRight();
-            checkAttachment();
-        }
         for (WPARAM modifiers : {0, MK_CONTROL, MK_SHIFT}) {
+            observed.changes = 0;
+            app->SetSelectedModelSlot(7);
             pressRight(WM_RBUTTONDOWN, modifiers != 0, modifiers);
             releaseRight(359);
-            CHECK(bone.trans[1] == 0.f && !first.physicsState[0] && history.UndoCount() == 0);
+            CHECK(observed.changes == 0 && bone.trans[1] == 0.f && !first.physicsState[0] && history.UndoCount() == 0);
         }
+        observed.changes = 0;
         pressRight(WM_RBUTTONDOWN, true);
         dispatch(observed.window, WM_MOUSEMOVE, MK_RBUTTON, MAKELPARAM(369, 160));
         CHECK(std::fabs(app->CameraYaw() + .1f) < .0001f);
         // Returning to the target after crossing the drag threshold stays a drag.
         releaseRight();
         CHECK(std::fabs(app->CameraYaw() + .01f) < .0001f && history.UndoCount() == 1);
-        CHECK(bone.trans[1] == 0.f && !first.physicsState[0]);
+        CHECK(observed.changes == 0 && bone.trans[1] == 0.f && !first.physicsState[0]);
         CHECK(history.History(false) == MMS_OK && app->CameraYaw() == 0.f);
+        observed.changes = 0;
         pressRight(WM_RBUTTONDOWN, true);
         dispatch(observed.window, WM_KEYDOWN, VK_ESCAPE, 0);
         releaseRight();
-        CHECK(bone.trans[1] == 0.f && history.UndoCount() == 0);
+        CHECK(observed.changes == 0 && bone.trans[1] == 0.f && history.UndoCount() == 0);
         pressRight(WM_RBUTTONDBLCLK, false);
         CHECK(app->EditMode() != mode);
         app->EditMode() = mode;
@@ -311,7 +359,7 @@ void TestViewportModelCombo(bool remap) {
             const auto unchanged = [&] {
                 CHECK(GetCapture() != observed.window && app->EditMode() == mode);
                 CHECK(!app->BoneBoxSelectionActive() && first.m->selectedBone == 0);
-                CHECK(bone.trans[1] == 0.f && !first.physicsState[0] && history.UndoCount() == 0);
+                CHECK(observed.changes == 0 && bone.trans[1] == 0.f && !first.physicsState[0] && history.UndoCount() == 0);
             };
             struct Gesture { WORD chord; WPARAM modifiers; int key; };
             const Gesture gestures[] = {
@@ -343,6 +391,8 @@ void TestViewportModelCombo(bool remap) {
                 unchanged();
                 // Sample the chord on press, then release the key before or after the mouse.
                 for (bool keyFirst : {false, true}) {
+                    observed.changes = 0;
+                    observed.row = -1;
                     mouse(keyFirst ? twice : down, held, gesture.key, 359);
                     CHECK(GetCapture() == observed.window && !app->BoneBoxSelectionActive());
                     CHECK(bone.trans[1] == 0.f && history.UndoCount() == 0);
@@ -352,6 +402,7 @@ void TestViewportModelCombo(bool remap) {
                     checkAttachment();
                 }
                 if (gesture.key == VK_SHIFT) {
+                    observed.changes = 0;
                     app->EditMode() = ViewportEditMode::Bone;
                     mouse(down, held, gesture.key, 359);
                     mouse(WM_MOUSEMOVE, held, gesture.key, 369);
@@ -367,6 +418,8 @@ void TestViewportModelCombo(bool remap) {
         app->CameraKeys() = nullptr;
     }
     app->FloatingWindow() = nullptr;
+    CHECK(system_settings::WriteSection("shortcuts", R"({"viewport.surfacePick":0})") == system_settings::Result::Ok);
+    shortcut_settings::Reload();
     g_Block = previous;
     app->Renderer() = nullptr;
     device->Release();

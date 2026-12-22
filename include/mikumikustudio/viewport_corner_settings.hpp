@@ -23,6 +23,8 @@ bool MultiKeyBatchDragEnabled() noexcept;
 bool SetMultiKeyBatchDragEnabled(bool enabled) noexcept;
 bool ModelComboViewportPickEnabled() noexcept;
 bool SetModelComboViewportPickEnabled(bool enabled) noexcept;
+bool ShortcutViewportPickBoneEnabled() noexcept;
+bool SetShortcutViewportPickBoneEnabled(bool enabled) noexcept;
 bool VideoExportFrameProgressEnabled() noexcept;
 bool SetVideoExportFrameProgressEnabled(bool enabled) noexcept;
 int GuideOpacity();

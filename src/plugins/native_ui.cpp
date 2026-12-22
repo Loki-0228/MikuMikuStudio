@@ -1,5 +1,6 @@
 #include "native_ui.hpp"
 #include "native_ui_catalog.hpp"
+#include "localization_service.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "ui_input.hpp"
 #endif
@@ -136,6 +137,18 @@ struct NativeUi::Impl {
         for (const auto& mount : mounts) if (window && mount.window == window) return &mount;
         return nullptr;
     }
+    static const wchar_t* PluginsMenuLabel() noexcept {
+        const std::string code = GlobalLocalizationService().CurrentLanguage();
+        if (code.size() >= 2 && code[0] == 'z' && code[1] == 'h') return L"插件 (&P)";
+        if (code.size() >= 2 && code[0] == 'j' && code[1] == 'a') return L"プラグイン (&P)";
+        return L"Plugins (&P)";
+    }
+    static const wchar_t* MoreLabel() noexcept {
+        const std::string code = GlobalLocalizationService().CurrentLanguage();
+        if (code.size() >= 2 && code[0] == 'z' && code[1] == 'h') return L"更多";
+        if (code.size() >= 2 && code[0] == 'j' && code[1] == 'a') return L"その他";
+        return L"More";
+    }
     void DestroyNativeWindows() noexcept {
         if (IsWindow(tooltip)) DestroyWindow(tooltip);
         if (IsWindow(workspace)) DestroyWindow(workspace);
@@ -169,7 +182,7 @@ struct NativeUi::Impl {
             CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, main, nullptr, wc.hInstance, nullptr);
         if (!tooltip) throw std::runtime_error("plugin tooltip window");
         SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, 0, 480);
-        overflowButton = CreateWindowExW(0, L"BUTTON", L"更多", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        overflowButton = CreateWindowExW(0, L"BUTTON", MoreLabel(), WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
             0, 0, 0, 0, toolbar, nullptr, wc.hInstance, nullptr);
         if (!overflowButton) throw std::runtime_error("plugin overflow button");
         SendMessageW(overflowButton, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
@@ -1305,10 +1318,19 @@ struct NativeUi::Impl {
                     }
                 }
                 MENUITEMINFOW item{sizeof(item)}; item.fMask = MIIM_SUBMENU | MIIM_STRING | MIIM_DATA;
-                item.hSubMenu = popup; item.dwTypeData = const_cast<wchar_t*>(L"插件 (&P)"); item.dwItemData = reinterpret_cast<ULONG_PTR>(this);
+                item.hSubMenu = popup; item.dwTypeData = const_cast<wchar_t*>(PluginsMenuLabel()); item.dwItemData = reinterpret_cast<ULONG_PTR>(this);
                 if (!InsertMenuItemW(root, insertAt, TRUE, &item)) throw std::runtime_error("plugin root menu publication");
             }
+        } else if (menu == root && popup) {
+            const int pos = Position();
+            if (pos >= 0) {
+                MENUITEMINFOW item{sizeof(item)};
+                item.fMask = MIIM_STRING;
+                item.dwTypeData = const_cast<wchar_t*>(PluginsMenuLabel());
+                SetMenuItemInfoW(root, static_cast<UINT>(pos), TRUE, &item);
+            }
         }
+        if (overflowButton) SetWindowTextW(overflowButton, MoreLabel());
         if (!hasMenu && popup) Detach();
         if (popup) Menu(popup, reinterpret_cast<ULONG_PTR>(this), "mms.menu.plugins");
         std::vector<RefreshPresentation> targets; targets.reserve(menuStates.size());

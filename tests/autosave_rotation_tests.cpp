@@ -6,10 +6,18 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <stdexcept>
 #include <string>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winioctl.h>
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -131,6 +139,56 @@ void CheckJournalBoundary() {
         Check(!JournalAbsent(journal), "a live journal symlink is not absence");
         fs::remove(journal);
     }
+
+#ifdef _WIN32
+    {
+        const auto targetDir = fs::canonical(scratch.path) / L"junction-target";
+        const auto junctionDir = fs::canonical(scratch.path) / L"junction-parent";
+        Check(CreateDirectoryW(targetDir.c_str(), nullptr) != FALSE, "create junction target directory");
+        Check(CreateDirectoryW(junctionDir.c_str(), nullptr) != FALSE, "create junction parent directory");
+        struct Header {
+            DWORD tag;
+            WORD length, reserved, substituteOffset, substituteLength, displayOffset, displayLength;
+        };
+        static_assert(sizeof(Header) == 16);
+        const std::wstring display = targetDir.native(), substitute = L"\\??\\" + display;
+        const auto subBytes = substitute.size() * sizeof(wchar_t), displayBytes = display.size() * sizeof(wchar_t);
+        std::vector<unsigned char> data(sizeof(Header) + subBytes + displayBytes + 2 * sizeof(wchar_t));
+        const Header header{IO_REPARSE_TAG_MOUNT_POINT, WORD(data.size() - 8), 0, 0, WORD(subBytes),
+                            WORD(subBytes + sizeof(wchar_t)), WORD(displayBytes)};
+        std::memcpy(data.data(), &header, sizeof(header));
+        std::memcpy(data.data() + sizeof(header), substitute.data(), subBytes);
+        std::memcpy(data.data() + sizeof(header) + header.displayOffset, display.data(), displayBytes);
+        HANDLE jh = CreateFileW(junctionDir.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        Check(jh != INVALID_HANDLE_VALUE, "open junction directory for reparse point");
+        DWORD done = 0;
+        const BOOL linkedOk = DeviceIoControl(jh, FSCTL_SET_REPARSE_POINT, data.data(), DWORD(data.size()),
+            nullptr, 0, &done, nullptr);
+        CloseHandle(jh);
+        Check(linkedOk != FALSE, "connect NTFS junction parent fixture");
+
+        std::error_code jError;
+        const auto directUnderJunction = JournalPath(junctionDir / "saved.pmm");
+        Check(!JournalAbsent(directUnderJunction, jError) && jError == std::errc::permission_denied,
+            "a journal path directly inside a parent directory junction is not absence");
+        bool jThrew = false;
+        try { (void)JournalAbsent(directUnderJunction); }
+        catch (const fs::filesystem_error& e) { jThrew = e.code() == std::errc::permission_denied; }
+        Check(jThrew, "recovery throws on a journal path inside a parent directory junction");
+
+        jError.clear();
+        const auto nestedUnderJunction = JournalPath(junctionDir / "missing" / "saved.pmm");
+        Check(!JournalAbsent(nestedUnderJunction, jError) && jError == std::errc::permission_denied,
+            "a nested missing journal path under a parent directory junction is not absence");
+
+        Check(RemoveDirectoryW(junctionDir.c_str()) != FALSE, "remove NTFS junction fixture");
+        Check(CreateDirectoryW(junctionDir.c_str(), nullptr) != FALSE, "replace junction with normal directory");
+        jError.clear();
+        Check(JournalAbsent(directUnderJunction, jError) && !jError,
+            "a normal parent directory allows absence confirmation");
+    }
+#endif
 
     Check(JournalAbsent(journal), "normal operation can resume once the journal is gone");
 }

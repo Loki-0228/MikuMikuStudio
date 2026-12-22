@@ -78,6 +78,9 @@
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/native_viewport_history.hpp"
 #include "../plugins/native_history_commands.hpp"
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+#include "viewport_gestures.hpp"
+#endif
 
 namespace mikumikustudio {
 
@@ -360,6 +363,17 @@ void ConsumeRightButtonDrag(MMDApp* app) {
     if (plugins::BoundNativePoseHistory(app) &&
         !plugins::AllowViewportCameraPreview(*app, WM_RBUTTONDOWN)) return;
 #endif
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    struct ViewportObservationSync {
+        MMDApp* app{};
+        bool active{};
+        explicit ViewportObservationSync(MMDApp* target) noexcept
+            : app(target), active(ViewportObservationCurrent(target)) {}
+        ~ViewportObservationSync() noexcept {
+            if (active) UpdateViewportObservationSource(app);
+        }
+    } observationSync(app);
+#endif
     auto& state = app->state;
     const bool inputActive = app->ViewportInputActive() != 0;   // 0x9EDD1
     const bool modelMode = state.optflag[0] == 0;               // 0x2F8/0x328
@@ -370,6 +384,9 @@ void ConsumeRightButtonDrag(MMDApp* app) {
 
     if (state.rightMouseButtonState == 3 && inputActive) {      // 0x470BF5
         if (modelMode && BoneEditPathActive(app)) {             // 0x470C15..
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+            observationSync.active = false;
+#endif
             EnterBoneEditRefresh(app, /*hold=*/true, WM_RBUTTONDOWN); // 0x470C57..
             return;                 // bone path skips PostViewRefresh
         }
@@ -391,7 +408,12 @@ void ConsumeRightButtonDrag(MMDApp* app) {
                 static_cast<float>(dy) * kRotateScale;
         }
 #if !MMD_ORIGINAL_PROFILE
-        if (plugins::BoundNativePoseHistory(app) && !plugins::AcceptViewportCameraPreview(*app)) return;
+        if (plugins::BoundNativePoseHistory(app) && !plugins::AcceptViewportCameraPreview(*app)) {
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+            observationSync.active = false;
+#endif
+            return;
+        }
         if (plugins::BoundNativePoseHistory(app)) { PostViewRefresh(app); return; }
 #endif
         if (!modelMode && EffectiveCoordinateState(app) != 2)             // 0x470D3C

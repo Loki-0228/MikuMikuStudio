@@ -289,7 +289,14 @@ void InitSelectNavDialog(MMDApp* app, HWND hDlg) {  // was Sub466630, VA 0x00466
     model_duplicate::InstallModelComboViewportPickHook(app, combo673);
     // Dynamically add a bone-scoped external-parent key transfer button below the Apply button (630).
     constexpr int kTransferBoneKeysButtonId = 698;
-    if (!GetDlgItem(hDlg, kTransferBoneKeysButtonId)) {
+    const wchar_t* transferLabel = app->EnglishUI() == kUiChinese
+        ? L"迁移此骨骼全部关键帧到所选外部亲"
+        : app->EnglishUI() == kUiJapanese
+            ? L"このボーンの全キーを選択した外部親へ移行"
+            : L"Apply selected parent to all bone keys";
+    if (HWND existing = GetDlgItem(hDlg, kTransferBoneKeysButtonId)) {
+        SetWindowTextW(existing, transferLabel);
+    } else {
         if (HWND applyBtn = GetDlgItem(hDlg, panel::kOrderUpButton)) {
             RECT btnRc{}, dlgClient{}, dlgWin{};
             GetWindowRect(applyBtn, &btnRc);
@@ -305,12 +312,7 @@ void InitSelectNavDialog(MMDApp* app, HWND hDlg) {  // was Sub466630, VA 0x00466
                          dlgWin.right - dlgWin.left,
                          (dlgWin.bottom - dlgWin.top) + btnH + 14,
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-            const wchar_t* label = app->EnglishUI() == kUiChinese
-                ? L"迁移此骨骼全部关键帧到所选外部亲"
-                : app->EnglishUI() == kUiJapanese
-                    ? L"このボーンの全キーを選択した外部親へ移行"
-                    : L"Apply selected parent to all bone keys";
-            HWND newBtn = CreateWindowExW(0, L"BUTTON", label,
+            HWND newBtn = CreateWindowExW(0, L"BUTTON", transferLabel,
                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                                           12, newY, btnW, btnH, hDlg,
                                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(kTransferBoneKeysButtonId)),

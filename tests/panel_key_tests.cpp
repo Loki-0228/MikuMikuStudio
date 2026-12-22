@@ -52,6 +52,7 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/undo_storage.hpp"
+#include "../app/bone_hierarchy_select.hpp"
 
 static void Check(bool condition, const char* description) {
     if (!condition) {
@@ -674,6 +675,100 @@ void FrameLineInsertDelete() {
     std::puts("PASS defect 7: I/K insert and delete a keyed frame line");
 }
 
+void BoneHierarchySelection() {
+    // Tree: 0 -> 1 -> 2 -> 3, plus branch 1 -> 4, and isolated root 5.
+    Fixture fixture(6);
+    fixture.bones[0].parent = -1;
+    fixture.bones[1].parent = 0;
+    fixture.bones[2].parent = 1;
+    fixture.bones[3].parent = 2;
+    fixture.bones[4].parent = 1;
+    fixture.bones[5].parent = -1;
+
+    auto setSel = [&](std::initializer_list<int> indices, int active) {
+        std::fill(fixture.selection.begin(), fixture.selection.end(), 0);
+        for (int idx : indices) fixture.selection[static_cast<std::size_t>(idx)] = 1;
+        fixture.record->selectedBone = active;
+    };
+    auto expectSel = [&](std::initializer_list<int> indices, const char* msg) {
+        std::vector<unsigned char> expected(fixture.selection.size(), 0);
+        for (int idx : indices) expected[static_cast<std::size_t>(idx)] = 1;
+        Check(fixture.selection == expected, msg);
+    };
+
+    // 1. Replace child selection on branching node: 1 -> {2, 4}
+    setSel({1}, 1);
+    Check(mikumikustudio::bone_hierarchy::Select(fixture.record.get(), true, false),
+          "child replace on branching node reports change");
+    expectSel({2, 4}, "child replace selects all direct children");
+    Check(fixture.record->selectedBone == 2, "active bone moves to first target child");
+
+    // 2. Extend child selection: {1} -> {1, 2, 4}
+    setSel({1}, 1);
+    Check(mikumikustudio::bone_hierarchy::Select(fixture.record.get(), true, true),
+          "child extend reports change");
+    expectSel({1, 2, 4}, "child extend keeps current and adds all direct children");
+    Check(fixture.record->selectedBone == 1, "active bone stays when still selected");
+
+    // 3. Adjacent chain child replace: {0, 1} -> {1, 2, 4} (1 must NOT be cleared!)
+    setSel({0, 1}, 0);
+    Check(mikumikustudio::bone_hierarchy::Select(fixture.record.get(), true, false),
+          "adjacent chain child replace reports change");
+    expectSel({1, 2, 4}, "adjacent chain child replace preserves target that was initially selected");
+    Check(fixture.record->selectedBone == 1, "active bone moves to first target child");
+
+    // 4. Interval chain child replace: {0, 2} -> {1, 3}
+    setSel({0, 2}, 0);
+    Check(mikumikustudio::bone_hierarchy::Select(fixture.record.get(), true, false),
+          "interval chain child replace reports change");
+    expectSel({1, 3}, "interval chain child replace advances each selected bone");
+
+    // 5. Leaf bone preserved when selecting children: {2, 3} -> {3}
+    setSel({2, 3}, 2);
+    Check(mikumikustudio::bone_hierarchy::Select(fixture.record.get(), true, false),
+          "mixed leaf child replace reports change");
+    expectSel({3}, "leaf bone stays selected when selecting children");
+
+    // 6. Isolated leaf-only bone: {5} -> {5} (no change)
+    setSel({5}, 5);
+    Check(!mikumikustudio::bone_hierarchy::Select(fixture.record.get(), true, false),
+          "isolated bone child replace is a no-op");
+    expectSel({5}, "isolated bone stays selected on child replace");
+
+    // 7. Adjacent chain parent replace: {1, 2} -> {0, 1} (1 must NOT be cleared!)
+    setSel({1, 2}, 2);
+    Check(mikumikustudio::bone_hierarchy::Select(fixture.record.get(), false, false),
+          "adjacent chain parent replace reports change");
+    expectSel({0, 1}, "adjacent chain parent replace preserves target that was initially selected");
+    Check(fixture.record->selectedBone == 0, "active bone moves to first target parent");
+
+    // 8. Parent extend: {2, 4} -> {1, 2, 4}
+    setSel({2, 4}, 2);
+    Check(mikumikustudio::bone_hierarchy::Select(fixture.record.get(), false, true),
+          "parent extend reports change");
+    expectSel({1, 2, 4}, "parent extend keeps current and adds parent");
+
+    // 9. Root bone preserved when selecting parents: {0, 1} -> {0}
+    setSel({0, 1}, 1);
+    Check(mikumikustudio::bone_hierarchy::Select(fixture.record.get(), false, false),
+          "mixed root parent replace reports change");
+    expectSel({0}, "root bone stays selected when selecting parents");
+
+    // 10. Invalid parent indices (out of range / self-parent) are safely ignored.
+    fixture.bones[5].parent = 99;
+    setSel({5}, 5);
+    Check(!mikumikustudio::bone_hierarchy::Select(fixture.record.get(), false, false),
+          "out-of-range parent is ignored");
+    expectSel({5}, "bone with out-of-range parent stays selected");
+
+    fixture.bones[5].parent = 5;
+    setSel({5}, 5);
+    Check(!mikumikustudio::bone_hierarchy::Select(fixture.record.get(), false, false),
+          "self-parent is ignored");
+    expectSel({5}, "bone with self-parent stays selected");
+    std::puts("PASS bone hierarchy selection (parent/child replace & extend)");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -694,8 +789,10 @@ int main(int argc, char** argv) {
     SelectedBoneKeyRemoval();
     std::puts("  case 4/5 初期化 selection set");
     InitializeSelectionSet();
-    std::puts("  case 5/5 frame-line insert/delete");
+    std::puts("  case 5/6 frame-line insert/delete");
     FrameLineInsertDelete();
+    std::puts("  case 6/6 bone hierarchy selection");
+    BoneHierarchySelection();
     std::puts("Panel and key regressions passed");
     return 0;
 }
