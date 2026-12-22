@@ -42,6 +42,7 @@
   2. 将独立 `1.0` 服务 `mms.render.dx12.readback`（`mms/dx12_readback.h`）与 `mms.render.dx9.export-context`（`mms/dx9_export_context.h`，不扩展既有帧表）正式合入 SDK 与宿主并通过契约；
   3. 确认 `DXFX12` 的参数连续性（`P03`）与设备丢失/复位（`D10`/`D11`）不再需要额外的宿主旧表改动。
 - 上述对接项合入并验证后，形成干净的同步提交点（Sync Point，当前消费切面指纹 `9f2ef8d221e3fb76…`，见 `build/dx9-export-context-20261202/sync-point.json`），**仅冻结 DXFX12 消费切面（27 个头文件 / 15 个 `1.0` 服务，清单见 `MME-RE-Native/docs/MME双后端目标.md`）**；其余 41+ 个非消费头文件（`edit.h`、`physics_*.h`、`evaluation.h`、`mesh_export.h`、`refresh*.h`、`settings.h`、`storage.h` 等）继续照常高频演进，不受阻塞。
+  - **2026-12-23 当前工作树复验**：原 `build/dx9-export-context-20261202/sync-point.json` 及 `MME-RE-Native/docs/` 当前不在磁盘（待确认下游仓库现行路径为 `MME-RE/` 或 `DXFX12/` 并重建同步点清单）；`sdk/mms/include/mms/` 现有 75 份头文件，其中 `scene.h`（`MmsSceneApiV1` 112 字节 / `MmsSceneEditApiV1` 72 字节）、`display_names.h`、`dx12_readback.h`、`dx9_export_context.h` 均在位。`build/modern`（Release）定向复验 6 项全部通过：`dx9_export_context_hardware`（8.96s）、`dx12_readback_hardware`（15.84s）、`plugin_abi_contract`（42.97s）、`scene_edit_source`（0.50s）、`scene_read_contract`（0.04s）、`scene_api_concurrency`（0.18s）。
 
 ### 3.2 切面冻结后的 ABI 演进红线
 - **新增能力优先拆独立 `1.0` 服务 ID**：遵循 `AGENTS.md` 禁止 `V1_1`/`V1_2` 与次版本回退的规范，同时不向已冻结的 `mms.render.dx9.*`、`mms.render.dx12.viewport/material`、`mms.scene` 等旧表零散追加字段；新增功能通过独立 `1.0` 服务 ID 扩展（如 `mms.render.dx12.readback`、`mms.scene.*` 独立服务），对未消费它的存量插件实现零 ABI 破坏与零重编返工。
