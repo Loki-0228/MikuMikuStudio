@@ -512,9 +512,18 @@ void CALLBACK GuideDialogTimer(HWND, UINT, UINT_PTR, DWORD) {
     if (!dialog) return;
     const HWND slider = GetDlgItem(dialog, 102);
     SendMessageW(slider, TBM_SETPOS, TRUE, 42);
+    const auto edit = GetDlgItem(dialog, 103);
+    InvalidateRect(edit, nullptr, FALSE);
     SendMessageW(dialog, WM_HSCROLL, TB_THUMBTRACK, reinterpret_cast<LPARAM>(slider));
+    Check(!IsWindowVisible(edit) || !GetUpdateRect(edit, nullptr, FALSE),
+          "opacity text finishes painting before the preview returns");
     Check(settings::GuideOpacity() == 42 && GetDlgItemInt(dialog, 103, nullptr, FALSE) == 42,
           "slider previews opacity and updates numeric input");
+#if !MMD_ORIGINAL_PROFILE
+    SendMessageW(slider, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    Check(settings::GuideOpacity() == 42 && GetDlgItemInt(dialog, 103, nullptr, FALSE) == 42 &&
+          SendMessageW(slider, TBM_GETPOS, 0, 0) == 42, "wheel leaves the guide opacity preview unchanged");
+#endif
     SetDlgItemTextW(dialog, 103, L"68");
     Check(settings::GuideOpacity() == 68 && SendMessageW(slider, TBM_GETPOS, 0, 0) == 68,
           "numeric input previews opacity and updates slider");

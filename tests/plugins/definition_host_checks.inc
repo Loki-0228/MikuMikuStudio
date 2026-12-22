@@ -1,8 +1,17 @@
-struct DefinitionIds { MmsId morph{},rigid{},shape{},joint{}; };
+struct DefinitionIds { MmsId morph{},rigid{},shape{},joint{},flip{},impulse{}; };
+#include "morph21_definition_checks.inc"
 DefinitionIds Definitions(MMDApp* app,const MmsSceneApiV1& api,MmsHandle handle,MmsObjectRef object,bool pmx) {
     auto& model=*mdl::Mdl(app->ModelSlot(0));MmsSpan span{},bones{},vertices{},materials{};
-    Check(api.readChannel(api.context,handle,object,MMS_CHANNEL_MORPHS,&span)==MMS_OK && span.count==(pmx?6u:2u),"typed morph definition count");
+    wchar_t option[2]{};
+    const bool morph21=GetEnvironmentVariableW(L"MMS_GEOMETRY_MORPH21",option,2)==1 && option[0]==L'1';
+    Check(api.readChannel(api.context,handle,object,MMS_CHANNEL_MORPHS,&span)==MMS_OK &&
+          span.count==(morph21?10u:pmx?6u:2u) && span.stride==sizeof(MmsMorphV1),"typed morph definition count");
     const auto* morphs=static_cast<const MmsMorphV1*>(span.data);DefinitionIds saved;saved.morph=morphs[0].id;
+    if(morph21) {
+        CheckMorph21Values(api,handle,object);
+        saved.flip=morphs[6].id;
+        saved.impulse=morphs[7].id;
+    }
     const auto& mesh=Channel<MmsMeshV1>(api,handle,object,MMS_CHANNEL_MESH);
     const auto vertex=static_cast<const MmsVertexV1*>(mesh.vertices.data)->sourceVertex;
     api.readChannel(api.context,handle,object,MMS_CHANNEL_BONES,&bones);

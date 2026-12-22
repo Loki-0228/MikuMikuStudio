@@ -15,6 +15,8 @@ root = Path(tempfile.mkdtemp(prefix='legacy-manifestless-', dir=build.parent))
 cases = []
 variants = [(f'v{i}', i, False, 'normal') for i in range(1, 5)]
 variants += [(f'array{i}', i, True, 'normal') for i in (3, 4)]
+variants += [('v3', 3, False, mode) for mode in ('process-owned', 'process-throw')]
+variants += [('array3', 3, True, 'bad-pair')]
 variants += [('multi', 4, False, mode) for mode in ('normal', 'bad-version', 'bad-factory', 'bad-pair')]
 for variant, abi, array, mode in variants:
     for layout in ('LEGACY/group', 'third-party'):
@@ -30,16 +32,21 @@ for variant, abi, array, mode in variants:
             shutil.copy2(source, candidate)
             if variant == 'multi':
                 shutil.copy2(build / 'Release/native_auto_dependency.dll', package / 'native_auto_dependency.dll')
-            if mode == 'bad-pair':
+            if mode in ('bad-pair', 'process-owned', 'process-throw'):
                 binary = candidate.read_bytes()
-                for name in (b'destroy2\0', b'destroy4\0'):
-                    assert name in binary
-                    binary = binary.replace(name, b'x' + name[1:])
+                # Keep the fixture's PE name table sorted for binary search.
+                names = (b'destroy2', b'destroy4') if variant == 'multi' else (
+                    b'destroyArray3' if array else b'destroy3',)
+                for name in names:
+                    assert name + b'\0' in binary
+                    binary = binary.replace(name + b'\0', name[:-1] + bytes([name[-1] - 1, 0]))
                 candidate.write_bytes(binary)
             env = os.environ.copy()
             for key in list(env):
                 if key.startswith('MMDFACADE_TEST_') or key in ('MMS_TEST_AUTOMATIC_VERSION', 'MMS_TEST_DEVICE_BRIDGE'):
                     env.pop(key)
+            if mode == 'process-throw':
+                env['MMDFACADE_TEST_OBSERVER_RESET_THROW'] = '1'
             if array:
                 env['MMDFACADE_TEST_PEER'] = '1'
             if mode in ('bad-version', 'bad-factory'):

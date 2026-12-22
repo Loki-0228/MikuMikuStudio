@@ -3,6 +3,8 @@
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/physics_scene.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/playback_timing.hpp"
+#include "../src/physics/physics_gravity.hpp"
 #include "../src/io/pmm_io_common.hpp"
 #include <btBulletDynamicsCommon.h>
 #include <array>
@@ -134,8 +136,101 @@ struct World {
     unsigned char* Raw() { return reinterpret_cast<unsigned char*>(model.get()); }
     btRigidBody* Body(int i) { return static_cast<btRigidBody*>(rigid[i].body); }
 };
+void GravitySteps() {
+    World fixture;
+    mdl::GravityKey start{}, end{};
+    start.direction[1] = -1.f;
+    start.acceleration = 9.8f;
+    start.noise = 2;
+    start.noiseEnabled = 1;
+    end = start;
+    end.frame = 30;
+    end.noise = 9;
+    end.direction[0] = 1;
+    const auto middle = physics_gravity::Between(start, end, 15);
+    Check(middle.noise == 5 && middle.direction[0] == .5f, "gravity interpolates direction and integer wind");
+    playback_timing::PhysicsClock clock;
+    float timer = 0;
+    physics_gravity::Step(fixture.world, middle, timer, .5f, &clock);
+    Check(clock.windSeed == 1 && timer == .5f, "wind threshold is strict");
+    physics_gravity::Step(fixture.world, middle, timer, .01f, &clock);
+    const auto wind = fixture.world.getGravity();
+    Check(clock.windSeed != 1 && timer == 0 && wind.length2() > 0, "wind uses private playback clock");
+    physics_gravity::Step(fixture.world, end, timer, .1f, &clock);
+    Check(fixture.world.getGravity() == wind, "gravity holds wind between updates");
+    start.noiseEnabled = 0;
+    physics_gravity::Step(fixture.world, start, timer, .1f, &clock);
+    Check(std::abs(fixture.world.getGravity().y()+98.f)<1e-4f, "disabled wind restores ordinary gravity");
+}
+#if !MMD_ORIGINAL_PROFILE
+void JointStretch() {
+    World fixture;
+    auto* first = fixture.Body(0);
+    auto* second = fixture.Body(1);
+    first->setMassProps(1, btVector3(1,1,1));
+    second->setMassProps(3, btVector3(1,1,1));
+    auto separate = [&] {
+        auto pose = btTransform::getIdentity();
+        first->setWorldTransform(pose);
+        pose.setOrigin(btVector3(10,0,0));
+        second->setWorldTransform(pose);
+        first->setLinearVelocity(btVector3(-3,2,0));
+        second->setLinearVelocity(btVector3(1,0,3));
+        second->setAngularVelocity(btVector3(4,0,0));
+    };
+    for (int reverse : {0,1}) {
+        separate();
+        fixture.joint.rigidA = reverse;
+        fixture.joint.rigidB = 1 - reverse;
+        ModelPhysicsReadback(fixture.Raw());
+        Check(std::abs(first->getWorldTransform().getOrigin().x()-6.f)<1e-5f &&
+              std::abs(second->getWorldTransform().getOrigin().x()-8.f)<1e-5f,
+              "stretch correction shares error by inverse mass in either joint order");
+        Check(std::abs(first->getLinearVelocity().x())<1e-5f &&
+              std::abs(second->getLinearVelocity().x())<1e-5f &&
+              first->getLinearVelocity().y()==2 && second->getLinearVelocity().z()==3 &&
+              second->getAngularVelocity().x()==4, "stretch removes only separating velocity");
+    }
+    separate();
+    first->setCollisionFlags(first->getCollisionFlags() | btCollisionObject::CF_KINEMATIC_OBJECT);
+    second->setLinearVelocity(btVector3(-5,0,0));
+    ModelPhysicsReadback(fixture.Raw());
+    Check(first->getWorldTransform().getOrigin().x()==0 && second->getWorldTransform().getOrigin().x()==2 &&
+          second->getLinearVelocity().x()==-5, "kinematic B stays put and closing motion is preserved");
+    separate();
+    second->setCollisionFlags(second->getCollisionFlags() | btCollisionObject::CF_KINEMATIC_OBJECT);
+    ModelPhysicsReadback(fixture.Raw());
+    Check(first->getWorldTransform().getOrigin().x()==0 && second->getWorldTransform().getOrigin().x()==10,
+          "two bone followers are not projected");
+}
+void DynamicReset() {
+    World fixture;
+    fixture.model->jointCount = 0;
+    mdl::BoneRecord center{};
+    center.matInit[0] = center.matInit[5] = center.matInit[10] = center.matInit[15] = 1;
+    center.matInit[12] = 6;
+    fixture.model->boneTable = &center;
+    fixture.model->boneCount = 1;
+    fixture.model->centerBone = 0;
+    auto* body = fixture.Body(0);
+    body->setMassProps(1, btVector3(1,2,4));
+    body->updateInertiaTensor();
+    fixture.rigid[0].mode = 1;
+    fixture.rigid[0].rotation[2] = 1.5707963268f;
+    ModelDynamicReseat(fixture.Raw());
+    Check(std::abs(body->getInvInertiaTensorWorld()[0][0]-.5f)<1e-5f,
+          "reset rotates inverse inertia before constraint solving");
+    auto pose = body->getWorldTransform();
+    pose.setOrigin(btVector3(std::numeric_limits<float>::quiet_NaN(), 0, 0));
+    body->setWorldTransform(pose);
+    ModelPhysicsReadback(fixture.Raw());
+    Check(std::abs(body->getWorldTransform().getOrigin().x()-6.f)<1e-5f,
+          "invalid unbound dynamic body uses center bone on recovery");
+}
+#endif
 void RigidPoses() {
     World f;
+    f.Body(0)->setCollisionFlags(f.Body(0)->getCollisionFlags() | btCollisionObject::CF_KINEMATIC_OBJECT);
     auto pose = btTransform::getIdentity(); pose.setOrigin(btVector3(3e20f,4e20f,0));
     f.Body(1)->setWorldTransform(pose);
     ModelPhysicsReadback(f.Raw());
@@ -203,6 +298,11 @@ void Benchmark() {
 int wmain(int argc,wchar_t** argv) {
     if(argc>1 && wcscmp(argv[1],L"--benchmark")==0) { Benchmark(); return 0; }
     ReadPoses(); RegisterPoses(); RigidPoses();
+    GravitySteps();
+#if !MMD_ORIGINAL_PROFILE
+    DynamicReset();
+    JointStretch();
+#endif
     if(argc>1)UserFile(argv[1]);
     std::printf("physics_pose_failures=%d\n",failures); return failures?1:0;
 }

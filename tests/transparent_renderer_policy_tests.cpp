@@ -21,8 +21,10 @@
 #include "mikumikustudio/d3d_wrapper.hpp"
 #include "mikumikustudio/d3d_object_guard.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
+#include "embedded_model_effect.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
 #include "mikumikustudio/transparent_peeling.hpp"
 #include "mikumikustudio/transparent_sort_cache.hpp"
@@ -328,9 +330,7 @@ struct Host {
         if (renderer->effect) { reinterpret_cast<IUnknown*>(renderer->effect)->Release(); renderer->effect=nullptr; }
         renderer->hdrTexture=nullptr;
         if (resource) {
-            void* errors=nullptr;
-            const HRESULT result=d3dx::Get().createEffectFromResA(device,nullptr,MAKEINTRESOURCEA(resource),nullptr,nullptr,0,nullptr,reinterpret_cast<void**>(&renderer->effect),&errors);
-            if(errors) reinterpret_cast<IUnknown*>(errors)->Release();
+            const HRESULT result=test::LoadModelEffect(device,resource,reinterpret_cast<void**>(&renderer->effect));
             Hr(result,"load actual embedded model effect resource"); Check(renderer->effect!=nullptr,"embedded effect exists");
             renderer->shaderModel3=resource==118; renderer->hdrTexture=white;
         }
@@ -479,6 +479,55 @@ void Install(Host& host, Model& a, Model& b) {
     host.app->ModelSlot(0)=reinterpret_cast<unsigned char*>(b.record.get());
     host.app->ModelSlot(1)=reinterpret_cast<unsigned char*>(a.record.get());
 }
+void RecorderMaximumCases(Host& host, Uploads& uploads, Draws& draws, bool pmx, int resource) {
+    // Use the host's real indexed draw path. Accept alternate runs so a
+    // recorded material and a declined material share one ordering scope.
+    static unsigned calls;
+    struct Hooks {
+        void* targets[2]{};
+        ~Hooks() {
+            for (auto* target : targets) if (target) {
+                MH_DisableHook(target);
+                MH_RemoveHook(target);
+            }
+        }
+    } hooks;
+    const auto hook = [&](unsigned i, auto target, decltype(target) callback) {
+        auto* address = reinterpret_cast<void*>(target);
+        Check(MH_CreateHook(address, reinterpret_cast<void*>(callback), nullptr) == MH_OK,
+              "install DX9 recorder probe");
+        hooks.targets[i] = address;
+        Check(MH_EnableHook(address) == MH_OK, "enable DX9 recorder probe");
+    };
+    hook(0, &plugins::RecordDx9Material,
+        +[](MMDApp* app, IDirect3DDevice9*, HRESULT (*submit)(void*), void* context,
+            const MmsDx9GeometryV1&, HRESULT& result, const float*, const D3DMATRIX*) noexcept {
+            if (!app || !app->ActiveRenderObject() ||
+                (app->ActiveRenderPass() != AccessoryRenderPass::FixedFunction &&
+                 app->ActiveRenderPass() != AccessoryRenderPass::Effect)) return false;
+            if (++calls % 2 == 0) return false;
+            result = submit(context);
+            return true;
+        });
+    hook(1, &plugins::HasDx9MaterialRecorder, +[](MMDApp*, IDirect3DDevice9*) noexcept { return true; });
+    auto a=MakeModel(host,pmx,pmx?65536:0,{.2f,.8f});
+    auto b=MakeModel(host,pmx,pmx?65552:16,{.4f,.6f});
+    Install(host,*a,*b);
+    const std::vector<Expected> local={{a.get(),1},{a.get(),0},{b.get(),1},{b.get(),0}};
+    const std::vector<Expected> global={{a.get(),1},{b.get(),1},{b.get(),0},{a.get(),0}};
+    host.app->TransparentMaterialSortPrecision()=TransparentSortPrecision::Maximum;
+    for(bool cross:{false,true,true,false}) {
+        host.app->TransparentSortCrossObjects()=cross;
+        calls=0;
+        uploads.Reset();
+        host.Frame(draws,uploads,resource);
+        Check(calls==4,"DX9 recorder must see each sorted run once without depth-peel replays");
+        CheckFaces(draws,cross?global:local,true);
+        SourceUnchanged(*a,pmx);
+        SourceUnchanged(*b,pmx);
+    }
+    host.Unbind();
+}
 void ScopeCases(Host& host, Uploads& uploads, Draws& draws, bool pmx, int resource) {
     auto a=MakeModel(host,pmx,pmx?65536:0,{.2f,.8f});
     auto b=MakeModel(host,pmx,pmx?65552:16,{.4f,.6f}); Install(host,*a,*b);
@@ -596,7 +645,10 @@ int main(int argc,char** argv) {
                             BucketCases(host,uploads,draws,pmx,resource);
                             TierCases(host,uploads,draws,pmx,resource);
                         }
-                        if(!visibilityOnly && !uvOnly) MaximumRendererChecks(host,uploads,draws,pmx,resource);
+                        if(!visibilityOnly && !uvOnly) {
+                            RecorderMaximumCases(host,uploads,draws,pmx,resource);
+                            MaximumRendererChecks(host,uploads,draws,pmx,resource);
+                        }
                         if(!maximumOnly && !uvOnly) VisibilityRendererChecks(host,uploads,draws,pmx,resource);
                     }
                     if(!maximumOnly && !visibilityOnly) UvRendererChecks(host,uploads,draws,resource);

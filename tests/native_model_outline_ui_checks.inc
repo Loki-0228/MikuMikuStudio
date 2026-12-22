@@ -71,6 +71,10 @@ void TextAndIdleHistory(){
 void RealGestures(){
     for(auto mode:{SharedHistory::RecordingMode::AllOperations,SharedHistory::RecordingMode::ExplicitOnly}){
         Fixture f;NativePoseTestBinding binding(*f.app,f.history);f.history.SetMode(mode);f.Open();
+        const auto position=SendMessageW(f.Slider(),TBM_GETPOS,0,0);
+        SendMessageW(f.Slider(),WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),0);
+        Check(SendMessageW(f.Slider(),TBM_GETPOS,0,0)==position&&model_outline_checks::Same(f.Value(),.625f)&&
+              !f.history.UndoCount()&&!f.app->SceneModified(),"wheel leaves outline width and history untouched");
         f.Down();f.Up();Check(model_outline_checks::Same(f.Value(),.625f)&&!f.history.UndoCount()&&!f.app->SceneModified(),
             "a press and release without moving preserves the unrounded model outline and redo");
         f.Down();f.Move(90);Check(f.Value()>.625f&&!f.history.UndoCount()&&!f.app->SceneModified()&&NativeModelOutlineDialogBlocks(*f.app),"native mouse move previews before any journal or dirty publication");

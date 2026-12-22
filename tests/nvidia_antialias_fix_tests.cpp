@@ -95,6 +95,8 @@ int main(int argc,char** argv){
         return state.available?0:77;
     }
     std::wstring error;
+    // Loading the intentionally malformed fixture must not open a system dialog.
+    SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
     const auto patch=std::filesystem::path(ModulePath()).parent_path()/kHelperName;
     Check(!std::filesystem::exists(patch),"test directory starts without a patch DLL");
     Check(!ShouldOfferInstall(),"missing patch hides installation");

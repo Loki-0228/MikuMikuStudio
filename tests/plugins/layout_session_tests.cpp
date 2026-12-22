@@ -33,6 +33,12 @@ MmsUiLayoutSessionValueV1 Value(MmsHandle element, uint32_t fields, bool visible
         (fields & MMS_LAYOUT_SESSION_SIZE) ? width : 0.f, (fields & MMS_LAYOUT_SESSION_SIZE) ? height : 0.f,
         (fields & MMS_LAYOUT_SESSION_ORDER) ? order : 0,0};
 }
+MmsUiLayoutSessionTargetV1 ParentClaim(MmsHandle element, MmsHandle parent) {
+    auto claim=Target(element,MMS_LAYOUT_SESSION_PARENT);claim.parent=parent;return claim;
+}
+MmsUiLayoutSessionValueV1 ParentChange(MmsHandle element, MmsHandle parent) {
+    auto value=Value(element,MMS_LAYOUT_SESSION_PARENT);value.parent=parent;return value;
+}
 struct Fixture {
     std::function<void()> changed;
     UiRegistry registry{[this]{if(changed)changed();}};
@@ -274,7 +280,7 @@ void WorkspaceSharedHandlesAndTakeover() {
     auto target=Target(panel,7);MmsHandle handle=0;
     CHECK(api.begin(api.context,Span(&target),&handle)==MMS_OK&&!f.registry.HasLayoutPreviewFields(panel,7));
     auto value=Value(panel,7,false,360,180,-30);
-    // Versioned admission shares the exact same object and mutation table.
+    // Two copies of the 1.0 table address the same session.
     CHECK(f.Info(handle).revision==1&&f.Claim(handle,0).element==panel);
     CHECK(f.api.apply(f.api.context,handle,1,Span(&value))==MMS_OK);
     CHECK(f.registry.HasLayoutPreviewFields(panel,PreviewVisible)&&f.registry.HasLayoutPreviewFields(panel,PreviewSize));
@@ -322,6 +328,94 @@ void WorkspaceSharedHandlesAndTakeover() {
     f.owner.stopping=true;f.registry.RevokeLayoutPreviews(f.owner);
     CHECK(f.Info(handle).reasons==MMS_LAYOUT_SESSION_STOPPING&&!f.registry.HasLayoutPreviewFields(panel,7));
     CHECK(f.api.release(f.api.context,handle)==MMS_OK);
+}
+void CrossMountTakeoverAndBusy() {
+    Fixture f;
+    const auto properties=f.registry.elements.at("mms.properties.main.extensions").handle;
+    const auto left=f.registry.elements.at("mms.sidebar.left.extensions").handle;
+    const auto saved=f.registry.ExportPreferences();
+    const auto parent=[&] { return String(f.registry.EffectiveParent(f.registry.elements.at("example.session.first"))); };
+    const auto target=ParentClaim(f.first,properties);
+    const auto change=ParentChange(f.first,properties);
+    uint64_t token=0;
+    // A bottom panel divider grabs the properties root alone. A toolbar
+    // registration can already have a pending or applied destination there.
+    for(bool applied:{false,true}) {
+        const auto h=f.Begin({target});
+        if(applied)CHECK(f.api.apply(f.api.context,h,1,Span(&change))==MMS_OK);
+        const auto revision=f.Info(h).revision;
+        CHECK(parent()==(applied?"mms.properties.main.extensions":"example.session.group"));
+        CHECK(f.registry.BeginHostLayout(HostLayoutProperties,token)==MMS_OK);
+        const auto info=f.Info(h);
+        CHECK(info.state==MMS_LAYOUT_SESSION_REVOKED&&info.revision>revision&&!info.activeTargetCount&&
+              info.reasons==MMS_LAYOUT_SESSION_HOST_INTERACTION);
+        const auto claim=f.Claim(h,0);
+        CHECK(claim.element==f.first&&!claim.fields&&!claim.parent&&parent()=="example.session.group");
+        CHECK(f.api.apply(f.api.context,h,info.revision,Span(&change))==MMS_E_NOT_READY);
+        CHECK(f.api.release(f.api.context,h)==MMS_OK);
+        MmsHandle untouched=777;
+        CHECK(f.api.begin(f.api.context,Span(&target),&untouched)==MMS_E_BUSY&&untouched==777);
+        f.registry.EndHostLayout(token);
+        CHECK(parent()=="example.session.group");
+    }
+    // A free destination at begin must not authorize a later apply to a
+    // different, busy destination. Keep the last effective parent intact.
+    const auto h=f.Begin({ParentClaim(f.first,left)});
+    const auto prior=ParentChange(f.first,left);
+    CHECK(f.api.apply(f.api.context,h,1,Span(&prior))==MMS_OK);
+    CHECK(f.registry.BeginHostLayout(HostLayoutProperties,token)==MMS_OK);
+    const auto before=f.Info(h);
+    const auto revision=f.registry.Revision();
+    CHECK(before.state==MMS_LAYOUT_SESSION_ACTIVE&&!before.reasons);
+    CHECK(f.api.apply(f.api.context,h,before.revision,Span(&change))==MMS_E_BUSY);
+    CHECK(Same(before,f.Info(h))&&f.Claim(h,0).parent==left&&f.registry.Revision()==revision&&
+          parent()=="mms.sidebar.left.extensions");
+    f.registry.EndHostLayout(token);
+    CHECK(f.api.apply(f.api.context,h,before.revision,Span(&change))==MMS_OK&&parent()=="mms.properties.main.extensions");
+    CHECK(f.api.rollback(f.api.context,h,f.Info(h).revision)==MMS_OK&&f.api.release(f.api.context,h)==MMS_OK);
+    CHECK(parent()=="example.session.group"&&f.registry.ExportPreferences()==saved);
+}
+void CrossMountGroupTakeover() {
+    // Classify the effective root of every child before revoking the group.
+    // Otherwise an earlier handle can hide a later claim from the takeover.
+    for(bool parentFirst:{true,false}) {
+        Fixture f;
+        const auto group=f.Element(f.owner,"example.session.movable","mms.toolbar.main.extensions",
+                                   MMS_UI_GROUP,MMS_UI_CONTAINER|MMS_UI_LAYOUT|MMS_UI_MOVE);
+        const auto child=f.Element(f.owner,"example.session.child","example.session.movable");
+        const auto properties=f.registry.elements.at("mms.properties.main.extensions").handle;
+        const auto saved=f.registry.ExportPreferences();
+        const auto visible=[&](const char* id){return f.registry.EffectiveLayout(f.registry.elements.at(id)).visible;};
+        const auto parent=[&]{return String(f.registry.EffectiveParent(f.registry.elements.at("example.session.movable")));};
+        const auto move=ParentChange(group,properties);
+        const MmsUiLayoutSessionValueV1 hidden[]{Value(child,MMS_LAYOUT_SESSION_VISIBLE),Value(f.left,MMS_LAYOUT_SESSION_VISIBLE)};
+        MmsHandle groupSession=0,childSession=0;
+        for(bool createGroup:{parentFirst,!parentFirst}) {
+            if(createGroup) {
+                groupSession=f.Begin({ParentClaim(group,properties)});
+                CHECK(f.api.apply(f.api.context,groupSession,1,Span(&move))==MMS_OK);
+            } else {
+                childSession=f.Begin({Target(child,MMS_LAYOUT_SESSION_VISIBLE),Target(f.left,MMS_LAYOUT_SESSION_VISIBLE)});
+                CHECK(f.api.apply(f.api.context,childSession,1,Span(hidden,2))==MMS_OK);
+            }
+        }
+        CHECK(parent()=="mms.properties.main.extensions"&&!visible("example.session.child")&&!visible("example.session.left"));
+        const auto prior=f.Info(childSession);
+        uint64_t token=0;
+        CHECK(f.registry.BeginHostLayout(HostLayoutProperties,token)==MMS_OK);
+        const auto moved=f.Info(groupSession),partial=f.Info(childSession);
+        CHECK(moved.state==MMS_LAYOUT_SESSION_REVOKED&&moved.reasons==MMS_LAYOUT_SESSION_HOST_INTERACTION);
+        CHECK(partial.state==MMS_LAYOUT_SESSION_ACTIVE&&partial.activeTargetCount==1&&partial.revision>prior.revision&&
+              partial.reasons==MMS_LAYOUT_SESSION_HOST_INTERACTION);
+        CHECK(!f.Claim(childSession,0).fields&&f.Claim(childSession,1).fields==MMS_LAYOUT_SESSION_VISIBLE);
+        CHECK(parent()=="mms.toolbar.main.extensions"&&visible("example.session.child")&&!visible("example.session.left"));
+        CHECK(f.api.apply(f.api.context,childSession,prior.revision,Span(hidden,2))==MMS_E_STALE);
+        f.registry.EndHostLayout(token);
+        CHECK(f.api.release(f.api.context,groupSession)==MMS_OK);
+        CHECK(f.api.rollback(f.api.context,childSession,partial.revision)==MMS_OK&&
+              f.api.release(f.api.context,childSession)==MMS_OK);
+        CHECK(visible("example.session.child")&&visible("example.session.left")&&f.registry.ExportPreferences()==saved);
+    }
 }
 void DockAndCrossMountSessionChecks() {
     Fixture f;
@@ -392,7 +486,8 @@ void DockAndCrossMountSessionChecks() {
 }
 int main() {
     try { CapabilitiesAndStaticTargets();InvalidInputAndOutputs();PartialClaimsAndReasons();ThreadOwnerStopAndReentry();
-        WorkspaceVersionsAndAdmission();WorkspaceSharedHandlesAndTakeover();DockAndCrossMountSessionChecks(); }
+        WorkspaceVersionsAndAdmission();WorkspaceSharedHandlesAndTakeover();CrossMountTakeoverAndBusy();
+        CrossMountGroupTakeover();DockAndCrossMountSessionChecks(); }
     catch(...) { failNextAllocation=false;CHECK(false); }
     std::printf("layout_session_tests: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

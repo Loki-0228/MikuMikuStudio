@@ -8,7 +8,7 @@ struct Fixture {
     UiRegistry registry;
     UiClient owner{&registry,"example.panelstate"};
     UiRefreshQueue& queue=registry.Refresh();
-    RefreshClient client{&queue,owner.id};
+    RefreshClient client{&queue, owner.id, &owner};
     MmsUiApiV1 ui=registry.Api(owner);
     MmsUiRefreshApiV1 refresh=queue.Api(client);
     MmsUiRefreshStateContentApiV1 content=registry.StateContentApi(owner);
@@ -246,6 +246,25 @@ static void SurfaceFailureCompensation(){
     UiRegistry::SurfacePresentation metadata;CHECK(x.registry.ExistingSurface(x.ids[0],metadata)&&!std::memcmp(&metadata.bounds,&before.bounds,sizeof(before.bounds)));
     x.native->Layout(0,400,300,true);CHECK(x.Target().ready&&ActualBounds(before.window,before.bounds)&&x.views[0].resizes==resizes+2);x.Identity(identity);
 }
+static void WheelRouting(){
+    Fixture f(false);
+    CHECK(f.native->Layout(0,400,60,true)>0);
+    const auto body=GetParent(f.views[0].window);
+    SendMessageW(body,WM_VSCROLL,SB_LINEDOWN,0);
+    side_mount_checks::CheckWheelRouting(body,f.views[0].edit);
+    // At a narrow width the workspace also has a real horizontal scrollbar.
+    CHECK(f.native->Layout(0,100,120,true)>0);
+    SCROLLINFO info{sizeof(info),SIF_ALL};
+    CHECK(GetScrollInfo(body,SB_HORZ,&info)&&info.nMax+1>int(info.nPage)&&!info.nPos);
+    const auto slider=CreateWindowExW(0,TRACKBAR_CLASSW,L"",WS_CHILD|TBS_HORZ,
+        0,0,80,20,body,nullptr,GetModuleHandleW(nullptr),nullptr);
+    CHECK(slider);
+    SendMessageW(body,WM_HSCROLL,TB_LINEDOWN,reinterpret_cast<LPARAM>(slider));
+    CHECK(GetScrollInfo(body,SB_HORZ,&info)&&!info.nPos);
+    CHECK(DestroyWindow(slider));
+    SendMessageW(body,WM_HSCROLL,SB_LINERIGHT,0);
+    CHECK(GetScrollInfo(body,SB_HORZ,&info)&&info.nPos>0);
+}
 static void UnmountedAndRetirement(){
     {
         Fixture x(false);MmsUiRefreshTargetV1 target{};target.h=Header<MmsUiRefreshTargetV1>();CHECK(x.refresh.getTarget(x.refresh.context,x.panels[1],&target)==MMS_E_NOT_READY&&!x.views[1].creates);
@@ -271,6 +290,7 @@ static void UnmountedAndRetirement(){
 }
 }
 static void PanelStateRefreshChecks(){
+    panel_state_refresh_checks::WheelRouting();
     panel_state_refresh_checks::TabSelectionThenStateLayout();
     panel_state_refresh_checks::ContentAndAvailability();panel_state_refresh_checks::FailuresAndIdentity();
     panel_state_refresh_checks::NativeEpochAndLayoutRecovery();panel_state_refresh_checks::SurfaceFailureCompensation();

@@ -260,8 +260,14 @@ void PersistenceIntegration() {
     bs::Forget(m); io::LoadPmm(*app,saved);
     Near(bs::Key(m,400),Diagonal(4,5,6),"PMM remaps persisted frame to a different key pool slot");
     Near(bs::Pose(m,1),Diagonal(4,5,6),"PMM restores unregistered current pose");
+    constexpr bs::Curve diagonal{40,40,107,107};
+    bs::SetKeyCurve(m,400,diagonal);
+    io::CapturePmm(*app,saved);
+    Check(pmm_extension::Find(saved,io::PmmKey(0,io::kPmmVersionV2))!=nullptr,
+          "custom diagonal handles require the existing PMM curve record");
     bs::Evaluate(m,5); auto seekSave=saved; io::CapturePmm(*app,seekSave);
     bs::Forget(m); io::LoadPmm(*app,seekSave);
+    Check(bs::KeyCurve(m,400)==diagonal,"PMM reload preserves custom diagonal controls");
     Near(bs::Pose(m,1),Diagonal(3,4,5),"known PMM record saves the current evaluated pose");
     pmm_extension::Document future;
     const std::string futureKey="org.mikumikustudio.model.0.boneScale.v42";
@@ -410,6 +416,12 @@ void VmdProductionRoundTrip() {
     Check(bs::Linear(sidecar.entries[1].curve)&&
           sidecar.entries[1].frame==10,
           "actual VMD export keeps the curve-free key on the linear default");
+    constexpr bs::Curve diagonal{40,40,107,107};
+    bs::SetKeyCurve(source.data(),source.keys[1].next,diagonal);
+    SaveVmdFile(scaled);
+    Check(bone_scale_io::LoadVmdExtension(scaled,sidecar)==bone_scale_io::ExtensionLoad::Loaded&&
+          sidecar.entries.size()==2&&sidecar.entries[1].curve==diagonal,
+          "actual VMD export keeps the exact custom diagonal controls");
     std::puts("VMD: export ordinary motion"); bs::Restore(source.data(),{}); SaveVmdFile(plain);
     const auto read=[](const wchar_t* path) {
         std::ifstream stream(std::filesystem::path(path),std::ios::binary);
@@ -426,17 +438,18 @@ void VmdProductionRoundTrip() {
     // slot 3, while the source's linear frame-10 key becomes frame 47 / slot 4.
     {
         const auto snapshot=bs::Capture(destination.data());
-        Check(snapshot.curves.size()==1&&snapshot.curves.count(3)==1&&
+        Check(snapshot.curves.size()==2&&snapshot.curves.count(3)==1&&
               snapshot.curves.at(3)==exportedCurve,
               "actual VMD import restores the key curve next to its matrix");
-        Check(snapshot.curves.count(4)==0,
-              "actual VMD import leaves the curve-free key linear");
+        Check(snapshot.curves.count(4)==1&&snapshot.curves.at(4)==diagonal,
+              "actual VMD import restores custom diagonal controls after offset");
     }
     bs::Evaluate(destination.data(),37); Near(bs::Pose(destination.data(),1),Diagonal(2,3,4),"real VMD import restores scale at offset");
     bs::Evaluate(destination.data(),42); Near(bs::Pose(destination.data(),1),Diagonal(3,4,5),"real VMD scale keys interpolate after offset import");
     std::puts("VMD: undo and redo import"); int frame=37; UndoModelEdit(destination.data(),&frame);
     Check(bs::Capture(destination.data()).keys.empty(),"undo VMD import removes its scale keys");
     RedoModelEdit(destination.data(),&frame); bs::Evaluate(destination.data(),47);
+    Check(bs::KeyCurve(destination.data(),4)==diagonal,"redo VMD import restores custom diagonal controls");
     Near(bs::Pose(destination.data(),1),Diagonal(4,5,6),"redo VMD import restores its scale keys");
     std::puts("VMD: import ordinary motion"); LoadVmdFile(plain); bs::Evaluate(destination.data(),37);
     Check(bs::Identity(bs::Pose(destination.data(),1)),"ordinary VMD overwrites matching scale with identity");

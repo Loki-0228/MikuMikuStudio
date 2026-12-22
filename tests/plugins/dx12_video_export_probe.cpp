@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <mms/cpp/dx12_viewport.hpp>
+#include <mms/dx12_export_modes.h>
 #include <wrl/client.h>
 #include <cmath>
 #include <cstdio>
@@ -205,6 +206,12 @@ MmsResult MMS_CALL Start(void* state) {
     if (workerResult != MMS_E_THREAD) return MMS_E_FAILED;
     const auto optIn = plugin.videoServices.SetVideoExportEnabled(true);
     if (optIn != MMS_OK) return optIn;
+    // Run the same three-sample alternating-color fixture through the
+    // asynchronous image writer and transparent MOV encoder on request.
+    if (plugin.Mode(L"sequence") && plugin.api.setVideoExportModes(base.context,
+            MMS_DX12_VIDEO_EXPORT_OPAQUE | MMS_DX12_VIDEO_EXPORT_ALPHA |
+            MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_OPAQUE | MMS_DX12_VIDEO_EXPORT_IMAGE_SEQUENCE_ALPHA) != MMS_OK)
+        return MMS_E_FAILED;
     if (plugin.Mode(L"optout") && plugin.videoServices.SetVideoExportEnabled(false) != MMS_OK) return MMS_E_FAILED;
     using mms::sdk::Dx12ViewportRecorderSlot;
     const auto slot = plugin.observer ? Dx12ViewportRecorderSlot::Standard : Dx12ViewportRecorderSlot::PriorityPreview;

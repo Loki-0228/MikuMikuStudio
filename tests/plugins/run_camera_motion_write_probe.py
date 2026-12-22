@@ -1,6 +1,7 @@
 """Exercise the public signed camera-edit ABI using an isolated production UI."""
 
 import argparse
+from contextlib import ExitStack
 import ctypes as c
 from ctypes import wintypes as w
 from hashlib import sha256
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -188,6 +190,11 @@ def generate_fixture(generator, case, authored=False, signed_authored=False, par
 
 
 def main():
+    with ExitStack() as resources:
+        return run(resources)
+
+
+def run(resources):
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         'For a clean full-profile CMake build, run cmake --build <build-dir> --config Release '
         '--target pmm_project_settings_tests, then pass '
@@ -205,22 +212,23 @@ def main():
                                                           'generates the signed PMM and triangle.x for this run')
     parser.add_argument('--out', required=True, type=Path, help='Writable parent for isolated application copies and evidence')
     parser.add_argument('--default-graphics', action='store_true', help='Use the default startup renderer instead of --dx9')
+    parser.add_argument('--private-desktop', action='store_true', help='Verify the host on a separate non-input desktop')
     parser.add_argument('--check-parent-delete', action='store_true', help='Also verify ordinary removal of the real PMX in the disposable scene')
     sampling = parser.add_mutually_exclusive_group()
-    sampling.add_argument('--require-sampling', action='store_true', help='Require the probe to verify registered camera sampling (1.15)')
-    sampling.add_argument('--require-authored', action='store_true', help='Run the evaluation 1.16 authored camera case; '
+    sampling.add_argument('--require-sampling', action='store_true', help='Require the probe to verify registered camera sampling (1.0)')
+    sampling.add_argument('--require-authored', action='store_true', help='Run the evaluation 1.0 authored camera case; '
                           'with --fixture, provide camera-sampling-authored.pmm and keep camera-sampling-changed.pmm beside it')
     sampling.add_argument('--require-signed-authored', action='store_true',
                           help='Verify negative camera authoring across ordinary Save and Open; '
                                'with --fixture, provide camera-sampling-signed-authored.pmm')
     sampling.add_argument('--require-curve-edit', action='store_true',
-                          help='Verify public 1.17 negative author editing and ordinary history; '
+                          help='Verify public 1.0 negative author editing and ordinary history; '
                                'with --fixture, provide camera-sampling-signed-authored.pmm')
     sampling.add_argument('--require-curve-parent', action='store_true',
                           help='Verify real PMX bone bindings, ordinary history and project reopen; with --fixture, '
                                'provide camera-sampling-signed-authored-parent.pmm and camera-parent-rig.pmx')
     sampling.add_argument('--require-positive-curve-edit', action='store_true',
-                          help='Verify 1.18 positive curve editing; with --fixture, provide camera-sampling-authored.pmm '
+                          help='Verify 1.0 positive curve editing; with --fixture, provide camera-sampling-authored.pmm '
                                'or camera-sampling-signed-authored.pmm to check preservation of existing negative authors')
     args = parser.parse_args()
     if args.check_parent_delete and not args.require_curve_parent:
@@ -281,7 +289,15 @@ def main():
     trace = case / 'host.log'
     argv = [str(exe), *([] if args.default_graphics else ['--dx9']), str(project)]
     env = dict(isolated_env(case), MIKUMIKUSTUDIO_TRACE_FILE=str(trace))
-    proc = subprocess.Popen(argv, cwd=case, env=env)
+    if args.private_desktop:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from private_ui_desktop import gui_test_host, private_desktop
+        desktop = resources.enter_context(private_desktop())
+        argv[-1:-1] = ['--test-ui=isolated', '--test-desktop=' + desktop]
+        env['MMS_TEST_DISABLE_IME'] = '1'
+        proc = resources.enter_context(gui_test_host(argv, case, desktop, env, case / 'process.log'))
+    else:
+        proc = subprocess.Popen(argv, cwd=case, env=env)
     editor = Editor(proc)
 
     def log():
@@ -291,17 +307,21 @@ def main():
               'fixtureSha256': digest(fixture), 'inputSha256': digest(project), 'argv': argv, 'steps': []}
     if generator:
         report['fixtureGeneratorSha256'] = digest(generator)
+    if args.private_desktop:
+        report['verifiedDesktop'] = proc.actual_desktop
     try:
         main_window = editor.wait(lambda: next((hwnd for hwnd, kind, title in editor.windows()
                                   if kind == 'Polygon Movie Maker' and project.name in title), None), 'ordinary startup')
         editor.api.SetWindowPos(main_window, None, -12000, -12000, 1080, 760, 0x54)
-        probe = editor.wait(editor.probe, 'manifestless plugin with negotiated 1.13 and 1.14')
+        probe = editor.wait(editor.probe, 'manifestless plugin with evaluation 1.0')
+        editor.wait(lambda: 'camera write verified evaluation 1.0 table, required operations and guarded failures' in log(),
+                    'full camera API and rejection of short or versioned requests')
         assert 'native DLL discovered without a manifest' in log()
         if args.require_positive_curve_edit:
             editor.wait(lambda: 'camera write project opened' in log() and editor.request(probe, 28),
-                        '1.18 reads the authored PMM at a negative playhead')
+                        '1.0 reads the authored PMM at a negative playhead')
             if preserve_negative_author:
-                assert 'camera positive 1.18 baseline has real negative authors to preserve' in log()
+                assert 'camera positive 1.0 baseline has real negative authors to preserve' in log()
             assert not editor.api.IsWindowEnabled(editor.api.GetDlgItem(main_window, 400))
             editor.wait(lambda: editor.request(probe, 29), 'bad final parent and worker leave both tracks unchanged')
             assert not editor.api.IsWindowEnabled(editor.api.GetDlgItem(main_window, 400))
@@ -327,12 +347,12 @@ def main():
                         'ordinary Open restores positive authored curves while retaining old samples')
             assert digest(project) == report['savedSha256']
             positive_edit = [
-                'camera positive 1.18 bad parent tail and worker were rejected without changing the scene',
-                'camera positive 1.18 replaced sparse lanes from negative playhead, mirrored keys, and replay was a no-op',
-                'camera positive 1.18 one ordinary undo restored original authored and registered keys',
-                'camera positive 1.18 ordinary redo restored the edited and mirrored positive curves',
-                'camera positive 1.18 removal kept all mirrored keys and restored native sampling',
-                'camera positive 1.18 ordinary save and reopen restored edited lanes and left old source frozen',
+                'camera positive 1.0 bad parent tail and worker were rejected without changing the scene',
+                'camera positive 1.0 replaced sparse lanes from negative playhead, mirrored keys, and replay was a no-op',
+                'camera positive 1.0 one ordinary undo restored original authored and registered keys',
+                'camera positive 1.0 ordinary redo restored the edited and mirrored positive curves',
+                'camera positive 1.0 removal kept all mirrored keys and restored native sampling',
+                'camera positive 1.0 ordinary save and reopen restored edited lanes and left old source frozen',
             ]
             if not all(marker in log() for marker in positive_edit):
                 raise RuntimeError('missing positive camera curve edit evidence from the plugin')
@@ -362,11 +382,11 @@ def main():
             assert digest(project) == report['savedSha256']
             assert digest(case / 'camera-parent-rig.pmx') == digest(fixture.with_name('camera-parent-rig.pmx')) == report['rigSha256']
             parents = [
-                'camera parent 1.17 public BIND IDs agree with evaluation; unknown bone and stale generation left the batch untouched',
-                'camera parent 1.17 committed NONE to bone A to bone B to bone A at exact rational boundaries',
-                'camera parent 1.17 ordinary undo returned both key parents and hidden samples to NONE',
-                'camera parent 1.17 ordinary redo restored both real bone IDs and the stepped parent track',
-                'camera parent 1.17 reopened parents match new BIND model and bones; retained samples keep the old lifetime',
+                'camera parent 1.0 public BIND IDs agree with evaluation; unknown bone and stale generation left the batch untouched',
+                'camera parent 1.0 committed NONE to bone A to bone B to bone A at exact rational boundaries',
+                'camera parent 1.0 ordinary undo returned both key parents and hidden samples to NONE',
+                'camera parent 1.0 ordinary redo restored both real bone IDs and the stepped parent track',
+                'camera parent 1.0 reopened parents match new BIND model and bones; retained samples keep the old lifetime',
             ]
             if args.check_parent_delete:
                 editor.delete_parent_model(main_window)
@@ -377,13 +397,13 @@ def main():
                             'ordinary Save commits the disposable project without the deleted model')
                 assert SIGNED_CAMERA_AUTHOR_RECORD in project.read_bytes()
                 report['deletedModelSha256'] = digest(project)
-                parents.append('camera parent 1.17 ordinary model deletion cleared all reachable camera parent points')
+                parents.append('camera parent 1.0 ordinary model deletion cleared all reachable camera parent points')
             if not all(marker in log() for marker in parents):
                 raise RuntimeError('missing real camera parent ABI evidence from the plugin')
             report['negativeCurveParents'] = parents
         elif args.require_curve_edit:
             editor.wait(lambda: 'camera write project opened' in log() and editor.request(probe, 13),
-                        '1.17 negotiates and samples the original authored project')
+                        '1.0 negotiates and samples the original authored project')
             assert not editor.api.IsWindowEnabled(editor.api.GetDlgItem(main_window, 400))
             editor.wait(lambda: editor.request(probe, 14), 'rejected last article and worker write preserve both authors')
             assert not editor.api.IsWindowEnabled(editor.api.GetDlgItem(main_window, 400))
@@ -406,19 +426,19 @@ def main():
                         'ordinary File Open restores the edited curved samples, with original source still frozen')
             assert digest(project) == report['savedSha256']
             curve_edit = [
-                'camera curve 1.17 invalid last article and worker requests preserved both destinations',
-                'camera curve 1.17 committed two author articles, kept stale samples readable, and identical replacement was a no-op',
-                'camera curve 1.17 one ordinary undo restored both original authors',
-                'camera curve 1.17 ordinary redo restored both changed authors',
-                'camera curve 1.17 removal restored linear sampling without deleting the registered destination',
-                'camera curve 1.17 saved and reopened custom negative curves with retained original samples',
+                'camera curve 1.0 invalid last article and worker requests preserved both destinations',
+                'camera curve 1.0 committed two author articles, kept stale samples readable, and identical replacement was a no-op',
+                'camera curve 1.0 one ordinary undo restored both original authors',
+                'camera curve 1.0 ordinary redo restored both changed authors',
+                'camera curve 1.0 removal restored linear sampling without deleting the registered destination',
+                'camera curve 1.0 saved and reopened custom negative curves with retained original samples',
             ]
             if not all(marker in log() for marker in curve_edit):
-                raise RuntimeError('missing 1.17 author edit and history evidence from the plugin')
+                raise RuntimeError('missing 1.0 author edit and history evidence from the plugin')
             report['negativeCurveEditing'] = curve_edit
         elif args.require_signed_authored:
             editor.wait(lambda: 'camera write project opened' in log() and editor.request(probe, 11),
-                        '1.16 freezes hidden negative lanes before an ordinary registered edit')
+                        '1.0 freezes hidden negative lanes before an ordinary registered edit')
             assert digest(project) == report['inputSha256']
             editor.post(main_window, 0x111, 207)
             editor.wait(lambda: 'camera write project saved' in log() and digest(project) != report['inputSha256'],
@@ -440,22 +460,22 @@ def main():
             report['changedFixtureSha256'] = digest(changed_fixture)
             assert report['changedFixtureSha256'] != report['fixtureSha256']
             editor.wait(lambda: 'camera write project opened' in log() and editor.request(probe, 9),
-                        '1.16 freezes a genuine PMM camera authoring track')
+                        '1.0 freezes a genuine PMM camera authoring track')
             editor.open(main_window, changed_project)
             editor.wait(lambda: log().count('camera write project opened') == 2 and editor.request(probe, 10),
                         'changed authored PMM yields a new sample without changing the retained source')
             assert digest(project) == report['inputSha256']
             assert digest(changed_project) == digest(changed_fixture) == report['changedFixtureSha256']
             authored = [
-                'camera sample 1.16 verified hidden authored points, step, negative bridge, worker and capture budget',
-                'camera sample 1.16 fresh and retained curves diverge only as authored after changed PMM reload',
+                'camera sample 1.0 verified hidden authored points, step, negative bridge, worker and capture budget',
+                'camera sample 1.0 fresh and retained curves diverge only as authored after changed PMM reload',
             ]
             if not all(marker in log() for marker in authored):
-                raise RuntimeError('missing evaluation 1.16 authored camera evidence from the plugin')
+                raise RuntimeError('missing evaluation 1.0 authored camera evidence from the plugin')
             report['authoredSampling'] = authored
         else:
-            editor.wait(lambda: 'camera write project opened' in log() and editor.request(probe, 1), '1.13 original keys')
-            report['steps'].append('1.13 caller-sized prefix and signed baseline through a manifestless plugin')
+            editor.wait(lambda: 'camera write project opened' in log() and editor.request(probe, 1), '1.0 original keys')
+            report['steps'].append('1.0 unified table and signed baseline through a manifestless plugin')
             editor.wait(lambda: editor.request(probe, 2), 'malformed ranges and worker call refused')
             assert digest(project) == report['inputSha256']
             report['steps'].append('bad ranges, records and worker call fail without changing keys or revision')
@@ -490,20 +510,20 @@ def main():
         assert digest(fixture) == report['fixtureSha256']
         if args.require_sampling:
             sampling = [
-                'camera sample 1.15 negotiated and tested on worker; invalid times preserve output',
-                'camera sample 1.15 verified signed linear, native curve, cut, exact projection switch and endpoint hold',
-                'camera sample 1.15 fresh and old frozen poses survived PMM save/reopen',
+                'camera sample 1.0 negotiated and tested on worker; invalid times preserve output',
+                'camera sample 1.0 verified signed linear, native curve, cut, exact projection switch and endpoint hold',
+                'camera sample 1.0 fresh and old frozen poses survived PMM save/reopen',
             ]
             trace_text = log()
             if not all(marker in trace_text for marker in sampling):
-                raise RuntimeError('missing evaluation 1.15 sampling evidence from the plugin')
+                raise RuntimeError('missing evaluation 1.0 sampling evidence from the plugin')
             report['sampling'] = sampling
         report['passed'] = True
     except Exception as error:
         report['error'] = repr(error)
         report['windows'] = editor.windows()
     finally:
-        if proc.poll() is None:
+        if not args.private_desktop and proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=10)
         (case / 'verification.json').write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')

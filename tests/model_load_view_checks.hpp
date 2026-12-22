@@ -1,6 +1,7 @@
 #pragma once
 #include "mikumikustudio/model.hpp"
 #if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/bone_key_pool.hpp"
 #include "../src/plugins/history_runtime.hpp"
 #include "../src/plugins/native_object_commands.hpp"
 #include "mikumikustudio/background_save.hpp"
@@ -98,12 +99,20 @@ inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t*
     Check(!app->CameraMode() && app->SelectedModelSlot() == 2 && app->SelectedModel() &&
           app->ViewOffsetX() == 0 && app->ViewOffsetY() == 0,
           "tracked editor import selects the model and clears both pan offsets");
+    auto* history = plugins::NativeHistory(app);
+    Check(history && history->UndoCount() == 3, "three editor model imports have history");
+    std::printf("MODEL_PATH_BUDGET imports=%zu bytes=%llu boneSlots=%zu morphSlots=%zu\n",
+        history->UndoCount(), history->RetainedBytes(), mdl::BoneKeyCapacity(*mdl::Mdl(first)),
+        mdl::MorphKeyCapacity(*mdl::Mdl(first)));
+    Check(history->Configure(plugins::SharedHistory::RecordingMode::ExplicitOnly, 32, 16ull * 1024 * 1024) == MMS_OK &&
+          history->UndoCount() == 3, "the small model history budget keeps three real imports");
+
     // The journal must never refuse a model the private loader could prepare:
     // when the undo record does not fit, the same publication is retried as an
     // unrecorded edit. Earlier undo steps survive and no new step is added.
     if (auto* journal = plugins::NativeHistory(app)) {
         using plugins::SharedHistory;
-        constexpr uint64_t kTinyBudget = 1024ull * 1024;
+        constexpr uint64_t kTinyBudget = 256;
         Check(journal->Configure(SharedHistory::RecordingMode::ExplicitOnly, 32, kTinyBudget) == MMS_OK,
               "shrink the undo budget below one imported model");
         const auto undoBefore = journal->UndoCount();
@@ -126,7 +135,7 @@ inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t*
         using plugins::SharedHistory;
         Check(app->SelectedModel() != nullptr, "a model is selected before the over-budget delete");
         const auto slot = static_cast<unsigned>(app->SelectedModelSlot());
-        constexpr uint64_t kTinyBudget = 1024ull * 1024;
+        constexpr uint64_t kTinyBudget = 256;
         Check(journal->Configure(SharedHistory::RecordingMode::ExplicitOnly, 32, kTinyBudget) == MMS_OK,
               "shrink the undo budget below one deleted model");
         const auto undoBefore = journal->UndoCount();

@@ -95,6 +95,8 @@ void MorphTextOrdinaryChecks() {
     auto* history = plugins::NativeHistory(f.app.get());
     Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
         "ordinary morph text check runs with unbound NativeHistory");
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+          "record ordinary morph adjustments independently of user preferences");
     f.app->CameraMode() = 0;
     f.app->SelectedModelSlot() = 0;
     const auto idx = f.first.m->selectedMorphs[0];

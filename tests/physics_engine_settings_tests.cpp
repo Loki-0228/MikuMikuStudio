@@ -2,6 +2,9 @@
 #define NOMINMAX
 #include "../src/physics/physics_engine_settings.hpp"
 #include "../src/plugins/physics_solver_registry.hpp"
+#include "../src/window/physics_settings_controls.hpp"
+#include "../src/window/playback_timing_ui.hpp"
+#include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/system_settings.hpp"
 
 #include <Windows.h>
@@ -10,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
+#include <memory>
 #include <new>
 #include <string>
 #include <string_view>
@@ -209,6 +213,7 @@ struct Probe {
     bool lastNull = false;
     unsigned applies = 0;
     bool busyInsideApply = false;
+    bool rejectNext = false;
 
     MmsPhysicsSolverV1 Api() {
         return {{sizeof(MmsPhysicsSolverV1), 1, 0},
@@ -226,6 +231,10 @@ struct Probe {
                 probe.lastNull = json == nullptr;
                 probe.lastJson = json ? json : "";
                 probe.busyInsideApply = ps::ApplyEngineSettings(0, "{}") == MMS_E_BUSY;
+                if (probe.rejectNext) {
+                    probe.rejectNext = false;
+                    return MMS_E_FAILED;
+                }
                 return MMS_OK;
             }};
     }
@@ -301,6 +310,108 @@ void CheckRegistryTables() {
     ps::RevokeOwner(&probe);
 }
 
+const wchar_t* draftLimit = nullptr;
+int warnings = 0;
+
+LRESULT CALLBACK HideDialog(int code, WPARAM wp, LPARAM lp) {
+    if (code == HCBT_CREATEWND) {
+        auto* creation = reinterpret_cast<CBT_CREATEWNDW*>(lp)->lpcs;
+        if (!(creation->style & WS_CHILD)) creation->style &= ~WS_VISIBLE;
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+#include "physics_selector_wheel_checks.inc"
+
+bool submitted = false;
+void CALLBACK DriveDraft(HWND, UINT, UINT_PTR, DWORD) {
+    // Both modal loops run on this test thread. Close the nested warning
+    // before cancelling its owner on the next turn through the message loop.
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM) -> BOOL {
+        if (GetClassLongW(window, GCW_ATOM) != 32770 || !IsWindowEnabled(window)) return TRUE;
+        constexpr int engineId = 3706;
+        if (const auto engine = GetDlgItem(window, engineId)) {
+            if (submitted) {
+                PostMessageW(window, WM_COMMAND, IDCANCEL, 0);
+                return FALSE;
+            }
+            submitted = true;
+            Check(SendMessageW(engine, CB_GETCOUNT, 0, 0) == 3, "both registered engines are listed");
+            CheckSelectorWheel(window, engine);
+            Check(SendMessageW(engine, CB_SETCURSEL, 2, 0) == 2, "select the candidate engine");
+            SendMessageW(window, WM_COMMAND, MAKEWPARAM(engineId, CBN_SELCHANGE), reinterpret_cast<LPARAM>(engine));
+            constexpr int device = mikumikustudio::playback_timing_ui::kEngineSettingsControlBase;
+            CheckSelectorWheel(window, GetDlgItem(window, device));
+            constexpr int limit = device + 1;
+            Check(SetDlgItemTextW(window, limit, draftLimit) != FALSE, "enter the draft engine parameter");
+            PostMessageW(window, WM_COMMAND, IDOK, 0);
+        } else {
+            ++warnings;
+            Check(EndDialog(window, IDOK) != FALSE, "close the nested settings warning");
+        }
+        return FALSE;
+    }, 0);
+}
+
+void CheckCancelledEngineChange() {
+    using namespace mikumikustudio;
+    Probe original, candidate;
+    candidate.schema = kSchema;
+    auto originalApi = original.Api();
+    originalApi.create = [](void* user, const MmsPhysicsSceneV1*, MmsPhysicsWorld* out) -> MmsResult {
+        *out = reinterpret_cast<MmsPhysicsWorld>(user);
+        return MMS_OK;
+    };
+    auto candidateApi = candidate.Api();
+    MmsHandle before{}, after{};
+    Check(ps::Register(&original, &originalApi, &before, L"Original") == MMS_OK &&
+          ps::SelectFromHost(before) == MMS_OK, "select the original engine");
+    auto world = ps::Create(before, MmsPhysicsSceneV1{}, 0);
+    // The overlong engine key forces a save error without touching the settings file.
+    const std::wstring unsavable(pes::kMaximumEngineKeyBytes + 1, L'X');
+    Check(ps::Register(&candidate, &candidateApi, &after, unsavable) == MMS_OK, "register a draft engine");
+    const std::string previous = R"({"maxSubsteps":3})";
+    Check(ps::ApplyEngineSettings(after, previous) == MMS_OK, "seed candidate settings");
+
+    auto app = std::make_unique<MMDApp>();
+    app->state = MMDAppState{};
+    app->EnglishUI() = 1;
+    app->PlaybackTiming() = playback_timing::Settings{};
+    app->MainWindow() = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED, 0, 0, 100, 100,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    const auto hide = SetWindowsHookExW(WH_CBT, HideDialog, nullptr, GetCurrentThreadId());
+    const auto inspect = SetTimer(nullptr, 0, 20, DriveDraft);
+    Check(hide && inspect && app->MainWindow(), "install local settings dialog hooks");
+    if (hide && inspect && app->MainWindow()) {
+        const auto attempt = [&](const wchar_t* limit, unsigned callbacks) {
+            draftLimit = limit;
+            warnings = 0;
+            submitted = false;
+            const auto initial = candidate.applies;
+            playback_timing_ui::HandleCommand(app.get(), 32925);
+            std::printf("draft %ls warnings=%d callbacks=%u active=%llu\n", draftLimit, warnings, candidate.applies - initial, ps::Active());
+            Check(warnings == 1, "a failed draft shows one warning before cancellation");
+            Check(candidate.applies == initial + callbacks, "the failed draft applies only the expected callbacks");
+            Check(candidate.lastJson == previous && ps::AppliedEngineSettings(after) == previous,
+                  "a failed draft preserves the previously accepted parameters");
+        };
+        attempt(L"99", 0);
+        candidate.rejectNext = true;
+        attempt(L"5", 2);
+        attempt(L"6", 2);
+        Check(ps::Active() == before && world && world->Available(), "cancelling retains the active engine and world");
+        Check(ps::SelectFromHost(after) == MMS_OK, "select the same engine for a failed update");
+        candidate.rejectNext = true;
+        attempt(L"7", 2);
+        Check(ps::Active() == after, "the same engine remains active after a failed update");
+    }
+    if (inspect) KillTimer(nullptr, inspect);
+    if (hide) UnhookWindowsHookEx(hide);
+    if (app->MainWindow()) DestroyWindow(app->MainWindow());
+    ps::RevokeOwner(&candidate);
+    ps::RevokeOwner(&original);
+}
+
 void CheckApplyPersisted() {
     const auto file = TestFile(L"physics-engine-apply-" +
         std::to_wstring(GetCurrentProcessId()) + L".json");
@@ -358,6 +469,7 @@ int main() {
     CheckPersistence();
     CheckRegistryTables();
     CheckApplyPersisted();
+    CheckCancelledEngineChange();
     std::printf("physics engine settings failures=%d\n", failures);
     return failures ? 1 : 0;
 }

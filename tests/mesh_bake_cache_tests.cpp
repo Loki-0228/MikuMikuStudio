@@ -14,6 +14,7 @@
 
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "../src/io/mesh_bake_replay.hpp"
+#include "../src/io/mms_alembic_capi.h"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 
@@ -1943,6 +1944,13 @@ void SnapshotLifetime(const std::filesystem::path& directory, Scene& scene) {
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 2 && !std::wcscmp(argv[1], L"--missing-alembic-plugin")) {
+        std::string error;
+        Check(!mikumikustudio::alembic_io::Load(&error) &&
+              error == "Cannot load plugins/MmsAlembicIO.dll",
+              "an old copy alongside the executable must not mask a missing plugins/MmsAlembicIO.dll");
+        return 0;
+    }
     if (argc >= 2 && !std::wcscmp(argv[1], L"--installation-storage")) {
         Check(argc == 4, "installation storage requires fresh absolute output and the second copied executable");
         return installation_storage::Run(argv[2], argv[3]);

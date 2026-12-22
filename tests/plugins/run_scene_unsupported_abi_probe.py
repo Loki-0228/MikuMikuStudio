@@ -36,7 +36,7 @@ def main():
         manifest = dict(schemaVersion=1, id="org.example.evaluation-host", name="Unsupported scene morph probe",
             version="1.0.0", kind="native", abi=dict(major=1, minMinor=0), entry=dll.name,
             architecture="x64", minWindows="6.1.7601", capabilities=["scene.evaluate"],
-            requiresServices=[dict(id="mms.scene.evaluate", major=1, minMinor=4)],
+            requiresServices=[dict(id="mms.scene.evaluate", major=1, minMinor=0)],
             dependencies=[], nativeDependencies=[], reloadPolicy="restart")
         manifest_path = package / "plugin.json"
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

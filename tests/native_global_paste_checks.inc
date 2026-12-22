@@ -85,7 +85,7 @@ template<class K> const K& GlobalPasteAt(K* pool,unsigned frame) {
 void GlobalPasteRoundTripChecks() {
     for(bool five:{false,true})for(auto mode:{plugins::SharedHistory::RecordingMode::AllOperations,plugins::SharedHistory::RecordingMode::ExplicitOnly}) {
         std::printf("  global roundtrip five=%u mode=%u\n",unsigned(five),unsigned(mode));std::fflush(stdout);
-        GlobalPasteFixture f;f.Bind(five);Check(f.history.SetMode(mode)==MMS_OK,"configure global paste history mode");
+        GlobalPasteFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);f.Bind(five);Check(f.history.SetMode(mode)==MMS_OK,"configure global paste history mode");
         const GlobalPasteKeys before(*f.app);const auto marks=AccessoryRegistrationMarks(*f.app);const auto last=f.app->LastRegisteredFrame();
         const auto cameraIdentity=mdl::KeyPoolIdentity(f.app->CameraKeys()),accessoryIdentity=mdl::KeyPoolIdentity(f.app->AccessoryKeys(7));
         std::puts("    global roundtrip: plan");std::fflush(stdout);
@@ -107,7 +107,7 @@ void GlobalPasteRoundTripChecks() {
     }
 }
 void GlobalPasteZeroNoopChecks() {
-    GlobalPasteFixture f;f.app->CurrentFrame()=0;f.Bind(true);auto change=GlobalPastePlan(f);Check(change!=nullptr,"frame zero global clipboard is planned");GlobalPasteCommit(f,change);
+    GlobalPasteFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);f.app->CurrentFrame()=0;f.Bind(true);auto change=GlobalPastePlan(f);Check(change!=nullptr,"frame zero global clipboard is planned");GlobalPasteCommit(f,change);
     Check(f.app->CameraKeys()[0].fov==f.cameras[2].fov&&f.app->GravityKeys()[0].noise==f.gravity[2].noise&&f.app->AccessoryKeys(7)[0].opacity==f.accessories[2].opacity,"frame zero overwrites owned head records");
     const auto undo=f.history.UndoCount();const auto digest=f.Digest();auto same=GlobalPastePlan(f);
     Check(!same&&f.history.UndoCount()==undo&&f.Digest()==digest,"identical five-family paste is a clean no-op");
@@ -124,7 +124,7 @@ void GlobalPasteZeroNoopChecks() {
     Check(!same&&f.history.RedoCount()==2&&f.Digest()==before,"empty global clipboard preserves redo and selection");
 }
 void GlobalPasteFailureChecks() {
-    GlobalPasteFixture f;const auto before=f.Digest();std::shared_ptr<plugins::HistoryChange> change;
+    GlobalPasteFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);const auto before=f.Digest();std::shared_ptr<plugins::HistoryChange> change;
     f.accessories.back().slot=254;
     std::puts("    global failure: missing accessory plan");std::fflush(stdout);
     Check(plugins::PlanGlobalKeyPaste(*f.app,change)!=MMS_OK&&!change&&f.Digest()==before,"late missing accessory refuses all earlier global plans atomically");
@@ -158,7 +158,7 @@ void GlobalPasteFailureChecks() {
 }
 void GlobalPasteStaleChecks() {
     for(unsigned mutation=0;mutation<5;++mutation) {
-        GlobalPasteFixture f;auto change=GlobalPastePlan(f);
+        GlobalPasteFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);auto change=GlobalPastePlan(f);
         std::unique_ptr<plugins::SharedHistory::NativeTransaction> token;
         Check(f.history.PrepareNative("stale mixed global paste",change,token)==MMS_OK,"prepare complete global candidate before staleness");
         auto* original=f.app->CameraKeys();mdl::CameraKey* replacement=nullptr;

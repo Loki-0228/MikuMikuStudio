@@ -53,6 +53,17 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(argc == 5 || argc == 6);
         const auto base = fs::absolute(argv[1]) / (L"native-auto-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         CHECK(fs::create_directories(base));
+        // Only the host's top-level Alembic path is reserved. A third-party
+        // package can use the same file name for its own native entry.
+        const auto helpers = base / L"reserved/plugins";
+        CHECK(fs::create_directories(helpers / L"nested"));
+        fs::copy_file(argv[2], helpers / L"MmsAlembicIO.dll");
+        const auto nested = helpers / L"nested/MmsAlembicIO.dll";
+        fs::copy_file(argv[2], nested);
+        fs::copy_file(argv[4], nested.parent_path() / L"native_auto_dependency.dll");
+        const auto selection = Discover(helpers);
+        CHECK(selection.errors.empty() && selection.packages.size() == 1);
+        CHECK(SamePath(selection.packages.front().entry, nested));
         for (bool embedded : {false, true}) {
             const auto root = base / (embedded ? L"embedded" : L"plain");
             const auto package = root / L"PLUGINS/third-party";
@@ -81,11 +92,15 @@ int wmain(int argc, wchar_t** argv) {
             Write(moved / L"plugin.json", "invalid json");
             auto invalid = Discover(root / L"PLUGINS"); CHECK(invalid.packages.empty() && !invalid.errors.empty());
             fs::remove(moved / L"plugin.json");
-            // Two copies of the same identity must not both start.
+            // Identical copies keep the first entry and report the duplicate ID.
             fs::create_directory(root / L"PLUGINS/duplicate");
             fs::copy_file(moved / entry.filename(), root / L"PLUGINS/duplicate" / entry.filename());
             fs::copy_file(moved / L"native_auto_dependency.dll", root / L"PLUGINS/duplicate/native_auto_dependency.dll");
-            CHECK(Resolve(Discover(root / L"PLUGINS"), {}).empty());
+            const auto copies = Discover(root / L"PLUGINS");
+            CHECK(copies.errors.empty() && copies.packages.size() == 2);
+            std::vector<std::string> duplicates;
+            CHECK(Resolve(copies, {}, &duplicates) == std::vector<size_t>{0});
+            CHECK(duplicates == std::vector<std::string>{id});
         }
         if (argc == 6) LongPackage(base / L"long", argv[2], argv[3], argv[4], argv[5]);
         std::puts("PASS raw native DLL discovery, embedded metadata, dependency, UI registration and teardown");

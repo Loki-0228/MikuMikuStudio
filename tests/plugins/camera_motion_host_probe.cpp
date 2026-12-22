@@ -52,7 +52,7 @@ MmsResult InspectCamera(Probe& p, WPARAM stage) {
     std::vector<MmsCameraMotionKeyV1> keys;
     if (source.Describe(info) != MMS_OK || source.ReadKeys(0, info.keyCount, keys) != MMS_OK || keys.empty())
         return MMS_E_FAILED;
-    const auto& base = p.abi.base;
+    const auto& abi = p.abi;
     switch (stage) {
     case 1: {
         if (keys.size() != 4 || info.playheadFrame != -5 || !(info.flags & MMS_CAMERA_MOTION_ACTIVE_CAMERA) ||
@@ -65,19 +65,19 @@ MmsResult InspectCamera(Probe& p, WPARAM stage) {
         for (const auto& point : keys[0].interpolation) for (const auto n : point) if (n) return MMS_E_FAILED;
         MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), 1};
         MmsHandle rejected = 41;
-        if (p.abi.createCameraMotionSource(base.context, &query, &rejected) != MMS_E_MEMORY || rejected != 41)
+        if (abi.createCameraMotionSource(abi.context, &query, &rejected) != MMS_E_MEMORY || rejected != 41)
             return MMS_E_FAILED;
         query.maxRetainedBytes = 0;
         query.flags = 1;
-        if (p.abi.createCameraMotionSource(base.context, &query, &rejected) != MMS_E_ARGUMENT || rejected != 41)
+        if (abi.createCameraMotionSource(abi.context, &query, &rejected) != MMS_E_ARGUMENT || rejected != 41)
             return MMS_E_FAILED;
         query.flags = 0;
         MmsCameraMotionKeyV1 canary{};
         canary.frame = 765;
-        if (p.abi.readCameraMotionKeys(base.context, source.handle(), 3, 2, &canary) != MMS_E_ARGUMENT || canary.frame != 765 ||
-            p.abi.readCameraMotionKeys(base.context, source.handle(), 4, 0, nullptr) != MMS_OK) return MMS_E_FAILED;
+        if (abi.readCameraMotionKeys(abi.context, source.handle(), 3, 2, &canary) != MMS_E_ARGUMENT || canary.frame != 765 ||
+            abi.readCameraMotionKeys(abi.context, source.handle(), 4, 0, nullptr) != MMS_OK) return MMS_E_FAILED;
         MmsEvaluationSourceInfoV1 wrong{};
-        if (base.describeSource(base.context, source.handle(), &wrong) != MMS_E_UNSUPPORTED) return MMS_E_FAILED;
+        if (abi.describeSource(abi.context, source.handle(), &wrong) != MMS_E_UNSUPPORTED) return MMS_E_FAILED;
         bool passed = false;
         std::thread worker([&] {
             EvaluationCameraMotionSource workerSource;
@@ -129,18 +129,25 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 }
 MmsResult MMS_CALL Start(void* state) {
     auto& p = *static_cast<Probe*>(state);
-    static_assert(offsetof(MmsEvaluationApiV1, createCameraMotionSource) == sizeof(MmsEvaluationApiV1));
+    static_assert(sizeof(MmsEvaluationApiV1) == 848 && offsetof(MmsEvaluationApiV1, createCameraMotionSource) == 448);
     static_assert(sizeof(MmsCameraMotionInfoV1) == 56 && sizeof(MmsCameraMotionKeyV1) == 152);
     const auto query = [&](uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, Service, 1, minor, bytes, out);
     };
-    struct Previous { MmsEvaluationApiV1 api{}; uint64_t canary = 87; } previous;
-    if (query(12, sizeof(previous), &previous) != MMS_OK || previous.canary != 87 ||
-        previous.api.h.size != sizeof(previous.api) ||
-        query(13, sizeof(previous.api), &previous) != MMS_E_ARGUMENT || previous.canary != 87 ||
-        query(13, sizeof(p.abi), &p.abi) != MMS_OK || EvaluationCameraMotionServices::Query(*p.host, p.camera) != MMS_OK ||
+    struct Guarded { MmsEvaluationApiV1 api{}; uint64_t canary = 87; } table;
+    table.api.h = {31, 7, 9};
+    unsigned char initial[sizeof(table)];
+    std::memcpy(initial, &table, sizeof(table));
+    if (query(1, sizeof(table.api), &table.api) != MMS_E_VERSION ||
+        std::memcmp(initial, &table, sizeof(table)) ||
+        query(0, sizeof(table.api) - 1, &table.api) != MMS_E_ARGUMENT ||
+        std::memcmp(initial, &table, sizeof(table)) ||
+        query(0, sizeof(table.api), &table.api) != MMS_OK || table.canary != 87 ||
+        table.api.h.size != sizeof(table.api) || table.api.h.major != 1 || table.api.h.minor ||
+        EvaluationCameraMotionServices::Query(*p.host, p.camera) != MMS_OK ||
         p.host->queryService(p.host->context, {"mms.scene", 9}, 1, 0, sizeof(p.scene), &p.scene) != MMS_OK)
         return MMS_E_FAILED;
+    p.abi = table.api;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(&WindowProc), &p.module)) return MMS_E_FAILED;
     WNDCLASSW klass{};

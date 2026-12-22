@@ -1,7 +1,8 @@
-// Opt-in production-host regression: <model.pmx> <motion.vmd>.
+// Opt-in production-host regression: <model.pmx> <motion.vmd> [--overload].
 // Simulated 600 Hz calls through frame 660, then a forced real-time backlog.
 #define NOMINMAX
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/dynamics_world.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
 #include <memory>
 #include <vector>
@@ -34,7 +36,8 @@ int WINAPI DialogA(HWND, LPCSTR text, LPCSTR, UINT) {
 int WINAPI DialogW(HWND, LPCWSTR text, LPCWSTR title, UINT flags) {
     // The explicitly supplied motion is intentionally retargeted to this model.
     if ((flags & MB_TYPEMASK) == MB_OKCANCEL &&
-        (std::wcscmp(title, L"Load motion data") == 0 ||
+        (std::wcscmp(title, L"MMS VMD") == 0 ||
+         std::wcscmp(title, L"Load motion data") == 0 ||
          std::wcscmp(title, L"モーション読込") == 0 ||
          std::wcscmp(title, L"载入动作数据") == 0)) return IDOK;
     std::fwprintf(stderr, L"Unexpected dialog: %ls: %ls\n", title, text); std::exit(2);
@@ -54,7 +57,8 @@ void Pump() {
 }
 }
 int wmain(int argc, wchar_t** argv) {
-    Check(argc == 3, "model and motion paths required");
+    const bool overload = argc == 4 && !std::wcscmp(argv[3], L"--overload");
+    Check(argc == 3 || overload, "model and motion paths required");
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     Check(MH_Initialize() == MH_OK, "initialize hooks");
     Hook(&ShowWindow, &KeepHidden, &showWindow);
@@ -83,13 +87,54 @@ int wmain(int argc, wchar_t** argv) {
     Check(app->PlaybackActive(), "start normal playback");
     std::vector<float> previous(model.boneCount * 16);
     unsigned samples = 0, changed = 0, held = 0;
-    for (unsigned sample = 0; sample <= 13200; ++sample) {
+    // Use a deliberately expensive scene to exercise real budget skips.
+    // Keep the regular interpolation check strict on normal scenes.
+    static unsigned solverCalls = 0;
+    unsigned skipped = 0, resumed = 0, checkedTransforms = 0;
+    if (overload) DynamicsWorld::beforeStep = [](btDiscreteDynamicsWorld&) { ++solverCalls; };
+    for (unsigned sample = 0; sample <= (overload ? 600u : 13200u); ++sample) {
         Pump();
         app->TimeNowLow() = 100000 + unsigned(std::lround(sample * 1000.0 / 600));
         app->TimeNowHigh() = 0; app->DeltaTime() = 1.f / 600; app->MessageSeen() = 10;
         const auto before = app->frameRate.presentedFrames;
-        FrameDriver(app.get());
         auto& clock = app->PlaybackPhysicsClock();
+        const auto stepBefore = clock.step;
+        const auto callsBefore = solverCalls;
+        const auto debtBefore = clock.budgetDebtSeconds;
+        FrameDriver(app.get());
+        if (overload) {
+            const double target = std::lround(sample * 1000.0 / 600) * .001;
+            Check(clock.visualSampleReady && clock.samples && clock.samples->Matches(*app, 60) &&
+                  std::abs(app->PlaybackCursorSeconds() - target) < 1e-9 &&
+                  clock.Completed(60) >= target - 1e-9 && clock.Completed(60) < target + 1.0 / 60 + 1e-9,
+                  "overloaded playback keeps a valid display on wall time");
+            const bool dropped = clock.step > stepBefore && solverCalls == callsBefore;
+            if (dropped) {
+                Check(clock.step == stepBefore + 1 && clock.budgetDebtSeconds < debtBefore,
+                      "a skipped solver step repays debt");
+                ++skipped;
+            } else if (skipped && solverCalls > callsBefore) {
+                ++resumed;
+            }
+            for (unsigned b = 0; b < model.boneCount; ++b) {
+                const auto& bone = model.boneTable[b];
+                if (!bone.hasRigidBody || bone.physicsDisabled) continue;
+                float* saved = previous.data() + b * 16;
+                if (dropped) {
+                    Check(!std::memcmp(saved, bone.ikBackup, sizeof(bone.ikBackup)),
+                          "a debt-only pass retains the displayed physics transform");
+                    ++checkedTransforms;
+                }
+                std::memcpy(saved, bone.ikBackup, sizeof(bone.ikBackup));
+                for (float value : bone.ikBackup) Check(std::isfinite(value), "held physics values are finite");
+            }
+            continue;
+        }
+        if (!clock.visualSampleReady || !clock.samples || !clock.samples->Covers(app->PlaybackCursorSeconds()))
+            std::printf("sample=%u cursor=%.9f step=%llu completed=%.9f ready=%d matches=%d debt_ms=%.3f cost_ms=%.3f rate=%.3f\n",
+                sample, app->PlaybackCursorSeconds(), clock.step, clock.Completed(60), int(clock.visualSampleReady),
+                int(clock.samples && clock.samples->Matches(*app, 60)), clock.budgetDebtSeconds * 1000,
+                clock.stepCostSeconds * 1000, playback_timing::SimulationRate(app->PlaybackTiming()));
         Check(clock.visualSampleReady && clock.samples && clock.samples->Covers(app->PlaybackCursorSeconds()),
               "every candidate is bracketed by completed physics samples");
         Check(clock.Completed(60) - app->PlaybackCursorSeconds() <= 1.0 / 60 + 1e-9,
@@ -112,6 +157,16 @@ int wmain(int argc, wchar_t** argv) {
         if (sample % 1200 == 0) std::printf("frame=%.3f physics_steps=%llu presented=%llu\n",
             app->PlaybackCursorSeconds() * 30, clock.step, app->frameRate.presentedFrames);
     }
+    if (overload) {
+        DynamicsWorld::beforeStep = nullptr;
+        const bool accounted = skipped && resumed && checkedTransforms >= skipped && solverCalls + skipped == 60;
+        std::printf("%s overload steps=%u skipped=%u resumed=%u transforms=%u\n",
+                    accounted ? "PASS" : "FAIL", solverCalls, skipped, resumed, checkedTransforms);
+        Check(accounted, "heavy scene exercises budget skips, resumes and accounts for every step");
+        app->PlaybackActive() = 0; StopPlayback(app.get());
+        ShutdownCleanup(app.get()); g_Block = nullptr; UnhookWindowsHookEx(hidden);
+        return 0;
+    }
     Check(changed > 1000 && samples >= 1200, "reported interval has intermediate moving poses above 60 Hz");
     // Jump farther than one pump can simulate even if it reaches the step
     // limit before the time budget. The motion must follow the playback clock.
@@ -121,11 +176,16 @@ int wmain(int argc, wchar_t** argv) {
     app->PlaybackEndSeconds() = 300;
     app->TimeNowLow() = 300000; app->MessageSeen() = 10;
     FrameDriver(app.get());
-    Check(clock.step > previousStep && clock.Due(200, 60), "solver advances while the target remains pending");
-    Check(clock.visualSampleReady && clock.samples->Covers(clock.Completed(60)),
-          "the newest completed physics sample remains available");
+    Check(previousStep + 8192 < 12000 && clock.step == 12000 && !clock.Due(200, 60),
+          "real-time playback drops excess backlog and re-anchors at the wall target");
+    Check(clock.visualSampleReady && clock.samples->Covers(200) && !clock.samples->Covers(200 - .5 / 60),
+          "the re-anchored endpoint cannot interpolate across dropped steps");
     Check(app->PlaybackCursorSeconds() == 200, "the playback cursor keeps pace with wall time");
     Check(app->frameRate.presentedFrames > presented, "physics backlog does not block presentation");
+    const auto afterJump = app->frameRate.presentedFrames;
+    FrameDriver(app.get());
+    Check(clock.step == 12000 && app->frameRate.presentedFrames == afterJump,
+          "repeating the re-anchored timestamp neither steps nor presents again");
     std::printf("PASS frames=600..660 samples=%u changed=%u held=%u bones=%u rigids=%u\n",
         samples, changed, held, model.boneCount, model.rigidCount);
     app->PlaybackActive() = 0; StopPlayback(app.get());

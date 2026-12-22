@@ -278,7 +278,7 @@ if __name__ == '__main__':
     for name in ('exe', 'facade', 'probe', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--native-dx12', action='store_true', help='Require a presented native DX12 frame')
-    parser.add_argument('--texture-images', action='store_true', help='Require mms.scene 1.1 and verify frozen image bytes')
+    parser.add_argument('--texture-images', action='store_true', help='Require mms.scene 1.0 image capture and verify frozen image bytes')
     parser.add_argument('--project-fixture', type=Path, help='Start with a saved probe PMM and reopen with file drops')
     parser.add_argument('--local-window', choices=('hidden',), help='Use hidden windows on this desktop for the dialog-free fixture')
     parser.add_argument('--shutdown-timeout', type=int, default=120, metavar='SECONDS',

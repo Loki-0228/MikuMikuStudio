@@ -24,9 +24,9 @@ struct MorphRestore {
 void Run(MMDApp* app) {
     using Getter = MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     const auto module = GetModuleHandleW(L"mms_evaluation_host_probe.dll");
-    const auto getter = module ? reinterpret_cast<Getter>(GetProcAddress(module, "MmsEvaluationHostGetApi14")) : nullptr;
+    const auto getter = module ? reinterpret_cast<Getter>(GetProcAddress(module, "MmsEvaluationHostGetApi")) : nullptr;
     MmsEvaluationApiV1 api{};
-    Check(getter && getter(&api) == MMS_OK, "unsupported-morph probe negotiates real plugin evaluation 1.4");
+    Check(getter && getter(&api) == MMS_OK, "unsupported-morph probe negotiates real plugin evaluation 1.0");
     MmsEvaluationSceneCapsV1 caps{};
     Check(api.getSceneCapabilities(api.context, &caps) == MMS_OK && (caps.flags & MMS_EVALUATION_SCENE_SKELETON),
         "real scene capture capability is available");

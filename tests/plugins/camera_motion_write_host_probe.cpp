@@ -32,12 +32,7 @@ struct ParentRig {
 };
 struct Probe {
     const MmsHostV1* host;
-    MmsEvaluationApiV1 read{};
-    MmsEvaluationApiV1 write{};
-    MmsEvaluationApiV1 evaluate{};
-    MmsEvaluationApiV1 authored{};
-    MmsEvaluationApiV1 curveEdit{};
-    MmsEvaluationApiV1 positiveEdit{};
+    MmsEvaluationApiV1 api{};
     Snapshot original, edited;
     MmsHandle source = 0;
     ParentRig rig{};
@@ -47,8 +42,7 @@ struct Probe {
     HMODULE module = nullptr;
     HWND window = nullptr;
 
-    const MmsEvaluationApiV1& Base() const { return read.base; }
-    void* Context() const { return Base().context; }
+    void* Context() const { return api.context; }
     void Log(const char* text) const { host->log(host->context, 1, {text, std::strlen(text)}); }
     MmsResult Fail(const char* message, MmsResult actual = MMS_E_FAILED) const {
         char line[240];
@@ -57,40 +51,40 @@ struct Probe {
         return MMS_E_FAILED;
     }
     MmsResult Read(MmsHandle handle, Snapshot& out) const {
-        if (const auto result = read.describeCameraMotion(Context(), handle, &out.info); result != MMS_OK) return result;
+        if (const auto result = api.describeCameraMotion(Context(), handle, &out.info); result != MMS_OK) return result;
         if (out.info.keyCount > MMS_MOTION_MAX_KEYS_PER_READ) return MMS_E_ARGUMENT;
         out.keys.resize(out.info.keyCount);
-        return read.readCameraMotionKeys(Context(), handle, 0, out.info.keyCount, out.keys.data());
+        return api.readCameraMotionKeys(Context(), handle, 0, out.info.keyCount, out.keys.data());
     }
     MmsResult Capture(MmsHandle& handle) const {
         MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>()};
-        return write.createCameraMotionSource(Context(), &query, &handle);
+        return api.createCameraMotionSource(Context(), &query, &handle);
     }
     MmsResult CaptureSampling(MmsHandle& handle, uint64_t bound = 0) const {
-        if (!authored.createCameraSamplingSource) return MMS_E_VERSION;
+        if (!api.createCameraSamplingSource) return MMS_E_VERSION;
         const MmsEvaluationSceneQueryV1 query{Header<MmsEvaluationSceneQueryV1>(), bound};
-        return authored.createCameraSamplingSource(Context(), &query, &handle);
+        return api.createCameraSamplingSource(Context(), &query, &handle);
     }
     MmsResult ReplaceCurves(MmsHandle handle, const MmsCameraCurveReplaceV1& batch) const {
-        return curveEdit.replaceNegativeCameraMotionCurves
-            ? curveEdit.replaceNegativeCameraMotionCurves(Context(), handle, &batch) : MMS_E_VERSION;
+        return api.replaceNegativeCameraMotionCurves
+            ? api.replaceNegativeCameraMotionCurves(Context(), handle, &batch) : MMS_E_VERSION;
     }
     MmsResult ReplacePositiveCurves(MmsHandle handle, const MmsPositiveCameraCurvesV1& batch) const {
-        return positiveEdit.replacePositiveCameraMotionCurves
-            ? positiveEdit.replacePositiveCameraMotionCurves(Context(), handle, &batch) : MMS_E_VERSION;
+        return api.replacePositiveCameraMotionCurves
+            ? api.replacePositiveCameraMotionCurves(Context(), handle, &batch) : MMS_E_VERSION;
     }
     MmsResult Replace(MmsHandle handle, const MmsCameraMotionReplaceV1& batch) const {
-        return write.replaceSignedCameraMotionRange(Context(), handle, &batch);
+        return api.replaceSignedCameraMotionRange(Context(), handle, &batch);
     }
     MmsResult Sample(MmsHandle handle, MmsTime time, MmsCameraMotionSampleV1& sample) const {
-        return evaluate.sampleCameraMotion(Context(), handle, time, &sample);
+        return api.sampleCameraMotion(Context(), handle, time, &sample);
     }
 };
 
 struct Lease {
     const Probe& owner;
     MmsHandle handle = 0;
-    ~Lease() { if (handle) owner.Base().release(owner.Context(), handle); }
+    ~Lease() { if (handle) owner.api.release(owner.Context(), handle); }
 };
 
 template<class T> bool Identical(const T& left, const T& right) {
@@ -125,9 +119,9 @@ MmsResult ExpectSample(const Probe& p, MmsHandle source, MmsTime time, const Mms
 
 MmsResult FrozenOriginalSamples(const Probe& p) {
     if (ExpectSample(p, p.source, {-7, 30}, CameraPose(p.original.keys.front()),
-                     "1.15 original frozen negative sample") != MMS_OK ||
+                     "1.0 original frozen negative sample") != MMS_OK ||
         ExpectSample(p, p.source, {1, 2}, CameraPose(p.original.keys[2]),
-                     "1.15 original frozen positive sample") != MMS_OK) return MMS_E_FAILED;
+                     "1.0 original frozen positive sample") != MMS_OK) return MMS_E_FAILED;
     return MMS_OK;
 }
 
@@ -138,10 +132,10 @@ MmsResult CheckEditedSamples(const Probe& p, MmsHandle source, const Snapshot& s
     const auto& curved = snapshot.keys[3];
     const auto& cut = snapshot.keys[4];
     const auto& final = snapshot.keys[5];
-    if (ExpectSample(p, source, {-1, 1}, CameraPose(first), "1.15 left endpoint holds") != MMS_OK ||
-        ExpectSample(p, source, {2, 1}, CameraPose(final), "1.15 right endpoint holds") != MMS_OK ||
-        ExpectSample(p, source, {0, 1}, CameraPose(zero), "1.15 exact frame zero") != MMS_OK ||
-        ExpectSample(p, source, {-2, 30}, CameraPose(negative), "1.15 exact negative key") != MMS_OK)
+    if (ExpectSample(p, source, {-1, 1}, CameraPose(first), "1.0 left endpoint holds") != MMS_OK ||
+        ExpectSample(p, source, {2, 1}, CameraPose(final), "1.0 right endpoint holds") != MMS_OK ||
+        ExpectSample(p, source, {0, 1}, CameraPose(zero), "1.0 exact frame zero") != MMS_OK ||
+        ExpectSample(p, source, {-2, 30}, CameraPose(negative), "1.0 exact negative key") != MMS_OK)
         return MMS_E_FAILED;
 
     // The negative interval ending at zero is linear: -1/20 s is frame -1.5,
@@ -154,7 +148,7 @@ MmsResult CheckEditedSamples(const Probe& p, MmsHandle source, const Snapshot& s
     }
     linear.distance = quarter(negative.distance, zero.distance);
     linear.fovDegrees = quarter(negative.fovDegrees, zero.fovDegrees);
-    if (ExpectSample(p, source, {-1, 20}, linear, "1.15 linear sample between negative key and zero") != MMS_OK)
+    if (ExpectSample(p, source, {-1, 20}, linear, "1.0 linear sample between negative key and zero") != MMS_OK)
         return MMS_E_FAILED;
 
     // Between zero and 18, Z uses x=(0,127), y=(127,127); all other lanes
@@ -171,11 +165,11 @@ MmsResult CheckEditedSamples(const Probe& p, MmsHandle source, const Snapshot& s
     // This rational time rounds to frame 19 as a double. Registration
     // still has to test the exact rational boundary before switching.
     constexpr int64_t fine = 10000000000000000LL;
-    if (ExpectSample(p, source, {3, 10}, nonlinear, "1.15 upper native curve controls the Z lane") != MMS_OK ||
-        ExpectSample(p, source, {37, 60}, CameraPose(curved), "1.15 adjacent native key holds left pose") != MMS_OK ||
+    if (ExpectSample(p, source, {3, 10}, nonlinear, "1.0 upper native curve controls the Z lane") != MMS_OK ||
+        ExpectSample(p, source, {37, 60}, CameraPose(curved), "1.0 adjacent native key holds left pose") != MMS_OK ||
         ExpectSample(p, source, {19 * fine - 1, 30 * fine}, CameraPose(curved),
-                     "1.15 rational time immediately before cut holds left pose") != MMS_OK ||
-        ExpectSample(p, source, {19, 30}, CameraPose(cut), "1.15 exact cut switches projection and pose") != MMS_OK)
+                     "1.0 rational time immediately before cut holds left pose") != MMS_OK ||
+        ExpectSample(p, source, {19, 30}, CameraPose(cut), "1.0 exact cut switches projection and pose") != MMS_OK)
         return MMS_E_FAILED;
     return MMS_OK;
 }
@@ -201,20 +195,20 @@ MmsResult Prepare(Probe& p) {
     if (keys.size() != 4 || keys[0].frame != -7 || keys[1].frame || keys[2].frame != 15 || keys[3].frame != 31 ||
         p.original.info.playheadFrame != -5 || !(p.original.info.flags & MMS_CAMERA_MOTION_ACTIVE_CAMERA) ||
         keys[0].flags != MMS_MOTION_KEY_SELECTED || keys[2].interpolation[0][0] != 12)
-        return p.Fail("1.13 read-only baseline");
+        return p.Fail("1.0 read-only baseline");
     if (FrozenOriginalSamples(p) != MMS_OK) return MMS_E_FAILED;
     MmsCameraMotionSampleV1 workerSample{};
     MmsResult workerStatus = MMS_E_FAILED;
     std::thread worker([&] { workerStatus = p.Sample(p.source, {-7, 30}, workerSample); });
     worker.join();
     if (workerStatus != MMS_OK || !Identical(workerSample, CameraPose(keys.front())))
-        return p.Fail("1.15 worker reads a frozen sample", workerStatus);
+        return p.Fail("1.0 worker reads a frozen sample", workerStatus);
     for (const auto invalid : {MmsTime{0, 0}, MmsTime{(std::numeric_limits<int64_t>::max)(), 1},
                                MmsTime{(std::numeric_limits<int64_t>::min)(), 1}}) {
         const auto guard = workerSample;
         const auto status = p.Sample(p.source, invalid, workerSample);
         if (status != MMS_E_ARGUMENT || !Identical(workerSample, guard))
-            return p.Fail("1.15 invalid rational time leaves output intact", status);
+            return p.Fail("1.0 invalid rational time leaves output intact", status);
     }
 
     p.proposed = {keys[0], keys[0], keys[1], keys[2], keys[2]};
@@ -252,8 +246,8 @@ MmsResult Prepare(Probe& p) {
         key.parentBone = {};
         key.parentModel = {};
     }
-    p.Log("camera write 1.13 baseline captured");
-    p.Log("camera sample 1.15 negotiated and tested on worker; invalid times preserve output");
+    p.Log("camera write 1.0 baseline captured");
+    p.Log("camera sample 1.0 negotiated and tested on worker; invalid times preserve output");
     return MMS_OK;
 }
 
@@ -353,7 +347,7 @@ MmsResult Apply(Probe& p) {
     if (FrozenOriginalSamples(p) != MMS_OK || CheckEditedSamples(p, fresh.handle, p.edited) != MMS_OK)
         return MMS_E_FAILED;
     p.Log("camera write committed one signed range and both stale sources refused");
-    p.Log("camera sample 1.15 verified signed linear, native curve, cut, exact projection switch and endpoint hold");
+    p.Log("camera sample 1.0 verified signed linear, native curve, cut, exact projection switch and endpoint hold");
     return MMS_OK;
 }
 
@@ -403,7 +397,7 @@ MmsResult Verify(Probe& p, WPARAM stage) {
             return p.Fail("old project source rejects write", result);
         if (FrozenOriginalSamples(p) != MMS_OK) return MMS_E_FAILED;
         p.Log("camera write PMM reopened with both native signed control matrices");
-        p.Log("camera sample 1.15 fresh and old frozen poses survived PMM save/reopen");
+        p.Log("camera sample 1.0 fresh and old frozen poses survived PMM save/reopen");
     } else if (undo) p.Log("camera write ordinary undo restored complete signed range");
     else if (stage == 8) p.Log("camera write ordinary undo restored the deleted negative key with native controls");
     else p.Log("camera write ordinary redo restored complete signed range");
@@ -415,7 +409,7 @@ constexpr MmsTime InteriorStep{17, 60}; // frame 8.5
 constexpr MmsTime BeforeZero{-7, 60}; // frame -3.5
 MmsResult ExpectX(const Probe& p, MmsHandle source, MmsTime time, double expected, const char* scenario) {
     MmsCameraMotionSampleV1 pose{};
-    const auto result = p.authored.sampleCameraMotion(p.Context(), source, time, &pose);
+    const auto result = p.api.sampleCameraMotion(p.Context(), source, time, &pose);
     if (result != MMS_OK || !Identical(pose.h, Header<MmsCameraMotionSampleV1>()) || pose.position[0] != expected) {
         char detail[200];
         std::snprintf(detail, sizeof(detail), "%s (X %.9g, expected %.9g)", scenario, pose.position[0], expected);
@@ -425,7 +419,7 @@ MmsResult ExpectX(const Probe& p, MmsHandle source, MmsTime time, double expecte
 }
 
 MmsResult PrepareAuthored(Probe& p) {
-    if (!p.authored.createCameraSamplingSource) return p.Fail("ordinary startup negotiates 1.16", MMS_E_VERSION);
+    if (!p.api.createCameraSamplingSource) return p.Fail("ordinary startup negotiates 1.0", MMS_E_VERSION);
     if (p.source) return MMS_E_CONFLICT;
     Lease legacy{p}, frozen{p};
     if (const auto result = p.Capture(legacy.handle); result != MMS_OK) return result;
@@ -438,43 +432,43 @@ MmsResult PrepareAuthored(Probe& p) {
     const auto guardPose = preservedPose;
     const auto legacyResult = p.Sample(legacy.handle, HiddenPoint, preservedPose);
     if (legacyResult != MMS_E_UNSUPPORTED || !Identical(guardPose, preservedPose))
-        return p.Fail("legacy 1.15 source never picks up free curves or writes results on refusal", legacyResult);
+        return p.Fail("legacy 1.0 source never picks up free curves or writes results on refusal", legacyResult);
 
     constexpr MmsHandle sentinel = 0x5ca1424974ULL;
     MmsHandle guarded = sentinel;
     const auto budgetResult = p.CaptureSampling(guarded, 1);
     if (budgetResult != MMS_E_MEMORY || guarded != sentinel)
-        return p.Fail("1.16 insufficient capture budget leaves output handle unchanged", budgetResult);
+        return p.Fail("1.0 insufficient capture budget leaves output handle unchanged", budgetResult);
     if (const auto result = p.CaptureSampling(frozen.handle); result != MMS_OK)
-        return p.Fail("1.16 main thread captures authored camera sampling source", result);
+        return p.Fail("1.0 main thread captures authored camera sampling source", result);
     if (p.Read(frozen.handle, authored) != MMS_OK || !SameKeys(native, authored) ||
         authored.info.retainedBytes <= native.info.retainedBytes)
-        return p.Fail("1.16 charges frozen authoring without adding registrations");
+        return p.Fail("1.0 charges frozen authoring without adding registrations");
 
     const double zeroX = native.keys[1].position[0];
     const double midpoint = double(float((native.keys[0].position[0] + zeroX) / 2));
-    if (ExpectX(p, frozen.handle, {1, 10}, (zeroX + 100) / 2, "1.16 lane leads to hidden point linearly") != MMS_OK ||
-        ExpectX(p, frozen.handle, HiddenPoint, 100, "1.16 evaluates hidden point") != MMS_OK ||
-        ExpectX(p, frozen.handle, InteriorStep, 100, "1.16 free curve holds left at step") != MMS_OK ||
-        ExpectX(p, frozen.handle, {1, 3}, 25, "1.16 free curve switches exactly at authored step") != MMS_OK ||
-        ExpectX(p, frozen.handle, BeforeZero, midpoint, "1.16 authored positive lane follows registered negative bridge") != MMS_OK)
+    if (ExpectX(p, frozen.handle, {1, 10}, (zeroX + 100) / 2, "1.0 lane leads to hidden point linearly") != MMS_OK ||
+        ExpectX(p, frozen.handle, HiddenPoint, 100, "1.0 evaluates hidden point") != MMS_OK ||
+        ExpectX(p, frozen.handle, InteriorStep, 100, "1.0 free curve holds left at step") != MMS_OK ||
+        ExpectX(p, frozen.handle, {1, 3}, 25, "1.0 free curve switches exactly at authored step") != MMS_OK ||
+        ExpectX(p, frozen.handle, BeforeZero, midpoint, "1.0 authored positive lane follows registered negative bridge") != MMS_OK)
         return MMS_E_FAILED;
     MmsCameraMotionSampleV1 workerPose{};
     MmsResult sampleStatus = MMS_E_FAILED;
     MmsResult createStatus = MMS_E_FAILED;
     std::thread worker([&] {
-        sampleStatus = p.authored.sampleCameraMotion(p.Context(), frozen.handle, InteriorStep, &workerPose);
+        sampleStatus = p.api.sampleCameraMotion(p.Context(), frozen.handle, InteriorStep, &workerPose);
         createStatus = p.CaptureSampling(guarded);
     });
     worker.join();
     if (sampleStatus != MMS_OK || workerPose.position[0] != 100)
-        return p.Fail("1.16 retained authoring can be sampled on a worker", sampleStatus);
+        return p.Fail("1.0 retained authoring can be sampled on a worker", sampleStatus);
     if (createStatus != MMS_E_THREAD || guarded != sentinel)
-        return p.Fail("1.16 worker cannot capture or modify the output handle", createStatus);
+        return p.Fail("1.0 worker cannot capture or modify the output handle", createStatus);
     p.original = std::move(authored);
     p.source = frozen.handle;
     frozen.handle = 0;
-    p.Log("camera sample 1.16 verified hidden authored points, step, negative bridge, worker and capture budget");
+    p.Log("camera sample 1.0 verified hidden authored points, step, negative bridge, worker and capture budget");
     return MMS_OK;
 }
 
@@ -487,12 +481,12 @@ MmsResult VerifyAuthoredReplacement(Probe& p) {
         changed.info.sceneGeneration == old.info.sceneGeneration || !Identical(old.info, p.original.info) ||
         !SameKeys(changed, old) || !SameKeys(old, p.original))
         return p.Fail("changed PMM has same registrations and retained source keeps old identity");
-    if (ExpectX(p, fresh.handle, HiddenPoint, -75, "1.16 fresh project tracks altered hidden point") != MMS_OK ||
-        ExpectX(p, fresh.handle, InteriorStep, -75, "1.16 fresh project step uses altered hidden point") != MMS_OK ||
-        ExpectX(p, p.source, HiddenPoint, 100, "1.16 old hidden point remains frozen after changed PMM reload") != MMS_OK ||
-        ExpectX(p, p.source, InteriorStep, 100, "1.16 old step remains frozen after changed PMM reload") != MMS_OK)
+    if (ExpectX(p, fresh.handle, HiddenPoint, -75, "1.0 fresh project tracks altered hidden point") != MMS_OK ||
+        ExpectX(p, fresh.handle, InteriorStep, -75, "1.0 fresh project step uses altered hidden point") != MMS_OK ||
+        ExpectX(p, p.source, HiddenPoint, 100, "1.0 old hidden point remains frozen after changed PMM reload") != MMS_OK ||
+        ExpectX(p, p.source, InteriorStep, 100, "1.0 old step remains frozen after changed PMM reload") != MMS_OK)
         return MMS_E_FAILED;
-    p.Log("camera sample 1.16 fresh and retained curves diverge only as authored after changed PMM reload");
+    p.Log("camera sample 1.0 fresh and retained curves diverge only as authored after changed PMM reload");
     return MMS_OK;
 }
 
@@ -505,7 +499,7 @@ MmsResult VerifySignedAuthorSamples(const Probe& p, MmsHandle source) {
     constexpr int64_t fine = 10000000000000000LL;
     for (const auto time : {MmsTime{-19, 60}, MmsTime{-9 * fine - 1, 30 * fine}, MmsTime{-3, 10}}) {
         MmsCameraMotionSampleV1 pose{};
-        const auto status = p.authored.sampleCameraMotion(p.Context(), source, time, &pose);
+        const auto status = p.api.sampleCameraMotion(p.Context(), source, time, &pose);
         const uint32_t expected = time.denominator == 10 ? 1u : 0u;
         if (status != MMS_OK || pose.orthographic != expected)
             return p.Fail("unregistered negative projection key switches exactly at its rational time", status);
@@ -514,7 +508,7 @@ MmsResult VerifySignedAuthorSamples(const Probe& p, MmsHandle source) {
 }
 
 MmsResult PrepareSignedAuthored(Probe& p) {
-    if (!p.authored.createCameraSamplingSource) return p.Fail("signed authored probe negotiates 1.16", MMS_E_VERSION);
+    if (!p.api.createCameraSamplingSource) return p.Fail("signed authored probe negotiates 1.0", MMS_E_VERSION);
     if (p.source) return MMS_E_CONFLICT;
     Lease legacy{p}, frozen{p};
     if (const auto result = p.Capture(legacy.handle); result != MMS_OK) return result;
@@ -524,14 +518,14 @@ MmsResult PrepareSignedAuthored(Probe& p) {
         original.keys[1].frame != -7 || original.keys[1].flags != (MMS_MOTION_KEY_SELECTED | MMS_CAMERA_MOTION_KEY_CURVE_OVERRIDE) ||
         original.keys[2].frame != 0 || original.keys[3].frame != 15 || original.keys[4].frame != 31 ||
         !(original.info.flags & MMS_CAMERA_MOTION_CURVE_OVERRIDE))
-        return p.Fail("1.13 keeps signed registrations and flags, without hidden authored rows");
+        return p.Fail("1.0 keeps signed registrations and flags, without hidden authored rows");
     MmsCameraMotionSampleV1 sample{};
     if (const auto result = p.Sample(legacy.handle, SignedHiddenPoint, sample); result != MMS_E_UNSUPPORTED)
         return p.Fail("legacy capture cannot sample the signed authored interval", result);
     if (const auto result = p.CaptureSampling(frozen.handle); result != MMS_OK) return result;
     if (VerifySignedAuthorSamples(p, frozen.handle) != MMS_OK) return MMS_E_FAILED;
 
-    // Modify a positive registered camera key through the ordinary 1.14 ABI
+    // Modify a positive registered camera key through the ordinary 1.0 ABI
     // so File Save must publish a changed PMM without rewriting the signed author.
     const auto check = [&](const CameraKey& before, CameraKey& after) {
         after = before;
@@ -630,12 +624,12 @@ MmsResult CheckChangedCurveSamples(const Probe& p, MmsHandle source) {
         hidden.position[0] != -75 || hidden.rotationRadians[1] != .75 || hidden.orthographic != 1 ||
         hidden.parentKind != MMS_CAMERA_MOTION_PARENT_NONE || justBefore.orthographic != 0 ||
         std::abs(tween.position[0] - (-10.03125)) > 1.e-4)
-        return p.Fail("1.17 new Bezier, radians, and precise negative projection step");
+        return p.Fail("1.0 new Bezier, radians, and precise negative projection step");
     return MMS_OK;
 }
 
 MmsResult PrepareCurveEdit(Probe& p) {
-    if (!p.curveEdit.replaceNegativeCameraMotionCurves) return p.Fail("1.17 author editor advertised", MMS_E_VERSION);
+    if (!p.api.replaceNegativeCameraMotionCurves) return p.Fail("1.0 author editor advertised", MMS_E_VERSION);
     if (p.source) return MMS_E_CONFLICT;
     if (const auto result = p.CaptureSampling(p.source); result != MMS_OK) return result;
     if (p.Read(p.source, p.original) != MMS_OK || p.original.keys.size() != 5 ||
@@ -644,7 +638,7 @@ MmsResult PrepareCurveEdit(Probe& p) {
         p.original.keys[0].parentKind != MMS_CAMERA_MOTION_PARENT_NONE || p.original.keys[1].parentKind != MMS_CAMERA_MOTION_PARENT_NONE ||
         p.original.keys[0].position[0] != 2 || p.original.keys[1].position[0] != 10 ||
         VerifySignedAuthorSamples(p, p.source) != MMS_OK)
-        return p.Fail("1.17 registers original endpoint and author fixture");
+        return p.Fail("1.0 registers original endpoint and author fixture");
     return MMS_OK;
 }
 
@@ -654,12 +648,12 @@ MmsResult RejectCurveEdits(Probe& p) {
     auto invalid = edits.parents[1].back();
     edits.parents[1].back().parentKind = MMS_CAMERA_MOTION_PARENT_UNRESOLVED;
     auto status = p.ReplaceCurves(p.source, edits.Batch());
-    if (status != MMS_E_ARGUMENT) return p.Fail("1.17 rejects malformed parent in the last article", status);
+    if (status != MMS_E_ARGUMENT) return p.Fail("1.0 rejects malformed parent in the last article", status);
     edits.parents[1].back() = invalid;
     auto& lastProjection = edits.points[1][MMS_CAMERA_CURVE_ORTHOGRAPHIC].back();
     lastProjection.interpolation = MMS_CAMERA_CURVE_LINEAR;
     status = p.ReplaceCurves(p.source, edits.Batch());
-    if (status != MMS_E_ARGUMENT) return p.Fail("1.17 rejects interpolated projection in the last lane", status);
+    if (status != MMS_E_ARGUMENT) return p.Fail("1.0 rejects interpolated projection in the last lane", status);
     lastProjection.interpolation = MMS_CAMERA_CURVE_STEP;
     CurveInput singular(p.original);
     auto& distance = singular.points[1][MMS_CAMERA_CURVE_DISTANCE];
@@ -668,17 +662,17 @@ MmsResult RejectCurveEdits(Probe& p) {
     distance[1].interpolation = MMS_CAMERA_CURVE_BEZIER;
     for (auto& mode : singular.points[1][MMS_CAMERA_CURVE_ORTHOGRAPHIC]) mode.value = 1;
     status = p.ReplaceCurves(p.source, singular.Batch());
-    if (status != MMS_E_ARGUMENT) return p.Fail("1.17 rejects a singular interior orthographic distance with valid endpoints", status);
+    if (status != MMS_E_ARGUMENT) return p.Fail("1.0 rejects a singular interior orthographic distance with valid endpoints", status);
     std::thread worker([&] { status = p.ReplaceCurves(p.source, edits.Batch()); });
     worker.join();
-    if (status != MMS_E_THREAD) return p.Fail("1.17 edit refuses worker thread", status);
+    if (status != MMS_E_THREAD) return p.Fail("1.0 edit refuses worker thread", status);
     Lease fresh{p};
     Snapshot actual;
     if (p.CaptureSampling(fresh.handle) != MMS_OK || p.Read(fresh.handle, actual) != MMS_OK ||
         !SameKeys(actual, p.original) || actual.info.sceneRevision != p.original.info.sceneRevision ||
         VerifySignedAuthorSamples(p, fresh.handle) != MMS_OK)
-        return p.Fail("1.17 invalid tail could not publish any preceding article, change revision or change sampling");
-    p.Log("camera curve 1.17 invalid last article and worker requests preserved both destinations");
+        return p.Fail("1.0 invalid tail could not publish any preceding article, change revision or change sampling");
+    p.Log("camera curve 1.0 invalid last article and worker requests preserved both destinations");
     return MMS_OK;
 }
 
@@ -689,7 +683,7 @@ MmsResult CommitCurveEdit(Probe& p) {
     const auto batch = edits.Batch();
     const auto editResult = p.ReplaceCurves(p.source, batch);
     if (editResult == MMS_E_NOT_READY || editResult == MMS_E_BUSY) return editResult;
-    if (editResult != MMS_OK) return p.Fail("1.17 edits both authors as one ordinary operation", editResult);
+    if (editResult != MMS_OK) return p.Fail("1.0 edits both authors as one ordinary operation", editResult);
     Lease fresh{p}, afterNoop{p};
     Snapshot current, unchanged;
     auto expected = p.original;
@@ -697,17 +691,17 @@ MmsResult CommitCurveEdit(Probe& p) {
     if (p.CaptureSampling(fresh.handle) != MMS_OK || p.Read(fresh.handle, current) != MMS_OK ||
         !SameKeys(expected, current) || current.info.sceneRevision == p.original.info.sceneRevision ||
         CheckChangedCurveSamples(p, fresh.handle) != MMS_OK || VerifySignedAuthorSamples(p, p.source) != MMS_OK)
-        return p.Fail("1.17 preserves registrations but changes new samples while the old source stays frozen");
+        return p.Fail("1.0 preserves registrations but changes new samples while the old source stays frozen");
     const auto stale = p.ReplaceCurves(p.source, batch);
-    if (stale != MMS_E_STALE) return p.Fail("1.17 retained older source cannot edit again", stale);
+    if (stale != MMS_E_STALE) return p.Fail("1.0 retained older source cannot edit again", stale);
     const auto replay = p.ReplaceCurves(fresh.handle, batch);
-    if (replay != MMS_OK) return p.Fail("1.17 identical replacement succeeds without a history operation", replay);
+    if (replay != MMS_OK) return p.Fail("1.0 identical replacement succeeds without a history operation", replay);
     if (p.CaptureSampling(afterNoop.handle) != MMS_OK || p.Read(afterNoop.handle, unchanged) != MMS_OK ||
         !SameKeys(current, unchanged) || current.info.sceneRevision != unchanged.info.sceneRevision ||
         CheckChangedCurveSamples(p, afterNoop.handle) != MMS_OK)
-        return p.Fail("1.17 identical replacement must not advance the revision or change the samples");
+        return p.Fail("1.0 identical replacement must not advance the revision or change the samples");
     p.edited = std::move(current);
-    p.Log("camera curve 1.17 committed two author articles, kept stale samples readable, and identical replacement was a no-op");
+    p.Log("camera curve 1.0 committed two author articles, kept stale samples readable, and identical replacement was a no-op");
     return MMS_OK;
 }
 
@@ -720,17 +714,17 @@ MmsResult VerifyCurveHistory(Probe& p, WPARAM stage) {
     if (p.Read(fresh.handle, current) != MMS_OK || p.Read(p.source, retained) != MMS_OK ||
         !SameKeys(current, undo ? p.original : p.edited) || !SameKeys(retained, p.original) ||
         !Identical(retained.info, p.original.info) || VerifySignedAuthorSamples(p, p.source) != MMS_OK)
-        return p.Fail("1.17 ordinary history and reload preserve every registration, and original frozen source");
+        return p.Fail("1.0 ordinary history and reload preserve every registration, and original frozen source");
     if ((undo ? VerifySignedAuthorSamples(p, fresh.handle) : CheckChangedCurveSamples(p, fresh.handle)) != MMS_OK)
         return MMS_E_FAILED;
     if (stage == 18) {
         CurveInput edits(p.original);
         auto stale = p.ReplaceCurves(p.source, edits.Batch());
         if (current.info.sceneGeneration == p.original.info.sceneGeneration || stale != MMS_E_STALE)
-            return p.Fail("1.17 reopened project leaves older handle readable but unable to author", stale);
-        p.Log("camera curve 1.17 saved and reopened custom negative curves with retained original samples");
-    } else if (undo) p.Log("camera curve 1.17 one ordinary undo restored both original authors");
-    else p.Log("camera curve 1.17 ordinary redo restored both changed authors");
+            return p.Fail("1.0 reopened project leaves older handle readable but unable to author", stale);
+        p.Log("camera curve 1.0 saved and reopened custom negative curves with retained original samples");
+    } else if (undo) p.Log("camera curve 1.0 one ordinary undo restored both original authors");
+    else p.Log("camera curve 1.0 ordinary redo restored both changed authors");
     return MMS_OK;
 }
 
@@ -740,21 +734,21 @@ MmsResult RemoveCurveAuthor(Probe& p) {
     Snapshot original, removed;
     if (const auto status = p.CaptureSampling(source.handle); status != MMS_OK) return status;
     if (p.Read(source.handle, original) != MMS_OK || !SameKeys(original, p.edited))
-        return p.Fail("1.17 remove starts with both authored destinations");
+        return p.Fail("1.0 remove starts with both authored destinations");
     const MmsCameraCurveEditV1 row{Header<MmsCameraCurveEditV1>(), -7, MMS_CAMERA_CURVE_REMOVE,
         CurveSpan<MmsCameraCurveLaneV1>(nullptr, 0), CurveSpan<MmsCameraCurveParentPointV1>(nullptr, 0)};
     const MmsCameraCurveReplaceV1 batch{Header<MmsCameraCurveReplaceV1>(), CurveSpan(&row, 1)};
     const auto status = p.ReplaceCurves(source.handle, batch);
     if (status == MMS_E_NOT_READY || status == MMS_E_BUSY) return status;
-    if (status != MMS_OK) return p.Fail("1.17 remove author without deleting its destination", status);
+    if (status != MMS_OK) return p.Fail("1.0 remove author without deleting its destination", status);
     auto expected = original;
     expected.keys[1].flags &= ~MMS_CAMERA_MOTION_KEY_CURVE_OVERRIDE;
     if (p.CaptureSampling(after.handle) != MMS_OK || p.Read(after.handle, removed) != MMS_OK ||
         !SameKeys(expected, removed) || removed.info.sceneRevision == original.info.sceneRevision ||
-        ExpectX(p, after.handle, SignedHiddenPoint, double(float(5.2)), "1.17 remove restores original linear timing") != MMS_OK ||
+        ExpectX(p, after.handle, SignedHiddenPoint, double(float(5.2)), "1.0 remove restores original linear timing") != MMS_OK ||
         CheckChangedCurveSamples(p, source.handle) != MMS_OK)
-        return p.Fail("1.17 remove preserves destination payload and its previously frozen sample");
-    p.Log("camera curve 1.17 removal restored linear sampling without deleting the registered destination");
+        return p.Fail("1.0 remove preserves destination payload and its previously frozen sample");
+    p.Log("camera curve 1.0 removal restored linear sampling without deleting the registered destination");
     return MMS_OK;
 }
 
@@ -796,7 +790,7 @@ MmsResult CaptureBindRig(const Probe& p, ParentRig& output) {
         !ValidId(bind[0].id) || !ValidId(bind[1].id) || Identical(bind[0].id, bind[1].id))
         return p.Fail("BIND exposes both named bones and distinct identities");
     output.bones = {bind[0].id, bind[1].id};
-    const auto& api = p.Base();
+    const auto& api = p.api;
     const MmsEvaluationSourceQueryV1 evaluationQuery{Header<MmsEvaluationSourceQueryV1>(), model};
     Lease evaluation{p};
     if (const auto result = api.createSource(api.context, &evaluationQuery, &evaluation.handle); result != MMS_OK)
@@ -870,7 +864,7 @@ MmsResult RejectCurveParent(Probe& p) {
         !SameKeys(current, p.original) || current.info.sceneRevision != p.original.info.sceneRevision ||
         VerifySignedAuthorSamples(p, fresh.handle) != MMS_OK || VerifyParentSamples(p, fresh.handle, nullptr) != MMS_OK)
         return p.Fail("rejected parent transaction preserves both registrations, authored samples and revision");
-    p.Log("camera parent 1.17 public BIND IDs agree with evaluation; unknown bone and stale generation left the batch untouched");
+    p.Log("camera parent 1.0 public BIND IDs agree with evaluation; unknown bone and stale generation left the batch untouched");
     return MMS_OK;
 }
 
@@ -900,7 +894,7 @@ MmsResult CommitCurveParent(Probe& p) {
         return p.Fail("real parent steps and registered destination agree; original sample remains unbound");
     p.boundSource = bound.handle;
     bound.handle = 0;
-    p.Log("camera parent 1.17 committed NONE to bone A to bone B to bone A at exact rational boundaries");
+    p.Log("camera parent 1.0 committed NONE to bone A to bone B to bone A at exact rational boundaries");
     return MMS_OK;
 }
 
@@ -931,9 +925,9 @@ MmsResult VerifyCurveParent(Probe& p, WPARAM stage) {
         const auto status = p.ReplaceCurves(fresh.handle, input.curves.Batch());
         if (status != MMS_E_STALE) return p.Fail("old object lifetime cannot be written into reopened PMM", status);
         p.reopenedRig = rig;
-        p.Log("camera parent 1.17 reopened parents match new BIND model and bones; retained samples keep the old lifetime");
-    } else if (undo) p.Log("camera parent 1.17 ordinary undo returned both key parents and hidden samples to NONE");
-    else p.Log("camera parent 1.17 ordinary redo restored both real bone IDs and the stepped parent track");
+        p.Log("camera parent 1.0 reopened parents match new BIND model and bones; retained samples keep the old lifetime");
+    } else if (undo) p.Log("camera parent 1.0 ordinary undo returned both key parents and hidden samples to NONE");
+    else p.Log("camera parent 1.0 ordinary redo restored both real bone IDs and the stepped parent track");
     return MMS_OK;
 }
 
@@ -941,7 +935,7 @@ MmsResult VerifyParentDelete(Probe& p) {
     if (!p.reopenedRig.model.generation || !p.boundSource || p.edited.keys.empty()) return MMS_E_NOT_READY;
     const MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>(), p.reopenedRig.model};
     Lease gone{p}, fresh{p};
-    const auto status = p.Base().createSource(p.Context(), &query, &gone.handle);
+    const auto status = p.api.createSource(p.Context(), &query, &gone.handle);
     if (status != MMS_E_STALE && status != MMS_E_NOT_FOUND)
         return p.Fail("deleted PMX object is no longer publicly visible", status);
     Snapshot current;
@@ -953,7 +947,7 @@ MmsResult VerifyParentDelete(Probe& p) {
         VerifyParentSamples(p, p.boundSource, &p.rig) != MMS_OK ||
         ExpectX(p, fresh.handle, SignedHiddenPoint, -75, "model deletion preserves non-parent authored samples") != MMS_OK)
         return p.Fail("ordinary model deletion reconciles current camera parents without mutating old samples");
-    p.Log("camera parent 1.17 ordinary model deletion cleared all reachable camera parent points");
+    p.Log("camera parent 1.0 ordinary model deletion cleared all reachable camera parent points");
     return MMS_OK;
 }
 
@@ -1031,22 +1025,22 @@ MmsResult CheckPositiveEditSamples(const Probe& p, MmsHandle source) {
         std::abs(between.position[0] - smoothQuarter) > 1.e-4 || peer.position[1] != 24 || x.position[0] != -76 ||
         x.rotationRadians[1] != .75 || x.parentKind != MMS_CAMERA_MOTION_PARENT_NONE ||
         beforeStep.orthographic != KeyAt(p.original, 0)->orthographic || step.orthographic != 1)
-        return p.Fail("1.18 local Bezier lane ignores other-lane proxy, keeps radians, and switches precisely at the step");
+        return p.Fail("1.0 local Bezier lane ignores other-lane proxy, keeps radians, and switches precisely at the step");
     return MMS_OK;
 }
 
 MmsResult PreparePositiveEdit(Probe& p) {
-    if (!p.positiveEdit.replacePositiveCameraMotionCurves) return p.Fail("1.18 positive curve editing advertised", MMS_E_VERSION);
+    if (!p.api.replacePositiveCameraMotionCurves) return p.Fail("1.0 positive curve editing advertised", MMS_E_VERSION);
     if (p.source) return MMS_E_CONFLICT;
     if (const auto status = p.CaptureSampling(p.source); status != MMS_OK) return status;
     if (p.Read(p.source, p.original) != MMS_OK || p.original.info.playheadFrame != -5 ||
         !(p.original.info.flags & MMS_CAMERA_MOTION_ACTIVE_CAMERA) || !KeyAt(p.original, -7) ||
         !KeyAt(p.original, 0) || !KeyAt(p.original, 15) || !KeyAt(p.original, 31) || KeyAt(p.original, 6))
-        return p.Fail("1.18 begins in camera mode at a negative playhead, with sparse positive registrations");
+        return p.Fail("1.0 begins in camera mode at a negative playhead, with sparse positive registrations");
     const bool negativeAuthor = KeyAt(p.original, -7)->flags & MMS_CAMERA_MOTION_KEY_CURVE_OVERRIDE;
     if (negativeAuthor) {
         if (VerifySignedAuthorSamples(p, p.source) != MMS_OK) return MMS_E_FAILED;
-        p.Log("camera positive 1.18 baseline has real negative authors to preserve");
+        p.Log("camera positive 1.0 baseline has real negative authors to preserve");
     } else if (ExpectX(p, p.source, HiddenPoint, 100, "original positive authored hidden X is loaded") != MMS_OK)
         return MMS_E_FAILED;
     return MMS_OK;
@@ -1058,26 +1052,26 @@ MmsResult RejectPositiveEdit(Probe& p) {
     auto batch = input.Batch();
     batch.reserved = 1;
     auto status = p.ReplacePositiveCurves(p.source, batch);
-    if (status != MMS_E_ARGUMENT) return p.Fail("1.18 rejects malformed parent request header", status);
+    if (status != MMS_E_ARGUMENT) return p.Fail("1.0 rejects malformed parent request header", status);
     batch.reserved = 0;
     input.parents[0].parentKind = MMS_CAMERA_MOTION_PARENT_UNRESOLVED;
     status = p.ReplacePositiveCurves(p.source, batch);
-    if (status != MMS_E_ARGUMENT) return p.Fail("1.18 rejects invalid parent after numerical lanes", status);
+    if (status != MMS_E_ARGUMENT) return p.Fail("1.0 rejects invalid parent after numerical lanes", status);
     input.parents[0].parentKind = MMS_CAMERA_MOTION_PARENT_NONE;
     input.parents[0].frame = 1;
     status = p.ReplacePositiveCurves(p.source, batch);
-    if (status != MMS_E_ARGUMENT) return p.Fail("1.18 rejects a parent track not starting at zero", status);
+    if (status != MMS_E_ARGUMENT) return p.Fail("1.0 rejects a parent track not starting at zero", status);
     input.parents[0].frame = 0;
     std::thread worker([&] { status = p.ReplacePositiveCurves(p.source, batch); });
     worker.join();
-    if (status != MMS_E_THREAD) return p.Fail("1.18 refuses an edit from a worker", status);
+    if (status != MMS_E_THREAD) return p.Fail("1.0 refuses an edit from a worker", status);
     Lease fresh{p};
     Snapshot current;
     if (p.CaptureSampling(fresh.handle) != MMS_OK || p.Read(fresh.handle, current) != MMS_OK ||
         !SameKeys(p.original, current) || p.original.info.sceneRevision != current.info.sceneRevision ||
         SameSamples(p, p.source, fresh.handle, PositiveCurveTimes, "invalid parent cannot alter positive samples") != MMS_OK)
-        return p.Fail("1.18 rejects invalid parents and worker without publishing registrations or history");
-    p.Log("camera positive 1.18 bad parent tail and worker were rejected without changing the scene");
+        return p.Fail("1.0 rejects invalid parents and worker without publishing registrations or history");
+    p.Log("camera positive 1.0 bad parent tail and worker were rejected without changing the scene");
     return MMS_OK;
 }
 
@@ -1088,7 +1082,7 @@ MmsResult CommitPositiveEdit(Probe& p) {
     const auto batch = input.Batch();
     const auto status = p.ReplacePositiveCurves(p.source, batch);
     if (status == MMS_E_BUSY || status == MMS_E_NOT_READY) return status;
-    if (status != MMS_OK) return p.Fail("1.18 replaces the positive track from a negative playhead", status);
+    if (status != MMS_OK) return p.Fail("1.0 replaces the positive track from a negative playhead", status);
     Lease fresh{p}, afterNoop{p};
     Snapshot actual, unchanged;
     if (p.CaptureSampling(fresh.handle) != MMS_OK || p.Read(fresh.handle, actual) != MMS_OK ||
@@ -1097,17 +1091,17 @@ MmsResult CommitPositiveEdit(Probe& p) {
         actual.keys.size() != p.original.keys.size() + 3 || !KeyAt(actual, 3) || !KeyAt(actual, 6) || !KeyAt(actual, 10) ||
         SameSamples(p, p.source, fresh.handle, NegativeCurveTimes, "positive replacement must not alter any negative samples") != MMS_OK ||
         CheckPositiveEditSamples(p, fresh.handle) != MMS_OK)
-        return p.Fail("1.18 mirrors positive keys, preserves negative authoring and respects the independent sparse curves");
+        return p.Fail("1.0 mirrors positive keys, preserves negative authoring and respects the independent sparse curves");
     const auto stale = p.ReplacePositiveCurves(p.source, batch);
-    if (stale != MMS_E_STALE) return p.Fail("1.18 retained input cannot edit again", stale);
+    if (stale != MMS_E_STALE) return p.Fail("1.0 retained input cannot edit again", stale);
     const auto noop = p.ReplacePositiveCurves(fresh.handle, batch);
-    if (noop != MMS_OK) return p.Fail("1.18 identical positive curve replacement must succeed", noop);
+    if (noop != MMS_OK) return p.Fail("1.0 identical positive curve replacement must succeed", noop);
     if (p.CaptureSampling(afterNoop.handle) != MMS_OK || p.Read(afterNoop.handle, unchanged) != MMS_OK ||
         !SameKeys(actual, unchanged) || actual.info.sceneRevision != unchanged.info.sceneRevision ||
         SameSamples(p, fresh.handle, afterNoop.handle, PositiveCurveTimes, "no-op preserves prior positive curves") != MMS_OK)
-        return p.Fail("1.18 identical positive curve replacement creates no edit or revision");
+        return p.Fail("1.0 identical positive curve replacement creates no edit or revision");
     p.edited = std::move(actual);
-    p.Log("camera positive 1.18 replaced sparse lanes from negative playhead, mirrored keys, and replay was a no-op");
+    p.Log("camera positive 1.0 replaced sparse lanes from negative playhead, mirrored keys, and replay was a no-op");
     return MMS_OK;
 }
 
@@ -1121,17 +1115,17 @@ MmsResult VerifyPositiveHistory(Probe& p, WPARAM stage) {
         !SameKeys(current, undo ? p.original : p.edited) || !SameKeys(retained, p.original) ||
         !Identical(retained.info, p.original.info) ||
         SameSamples(p, p.source, fresh.handle, NegativeCurveTimes, "history/reload must keep frozen negative curves unchanged") != MMS_OK)
-        return p.Fail("1.18 ordinary history or reopen preserves registrations, original snapshot, and negative samples");
+        return p.Fail("1.0 ordinary history or reopen preserves registrations, original snapshot, and negative samples");
     if ((undo ? SameSamples(p, p.source, fresh.handle, PositiveCurveTimes, "one undo restores original positive author") :
                 CheckPositiveEditSamples(p, fresh.handle)) != MMS_OK) return MMS_E_FAILED;
     if (stage == 33) {
         PositiveCurveInput input(p.original);
         const auto stale = p.ReplacePositiveCurves(p.source, input.Batch());
         if (current.info.sceneGeneration == retained.info.sceneGeneration || stale != MMS_E_STALE)
-            return p.Fail("1.18 reopened project rejects editing via the prior generation", stale);
-        p.Log("camera positive 1.18 ordinary save and reopen restored edited lanes and left old source frozen");
-    } else if (undo) p.Log("camera positive 1.18 one ordinary undo restored original authored and registered keys");
-    else p.Log("camera positive 1.18 ordinary redo restored the edited and mirrored positive curves");
+            return p.Fail("1.0 reopened project rejects editing via the prior generation", stale);
+        p.Log("camera positive 1.0 ordinary save and reopen restored edited lanes and left old source frozen");
+    } else if (undo) p.Log("camera positive 1.0 one ordinary undo restored original authored and registered keys");
+    else p.Log("camera positive 1.0 ordinary redo restored the edited and mirrored positive curves");
     return MMS_OK;
 }
 
@@ -1141,24 +1135,24 @@ MmsResult RemovePositiveAuthor(Probe& p) {
     Snapshot before, after;
     if (const auto status = p.CaptureSampling(source.handle); status != MMS_OK) return status;
     if (p.Read(source.handle, before) != MMS_OK || !SameKeys(before, p.edited))
-        return p.Fail("1.18 remove starts with authored lane proxies in the native registrations");
+        return p.Fail("1.0 remove starts with authored lane proxies in the native registrations");
     const MmsPositiveCameraCurvesV1 batch{Header<MmsPositiveCameraCurvesV1>(), MMS_CAMERA_CURVE_REMOVE, 0,
         CurveSpan<MmsCameraCurveLaneV1>(nullptr, 0), CurveSpan<MmsCameraCurveParentPointV1>(nullptr, 0)};
     const auto status = p.ReplacePositiveCurves(source.handle, batch);
     if (status == MMS_E_BUSY || status == MMS_E_NOT_READY) return status;
-    if (status != MMS_OK) return p.Fail("1.18 removes only the positive authored curves", status);
+    if (status != MMS_OK) return p.Fail("1.0 removes only the positive authored curves", status);
     if (p.CaptureSampling(raw.handle) != MMS_OK || p.Read(raw.handle, after) != MMS_OK ||
         !SameKeys(before, after) || after.info.sceneRevision == before.info.sceneRevision ||
         SameSamples(p, p.source, raw.handle, NegativeCurveTimes, "remove keeps negative samples unchanged") != MMS_OK ||
         CheckPositiveEditSamples(p, source.handle) != MMS_OK)
-        return p.Fail("1.18 removes author but keeps all mirrored registrations and both original frozen author tracks");
+        return p.Fail("1.0 removes author but keeps all mirrored registrations and both original frozen author tracks");
     // Legacy capture remains unsupported when a negative author is present.
     // On the positive fixture it now gives the same native-only sampler.
     if (!(KeyAt(p.original, -7)->flags & MMS_CAMERA_MOTION_KEY_CURVE_OVERRIDE) &&
         (p.Capture(legacy.handle) != MMS_OK || SameSamples(p, legacy.handle, raw.handle, PositiveCurveTimes,
             "remove restores the legacy native sampler for nonnegative frames") != MMS_OK))
         return MMS_E_FAILED;
-    p.Log("camera positive 1.18 removal kept all mirrored keys and restored native sampling");
+    p.Log("camera positive 1.0 removal kept all mirrored keys and restored native sampling");
     return MMS_OK;
 }
 
@@ -1203,11 +1197,13 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
     return *out ? MMS_OK : MMS_E_MEMORY;
 }
 MmsResult MMS_CALL Start(void* state) {
-    static_assert(offsetof(MmsEvaluationApiV1, replaceSignedCameraMotionRange) == sizeof(MmsEvaluationApiV1));
-    static_assert(offsetof(MmsEvaluationApiV1, sampleCameraMotion) == sizeof(MmsEvaluationApiV1));
-    static_assert(offsetof(MmsEvaluationApiV1, createCameraSamplingSource) == sizeof(MmsEvaluationApiV1));
-    static_assert(offsetof(MmsEvaluationApiV1, replaceNegativeCameraMotionCurves) == sizeof(MmsEvaluationApiV1));
-    static_assert(offsetof(MmsEvaluationApiV1, replacePositiveCameraMotionCurves) == sizeof(MmsEvaluationApiV1));
+    static_assert(sizeof(MmsEvaluationApiV1) == 848);
+    static_assert(offsetof(MmsEvaluationApiV1, createCameraMotionSource) == 448);
+    static_assert(offsetof(MmsEvaluationApiV1, replaceSignedCameraMotionRange) == 472);
+    static_assert(offsetof(MmsEvaluationApiV1, sampleCameraMotion) == 480);
+    static_assert(offsetof(MmsEvaluationApiV1, createCameraSamplingSource) == 488);
+    static_assert(offsetof(MmsEvaluationApiV1, replaceNegativeCameraMotionCurves) == 496);
+    static_assert(offsetof(MmsEvaluationApiV1, replacePositiveCameraMotionCurves) == 504);
     static_assert(sizeof(MmsCameraMotionReplaceV1) == 40 && sizeof(MmsCameraMotionKeyV1) == 152);
     static_assert(sizeof(MmsCameraMotionSampleV1) == 120);
     static_assert(sizeof(MmsCameraCurvePointV1) == 56 && sizeof(MmsCameraCurveLaneV1) == 40 &&
@@ -1215,69 +1211,26 @@ MmsResult MMS_CALL Start(void* state) {
                   sizeof(MmsCameraCurveReplaceV1) == 32);
     static_assert(sizeof(MmsPositiveCameraCurvesV1) == 64);
     auto& p = *static_cast<Probe*>(state);
-    struct PreviousTable { MmsEvaluationApiV1 table{}; uint64_t guard = 0x4c425881; } legacy;
-    const auto query = [&](uint32_t minor, uint32_t size, void* out) {
-        return p.host->queryService(p.host->context, Service, 1, minor, size, out);
+    struct GuardedTable { MmsEvaluationApiV1 table{}; uint64_t guard = 0x4c425881; } result;
+    const auto query = [&](uint32_t minor, uint32_t size) {
+        return p.host->queryService(p.host->context, Service, 1, minor, size, &result.table);
     };
-    if (query(13, sizeof(legacy.table), &legacy.table) != MMS_OK || legacy.guard != 0x4c425881)
-        return p.Fail("1.13 sized query must preserve suffix");
-    struct PreviousWrite { MmsEvaluationApiV1 table{}; uint64_t guard = 0x8e512534; } previous;
-    if (query(14, sizeof(legacy.table), &legacy.table) != MMS_E_ARGUMENT || legacy.guard != 0x4c425881 ||
-        query(14, sizeof(previous.table), &previous.table) != MMS_OK ||
-        previous.guard != 0x8e512534 || !previous.table.replaceSignedCameraMotionRange)
-        return p.Fail("1.14 version and table size");
-    std::array<unsigned char, sizeof(previous)> guardedBytes{};
-    std::memcpy(guardedBytes.data(), &previous, sizeof(previous));
-    struct PreviousSample { MmsEvaluationApiV1 table{}; uint64_t guard = 0xd41ae234; } samplePrefix;
-    if (query(15, sizeof(previous.table), &previous.table) != MMS_E_ARGUMENT ||
-        std::memcmp(guardedBytes.data(), &previous, sizeof(previous)) ||
-        query(15, sizeof(samplePrefix.table), &samplePrefix.table) != MMS_OK ||
-        samplePrefix.guard != 0xd41ae234 || !samplePrefix.table.sampleCameraMotion)
-        return p.Fail("1.15 version and guarded 1.14 prefix size");
-    const auto version16 = query(16, sizeof(p.authored), &p.authored);
-    if (version16 != MMS_E_VERSION) {
-        std::array<unsigned char, sizeof(samplePrefix)> guardedSample{};
-        std::memcpy(guardedSample.data(), &samplePrefix, sizeof(samplePrefix));
-        const auto& authoredHeader = p.authored.h;
-        if (version16 != MMS_OK || !p.authored.createCameraSamplingSource || !p.authored.sampleCameraMotion ||
-            authoredHeader.minor != 16 || authoredHeader.size != sizeof(p.authored) ||
-            query(16, sizeof(samplePrefix.table), &samplePrefix.table) != MMS_E_ARGUMENT ||
-            std::memcmp(guardedSample.data(), &samplePrefix, sizeof(samplePrefix)))
-            return p.Fail("1.16 version and guarded 1.15 prefix size", version16);
-    }
-    const auto version17 = query(17, sizeof(p.curveEdit), &p.curveEdit);
-    if (version17 != MMS_E_VERSION) {
-        struct SamplingPrefix { MmsEvaluationApiV1 table; uint64_t guard; } prefix{p.authored, 0xa49d90e4};
-        std::array<unsigned char, sizeof(prefix)> saved{};
-        std::memcpy(saved.data(), &prefix, sizeof(prefix));
-        const auto& header = p.curveEdit.h;
-        if (version16 != MMS_OK || version17 != MMS_OK ||
-            !p.curveEdit.replaceNegativeCameraMotionCurves || header.minor != 17 || header.size != sizeof(p.curveEdit) ||
-            query(17, sizeof(prefix.table), &prefix.table) != MMS_E_ARGUMENT ||
-            std::memcmp(saved.data(), &prefix, sizeof(prefix)))
-            return p.Fail("1.17 version and guarded 1.16 prefix size", version17);
-    }
-    const auto version18 = query(18, sizeof(p.positiveEdit), &p.positiveEdit);
-    if (version18 != MMS_E_VERSION) {
-        struct EditorPrefix { MmsEvaluationApiV1 table; uint64_t guard; } prefix{p.curveEdit, 0x72090c11};
-        std::array<unsigned char, sizeof(prefix)> saved{};
-        std::memcpy(saved.data(), &prefix, sizeof(prefix));
-        const auto& header = p.positiveEdit.h;
-        if (version17 != MMS_OK || version18 != MMS_OK ||
-            !p.positiveEdit.replacePositiveCameraMotionCurves || header.minor != 18 || header.size != sizeof(p.positiveEdit) ||
-            query(18, sizeof(prefix.table), &prefix.table) != MMS_E_ARGUMENT ||
-            std::memcmp(saved.data(), &prefix, sizeof(prefix)))
-            return p.Fail("1.18 version and guarded 1.17 prefix size", version18);
-    }
-    p.read = legacy.table;
-    p.write = previous.table;
-    p.evaluate = samplePrefix.table;
-    if (p.Base().h.size != sizeof(p.read) || p.Base().h.minor != 13 ||
-        p.write.h.minor != 14 ||
-        p.write.h.size != sizeof(p.write) ||
-        p.evaluate.h.minor != 15 ||
-        p.evaluate.h.size != sizeof(p.evaluate))
-        return p.Fail("negotiated table headers");
+    constexpr auto bytes = sizeof(MmsEvaluationApiV1);
+    const auto status = query(0, bytes);
+    const auto& api = result.table;
+    if (status != MMS_OK) return p.Fail("query evaluation 1.0", status);
+    if (result.guard != 0x4c425881 || api.h.major != 1 || api.h.minor != 0 || api.h.size != bytes ||
+        !api.context || !api.createSource || !api.describeSource || !api.boneAt || !api.release ||
+        !api.createCameraMotionSource ||
+        !api.describeCameraMotion || !api.readCameraMotionKeys || !api.replaceSignedCameraMotionRange ||
+        !api.sampleCameraMotion || !api.createCameraSamplingSource || !api.replaceNegativeCameraMotionCurves ||
+        !api.replacePositiveCameraMotionCurves) return p.Fail("incomplete evaluation 1.0 table");
+    const auto saved = result;
+    if (query(0, bytes - 1) != MMS_E_ARGUMENT || std::memcmp(&result, &saved, sizeof(result)) ||
+        query(1, bytes) != MMS_E_VERSION || std::memcmp(&result, &saved, sizeof(result)))
+        return p.Fail("rejected evaluation table requests preserve the caller buffer");
+    p.api = api;
+    p.Log("camera write verified evaluation 1.0 table, required operations and guarded failures");
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             reinterpret_cast<LPCWSTR>(&WindowProc), &p.module)) return MMS_E_FAILED;
     WNDCLASSW klass{};
@@ -1297,11 +1250,11 @@ MmsResult MMS_CALL Stop(void* state) {
         p.window = nullptr;
     }
     if (p.source) {
-        if (const auto result = p.Base().release(p.Context(), p.source); result != MMS_OK) return result;
+        if (const auto result = p.api.release(p.Context(), p.source); result != MMS_OK) return result;
         p.source = 0;
     }
     if (p.boundSource) {
-        if (const auto result = p.Base().release(p.Context(), p.boundSource); result != MMS_OK) return result;
+        if (const auto result = p.api.release(p.Context(), p.boundSource); result != MMS_OK) return result;
         p.boundSource = 0;
     }
     p.Log("camera write snapshot released on normal stop");

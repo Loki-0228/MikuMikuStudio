@@ -3,6 +3,8 @@
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/wic_mov_recorder.hpp"
+#include "mikumikustudio/mf_h264_recorder.hpp"
+#include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/recording_output_path.hpp"
 #include "mikumikustudio/native_media.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
@@ -248,7 +250,7 @@ void CheckEmptyPlaybackRange(MMDApp* app) {
 namespace video_replacement {
 
 const wchar_t* selectedPath = nullptr;
-bool expectError = false;
+const wchar_t* expectedErrorTitle = nullptr;
 int errors = 0;
 
 BOOL WINAPI SelectFile(OPENFILENAMEW* request) {
@@ -258,14 +260,16 @@ BOOL WINAPI SelectFile(OPENFILENAMEW* request) {
 }
 
 int WINAPI ReportErrorA(HWND window, LPCSTR text, LPCSTR title, UINT flags) {
-    if (!expectError || std::strcmp(title, "open AVI file") != 0)
+    if (!expectedErrorTitle || std::wcscmp(expectedErrorTitle, L"open AVI file") != 0 ||
+        std::strcmp(title, "open AVI file") != 0)
         return UnexpectedA(window, text, title, flags);
     ++errors;
     return IDOK;
 }
 
 int WINAPI ReportErrorW(HWND window, LPCWSTR text, LPCWSTR title, UINT flags) {
-    if (!expectError || std::wcscmp(title, L"Video import") != 0)
+    // LegacyUiMessageBoxA also delivers its decoded AVI caption via MessageBoxW.
+    if (!expectedErrorTitle || !title || std::wcscmp(title, expectedErrorTitle) != 0)
         return UnexpectedW(window, text, title, flags);
     ++errors;
     return IDOK;
@@ -344,16 +348,21 @@ void Run(MMDApp& app, const fs::path& root) {
     const std::wstring remembered = app.DirBg();
     const auto* surface = app.AviBackgroundSurface();
     const auto revision = media::VideoFrameRevision(&app);
+    const auto current = media::DisplayedVideoFrame(&app);
+    Check(current && current.Revision() == revision && current.Width() == app.AviFrameWidth() &&
+          current.Height() == app.AviFrameHeight(), "preview borrows the selected MP4 sample without seeking");
     app.SceneModified() = 0;
     Menu(app, nullptr);
     Check(!app.SceneModified() && errors == 0 && surface == app.AviBackgroundSurface(),
           "cancel video picker retains the current video");
 
     app.AviOffsetX() = 17;
-    expectError = true;
+    expectedErrorTitle = L"Video import";
     Menu(app, brokenMp4.c_str());
+    Check(errors == 1, "broken MP4 reports one video import error");
+    expectedErrorTitle = L"open AVI file";
     Drop(app, brokenAvi);
-    expectError = false;
+    expectedErrorTitle = nullptr;
     Check(errors == 2 && !app.SceneModified() && remembered == app.DirBg(),
           "failed menu and drop preserve the saved state and directory");
     Check(app.AviBackgroundEnabled() && displayed() && media::HasVideo(&app) &&
@@ -369,11 +378,13 @@ void Run(MMDApp& app, const fs::path& root) {
           !media::HasVideo(&app) && app.AviFrameReader() && app.AviOffsetX() == 0 &&
           avi == fs::path(app.AviBackgroundPath()) && remembered != app.DirBg() && showsColor(1),
           "menu switches from MP4 to AVI and displays the green frame");
+    Check(!media::DisplayedVideoFrame(&app) && current.Revision() == revision,
+          "VFW replaces the published MP4 sample while a previous read lease remains valid");
     app.SceneModified() = 0;
     const auto* reader = app.AviFrameReader();
-    expectError = true;
+    expectedErrorTitle = L"Video import";
     Drop(app, brokenMp4);
-    expectError = false;
+    expectedErrorTitle = nullptr;
     Check(errors == 3 && !app.SceneModified() && reader == app.AviFrameReader() && showsColor(1),
           "failed modern replacement retains the green AVI reader");
 
@@ -388,9 +399,9 @@ void Run(MMDApp& app, const fs::path& root) {
     }
 
     CopyPathW(app.AviBackgroundPath(), brokenMp4.c_str());
-    expectError = true;
+    expectedErrorTitle = L"Video import";
     LoadAviFile(&app);
-    expectError = false;
+    expectedErrorTitle = nullptr;
     Check(errors == 4 && !app.AviBackgroundEnabled() && !displayed() &&
           !media::HasVideo(&app) && !app.AviBackgroundSurface() && !*app.AviBackgroundPath(),
           "project video loader clears the previous background on failed open");
@@ -398,6 +409,117 @@ void Run(MMDApp& app, const fs::path& root) {
 }
 
 }  // namespace video_replacement
+
+// verify_encoded_timeline.py checks every decoded sample, including its PTS.
+void CheckPluginCameras(MMDApp* app, const fs::path& directory) {
+    Check(fs::create_directory(directory), "fresh scene view fixture directory");
+    const auto dll = GetModuleHandleW(L"scene_view_probe.dll");
+    using Verify = int (__cdecl*)();
+    const auto verify = dll ? reinterpret_cast<Verify>(GetProcAddress(dll, "VerifyPluginViews")) : nullptr;
+    Check(verify != nullptr, "load the independent scene view plugin");
+    EnableD3D12Native(false);
+    const auto model = directory / L"triangle.pmx";
+    Fixture(model);
+    LoadModelFile(app, model.c_str(), false);
+    Check(app->ModelSlot(0) != nullptr, "load scene view PMX");
+    app->GroundGridEnabled() = 0;
+    app->state.selfShadowEnabled = 0;
+    app->state.messageSeen = 1;
+    FrameDriver(app);
+    EnableD3D12Native(true);
+    const float identity[]{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    for (int i = 0; i < 6; ++i) {
+        const auto revision = app->SceneRevision();
+        const auto step = app->PlaybackPhysicsClock().step;
+        Check(RenderD3D12Native(app, identity), D3D12NativeStatus());
+        Check(WaitD3D12Native(), "wait for scene view readback");
+        Check(verify() == 1, "cross-pass scene view pixels and callback contract");
+        Check(revision == app->SceneRevision() && step == app->PlaybackPhysicsClock().step,
+              "plugin cameras do not edit the scene or advance physics");
+    }
+    std::puts("PASS same-frame plugin views, exclusions, layer publication and postprocess readback");
+}
+
+void CheckEncodedTimeline(MMDApp* app, const fs::path& directory, bool native) {
+    Check(fs::create_directory(directory), "use a new, empty timeline output directory");
+    const auto probe = GetModuleHandleW(L"encoded_timeline_probe.dll");
+    using Retirements = unsigned (__cdecl*)();
+    const auto retired = probe ? reinterpret_cast<Retirements>(GetProcAddress(probe, "EncodedTimelineRetirements")) : nullptr;
+    Check(native ? retired && retired() == 0 : !probe, "load the video postprocess probe only for DX12");
+    unsigned completed = 0;
+    const auto model = directory / L"triangle.pmx", motion = directory / L"linear.vmd";
+    Fixture(model);
+    {
+        std::ofstream file(motion, std::ios::binary);
+        const char signature[30] = "Vocaloid Motion Data 0002", name[20] = "Alpha triangle", bone[15] = "root";
+        file.write(signature, sizeof signature).write(name, sizeof name);
+        Put(file, 2u);
+        for (unsigned frame : {0u, 60u}) {
+            file.write(bone, sizeof bone);
+            Put(file, frame);
+            for (float v : {frame ? 10.f : -10.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f}) Put(file, v);
+            for (int i = 0; i < 64; ++i) Put(file, std::uint8_t((i % 16 < 8) ? 20 : 107));
+        }
+        for (int i = 0; i < 5; ++i) Put(file, 0u);
+        file.close();
+        Check(bool(file), "write linear bone motion");
+    }
+    LoadModelFile(app, model.c_str(), false);
+    Check(app->ModelSlot(0) != nullptr, "load timeline PMX");
+    app->EnglishUI() = 1;
+    app->state.optflag[0] = 0;
+    app->SelectedModelSlot() = 0;
+    importingTestMotion = true;
+    LoadVmdFile(motion.c_str());
+    importingTestMotion = false;
+    const auto& loaded = *mdl::Mdl(app->ModelSlot(0));
+    Check(loaded.boneCount == 1 && loaded.maxFrame == 60 && loaded.boneKeys[0].next > 0 &&
+          loaded.boneKeys[0].position[0] == -10.f && loaded.boneKeys[loaded.boneKeys[0].next].position[0] == 10.f,
+          "production loader applied both VMD keys");
+    app->GroundGridEnabled() = 0;
+    app->state.selfShadowEnabled = 0;
+    app->state.messageSeen = 1;
+    FrameDriver(app);
+    Check(app->PlaybackTiming().playbackFps == 30, "fixture uses the 30 fps project clock");
+    EnableD3D12Native(native);
+    // An inclusive second starting at 0.5 s. No key lies on either endpoint.
+    for (int fps : {24, 30, 60}) for (bool alpha : {true, false}) {
+        const auto output = directory / (L"timeline-" + std::to_wstring(fps) + (alpha ? L".mov" : L".mp4"));
+        Check(output.native().size() < 256 && !fs::exists(output), "fresh timeline destination");
+        wcscpy_s(app->AviOutputPath(), 256, output.c_str());
+        app->Recorder()->selectedCodec = alpha ? kNativePngMovCodec : kBuiltInH264Codec;
+        app->AviRecordStartFrame() = 15;
+        app->AviRecordEndFrame() = 44;
+        app->AviRecordFps() = float(fps);
+        app->AviOutputWidth() = 320;
+        app->AviOutputHeight() = 240;
+        app->AviIncludeWave() = 0;
+        app->AviCloseAfterExport() = 0;
+        recording_output_path::Selection approved;
+        Check(recording_output_path::ReadSelection(output.c_str(), approved) == ERROR_SUCCESS,
+            "inspect timeline destination before recording");
+        std::printf("START timeline %s rate=%d range=15..44\n", alpha ? "mov" : "mp4", fps);
+        StartAviRecordWindow(app, &approved);
+        const auto active = [&] { return alpha ? IsPngMovRecording(app->Recorder()) :
+                                                IsBuiltInH264Recording(app->Recorder()); };
+        Check(active() && app->RecordingWindow(), "start selected production encoder");
+        bool dx12 = false;
+        for (int i = 0; i < 180 && active(); ++i) {
+            Check(!IsWindowVisible(app->RecordingWindow()), "video preview stays hidden");
+            app->state.messageSeen = 1;
+            FrameDriver(app);
+            dx12 |= D3D12VideoExportActive(app);
+        }
+        Check(!active() && !app->RecordingWindow() && !IsWindowVisible(app->MainWindow()),
+            "release encoder and hidden preview on normal end");
+        Check(fs::exists(output) && fs::file_size(output) > 0, "publish encoded clip");
+        Check(dx12 == native, "requested route handled the video frames");
+        ++completed;
+        Check(!native || retired() == completed, "retire the completed postprocess generation once");
+        std::printf("PASS timeline %s rate=%d dx12=%d retired=%u bytes=%llu\n", alpha ? "mov" : "mp4", fps,
+            int(dx12), native ? retired() : 0, static_cast<unsigned long long>(fs::file_size(output)));
+    }
+}
 
 int wmain(int argc,wchar_t** argv) {
     Check(argc==2 || argc==3 || argc==4 || argc==6,"fixture directory required"); std::setvbuf(stdout,nullptr,_IONBF,0);
@@ -407,7 +529,10 @@ int wmain(int argc,wchar_t** argv) {
     const bool backgroundOnly = coordinatorOnly || (argc==3 && std::wcscmp(argv[2],L"--background")==0);
     const bool mediaOnly = argc==3 && std::wcscmp(argv[2],L"--media-only")==0;
     const bool replacementOnly = argc==3 && std::wcscmp(argv[2],L"--video-replacement")==0;
-    const bool benchmark = argc==3 && !backgroundOnly && !mediaOnly && !replacementOnly;
+    const bool encodedDx12 = argc==3 && std::wcscmp(argv[2],L"--encoded-timeline-dx12")==0;
+    const bool cameraProbe = argc==3 && std::wcscmp(argv[2],L"--scene-view")==0;
+    const bool encodedOnly = encodedDx12 || (argc==3 && std::wcscmp(argv[2],L"--encoded-timeline")==0);
+    const bool benchmark = argc==3 && !backgroundOnly && !mediaOnly && !replacementOnly && !encodedOnly;
     const auto initialized=MH_Initialize(); Check(initialized==MH_OK || initialized==MH_ERROR_ALREADY_INITIALIZED,"dialog guard init");
     MH_CreateHook(reinterpret_cast<void*>(&MessageBoxA),
         reinterpret_cast<void*>(replacementOnly ? &video_replacement::ReportErrorA : &UnexpectedA),nullptr);
@@ -418,12 +543,19 @@ int wmain(int argc,wchar_t** argv) {
         reinterpret_cast<void**>(&originalShowWindow)) == MH_OK, "hide recording window guard");
     Check(MH_EnableHook(reinterpret_cast<void*>(&ShowWindow)) == MH_OK, "enable hidden recording guard");
     auto hide=SetWindowsHookExW(WH_CBT,Hidden,nullptr,GetCurrentThreadId());
+    if (encodedOnly || cameraProbe) Check(hide != nullptr, "install hidden window guard");
     std::wstring processorError; processor::Initialize(processorError);
     auto* app=new MMDApp; g_Block=app; app->state=MMDAppState{}; app->InitDefaults(); app->EnglishUI()=1;
     Check(InitMainWindowAndD3D(app,GetModuleHandleW(nullptr),SW_HIDE),"hidden production host");
     Check(!IsWindowVisible(app->MainWindow()),"host stays hidden");
     std::printf("PLAYBACK_HOST mme=%d mmhack=%d\n",GetModuleHandleW(L"MMEffect.dll")!=nullptr,
         GetModuleHandleW(L"MMHack.dll")!=nullptr);
+    if (encodedOnly || cameraProbe) {
+        if (cameraProbe) CheckPluginCameras(app, directory);
+        else CheckEncodedTimeline(app, directory, encodedDx12);
+        ShutdownCleanup(app); g_Block=nullptr; delete app; UnhookWindowsHookEx(hide);
+        return 0;
+    }
     if (replacementOnly) {
         app->EnglishUI() = 1;
         AVIFileInit();

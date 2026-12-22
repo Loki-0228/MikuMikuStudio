@@ -12,7 +12,7 @@ void Run(MMDApp* app,plugins::SharedHistory& history,int(*value)()){
     Menu(app,L"Edit probe prepared");auto dialog=Open(app);app->SceneModified()=app->RecordedFrameCountByte1()=0;Text(dialog,"1.2");Slider(dialog,125);
     Check(Read(app)==before&&!history.UndoCount()&&!app->SceneModified()&&!app->RecordedFrameCountByte1(),"pending real plugin transaction blocks ambient text and slider without old fallback");Close(app);Menu(app,L"Edit probe cancel");
     Menu(app,L"Edit probe once");dialog=Open(app);Text(dialog,"0.53");
-    Check(Read(app)==after&&value()==1&&history.UndoCount()==2&&SendDlgItemMessageW(dialog,panel::kGroundShadowSlider,TBM_GETPOS,0,0)==int(after[0]*100.f),"actual ambient edit creates one plugin-interleaved RGBA step with old text tick precision");
+    Check(Read(app)==after&&value()==1&&history.UndoCount()==2&&SendDlgItemMessageW(dialog,panel::kGroundShadowSlider,TBM_GETPOS,0,0)==53,"actual ambient edit creates one plugin-interleaved RGBA step at the typed hundredth");
     const auto edit=GetDlgItem(dialog,panel::kGroundShadowEdit);SendMessageW(edit,WM_KILLFOCUS,reinterpret_cast<WPARAM>(dialog),0);
     Check(history.UndoCount()==2&&Read(app)==after,"actual ambient Enter and focus loss do not double-commit rounded text");
     Text(dialog,"pending");Check(Read(app)==after&&history.UndoCount()==2,"invalid actual ambient text makes no author edit");

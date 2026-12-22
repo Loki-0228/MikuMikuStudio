@@ -7,6 +7,7 @@
 #include <Windows.h>
 #include <d3d9.h>
 #include "../src/model/model_geometry_cache.hpp"
+#include "../src/model/model_index_storage.hpp"
 #include "../src/model/pmx_vertex_parallel.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -153,7 +154,28 @@ void Equal(const Snapshot& a,const Snapshot& b) {
     Check(a.main==b.main&&a.edge==b.edge&&a.indices==b.indices,"actual D3D9 main/edge/index buffer contents match all cache modes");
 }
 Snapshot Actual(Host& host,const fs::path& path,const ref::Fixture& fixture,Route route) {
-    Model model;Check(Load(host,model,path,route),"the actual production loader accepts the complete private fixture");return Capture(model,fixture);
+    Snapshot snapshot;
+    const void* address = nullptr;
+    const auto bytes = std::size_t(fixture.indices) * sizeof(std::uint32_t);
+    {
+        Model model;
+        Check(Load(host,model,path,route),"the actual production loader accepts the complete private fixture");
+        snapshot = Capture(model,fixture);
+        address = model.value->indices;
+        const auto revision = model_indices::Observe(address, bytes);
+        if (revision) {
+            Check(model_indices::Observe(address, bytes) == revision, "clean loader indices keep their revision");
+            auto* tail = static_cast<unsigned char*>(model.value->indices) + bytes - 1;
+            *tail ^= 1;
+            const auto changed = model_indices::Observe(address, bytes);
+            *tail ^= 1;
+            Check(changed && changed != revision && model_indices::Observe(address, bytes) != changed,
+                  "last-record writes and restoration are both detected");
+            std::printf("INDEX_WATCH format=%s bytes=%zu\n",fixture.pmd ? "PMD" : "PMX",bytes);
+        }
+    }
+    Check(!model_indices::Observe(address, bytes), "disposing a model retires its index registration");
+    return snapshot;
 }
 FILETIME LastWrite(const fs::path& path){WIN32_FILE_ATTRIBUTE_DATA info{};Check(GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info)!=FALSE,"read own source mtime");return info.ftLastWriteTime;}
 void RestoreWrite(const fs::path& path,FILETIME time){const auto file=CreateFileW(path.c_str(),FILE_WRITE_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
@@ -232,7 +254,8 @@ void LaterFailureDoesNotPublish(Host& host,Environment& environment,const ref::F
     Equal(restored,Actual(host,path,fixture,Route::DirectPmx));std::printf("PASS %s\n",stage);
 }
 ref::Fixture LargePmx() {
-    auto fixture=ref::Pmx(static_cast<std::uint32_t>(pmx_prepare::kMinimumParallelVertices+1),4,4,4,true);
+    // Keep the 17-batch workload independent of the tunable parallel threshold.
+    auto fixture=ref::Pmx(131073,4,4,4,true);
     const auto oldEnd=fixture.vertexEnd;
     ref::Bytes bytes(fixture.bytes.begin(),fixture.bytes.begin()+static_cast<std::ptrdiff_t>(fixture.vertexStart));
     for(std::uint32_t i=0;i<fixture.vertices;++i) {
@@ -286,6 +309,7 @@ int wmain(int argc,wchar_t** argv) {
     Check(root.native().size()+48<256&&fs::create_directories(root),"create fresh bounded native-loader fixture directory");
     Environment environment;Host host;
     FullRoundTrip(host,environment,ref::Pmd(3,true),Route::PmdEntry,"real-PMD-entry");
+    FullRoundTrip(host,environment,ref::Pmd(12000,true),Route::PmdEntry,"real-PMD-large-index-stream");
     PmdTailAdmission(host,environment);
     FullRoundTrip(host,environment,ref::Pmx(3,0,1,1,true),Route::PmdEntry,"real-PMX-via-PMD-entry");
     FullRoundTrip(host,environment,ref::Pmx(3,2,2,2,true),Route::DirectPmx,"real-direct-PMX-two-UV");

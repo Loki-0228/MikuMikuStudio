@@ -12,6 +12,7 @@
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/recording_state.hpp"
+#include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "../src/app/recording_ack_wait.hpp"
 
@@ -143,7 +144,12 @@ LRESULT CALLBACK Probe(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         Check(context->closes == 0, "main-window close is deferred until the graph is released");
         return 0;
     }
-    if (context && message == WM_CLOSE) {
+#if MMD_ORIGINAL_PROFILE
+    constexpr UINT deferredClose = WM_CLOSE;
+#else
+    constexpr UINT deferredClose = kSceneCloseReplayMessage;
+#endif
+    if (context && message == deferredClose) {
         ++context->closes;
         Check(!recording_state::Guard::Active(context->recorder, recording_state::Operation::GraphTeardown),
               "deferred close dispatches after the stop guard has exited");
@@ -194,6 +200,20 @@ void GraphCase(bool reenter, bool running, HRESULT beginResult, long completion,
         Check(PeekMessageW(&message, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) && message.wParam == 37,
               "the event drain preserves WM_QUIT and its exit code");
     } else {
+#if !MMD_ORIGINAL_PROFILE
+        if (reenter) {
+            Check(app->deferredSceneMainClose == window && !app->sceneMainClosePosted,
+                  "teardown leaves the close request for the next safe point");
+            {
+                recording_state::Guard writing(app.get(), recording_state::Operation::FrameWrite);
+                RetryDeferredSceneCloses(*app);
+                Check(!app->sceneMainClosePosted, "keep the scene alive while the encoder borrows a mapped frame");
+            }
+            RetryDeferredSceneCloses(*app);
+            RetryDeferredSceneCloses(*app);
+            Check(app->sceneMainClosePosted, "the coordinator replays the deferred close");
+        }
+#endif
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&message); DispatchMessageW(&message);
         }

@@ -593,7 +593,7 @@ static void SceneSourcePathAccessChecks() {
         info.utf8Bytes == original.size());
     SceneStore store(capture, {}, {}, {}, std::move(live));
     CHECK(store.Api(client, api) == MMS_OK && store.Api(otherClient, other) == MMS_OK &&
-        api.h.size == 104 && api.h.major == 1 && api.h.minor == 0 && api.readName && api.readSourcePath &&
+        api.h.size == sizeof(MmsSceneApiV1) && api.h.major == 1 && api.h.minor == 0 && api.readName && api.readSourcePath &&
         !api.describeLiveObjects && !api.readLiveObjects && !api.readAccessoryAttachment);
     struct Reply { MmsSceneSourcePathInfoV1 info; uint64_t canary; };
     struct TextReply { uint64_t before; char bytes[128]; uint64_t after; };
@@ -735,12 +735,735 @@ static void SceneSourcePathAccessChecks() {
         !independent.HasLeases(independentClient));
 }
 
+static void SceneRevisionAccessChecks() {
+    using Revisions = MmsSceneRevisionsV1;
+    const MmsObjectRef model{{901, 902}, 3}, accessory{{903, 904}, 5};
+    const Revisions marker{Header<Revisions>(), 91, 92, 93, 94, 95, 96, 97, 98, 99, 100};
+    const Revisions valid{Header<Revisions>(), MMS_CHANNEL_MESH | MMS_CHANNEL_BINDING |
+        MMS_CHANNEL_MATERIALS | MMS_CHANNEL_TEXTURES | MMS_CHANNEL_DRAW_ORDER,
+        MMS_CHANNEL_BINDING | MMS_CHANNEL_TEXTURES, 11, 12, 13, 1, 14, 15, 16, 17};
+    SceneClient client, otherClient;
+    MmsSceneApiV1 api{}, other{};
+    unsigned captures = 0, probes = 0;
+    MmsResult nestedResult = MMS_OK;
+    Revisions nested = marker;
+    MmsSceneQueryV1 query{Header<MmsSceneQueryV1>()};
+    query.flags = MMS_SCENE_CURRENT_TIME;
+    MmsSnapshotV1 snapshot{};
+    MmsResult nestedAcquire = MMS_OK;
+    const auto nestedProbe = [&] {
+        nested = marker;
+        nestedResult = other.queryRevisions(other.context, model, MMS_OBJECT_MODEL, 0, &nested);
+    };
+    const SceneStore::Capture capture = [&](const auto&, auto&) {
+        ++captures;
+        nestedProbe();
+        return MMS_E_NOT_READY;
+    };
+    SceneStore missing(capture);
+    SceneClient missingClient;
+    CHECK(missing.Api(missingClient, api) == MMS_OK && !api.queryRevisions);
+
+    SceneLiveAccess live;
+    Revisions candidate = valid;
+    MmsResult provider = MMS_OK;
+    enum class Action { Normal, Reenter, Stop, Detach, Throw, OutOfMemory };
+    auto action = Action::Normal;
+    live.revisions = [&](MmsObjectRef object, uint32_t kind, uint32_t slot, Revisions& out) -> MmsResult {
+        ++probes;
+        out = candidate;
+        if (kind == MMS_OBJECT_MODEL ? !Same(object, model) || slot != 0 :
+            kind != MMS_OBJECT_ACCESSORY || !Same(object, accessory) || slot != 254) return MMS_E_STALE;
+        switch (action) {
+        case Action::Reenter:
+            action = Action::Normal;
+            nestedProbe();
+            nestedAcquire = other.acquire(other.context, &query, &snapshot);
+            break;
+        case Action::Stop: client.stopping = true; break;
+        case Action::Detach: client.store = nullptr; break;
+        case Action::Throw: throw std::runtime_error("revision provider failure after staging");
+        case Action::OutOfMemory: throw std::bad_alloc();
+        default: break;
+        }
+        return provider;
+    };
+    SceneStore store(capture, {}, {}, {}, std::move(live));
+    CHECK(store.Api(client, api) == MMS_OK && store.Api(otherClient, other) == MMS_OK &&
+        api.queryRevisions && other.queryRevisions && !api.readName && !api.readSourcePath &&
+        !api.describeLiveObjects && !api.readLiveObjects && !api.readAccessoryAttachment);
+    for (uint32_t bytes : {96u, 104u}) {
+        MmsSceneApiV1 prefix{};
+        const auto before = prefix;
+        CHECK(Table(1, 0, bytes, &prefix, api) == MMS_E_ARGUMENT &&
+            std::memcmp(&prefix, &before, sizeof(prefix)) == 0);
+    }
+    struct Reply { Revisions value; uint64_t canary; };
+    const Reply markerReply{marker, UINT64_C(0xaabbccdd11223344)};
+    auto reply = markerReply;
+    const auto reject = [&](MmsResult expected, MmsObjectRef object, uint32_t kind, uint32_t slot) {
+        const auto before = reply;
+        CHECK(api.queryRevisions(api.context, object, kind, slot, &reply.value) == expected &&
+            std::memcmp(&reply, &before, sizeof(reply)) == 0);
+    };
+    const auto rejectModel = [&](MmsResult expected) { reject(expected, model, MMS_OBJECT_MODEL, 0); };
+    CHECK(api.queryRevisions(nullptr, model, MMS_OBJECT_MODEL, 0, &reply.value) == MMS_E_ARGUMENT &&
+        api.queryRevisions(api.context, model, MMS_OBJECT_MODEL, 0, nullptr) == MMS_E_ARGUMENT &&
+        std::memcmp(&reply, &markerReply, sizeof(reply)) == 0);
+    reject(MMS_E_ARGUMENT, {{}, model.generation}, MMS_OBJECT_MODEL, 0);
+    reject(MMS_E_ARGUMENT, {model.id, 0}, MMS_OBJECT_MODEL, 0);
+    for (auto kind : {0u, 3u}) reject(MMS_E_ARGUMENT, model, kind, 0);
+    for (auto slot : {255u, UINT32_MAX}) reject(MMS_E_ARGUMENT, model, MMS_OBJECT_MODEL, slot);
+    const MmsHeader invalidHeaders[]{{sizeof(Revisions)-1, 1, 0}, {sizeof(Revisions)+1, 1, 0},
+        {sizeof(Revisions), 2, 0}, {sizeof(Revisions), 1, 1}};
+    for (auto h : invalidHeaders) {
+        reply.value.h = h;
+        rejectModel(MMS_E_ARGUMENT);
+    }
+    reply = markerReply;
+    MmsResult workerResult = MMS_OK;
+    std::thread worker([&] { workerResult = api.queryRevisions(api.context, model, MMS_OBJECT_MODEL, 0, &reply.value); });
+    worker.join();
+    CHECK(workerResult == MMS_E_THREAD && std::memcmp(&reply, &markerReply, sizeof(reply)) == 0 && probes == 0);
+
+    reject(MMS_E_STALE, {model.id, model.generation + 1}, MMS_OBJECT_MODEL, 0);
+    reject(MMS_E_STALE, model, MMS_OBJECT_MODEL, 1);
+    for (auto status : {MMS_E_NOT_FOUND, MMS_E_NOT_READY, MMS_E_BUSY, MMS_E_UNSUPPORTED, MMS_E_MEMORY}) {
+        provider = status;
+        rejectModel(status);
+    }
+    provider = MMS_OK;
+    action = Action::Throw; rejectModel(MMS_E_FAILED);
+    action = Action::OutOfMemory; rejectModel(MMS_E_MEMORY);
+    action = Action::Normal;
+    for (auto h : invalidHeaders) {
+        candidate.h = h;
+        rejectModel(MMS_E_FAILED);
+    }
+    for (auto field : {&Revisions::structureRevision, &Revisions::meshRevision,
+                       &Revisions::materialRevision, &Revisions::poseRevision}) {
+        candidate = valid;
+        candidate.*field = 0;
+        rejectModel(MMS_E_FAILED);
+    }
+    candidate = valid; candidate.observedChannels |= UINT64_C(1) << 63; rejectModel(MMS_E_FAILED);
+    candidate = valid; candidate.dirtyChannels |= UINT64_C(1) << 63; rejectModel(MMS_E_FAILED);
+    candidate = valid; candidate.dirtyChannels |= MMS_CHANNEL_RIGIDS; rejectModel(MMS_E_FAILED);
+    candidate = valid;
+    action = Action::Stop; rejectModel(MMS_E_NOT_READY);
+    action = Action::Normal;
+    const auto stopped = probes;
+    rejectModel(MMS_E_NOT_READY);
+    CHECK(probes == stopped);
+    client.stopping = false;
+    action = Action::Detach; rejectModel(MMS_E_NOT_READY);
+    action = Action::Normal;
+    const auto detached = probes;
+    rejectModel(MMS_E_NOT_READY);
+    CHECK(probes == detached && store.Api(client, api) == MMS_OK);
+
+    action = Action::Reenter;
+    const auto beforeNested = probes;
+    CHECK(api.queryRevisions(api.context, model, MMS_OBJECT_MODEL, 0, &reply.value) == MMS_OK &&
+        std::memcmp(&reply.value, &valid, sizeof(valid)) == 0 && reply.canary == markerReply.canary);
+    CHECK(nestedResult == MMS_E_BUSY && nestedAcquire == MMS_E_BUSY &&
+        std::memcmp(&nested, &marker, sizeof(marker)) == 0 && probes == beforeNested + 1 && captures == 0);
+    nestedResult = MMS_OK;
+    CHECK(api.acquire(api.context, &query, &snapshot) == MMS_E_NOT_READY && captures == 1 &&
+        nestedResult == MMS_E_BUSY && std::memcmp(&nested, &marker, sizeof(marker)) == 0 && probes == beforeNested + 1);
+    candidate = {Header<Revisions>(), MMS_CHANNEL_DRAW_ORDER, 0, 21, 22, 23, 1};
+    CHECK(other.queryRevisions(other.context, accessory, MMS_OBJECT_ACCESSORY, 254, &reply.value) == MMS_OK &&
+        std::memcmp(&reply.value, &candidate, sizeof(candidate)) == 0 && reply.canary == markerReply.canary &&
+        captures == 1 && !store.HasLeases(client) && !store.HasLeases(otherClient));
+}
+
+static MmsResult NoActiveTimelineModel(MmsModelTracksV1&, std::vector<MmsModelTrackV1>*,
+                                       std::vector<MmsModelTimelineKeyV1>*) {
+    return MMS_E_NOT_FOUND;
+}
+
+static MmsResult NoActiveTimelineLabels(const MmsModelTrackLabelsV1&, uint32_t&,
+                                        std::vector<MmsModelTrackLabelV1>&, std::string&) {
+    return MMS_E_NOT_FOUND;
+}
+
+static void SceneTimelineAccessChecks() {
+    using View = MmsTimelineViewV1;
+    using Key = MmsTimelineKeyV1;
+    static_assert(sizeof(View) == 56 && offsetof(View, marqueeAnchorX) == 40 && offsetof(View, marqueeAnchorY) == 44 &&
+                  offsetof(View, currentFrame) == 48 && offsetof(View, editMode) == 52);
+    struct Reply { View view; Key keys[2]; uint32_t guard; };
+    const Reply marker{{Header<View>(), -1, -2, 91, 92, 93, 94, 95, 96, -97, -98},
+                       {{11, 12, 13, 14, 15, 16}, {21, 22, 23, 24, 25, 26}}, 0x12345678u};
+    View candidate{Header<View>(), -4, 0, 80, UINT32_MAX, MMS_TIMELINE_MARQUEE, 0, 3,
+                   (1u << MMS_TIMELINE_LIGHT) | (1u << MMS_TIMELINE_GRAVITY), 113, 64};
+    const Key records[]{{MMS_TIMELINE_CAMERA, UINT32_MAX, 1, 4, 0, MMS_TIMELINE_SELECTED},
+                        {MMS_TIMELINE_LIGHT, UINT32_MAX, 1, 4, 0, 0}};
+    SceneClient client;
+    MmsTimelineApiV1 api{};
+    unsigned captures = 0, metadata = 0, enumerations = 0;
+    const SceneStore::Capture capture = [&](const auto&, auto&) { ++captures; return MMS_E_FAILED; };
+    SceneStore missing(capture);
+    CHECK(missing.TimelineApi(client, api) == MMS_E_NOT_FOUND && !api.readView && !client.store.load());
+    enum class Action { Normal, Fail, Reenter, Stop, Detach };
+    auto action = Action::Normal;
+    auto nested = marker;
+    MmsResult nestedResult = MMS_OK;
+    SceneLiveAccess live;
+    live.timeline = [&](View& view, std::vector<Key>* keys) -> MmsResult {
+        view = candidate;
+        if (keys) {
+            ++enumerations;
+            keys->assign(records, records + 2);
+        } else ++metadata;
+        switch (action) {
+        case Action::Fail: return MMS_E_STALE;
+        case Action::Reenter:
+            action = Action::Normal;
+            nestedResult = api.readView(api.context, &nested.view, nested.keys, 2);
+            break;
+        case Action::Stop: client.stopping = true; break;
+        case Action::Detach: client.store = nullptr; break;
+        default: break;
+        }
+        return MMS_OK;
+    };
+    SceneStore incomplete(capture, {}, {}, {}, live);
+    CHECK(incomplete.TimelineApi(client, api) == MMS_E_NOT_FOUND && !api.readView &&
+          !api.readAccessoryTracks && !client.store.load());
+    live.accessoryTracks = [](MmsAccessoryTracksV1& out, MmsAccessoryTrackV1*) {
+        out = {Header<MmsAccessoryTracksV1>(), 0, UINT32_MAX};
+        return MMS_OK;
+    };
+    SceneStore missingModels(capture, {}, {}, {}, live);
+    CHECK(missingModels.TimelineApi(client, api) == MMS_E_NOT_FOUND && !api.readView &&
+          !api.readAccessoryTracks && !api.readModelTracks && !client.store.load());
+    live.modelTracks = NoActiveTimelineModel;
+    SceneStore missingLabels(capture, {}, {}, {}, live);
+    CHECK(missingLabels.TimelineApi(client, api) == MMS_E_NOT_FOUND && !api.readView &&
+          !api.readAccessoryTracks && !api.readModelTracks && !api.readModelTrackLabels && !client.store.load());
+    live.modelTrackLabels = NoActiveTimelineLabels;
+    SceneStore store(capture, {}, {}, {}, std::move(live));
+    CHECK(store.TimelineApi(client, api) == MMS_OK && Valid(&api) && api.readView &&
+          api.readAccessoryTracks && api.readModelTracks && api.readModelTrackLabels);
+    MmsTimelineApiV1 prefix{};
+    for (auto bytes : {24u, 32u, 39u, 40u, 47u})
+        CHECK(Table(1, 0, bytes, &prefix, api) == MMS_E_ARGUMENT && !prefix.h.size &&
+              !prefix.readView && !prefix.readAccessoryTracks && !prefix.readModelTracks && !prefix.readModelTrackLabels);
+    CHECK(Table(1, 1, sizeof(prefix), &prefix, api) == MMS_E_VERSION && !prefix.h.size);
+    CHECK(Table(1, 0, sizeof(prefix), &prefix, api) == MMS_OK && prefix.readModelTracks == api.readModelTracks &&
+          prefix.readModelTrackLabels == api.readModelTrackLabels);
+    MmsModelTrackLabelsV1 labels{Header<MmsModelTrackLabelsV1>(), {{1, 2}, 3}, 4, 0, 73};
+    CHECK(api.readModelTrackLabels(api.context, &labels, nullptr, 0, nullptr, 0) == MMS_E_NOT_FOUND && labels.count == 73);
+    MmsModelTracksV1 model{Header<MmsModelTracksV1>()};
+    model.count = 73;
+    CHECK(api.readModelTracks(api.context, &model, nullptr, 0, nullptr, 0) == MMS_E_NOT_FOUND && model.count == 73);
+    auto reply = marker;
+    const auto reject = [&](MmsResult expected) {
+        const auto before = reply;
+        CHECK(api.readView(api.context, &reply.view, reply.keys, 2) == expected &&
+            std::memcmp(&reply, &before, sizeof(reply)) == 0);
+    };
+    for (MmsHeader invalid : {MmsHeader{40, 1, 0}, MmsHeader{sizeof(View), 1, 1}}) {
+        reply.view.h = invalid;
+        reject(MMS_E_ARGUMENT);
+    }
+    reply = marker;
+    // The old end of the view now overlaps the two anchor fields.
+    CHECK(api.readView(api.context, &reply.view, reinterpret_cast<Key*>(&reply.view.marqueeAnchorX), 1) ==
+        MMS_E_ARGUMENT && !std::memcmp(&reply, &marker, sizeof(reply)));
+    MmsResult workerResult = MMS_OK;
+    std::thread worker([&] { workerResult = api.readView(api.context, &reply.view, reply.keys, 2); });
+    worker.join();
+    CHECK(workerResult == MMS_E_THREAD && !metadata && !enumerations && !std::memcmp(&reply, &marker, sizeof(reply)));
+
+    // A null buffer skips the key walk. A non-null zero-capacity buffer probes the required count.
+    auto expected = marker;
+    expected.view = candidate;
+    CHECK(api.readView(api.context, &reply.view, nullptr, 0) == MMS_OK && metadata == 1 && !enumerations &&
+        !std::memcmp(&reply, &expected, sizeof(reply)));
+    expected = marker;
+    expected.view.keyCount = 2;
+    for (auto capacity : {0u, 1u}) {
+        reply = marker;
+        CHECK(api.readView(api.context, &reply.view, reply.keys, capacity) == MMS_E_MEMORY &&
+            !std::memcmp(&reply, &expected, sizeof(reply)));
+    }
+    candidate.marqueeAnchorX = 191;
+    candidate.marqueeAnchorY = 22;
+    expected.view = candidate;
+    expected.view.keyCount = 2;
+    std::memcpy(expected.keys, records, sizeof(records));
+    action = Action::Reenter;
+    CHECK(api.readView(api.context, &reply.view, reply.keys, 2) == MMS_OK &&
+        !std::memcmp(&reply, &expected, sizeof(reply)));
+    CHECK(nestedResult == MMS_E_BUSY && !std::memcmp(&nested, &marker, sizeof(nested)) && enumerations == 3);
+    candidate.flags = 0;
+    expected.view = candidate;
+    CHECK(api.readView(api.context, &reply.view, nullptr, 0) == MMS_OK && metadata == 2 && enumerations == 3 &&
+        !std::memcmp(&reply, &expected, sizeof(reply)));
+
+    reply = marker;
+    candidate.h.size = 40;
+    reject(MMS_E_FAILED);
+    candidate.h = Header<View>();
+    candidate.globalRowMask = 1u << MMS_TIMELINE_ACCESSORY;
+    reject(MMS_E_FAILED);
+    candidate.globalRowMask = 0;
+    action = Action::Fail; reject(MMS_E_STALE);
+    action = Action::Stop; reject(MMS_E_NOT_READY);
+    client.stopping = false;
+    action = Action::Detach; reject(MMS_E_NOT_READY);
+    const auto detached = enumerations;
+    reject(MMS_E_NOT_READY);
+    CHECK(enumerations == detached && !captures && !store.HasLeases(client));
+}
+
+static void SceneAccessoryTrackAccessChecks() {
+    using List = MmsAccessoryTracksV1;
+    using Track = MmsAccessoryTrackV1;
+    struct Reply { List list; Track tracks[2]; uint64_t guard; };
+    const Reply marker{{Header<List>(), 71, 72, 73, 74},
+                       {{{{1, 2}, 3}, 4, 5, 6, 7}, {{{8, 9}, 10}, 11, 12, 13, 14}}, 15};
+    const List valid{Header<List>(), 2, 254, 1, 0};
+    const Track first{{{11, 12}, 3}, 254, 0, 19, MMS_TIMELINE_ACCESSORY_ACTIVE};
+    const Track second{{{21, 22}, 4}, 7, 1, 0, MMS_TIMELINE_ACCESSORY_SELECTED};
+    auto candidate = valid;
+    Track records[]{first, second};
+    SceneClient client;
+    MmsTimelineApiV1 api{};
+    unsigned metadata = 0, reads = 0;
+    enum class Action { Normal, Fail, Throw, Reenter, Stop, Detach };
+    auto action = Action::Normal;
+    MmsResult nestedList = MMS_OK, nestedGrid = MMS_OK;
+    auto nested = marker;
+    SceneLiveAccess live;
+    live.timeline = [](MmsTimelineViewV1&, std::vector<MmsTimelineKeyV1>*) { return MMS_OK; };
+    live.modelTracks = NoActiveTimelineModel;
+    live.modelTrackLabels = NoActiveTimelineLabels;
+    live.accessoryTracks = [&](List& out, Track* rows) -> MmsResult {
+        out = candidate;
+        if (rows) {
+            ++reads;
+            rows[0] = records[0];
+            rows[1] = records[1];
+        } else ++metadata;
+        switch (action) {
+        case Action::Fail: return MMS_E_STALE;
+        case Action::Throw: throw std::runtime_error("accessory list failed during capture");
+        case Action::Reenter: {
+            action = Action::Normal;
+            nestedList = api.readAccessoryTracks(api.context, &nested.list, nested.tracks, 2);
+            MmsTimelineViewV1 grid{Header<MmsTimelineViewV1>()};
+            nestedGrid = api.readView(api.context, &grid, nullptr, 0);
+            break;
+        }
+        case Action::Stop: client.stopping = true; break;
+        case Action::Detach: client.store = nullptr; break;
+        default: break;
+        }
+        return MMS_OK;
+    };
+    SceneStore store([](const auto&, auto&) { return MMS_E_FAILED; }, {}, {}, {}, std::move(live));
+    CHECK(store.TimelineApi(client, api) == MMS_OK && api.readAccessoryTracks && api.readModelTracks);
+    auto read = api.readAccessoryTracks;
+    auto reply = marker;
+    const auto reject = [&](MmsResult result) {
+        const auto before = reply;
+        CHECK(read(api.context, &reply.list, reply.tracks, 2) == result &&
+              !std::memcmp(&before, &reply, sizeof(reply)));
+    };
+    const MmsHeader invalid[]{{sizeof(List)-1, 1, 0}, {sizeof(List)+1, 1, 0},
+                              {sizeof(List), 2, 0}, {sizeof(List), 1, 1}};
+    for (auto header : invalid) {
+        reply.list.h = header;
+        reject(MMS_E_ARGUMENT);
+    }
+    reply = marker;
+    CHECK(read(nullptr, &reply.list, reply.tracks, 2) == MMS_E_ARGUMENT &&
+          read(api.context, nullptr, reply.tracks, 2) == MMS_E_ARGUMENT &&
+          read(api.context, &reply.list, nullptr, 1) == MMS_E_ARGUMENT &&
+          read(api.context, &reply.list, reinterpret_cast<Track*>(&reply.list.listScroll), 1) == MMS_E_ARGUMENT &&
+          !std::memcmp(&marker, &reply, sizeof(reply)));
+    MmsResult workerResult = MMS_OK;
+    std::thread worker([&] { workerResult = read(api.context, &reply.list, reply.tracks, 2); });
+    worker.join();
+    CHECK(workerResult == MMS_E_THREAD && !reads && !metadata && !std::memcmp(&marker, &reply, sizeof(reply)));
+
+    auto expected = marker;
+    expected.list = valid;
+    CHECK(read(api.context, &reply.list, nullptr, 0) == MMS_OK && metadata == 1 && !reads &&
+          !std::memcmp(&expected, &reply, sizeof(reply)));
+    expected = marker;
+    expected.list.count = 2;
+    for (auto capacity : {0u, 1u}) {
+        reply = marker;
+        CHECK(read(api.context, &reply.list, reply.tracks, capacity) == MMS_E_MEMORY &&
+              !std::memcmp(&expected, &reply, sizeof(reply)));
+    }
+    // The retry must return the new generation even when the slot did not change.
+    ++records[0].object.generation;
+    action = Action::Reenter;
+    expected.list = valid;
+    std::memcpy(expected.tracks, records, sizeof(records));
+    CHECK(read(api.context, &reply.list, reply.tracks, 2) == MMS_OK &&
+          !std::memcmp(&expected, &reply, sizeof(reply)));
+    CHECK(nestedList == MMS_E_BUSY && nestedGrid == MMS_E_BUSY && !std::memcmp(&nested, &marker, sizeof(nested)));
+
+    records[0] = first;
+    reply = marker;
+    action = Action::Fail; reject(MMS_E_STALE);
+    action = Action::Throw; reject(MMS_E_FAILED);
+    action = Action::Normal;
+    for (auto header : invalid) {
+        candidate.h = header;
+        reject(MMS_E_FAILED);
+    }
+    candidate = valid; candidate.reserved = 1; reject(MMS_E_FAILED);
+    candidate = valid; candidate.count = 256; reject(MMS_E_FAILED);
+    candidate = valid; candidate.listScroll = -1; reject(MMS_E_FAILED);
+    candidate = valid; candidate.listScroll = 2; reject(MMS_E_FAILED);
+    candidate = valid; candidate.selectedSlot = 8; reject(MMS_E_FAILED);
+    candidate = valid;
+    records[1].object.generation = 0; reject(MMS_E_FAILED);
+    records[1] = second; records[1].object.id = {}; reject(MMS_E_FAILED);
+    records[1] = second; records[1].ownerSlot = first.ownerSlot; reject(MMS_E_FAILED);
+    records[1] = second; records[1].ownerSlot = 255; reject(MMS_E_FAILED);
+    records[1] = second; records[1].order = 255; reject(MMS_E_FAILED);
+    records[1] = second; records[1].order = first.order; reject(MMS_E_FAILED);
+    records[1] = second; records[1].flags = 4; reject(MMS_E_FAILED);
+    candidate = {Header<List>(), 0, UINT32_MAX};
+    expected = marker;
+    expected.list = candidate;
+    CHECK(read(api.context, &reply.list, reply.tracks, 2) == MMS_OK &&
+          !std::memcmp(&expected, &reply, sizeof(reply)));
+    action = Action::Stop; reject(MMS_E_NOT_READY);
+    client.stopping = false;
+    action = Action::Detach; reject(MMS_E_NOT_READY);
+    const auto detached = reads;
+    reject(MMS_E_NOT_READY);
+    CHECK(reads == detached && !store.HasLeases(client));
+}
+
+static void SceneModelTrackAccessChecks() {
+    using List = MmsModelTracksV1;
+    using Track = MmsModelTrackV1;
+    using Key = MmsModelTimelineKeyV1;
+    struct Reply { List list; Track tracks[6]; Key keys[2]; uint64_t guard; };
+    Reply marker{};
+    std::memset(&marker, 0x5a, sizeof(marker));
+    marker.list.h = Header<List>();
+    const List valid{Header<List>(), {{11, 12}, 13}, 79,
+                     {Header<MmsTimelineViewV1>(), -3, 0, 8, 7, 0, 0, 1, MMS_TIMELINE_GLOBAL_ROW_MASK}, 6, 2, 1, 4};
+    // Scrolling hides DISPLAY but leaves the root pinned. Both references
+    // under the mixed header identify the same collapsed cell.
+    const std::vector<Track> tracks{{MMS_TIMELINE_BONE, 1, 0, 0, 0},
+                                    {MMS_TIMELINE_DISPLAY, UINT32_MAX, 1, UINT32_MAX, 0},
+                                    {MMS_TIMELINE_GROUP, 2, 2, 1, MMS_TIMELINE_TRACK_FACIAL},
+                                    {MMS_TIMELINE_GROUP, 3, 3, 2, MMS_TIMELINE_COLLAPSED},
+                                    {MMS_TIMELINE_MORPH, 0, 3, 2, MMS_TIMELINE_COLLAPSED},
+                                    {MMS_TIMELINE_BONE, 0, 3, 2, MMS_TIMELINE_COLLAPSED}};
+    const std::vector<Key> keys{{MMS_TIMELINE_MORPH, 0, 6, 3, MMS_TIMELINE_SELECTED},
+                                {MMS_TIMELINE_DISPLAY, UINT32_MAX, UINT32_MAX, -2, MMS_TIMELINE_KEY_PARTIAL}};
+    auto candidate = valid;
+    auto rows = tracks;
+    auto points = keys;
+    SceneClient client;
+    MmsTimelineApiV1 api{};
+    SceneLiveAccess live;
+    unsigned calls = 0, rowReads = 0, keyReads = 0;
+    enum class Action { Normal, Fail, Throw, Reenter, Stop, Detach };
+    auto action = Action::Normal;
+    auto nested = marker;
+    MmsResult nestedRead = MMS_OK, nestedView = MMS_OK;
+    live.timeline = [](MmsTimelineViewV1&, std::vector<MmsTimelineKeyV1>*) { return MMS_OK; };
+    live.accessoryTracks = [](MmsAccessoryTracksV1&, MmsAccessoryTrackV1*) { return MMS_OK; };
+    live.modelTrackLabels = NoActiveTimelineLabels;
+    live.modelTracks = [&](List& out, std::vector<Track>* members, std::vector<Key>* data) -> MmsResult {
+        ++calls;
+        out = candidate;
+        if (members) { ++rowReads; *members = rows; }
+        if (data) { ++keyReads; *data = points; }
+        switch (action) {
+        case Action::Fail: return MMS_E_STALE;
+        case Action::Throw: throw std::runtime_error("model track provider failed after collection");
+        case Action::Reenter: {
+            action = Action::Normal;
+            nestedRead = api.readModelTracks(api.context, &nested.list, nested.tracks, 6, nested.keys, 2);
+            MmsTimelineViewV1 grid{Header<MmsTimelineViewV1>()};
+            nestedView = api.readView(api.context, &grid, nullptr, 0);
+            break;
+        }
+        case Action::Stop: client.stopping = true; break;
+        case Action::Detach: client.store = nullptr; break;
+        default: break;
+        }
+        return MMS_OK;
+    };
+    SceneStore store([](const auto&, auto&) { return MMS_E_FAILED; }, {}, {}, {}, std::move(live));
+    CHECK(store.TimelineApi(client, api) == MMS_OK && api.readModelTracks);
+    const auto read = api.readModelTracks;
+    auto reply = marker;
+    const auto full = [&] { return read(api.context, &reply.list, reply.tracks, 6, reply.keys, 2); };
+    const auto reject = [&](MmsResult result) {
+        const auto before = reply;
+        CHECK(full() == result && !std::memcmp(&reply, &before, sizeof(reply)));
+    };
+    for (auto header : {MmsHeader{sizeof(List)-1, 1, 0}, MmsHeader{sizeof(List)+1, 1, 0},
+                        MmsHeader{sizeof(List), 2, 0}, MmsHeader{sizeof(List), 1, 1}}) {
+        reply.list.h = header;
+        reject(MMS_E_ARGUMENT);
+    }
+    reply = marker;
+    CHECK(read(nullptr, &reply.list, nullptr, 0, nullptr, 0) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, nullptr, reply.tracks, 6, reply.keys, 2) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, nullptr, 1, reply.keys, 2) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, reply.tracks, 6, nullptr, 1) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, reinterpret_cast<Track*>(&reply.list.view), 1, nullptr, 0) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, nullptr, 0, reinterpret_cast<Key*>(&reply.list.count), 1) == MMS_E_ARGUMENT);
+    // Both output arrays are nonempty. Cover overlap in either order.
+    CHECK(read(api.context, &reply.list, reply.tracks, 6, reinterpret_cast<Key*>(reply.tracks + 5), 2) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, reply.tracks + 1, 3, reinterpret_cast<Key*>(reply.tracks), 2) == MMS_E_ARGUMENT);
+    MmsResult workerResult = MMS_OK;
+    std::thread worker([&] { workerResult = full(); });
+    worker.join();
+    CHECK(workerResult == MMS_E_THREAD && !calls && !std::memcmp(&reply, &marker, sizeof(reply)));
+
+    auto expected = marker;
+    expected.list = valid;
+    CHECK(read(api.context, &reply.list, nullptr, 0, nullptr, 0) == MMS_OK && calls == 1 && !rowReads && !keyReads &&
+          !std::memcmp(&reply, &expected, sizeof(reply)));
+    std::memcpy(expected.tracks, tracks.data(), sizeof(expected.tracks));
+    CHECK(read(api.context, &reply.list, reply.tracks, 6, nullptr, 0) == MMS_OK && rowReads == 1 && !keyReads &&
+          !std::memcmp(&reply, &expected, sizeof(reply)));
+    reply = expected = marker;
+    expected.list = valid;
+    expected.list.view.keyCount = 2;
+    std::memcpy(expected.keys, keys.data(), sizeof(expected.keys));
+    CHECK(read(api.context, &reply.list, nullptr, 0, reply.keys, 2) == MMS_OK && rowReads == 1 && keyReads == 1 &&
+          !std::memcmp(&reply, &expected, sizeof(reply)));
+
+    // A short array never publishes the other one, even if that one fits.
+    expected = marker;
+    expected.list.count = 6;
+    expected.list.view.keyCount = 2;
+    for (auto capacities : {std::pair{5u, 2u}, std::pair{6u, 1u}, std::pair{0u, 0u}}) {
+        reply = marker;
+        CHECK(read(api.context, &reply.list, reply.tracks, capacities.first, reply.keys, capacities.second) ==
+              MMS_E_MEMORY && !std::memcmp(&reply, &expected, sizeof(reply)));
+    }
+    ++candidate.rowsRevision;
+    ++candidate.object.generation;
+    action = Action::Reenter;
+    expected.list = candidate;
+    expected.list.view.keyCount = 2;
+    std::memcpy(expected.tracks, tracks.data(), sizeof(expected.tracks));
+    std::memcpy(expected.keys, keys.data(), sizeof(expected.keys));
+    CHECK(full() == MMS_OK && !std::memcmp(&reply, &expected, sizeof(reply)));
+    CHECK(nestedRead == MMS_E_BUSY && nestedView == MMS_E_BUSY && !std::memcmp(&nested, &marker, sizeof(nested)));
+
+    reply = marker;
+    action = Action::Fail; reject(MMS_E_STALE);
+    action = Action::Throw; reject(MMS_E_FAILED);
+    action = Action::Normal;
+    candidate.object.generation = 0; reject(MMS_E_FAILED);
+    candidate = valid; candidate.view.modelSlot = 255; reject(MMS_E_FAILED);
+    candidate = valid; candidate.view.globalRowMask |= 0x80000000u; reject(MMS_E_FAILED);
+    candidate = valid; candidate.view.h.minor = 1; reject(MMS_E_FAILED);
+    candidate = valid; candidate.view.previewDelta = 2; reject(MMS_E_FAILED);
+    candidate = valid; --candidate.count; reject(MMS_E_FAILED);
+    candidate = valid;
+    rows[0].row = 1; reject(MMS_E_FAILED);
+    rows = tracks; rows[0].index = valid.boneCount; reject(MMS_E_FAILED);
+    rows = tracks; rows[1].index = 0; reject(MMS_E_FAILED);
+    rows = tracks; rows[1].kind = MMS_TIMELINE_BONE; rows[1].index = 0; reject(MMS_E_FAILED);
+    rows = tracks; rows[2].index = 3; reject(MMS_E_FAILED);
+    rows = tracks; rows[4].flags = MMS_TIMELINE_TRACK_FACIAL; reject(MMS_E_FAILED);
+    rows = tracks; rows[4].flags = 0; reject(MMS_E_FAILED);
+    rows = tracks; rows[4].row = 4; reject(MMS_E_FAILED);
+    rows = tracks; rows[3].flags |= MMS_TIMELINE_TRACK_FACIAL; reject(MMS_E_FAILED);
+    rows = tracks; std::swap(rows[4], rows[5]); reject(MMS_E_FAILED);
+    rows = tracks; rows[4].group = valid.groupCount; reject(MMS_E_FAILED);
+    rows = tracks; rows[4].index = valid.morphCount; reject(MMS_E_FAILED);
+    rows = tracks; rows[5].group = 1; reject(MMS_E_FAILED);
+    rows = tracks; rows[5].row = 200; reject(MMS_E_FAILED);
+    CHECK(read(api.context, &reply.list, reply.tracks, 1, reply.keys, 2) == MMS_E_FAILED &&
+          !std::memcmp(&reply, &marker, sizeof(reply)));
+    rows = tracks;
+    points[0].slot = UINT32_MAX; reject(MMS_E_FAILED);
+    points = keys; points[0].index = valid.morphCount; reject(MMS_E_FAILED);
+    points = keys; points[0].flags = MMS_TIMELINE_COLLAPSED; reject(MMS_E_FAILED);
+    points = keys; points[1].slot = 1; reject(MMS_E_FAILED);
+    points = keys; points[1].flags |= MMS_TIMELINE_SELECTED; reject(MMS_E_FAILED);
+    points = keys; points[1].frame = 3; points[1].slot = 1; reject(MMS_E_FAILED);
+    points = keys; points[1].kind = MMS_TIMELINE_BONE; points[1].index = 0; reject(MMS_E_FAILED);
+    points = keys;
+    action = Action::Stop; reject(MMS_E_NOT_READY);
+    client.stopping = false;
+    action = Action::Detach; reject(MMS_E_NOT_READY);
+    const auto detached = calls;
+    reject(MMS_E_NOT_READY);
+    CHECK(calls == detached && !store.HasLeases(client));
+}
+
+static void SceneModelTrackLabelAccessChecks() {
+    using List = MmsModelTrackLabelsV1;
+    using Label = MmsModelTrackLabelV1;
+    struct Reply { List list; Label rows[6]; char text[16]; uint64_t guard; };
+    Reply marker{};
+    std::memset(&marker, 0x5a, sizeof(marker));
+    marker.list = {Header<List>(), {{7, 8}, 9}, 10, MMS_TIMELINE_TEXT_UTF8, 71, 72, 73};
+    const std::vector<Label> valid{
+        {MMS_TIMELINE_BONE, 1, 0, MMS_TIMELINE_LABEL_EXPANDED | MMS_TIMELINE_LABEL_SELECTED, 0, 1, 0},
+        {MMS_TIMELINE_DISPLAY, UINT32_MAX, 1, MMS_TIMELINE_LABEL_EXPANDED, 1, 1, 2},
+        {MMS_TIMELINE_GROUP, 2, 2, 0, 4, 3, 0},
+        {MMS_TIMELINE_MORPH, 3, 2, MMS_TIMELINE_LABEL_MARKED | MMS_TIMELINE_LABEL_SELECTED, 7, 1, 0},
+        {MMS_TIMELINE_MORPH, 3, 2, 0, 8, 1, 0},
+        {MMS_TIMELINE_BONE, 0, 2, MMS_TIMELINE_LABEL_SELECTED, 9, 1, 1}};
+    const std::string utf8 = "RDIK\xe8\xa1\xa8mmbB";
+    const std::string stored = "RDIK\x95\x5c" "AmmbB";
+    auto rows = valid;
+    auto bytes = utf8;
+    uint32_t groupCount = 3;
+    unsigned calls = 0;
+    SceneClient client;
+    MmsTimelineApiV1 api{};
+    SceneLiveAccess live;
+    enum class Action { Normal, Reenter, Throw, Stop, Detach };
+    auto action = Action::Normal;
+    auto nested = marker;
+    MmsResult nestedLabels = MMS_OK, nestedTracks = MMS_OK;
+    live.timeline = [](MmsTimelineViewV1&, std::vector<MmsTimelineKeyV1>*) { return MMS_OK; };
+    live.accessoryTracks = [](MmsAccessoryTracksV1&, MmsAccessoryTrackV1*) { return MMS_OK; };
+    live.modelTracks = NoActiveTimelineModel;
+    live.modelTrackLabels = [&](const List& request, uint32_t& groups, std::vector<Label>& result,
+                                 std::string& data) -> MmsResult {
+        ++calls;
+        groups = groupCount;
+        result = rows;
+        data = request.format == MMS_TIMELINE_TEXT_STORED ? stored : bytes;
+        if (!Same(request.object, marker.list.object) || request.rowsRevision != marker.list.rowsRevision)
+            return MMS_E_STALE;
+        switch (action) {
+        case Action::Reenter: {
+            action = Action::Normal;
+            nestedLabels = api.readModelTrackLabels(api.context, &nested.list, nested.rows, 6, nested.text, 11);
+            MmsModelTracksV1 tracks{Header<MmsModelTracksV1>()};
+            nestedTracks = api.readModelTracks(api.context, &tracks, nullptr, 0, nullptr, 0);
+            break;
+        }
+        case Action::Throw: throw std::runtime_error("label provider failed after collection");
+        case Action::Stop: client.stopping = true; break;
+        case Action::Detach: client.store = nullptr; break;
+        default: break;
+        }
+        return MMS_OK;
+    };
+    SceneStore store([](const auto&, auto&) { return MMS_E_FAILED; }, {}, {}, {}, std::move(live));
+    CHECK(store.TimelineApi(client, api) == MMS_OK && api.readModelTrackLabels);
+    const auto read = api.readModelTrackLabels;
+    auto reply = marker;
+    const auto full = [&] { return read(api.context, &reply.list, reply.rows, 6, reply.text, 11); };
+    const auto reject = [&](MmsResult result) {
+        const auto before = reply;
+        CHECK(full() == result && !std::memcmp(&reply, &before, sizeof(reply)));
+    };
+    for (auto header : {MmsHeader{sizeof(List)-1, 1, 0}, MmsHeader{sizeof(List)+1, 1, 0},
+                        MmsHeader{sizeof(List), 2, 0}, MmsHeader{sizeof(List), 1, 1}}) {
+        reply.list.h = header;
+        reject(MMS_E_ARGUMENT);
+    }
+    reply = marker; reply.list.object.id = {}; reject(MMS_E_ARGUMENT);
+    reply = marker; reply.list.object.generation = 0; reject(MMS_E_ARGUMENT);
+    reply = marker; reply.list.format = 2; reject(MMS_E_ARGUMENT);
+    reply = marker;
+    CHECK(read(nullptr, &reply.list, nullptr, 0, nullptr, 0) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, nullptr, reply.rows, 6, reply.text, 11) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, nullptr, 1, nullptr, 0) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, nullptr, 0, nullptr, 1) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, reply.rows, 6, nullptr, 0) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, nullptr, 0, reply.text, 11) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, reinterpret_cast<Label*>(&reply.list.count), 1, reply.text, 11) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, reply.rows, 6, reinterpret_cast<char*>(&reply.list.groupCount), 1) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, reply.rows, 6, reinterpret_cast<char*>(reply.rows + 5), 11) == MMS_E_ARGUMENT);
+    CHECK(read(api.context, &reply.list, reply.rows + 1, 5, reinterpret_cast<char*>(reply.rows), sizeof(Label)+1) ==
+          MMS_E_ARGUMENT);
+    MmsResult workerResult = MMS_OK;
+    std::thread worker([&] { workerResult = full(); });
+    worker.join();
+    CHECK(workerResult == MMS_E_THREAD && !calls && !std::memcmp(&reply, &marker, sizeof(reply)));
+
+    auto expected = marker;
+    expected.list.count = 6;
+    expected.list.byteCount = 11;
+    for (auto sizes : {std::pair{5u, 11u}, std::pair{6u, 10u}, std::pair{0u, 0u}}) {
+        reply = marker;
+        CHECK(read(api.context, &reply.list, reply.rows, sizes.first, reply.text, sizes.second) == MMS_E_MEMORY &&
+              !std::memcmp(&reply, &expected, sizeof(reply)));
+    }
+    expected.list.groupCount = 3;
+    CHECK(read(api.context, &reply.list, nullptr, 0, nullptr, 0) == MMS_OK &&
+          !std::memcmp(&reply, &expected, sizeof(reply)));
+    action = Action::Reenter;
+    std::memcpy(expected.rows, valid.data(), sizeof(expected.rows));
+    std::memcpy(expected.text, utf8.data(), utf8.size());
+    CHECK(full() == MMS_OK && !std::memcmp(&reply, &expected, sizeof(reply)));
+    CHECK(nestedLabels == MMS_E_BUSY && nestedTracks == MMS_E_BUSY && !std::memcmp(&nested, &marker, sizeof(nested)));
+    // A repeated reference can change its mark and text without a geometry revision.
+    expected.rows[4].flags = rows[4].flags = MMS_TIMELINE_LABEL_MARKED | MMS_TIMELINE_LABEL_SELECTED;
+    expected.text[8] = bytes[8] = 'x';
+    CHECK(full() == MMS_OK && !std::memcmp(&reply, &expected, sizeof(reply)));
+    reply.list.format = expected.list.format = MMS_TIMELINE_TEXT_STORED;
+    std::memcpy(expected.text, stored.data(), stored.size());
+    CHECK(full() == MMS_OK && !std::memcmp(&reply, &expected, sizeof(reply)));
+
+    reply = marker; ++reply.list.object.generation; reject(MMS_E_STALE);
+    reply = marker; ++reply.list.object.id.lo; reject(MMS_E_STALE);
+    reply = marker; reply.list.rowsRevision = 0; reject(MMS_E_STALE);
+    reply = marker;
+    action = Action::Throw; reject(MMS_E_FAILED);
+    action = Action::Normal;
+    rows = valid;
+    groupCount = 7; reject(MMS_E_FAILED);
+    groupCount = 3;
+    rows[0].kind = MMS_TIMELINE_GROUP; reject(MMS_E_FAILED);
+    rows = valid; rows[1].index = 0; reject(MMS_E_FAILED);
+    rows = valid; rows[2].flags = MMS_TIMELINE_LABEL_MARKED; reject(MMS_E_FAILED);
+    rows = valid; rows[3].group = groupCount; reject(MMS_E_FAILED);
+    rows = valid; rows[3].flags = MMS_TIMELINE_LABEL_EXPANDED; reject(MMS_E_FAILED);
+    rows = valid; rows[3].kind = MMS_TIMELINE_BONE; reject(MMS_E_FAILED);
+    rows = valid; rows[3].index = UINT32_MAX; reject(MMS_E_FAILED);
+    rows = valid; --rows[4].offset; reject(MMS_E_FAILED);
+    rows = valid; rows[5].alternateBytes = UINT32_MAX; reject(MMS_E_FAILED);
+    rows = valid; rows[5].alternateBytes = 0; reject(MMS_E_FAILED);
+    rows = valid; rows[2].primaryBytes = 1; rows[2].alternateBytes = 2; reject(MMS_E_FAILED);
+    rows = valid; rows[2].primaryBytes = 2; --rows[3].offset; ++rows[3].primaryBytes; reject(MMS_E_FAILED);
+    rows = valid; bytes = stored; reject(MMS_E_FAILED);
+    bytes = utf8; bytes[5] = '\0'; reject(MMS_E_FAILED);
+    bytes.clear(); rows.clear(); groupCount = 0;
+    expected = marker;
+    expected.list.count = expected.list.byteCount = expected.list.groupCount = 0;
+    CHECK(full() == MMS_OK && !std::memcmp(&reply, &expected, sizeof(reply)));
+    reply = marker;
+    action = Action::Stop; reject(MMS_E_NOT_READY);
+    client.stopping = false;
+    action = Action::Detach; reject(MMS_E_NOT_READY);
+    const auto detached = calls;
+    reject(MMS_E_NOT_READY);
+    CHECK(calls == detached && !store.HasLeases(client));
+}
+
 static void SceneChecks() {
     SceneTextureImageChecks();
     SceneEditorFlagChecks();
     SceneLiveAccessChecks();
     SceneNameAccessChecks();
     SceneSourcePathAccessChecks();
+    SceneRevisionAccessChecks();
+    SceneTimelineAccessChecks();
+    SceneAccessoryTrackAccessChecks();
+    SceneModelTrackAccessChecks();
+    SceneModelTrackLabelAccessChecks();
     SceneIdentity identities; int token = 0;
     const auto original = identities.Get(&token).object;
     const auto boneId = identities.Element(&token, MMS_CHANNEL_BONES, 0);

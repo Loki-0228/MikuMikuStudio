@@ -71,6 +71,32 @@ void RateAndValueCoexist(const bone_curve::Tracks& initial) {
     Check(Encoded(read)==Encoded(tracks),"editing one rate preserves other authored lanes");
 }
 
+void DiagonalRateRoundTrip(const bone_curve::Tracks& initial) {
+    Model model;
+    auto tracks=initial;
+    std::string error;
+    tracks[6].keys.back().value=1.5;
+    const std::array<double,4> diagonal{40,40,107,107};
+    for(int lane:{0,6}){
+        Check(ac::SetMmdControls(tracks[lane],1,diagonal,error),"author a non-default linear interval");
+        Check(tracks[lane].keys[1].interpolation==ac::Interpolation::Linear,"author remains mathematically linear");
+    }
+    Check(bone_curve::Write(model.data(),0,tracks,error),"publish authored linear intervals");
+    const auto slot=model.record->boneKeys[0].next;
+    const auto& key=model.record->boneKeys[slot];
+    const auto scale=bone_scale::KeyCurve(model.data(),int(slot));
+    for(unsigned i=0;i<4;++i){
+        Check(key.interpolation[i*4]==diagonal[i],"authored X preserves the specified diagonal handles");
+        Check(scale[i]==diagonal[i],"authored scale preserves the specified diagonal handles");
+    }
+    bone_curve::Tracks read;
+    Check(bone_curve::Read(model.data(),0,read)&&Encoded(read)==Encoded(tracks),
+          "mirroring linear handles leaves authoring precision intact");
+    tracks[0].keys[0].outWeight=tracks[0].keys[1].inWeight=1./3.;
+    Check(bone_curve::MirrorRate(tracks,0,20,0,{40,40,107,107})==bone_scale::LinearCurve(),
+          "generic linear defaults retain the original native easing bytes");
+}
+
 void NativeSyncTests(const bone_curve::Tracks& initial){
     Model model;auto* data=model.data();std::string error;bone_curve::Tracks read;
     auto tracks=initial;
@@ -375,6 +401,7 @@ int main(int argc,char** argv){
         if(c==4)b.value=90;
         tracks[c].keys={a,b};}
     RateAndValueCoexist(tracks);
+    DiagonalRateRoundTrip(tracks);
     NativeSyncTests(tracks);
 #if !MMD_ORIGINAL_PROFILE
     PrivateTargetTests(tracks);

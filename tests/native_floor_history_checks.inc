@@ -307,7 +307,19 @@ void OrdinaryFloorHistory() {
     auto* history = plugins::NativeHistory(f.app.get());
     Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
         "ordinary floor runs with unbound NativeHistory");
+    // Initialize reads the user's history preference. Exercise both modes
+    // in memory without changing the saved setting.
+    Check(history->SetMode(Mode::ExplicitOnly) == MMS_OK, "use explicit-only floor history");
     f.Initial(1, Flags(true));
+    f.Menu();
+    Check(f.app->state.floorVisible == 0 && f.ground->getCollisionFlags() == Flags(false) &&
+          !history->UndoCount() && !history->RedoCount() && f.Echo(),
+          "ordinary explicit-only toggle applies without recording");
+    f.Menu();
+    Check(f.app->state.floorVisible == 1 && f.ground->getCollisionFlags() == Flags(true) &&
+          !history->UndoCount() && !history->RedoCount() && f.Echo(),
+          "ordinary explicit-only toggle restores the floor without recording");
+    Check(history->SetMode(Mode::AllOperations) == MMS_OK, "record ordinary floor adjustments");
     f.Menu();
     Check(f.app->state.floorVisible == 0 && history->UndoCount() == 1 && !history->RedoCount() &&
         history->NextKind(false) == plugins::HistoryKind::Scene && f.Echo(),

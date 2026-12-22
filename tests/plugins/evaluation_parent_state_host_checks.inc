@@ -41,7 +41,7 @@ struct Proof {
     explicit Proof(MMDApp* owner):app(owner){for(unsigned i=0;i<2;++i){models[i]=std::make_unique<bone_evaluation_probe::Proof>(app,app->ModelSlot(i));payloads[i]=Bytes(*mdl::Mdl(app->ModelSlot(i)));}}
     void Verify()const{for(unsigned i=0;i<2;++i){models[i]->Verify();Check(payloads[i]==Bytes(*mdl::Mdl(app->ModelSlot(i))),"parent-state sampling preserves all four deep display payloads");}}
 };
-bool Read(const MmsEvaluationApiV1& api,const MmsEvaluationApiV1& old,MmsHandle source,const Identities& ids,unsigned local) {
+bool Read(const MmsEvaluationApiV1& api,MmsHandle source,const Identities& ids,unsigned local) {
     struct Case {MmsTime time;uint32_t kind,start,end;};
     const Case cases[]={
         {{0,1},MMS_EVALUATION_PARENT_INHERIT,0,4},
@@ -62,7 +62,7 @@ bool Read(const MmsEvaluationApiV1& api,const MmsEvaluationApiV1& old,MmsHandle 
         if(c.kind==MMS_EVALUATION_PARENT_MODEL){if(!Same(state.target,ids.target)||!Same(state.bone,selector?ids.localTarget:ids.globalTarget))return false;}
         else if(!Empty(state.target.id)||state.target.generation||!Empty(state.bone))return false;
         MmsParentSelectionV1 legacy;std::memset(&legacy,0xA5,sizeof legacy);const auto untouched=legacy;
-        const auto status=old.sampleParent(old.context,source,selector,c.time,&legacy);
+        const auto status=api.sampleParent(api.context,source,selector,c.time,&legacy);
         if(c.kind==MMS_EVALUATION_PARENT_GROUND){if(status!=MMS_E_UNSUPPORTED||std::memcmp(&legacy,&untouched,sizeof legacy))return false;}
         else {
             if(status!=MMS_OK||legacy.windowStart!=c.start||legacy.windowEnd!=c.end||legacy.reserved)return false;
@@ -70,25 +70,24 @@ bool Read(const MmsEvaluationApiV1& api,const MmsEvaluationApiV1& old,MmsHandle 
             else if(legacy.flags||!Empty(legacy.target.id)||legacy.target.generation||!Empty(legacy.bone))return false;
         }
     }
-    // Rejected new/old requests must not overwrite even a caller's nonzero payload.
+    // Rejected parent state and selection requests must not overwrite even a caller's nonzero payload.
     for(const auto index:{0u,UINT32_MAX}) {
         const auto time=index?MmsTime{0,1}:MmsTime{-1,30};
         MmsParentStateV1 value;std::memset(&value,0x3C,sizeof value);const auto before=value;
         MmsParentSelectionV1 legacy;std::memset(&legacy,0xC3,sizeof legacy);const auto oldBefore=legacy;
         if(api.sampleParentState(api.context,source,index,time,&value)==MMS_OK||std::memcmp(&value,&before,sizeof value)||
-            old.sampleParent(old.context,source,index,time,&legacy)==MMS_OK||std::memcmp(&legacy,&oldBefore,sizeof legacy))return false;
+            api.sampleParent(api.context,source,index,time,&legacy)==MMS_OK||std::memcmp(&legacy,&oldBefore,sizeof legacy))return false;
     }
     return true;
 }
 }
 void Run(MMDApp* app) {
     using namespace mikumikustudio::plugins;
-    using Getter13=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);using Getter12=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
+    using Getter=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     const auto module=GetModuleHandleW(L"mms_evaluation_host_probe.dll");
-    const auto get13=reinterpret_cast<Getter13>(GetProcAddress(module,"MmsEvaluationHostGetApi13"));
-    const auto get12=reinterpret_cast<Getter12>(GetProcAddress(module,"MmsEvaluationHostGetApi12"));
-    MmsEvaluationApiV1 api{};MmsEvaluationApiV1 oldApi{};
-    Check(get13&&get12&&get13(&api)==MMS_OK&&get12(&oldApi)==MMS_OK&&api.sampleParentState,"real DLL negotiates both evaluate 1.3 and 1.2");
+    const auto getter=reinterpret_cast<Getter>(GetProcAddress(module,"MmsEvaluationHostGetApi"));
+    MmsEvaluationApiV1 api{};
+    Check(getter&&getter(&api)==MMS_OK&&api.sampleParentState&&api.sampleParent,"evaluation 1.0 provides parent states and selections");
     wchar_t path[32768]{};const auto length=GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL",path,32768);Check(length&&length<32768,"parent-state fixture supplied");
     unsigned local=0;
     const auto load=[&]{LoadModelFile(app,path,false);LoadModelFile(app,path,false);Check(app->ModelSlot(0)&&app->ModelSlot(1),"load real source and external target");
@@ -105,32 +104,32 @@ void Run(MMDApp* app) {
     {const Proof proof(app);
         Check(api.createSourceChannels(api.context,&query,4,&display)==MMS_OK&&api.createSourceChannels(api.context,&query,7,&combined)==MMS_OK,
             "future ground references capture successfully without target identities");
-        Check(Read(api,oldApi,display,ids,local)&&Read(api,oldApi,combined,ids,local),"new states and old contract preserve exact registered windows and identities");
+        Check(Read(api,display,ids,local)&&Read(api,combined,ids,local),"parent states and selections preserve exact registered windows and identities");
         MmsHandle retained=0;MmsEvaluationSourceInfoV1 originalInfo{},retainedInfo{};
-        Check(oldApi.retain(oldApi.context,display,&retained)==MMS_OK &&
+        Check(api.retain(api.context,display,&retained)==MMS_OK &&
             api.describeSourceDisplay(api.context,display,&originalInfo)==MMS_OK &&
-            oldApi.describeSourceDisplay(oldApi.context,retained,&retainedInfo)==MMS_OK &&
+            api.describeSourceDisplay(api.context,retained,&retainedInfo)==MMS_OK &&
             originalInfo.captureId==retainedInfo.captureId&&originalInfo.retainedBytes==retainedInfo.retainedBytes&&
-            Read(api,oldApi,retained,ids,local),"old retain and new sampling share one source identity and retained data accounting");
-        Check(api.release(api.context,retained)==MMS_OK,"release handle retained through ABI 1.2 using ABI 1.3");proof.Verify();}
+            Read(api,retained,ids,local),"retention and sampling share one source identity and retained data accounting");
+        Check(api.release(api.context,retained)==MMS_OK,"release retained display source");proof.Verify();}
     auto& future=model.displayKeys[3].selectorStates[0];const auto saved=future;
     for(const auto invalid:{mdl::BoneReference{-3,0},mdl::BoneReference{99,0},mdl::BoneReference{1,100000}}) {
         future=invalid;const Proof proof(app);MmsHandle out=0x123456;
         Check(api.createSourceChannels(api.context,&query,4,&out)==MMS_E_STALE&&out==0x123456,"future invalid sentinel or model target rejects source without publishing a handle");proof.Verify();
     }future=saved;
-    const auto workers=[&]{bool a=true,b=true;const auto read=[&](bool& ok){for(unsigned i=0;i<24;++i)ok=Read(api,oldApi,display,ids,local)&&Read(api,oldApi,combined,ids,local)&&ok;};
+    const auto workers=[&]{bool a=true,b=true;const auto read=[&](bool& ok){for(unsigned i=0;i<24;++i)ok=Read(api,display,ids,local)&&Read(api,combined,ids,local)&&ok;};
         std::thread first([&]{read(a);}),second;try{second=std::thread([&]{read(b);});}catch(...){first.join();throw;}first.join();second.join();Check(a&&b,"concurrent old sources retain ground states and frozen target identity");};
     {const Proof proof(app);workers();proof.Verify();}
     for(unsigned slot=0;slot<2;++slot)SeekModelFrame(app->ModelSlot(slot),0,0);app->CurrentFrame()=0;
     const auto project=std::filesystem::absolute(L"evaluation-parent-states.pmm");Check(SaveSceneCopy(app,project.c_str()),"save real PMM with inherit ground and model parent keys");
     ResetAppState(app);workers();load();const auto replacement=Publish(app);Check(!Same(replacement.target,ids.target),"slot reuse publishes a different actual target identity");
     query.object=replacement.source;MmsHandle fresh=0;
-    {const Proof proof(app);Check(api.createSourceChannels(api.context,&query,4,&fresh)==MMS_OK&&Read(api,oldApi,fresh,replacement,local),"new capture binds replacement identities while old ground samples stay frozen");workers();proof.Verify();}
+    {const Proof proof(app);Check(api.createSourceChannels(api.context,&query,4,&fresh)==MMS_OK&&Read(api,fresh,replacement,local),"new capture binds replacement identities while old ground samples stay frozen");workers();proof.Verify();}
     Check(api.release(api.context,fresh)==MMS_OK,"release replacement source");ResetAppState(app);
     wcscpy_s(app->state.envFileName,project.c_str());LoadSceneFile();Check(app->ModelSlot(0)&&app->ModelSlot(1),"reload actual parent-state PMM");const auto reloaded=Publish(app);query.object=reloaded.source;
-    {const Proof proof(app);Check(api.createSourceChannels(api.context,&query,4,&fresh)==MMS_OK&&Read(api,oldApi,fresh,reloaded,local),"reloaded registered parent kinds and windows match saved PMM");workers();proof.Verify();}
-    Check(api.release(api.context,fresh)==MMS_OK&&api.release(api.context,display)==MMS_OK&&api.release(api.context,combined)==MMS_OK,"release all parent sources across ABI versions");ResetAppState(app);
-    std::puts("Production evaluate 1.3: real inherit/ground/model keys, exact windows, legacy errors and frozen identity lifetime passed");
+    {const Proof proof(app);Check(api.createSourceChannels(api.context,&query,4,&fresh)==MMS_OK&&Read(api,fresh,reloaded,local),"reloaded registered parent kinds and windows match saved PMM");workers();proof.Verify();}
+    Check(api.release(api.context,fresh)==MMS_OK&&api.release(api.context,display)==MMS_OK&&api.release(api.context,combined)==MMS_OK,"release original and reloaded parent sources");ResetAppState(app);
+    std::puts("Production evaluate 1.0: real inherit/ground/model keys, exact windows, legacy errors and frozen identity lifetime passed");
 }
 }
 #endif

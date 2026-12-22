@@ -5,6 +5,7 @@
 #include <MinHook.h>
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/error_dialogs.hpp"
+#include "mikumikustudio/ui_language.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -27,6 +28,8 @@ namespace diagnostics = mikumikustudio::runtime_log;
 namespace {
 unsigned checks = 0;
 bool blocked = false;
+bool languageCase = false;
+unsigned char expectedLanguage = mikumikustudio::kUiEnglish;
 bool stress = false, writerFault = false, nullExecute = false;
 bool customLog = false;
 wchar_t customLogDirectory[32768]{};
@@ -126,11 +129,32 @@ __declspec(noinline) void ExhaustStack(unsigned depth) {
     recurseStack(depth + 1);
     diagnostics::Write("unreachable stack depth=%u byte=%u", depth, padding[depth % sizeof(padding)]);
 }
-int WINAPI HiddenMessage(HWND, LPCWSTR text, LPCWSTR, UINT) {
+int WINAPI HiddenMessage(HWND, LPCWSTR text, LPCWSTR title, UINT) {
     if (shutdownMode) TerminateProcess(GetCurrentProcess(), 245);
-    const bool ok = text && (blocked ? wcsstr(text, L"could not save error log") :
-        wcsstr(text, L"error log:") && wcsstr(text, customLog ? customLogDirectory : L"\\cache\\logs\\error-"));
+    constexpr const wchar_t* logLabels[] = {L"エラーログ：", L"error log:", L"错误日志："};
+    constexpr const wchar_t* failedLabels[] = {L"エラーログを保存できませんでした", L"could not save error log", L"无法保存错误日志"};
+    const bool ok = text && (blocked ? wcsstr(text, failedLabels[expectedLanguage]) :
+        wcsstr(text, logLabels[expectedLanguage]) && wcsstr(text, customLog ? customLogDirectory : L"\\cache\\logs\\error-"));
     if (!ok) TerminateProcess(GetCurrentProcess(), 251);
+    if (languageCase) {
+        constexpr const wchar_t* titles[] = {L"MikuMikuStudio - 致命的なエラー",
+            L"MikuMikuStudio - Fatal error", L"MikuMikuStudio - 致命错误"};
+        constexpr const wchar_t* headings[] = {L"MikuMikuStudio で致命的なエラーが発生しました。",
+            L"MikuMikuStudio hit a fatal error.", L"MikuMikuStudio 遇到致命错误。"};
+        constexpr const wchar_t* close[] = {L"「OK」を押すとプログラムを終了します。",
+            L"Press OK to close the program.", L"点击确定后关闭程序。"};
+        constexpr const wchar_t* causes[] = {L"アプリケーションが致命的な状態を検出しました",
+            L"fatal application state", L"应用检测到致命状态"};
+        if (!title || wcscmp(title, titles[expectedLanguage]) ||
+            !wcsstr(text, headings[expectedLanguage]) || !wcsstr(text, close[expectedLanguage]) ||
+            !wcsstr(text, causes[expectedLanguage]) || !wcsstr(text, L"0xE0000004") ||
+            !wcsstr(text, L"test fatal reason") || !wcsstr(text, L"中文镜头.vmd") ||
+            wcsstr(text, L"原因 / reason:") || wcsstr(text, L"错误代码 / code:"))
+            TerminateProcess(GetCurrentProcess(), 238);
+        for (unsigned language = 0; language != 3; ++language)
+            if (language != expectedLanguage && wcsstr(text, headings[language]))
+                TerminateProcess(GetCurrentProcess(), 237);
+    }
     if (nullExecute && (!wcsstr(text, L"fault context registers:") ||
         !wcsstr(text, L"null execute callsite:") || !wcsstr(text, L"bytes[-16,+8)")))
         TerminateProcess(GetCurrentProcess(), 247);
@@ -232,7 +256,8 @@ void CheckMemoryReader() {
 
 int Child(const std::wstring& mode) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    blocked = mode == L"blocked";
+    blocked = mode == L"blocked" || mode == L"language-blocked-zh";
+    languageCase = mode.find(L"language-") == 0;
     stress = mode.find(L"stress-") == 0;
     writerFault = mode == L"writer-fault";
     nullExecute = mode.find(L"execute-null") == 0;
@@ -243,7 +268,24 @@ int Child(const std::wstring& mode) {
         MH_CreateHook(reinterpret_cast<void*>(&MessageBoxW), reinterpret_cast<void*>(&HiddenMessage), nullptr) == MH_OK &&
         MH_EnableHook(MH_ALL_HOOKS) == MH_OK, "hide disposable child crash dialogs");
     if (mode == L"background-fatal" || mode == L"background-seh") diagnostics::DisableErrorDialogs();
-    diagnostics::Initialize(); diagnostics::SetCrashBackup(Recovery);
+    diagnostics::Initialize();
+    if (mode == L"execute-null-shutdown")
+        diagnostics::SetCrashBackup(Recovery, [](unsigned long) noexcept {
+            diagnostics::Write("TEST_DISK_ONLY completed");
+        });
+    else diagnostics::SetCrashBackup(Recovery);
+    expectedLanguage = mode == L"language-system"
+        ? mikumikustudio::UiLanguageFromWindows(GetUserDefaultUILanguage()) : mikumikustudio::kUiEnglish;
+    if (mode != L"language-system") {
+        if (mode == L"language-ja" || mode == L"language-switch-ja") expectedLanguage = 0;
+        if (mode == L"language-zh" || mode == L"language-switch-zh" || (blocked && languageCase)) expectedLanguage = 2;
+        if (mode.find(L"language-switch-") == 0) {
+            diagnostics::SetUiLanguage(2);
+            diagnostics::SetUiLanguage(0);
+            diagnostics::SetUiLanguage(1);
+        }
+        diagnostics::SetUiLanguage(mode == L"language-invalid" ? 255 : expectedLanguage);
+    }
     customLog = mode == L"custom-log" || mode == L"custom-log-outside";
     if (customLog) {
         wchar_t image[32768]{}; GetModuleFileNameW(nullptr, image, 32768);
@@ -266,7 +308,8 @@ int Child(const std::wstring& mode) {
         diagnostics::Write("fault while owning a ring slot");
         return 248;
     }
-    if (mode == L"fatal" || mode == L"background-fatal" || blocked) diagnostics::Fatal("test fatal reason");
+    if (mode == L"fatal" || mode == L"background-fatal" || blocked || languageCase)
+        diagnostics::Fatal("test fatal reason");
     if (mode == L"background-seh") RaiseException(0xE1234567, EXCEPTION_NONCONTINUABLE, 0, nullptr);
     if (mode == L"terminate") std::terminate();
     if (mode == L"abort") std::abort();
@@ -364,12 +407,13 @@ int Child(const std::wstring& mode) {
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 3 && std::wstring(argv[1]) == L"--child") return Child(argv[2]);
-    Check(argc == 2, "provide a fresh artifact directory");
-    const auto root = fs::absolute(argv[1]);
+    const bool languageOnly = argc == 3 && std::wstring(argv[1]) == L"--language-dialogs";
+    Check(argc == 2 || languageOnly, "provide a fresh artifact directory, optionally after --language-dialogs");
+    const auto root = fs::absolute(argv[languageOnly ? 2 : 1]);
     Check(!fs::exists(root), "artifact folder must not exist");
     wchar_t executable[32768]{};
     Check(GetModuleFileNameW(nullptr, executable, 32768) != 0, "resolve test executable");
-    CheckMemoryReader();
+    if (!languageOnly) CheckMemoryReader();
     const auto* image = reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos->e_lfanew);
@@ -382,7 +426,11 @@ int wmain(int argc, wchar_t** argv) {
         L"read-noaccess", L"write-noaccess", L"execute-nonzero", L"in-page",
         L"unreadable-context", L"unreadable-record", L"unreadable-pointers", L"stack-overflow",
         L"module-header-noaccess", L"module-header-guard", L"module-header-damaged",
-        L"custom-log", L"custom-log-outside", L"background-fatal", L"background-seh"}) {
+        L"custom-log", L"custom-log-outside", L"background-fatal", L"background-seh",
+        L"language-ja", L"language-en", L"language-zh", L"language-switch-ja", L"language-switch-en",
+        L"language-switch-zh", L"language-invalid", L"language-system", L"language-blocked-zh"}) {
+        const bool localized = std::wstring(mode).find(L"language-") == 0;
+        if (languageOnly && !localized) continue;
         const auto directory = root / L"中文程序" / mode;
         const auto cwd = root / L"different-working-folder" / mode;
         fs::create_directories(directory); fs::create_directories(cwd);
@@ -392,7 +440,8 @@ int wmain(int argc, wchar_t** argv) {
         const auto logFolder = custom ? (std::wstring(mode) == L"custom-log" ? directory / L"用户备份" :
             root / L"external-logs" / mode) : directory / L"cache" / L"logs";
         if (custom) fs::create_directories(logFolder);
-        if (std::wstring(mode) == L"blocked") { fs::create_directories(directory / L"cache"); std::ofstream(directory / L"cache" / L"logs") << "keep this file"; }
+        const bool blockedLog = std::wstring(mode) == L"blocked" || std::wstring(mode) == L"language-blocked-zh";
+        if (blockedLog) { fs::create_directories(directory / L"cache"); std::ofstream(directory / L"cache" / L"logs") << "keep this file"; }
         std::wstring command = L"\"" + child.wstring() + L"\" --child " + mode;
         STARTUPINFOW start{sizeof(start)}; start.dwFlags = STARTF_USESHOWWINDOW; start.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION process{};
@@ -421,7 +470,7 @@ int wmain(int argc, wchar_t** argv) {
         const bool expectDialog = !closing && value != L"background-fatal" && value != L"background-seh";
         Check(fs::exists(cwd / L"validated-dialog.ok") == expectDialog,
             "fatal dialog follows the selected presentation mode and shutdown state");
-        if (value == L"blocked") { Check(Bytes(directory / L"cache" / L"logs") == "keep this file", "failed log creation preserves existing file"); continue; }
+        if (blockedLog) { Check(Bytes(directory / L"cache" / L"logs") == "keep this file", "failed log creation preserves existing file"); continue; }
         if (concurrent || insideWrite) Check(fs::exists(cwd / L"validated-dialog.ok"),
             "fault handler reaches a consistent dialog after concurrent or interrupted writes");
         unsigned logs = 0;
@@ -430,6 +479,11 @@ int wmain(int argc, wchar_t** argv) {
             Check(entry.path().extension() == L".log" && entry.path().filename().wstring().find(L"error-") == 0,
                 "crash file uses timestamped error name");
             const auto data = Bytes(entry.path());
+            if (localized) Check(data.find("MikuMikuStudio 遇到致命错误。\r\nMikuMikuStudio hit a fatal error.\r\n") != std::string::npos &&
+                data.find("原因 / reason: test fatal reason") != std::string::npos &&
+                data.find("错误代码 / code: 0xE0000004") != std::string::npos &&
+                data.find("应用检测到致命状态 / fatal application state") != std::string::npos,
+                "localized dialogs preserve the existing bilingual diagnostic log format");
             char expectedCode[32];
             const DWORD recordedCode = value == L"unreadable-record" || value == L"unreadable-pointers" ? 0 : expected;
             std::snprintf(expectedCode, sizeof(expectedCode), "code: 0x%08lX", recordedCode);
@@ -459,6 +513,8 @@ int wmain(int argc, wchar_t** argv) {
             if (!closing) Check(data.find("TEST_RECOVERY completed") != std::string::npos &&
                 data.find("test crash phase") != std::string::npos, "backup result appended to flushed crash report");
             else Check(data.find("TEST_RECOVERY") == std::string::npos, "shutdown fault skips unsafe project recovery");
+            Check((data.find("TEST_DISK_ONLY completed") != std::string::npos) ==
+                  (value == L"execute-null-shutdown"), "only an armed shutdown fault publishes frozen data");
             if (value == L"seh" || value == L"shutdown") Check(data.find("target=0x1234") != std::string::npos &&
                 data.find("#0 ") != std::string::npos, "SEH report includes memory access and module backtrace");
             if (nullCall) {

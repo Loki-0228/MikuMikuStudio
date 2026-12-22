@@ -1,3 +1,8 @@
+#include "mikumikustudio/pmx21_morph.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../../src/plugins/native_model_toon.hpp"
+#include "../../src/plugins/native_pose_scope.hpp"
+#endif
 namespace scene_geometry_checks {
 using namespace mikumikustudio::plugins;
 bool Near(float a,float b) { return std::fabs(a-b)<.00001f; }
@@ -124,6 +129,115 @@ void CheckResidentFormats(D3DRenderer& host, const MmsRenderImageApiV1& capture,
     // Return the thread-local lookup index to the active renderer before destroying the fixture resources.
     FindTextureResource(&host, names.front().c_str());
 }
+#if !MMD_ORIGINAL_PROFILE
+void CheckToonEdits(MMDApp& app, const MmsSceneApiV1& api, MmsObjectRef object) {
+    constexpr auto channels = MMS_CHANNEL_MATERIALS | MMS_CHANNEL_TEXTURES;
+    const auto capture = [&](uint64_t mask) {
+        MmsSceneQueryV1 query{};
+        query.h = Header<MmsSceneQueryV1>(); query.time = {0,1}; query.channels = mask;
+        query.objects = {&object, 1, sizeof(object), 1};
+        MmsSnapshotV1 snapshot{};
+        Check(api.acquire(api.context, &query, &snapshot) == MMS_OK, "capture selected Toon channels");
+        return snapshot.handle;
+    };
+    const auto revisions = [&] {
+        MmsSceneRevisionsV1 result{};
+        result.h = Header<MmsSceneRevisionsV1>();
+        Check(api.queryRevisions(api.context, object, MMS_OBJECT_MODEL, 0, &result) == MMS_OK,
+              "read live Toon channel revisions");
+        return result;
+    };
+    const auto toon = [&](MmsHandle handle) {
+        const auto id = Channel<MmsMaterialV1>(api, handle, object, MMS_CHANNEL_MATERIALS).toon;
+        MmsSpan textures{};
+        Check(api.readChannel(api.context, handle, object, MMS_CHANNEL_TEXTURES, &textures) == MMS_OK &&
+              textures.stride == sizeof(MmsTextureV1), "read Toon texture rows");
+        const auto* rows = static_cast<const MmsTextureV1*>(textures.data);
+        for (uint64_t i = 0; i < textures.count; ++i)
+            if (Same(id, rows[i].id)) return rows[i];
+        Check(false, "material Toon ID resolves to a texture");
+        return MmsTextureV1{};
+    };
+    auto& model = *mdl::Mdl(app.ModelSlot(0));
+    auto& material = mdl::Materials(app.ModelSlot(0))[0];
+    const auto original = material;
+    const auto dirty = app.EnhancedModelDirty();
+    decltype(model.pmdToonFileNames) names;
+    std::memcpy(names, model.pmdToonFileNames, sizeof(names));
+    // Keep this fixture independent of the installation's built-in Toon bitmaps.
+    std::memset(model.pmdToonFileNames, 0, sizeof(names));
+    material.toonReference = 0;
+    auto& entry = model.pmdToonFileNames[0];
+    strcpy_s(entry, "color.bmp");
+    const auto a = capture(channels);
+    const auto before = revisions();
+    const auto first = toon(a);
+    const auto directory = Utf8(model.modelDirectory);
+    Check(String(first.path) == directory + "color.bmp" && first.width == 16 && first.height == 16,
+          "indexed Toon exposes the resident file in the model directory");
+    {
+        StorageStore storage;
+        SharedHistory history(storage);
+        NativePoseTestBinding binding(app, history);
+        NativeModelToonPlan plan;
+        ModelToonDraft draft;
+        Check(plan.Begin(app, 0) == MMS_OK && plan.Read(draft) == MMS_OK, "begin real Toon table edit");
+        draft[0] = L"shade.bmp";
+        std::shared_ptr<HistoryChange> change;
+        std::unique_ptr<SharedHistory::NativeTransaction> pending;
+        Check(plan.Set(draft) == MMS_OK && plan.Take(change) == MMS_OK && change &&
+              history.PrepareNative("Change model Toon", change, pending, SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+              !revisions().dirtyChannels, "staging a Toon edit leaves published revisions clean");
+        Check(history.CommitNative(std::move(pending)) == MMS_OK && revisions().dirtyChannels == channels,
+              "committing a Toon edit invalidates materials and textures");
+        const auto partial = capture(MMS_CHANNEL_MATERIALS);
+        const auto mid = revisions();
+        Check(mid.dirtyChannels == MMS_CHANNEL_TEXTURES && mid.materialRevision > before.materialRevision &&
+              mid.textureRevision == before.textureRevision, "material capture leaves texture revision pending");
+        api.release(api.context, partial);
+        const auto b = capture(channels);
+        const auto second = toon(b);
+        const auto after = revisions();
+        Check(!after.dirtyChannels && after.textureRevision > before.textureRevision &&
+              after.meshRevision == before.meshRevision && after.structureRevision == before.structureRevision &&
+              Same(first.id, second.id) && String(second.path) == directory + "shade.bmp" &&
+              second.width == first.width && second.height == first.height && String(toon(a).path) == directory + "color.bmp",
+              "same-size Toon edit preserves slot ID, mesh and old lease");
+        auto previous = after;
+        for (bool redo : {false, true}) {
+            Check(history.History(redo) == MMS_OK && revisions().dirtyChannels == channels,
+                  "Toon undo and redo invalidate both channels without reloading");
+            const auto current = capture(channels);
+            const auto row = toon(current);
+            const auto now = revisions();
+            Check(row.revision == second.revision && Same(row.id, first.id) &&
+                  String(row.path) == directory + (redo ? "shade.bmp" : "color.bmp") && !now.dirtyChannels &&
+                  now.textureRevision > previous.textureRevision && now.materialRevision > previous.materialRevision,
+                  "changing only the Toon path advances both revisions within one cache generation");
+            previous = now;
+            api.release(api.context, current);
+        }
+        api.release(api.context, b);
+    }
+    api.release(api.context, a);
+    if (model.physicsMode == 2) {
+        material.toonReference = 0xfe;
+        wcscpy_s(material.toonPath, material.texturePath);
+        const auto own = capture(channels);
+        Check(String(toon(own).path) == directory + "color.bmp", "private PMX Toon ignores indexed overrides");
+        api.release(api.context, own);
+    }
+    material.toonReference = 0;
+    strcpy_s(entry, "toon07.bmp");
+    const auto shared = capture(channels);
+    Check(Empty(Channel<MmsMaterialV1>(api, shared, object, MMS_CHANNEL_MATERIALS).toon),
+          "remapped shared Toon has no file-backed texture");
+    api.release(api.context, shared);
+    material = original;
+    std::memcpy(model.pmdToonFileNames, names, sizeof(names));
+    app.EnhancedModelDirty() = dirty;
+}
+#endif
 void Run(MMDApp* app) {
     wchar_t path[32768]{};GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL",path,32768);LoadModelFile(app,path,false);
     Check(app->ModelSlot(0)!=nullptr,"load original geometry model");
@@ -224,8 +338,22 @@ void Run(MMDApp* app) {
         const auto& qdefBinding=Channel<MmsBindingV1>(api,qdef.handle,object.object,MMS_CHANNEL_BINDING);
         const auto& qdefWeight=static_cast<const MmsWeightV1*>(qdefBinding.weights.data)[4];
         Check(qdefWeight.type==MMS_WEIGHT_QDEF && Near(qdefWeight.weights[3],.4f) && Same(qdefWeight.bones[3],bone[3].id),"QDEF ABI preserves all influences");
-        Check(qdef.sceneRevision>snapshot.sceneRevision,"changed binding advances the scene revision");
+        // This direct fixture edit has no history transaction. The bind snapshot
+        // and the affected mesh must change independently of the edit revision.
+        MmsSpan changed{};
+        Check(api.objects(api.context,qdef.handle,&changed)==MMS_OK && changed.count==2,
+              "enumerate binding revision owners");
+        const auto* rows=static_cast<const MmsObjectV1*>(changed.data);
+        Check(qdef.structureRevision>snapshot.structureRevision &&
+              Same(rows[0].object,object.object) && rows[0].meshRevision>object.meshRevision &&
+              rows[0].structureRevision==object.structureRevision &&
+              rows[0].materialRevision==object.materialRevision &&
+              Same(rows[1].object,accessory.object) && rows[1].meshRevision==accessory.meshRevision,
+              "QDEF changes the aggregate bind revision and only the model mesh revision");
         model.pmxVertices[4].weightType=mdl::PmxWeightType::bdef4;api.release(api.context,qdef.handle);
+        // Exercise definition revisions only after the independent QDEF
+        // comparison against the initial snapshot.
+        if(!Empty(definitionIds.flip)) CheckMorph21Snapshot(api,object.object,model,snapshot);
     } else {
         Check(Near(vertices[0].position[0],-6) && Near(mesh.boundsMax[1],16) && Near(weights[0].weights[0],1),"PMD source positions and percentage weights");
         Check(triangles[1].vertex[0]==2 && triangles[1].vertex[1]==1 && triangles[1].vertex[2]==3,"PMD padded CPU indices decoded");
@@ -236,9 +364,13 @@ void Run(MMDApp* app) {
     const auto& acsWeight=*static_cast<const MmsWeightV1*>(acsBinding.weights.data);
     Check(acsWeight.type==MMS_WEIGHT_NONE && Empty(acsWeight.bones[0]) && acsWeight.weights[0]==0,"accessory does not invent a skinning bone");
     Check(Same(static_cast<const MmsTriangleV1*>(acsMesh.triangles.data)->material,acsMaterial.id),"accessory face attributes resolve to material IDs");
+#if !MMD_ORIGINAL_PROFILE
+    if (hasTextureFixture) CheckToonEdits(*app, api, object.object);
+#endif
     MmsSnapshotV1 settled{};Check(api.acquire(api.context,&query,&settled)==MMS_OK,"publish restored binding");
     query.channels=MMS_CHANNEL_BONES;MmsSnapshotV1 minimal{};
-    Check(api.acquire(api.context,&query,&minimal)==MMS_OK && minimal.sceneRevision==settled.sceneRevision,"channel selection does not change scene revision");
+    Check(api.acquire(api.context,&query,&minimal)==MMS_OK && minimal.sceneRevision==settled.sceneRevision &&
+          minimal.structureRevision==settled.structureRevision,"channel selection preserves edit and bind revisions");
     api.release(api.context,settled.handle);
     api.release(api.context,minimal.handle);query.channels=511;
     const auto oldCount=model.indexCount;model.indexCount=1;
@@ -249,7 +381,7 @@ void Run(MMDApp* app) {
     Check(api.acquire(api.context,&query,&rejected)==MMS_E_FAILED && rejected.handle==12345,"invalid topology cannot publish a partial snapshot");
     model.indexCount=oldCount;
     if(pmx) {
-        const auto type=model.morphs[0].type;model.morphs[0].type=9;
+        const auto type=model.morphs[0].type;model.morphs[0].type=11;
         Check(api.acquire(api.context,&query,&rejected)==MMS_E_UNSUPPORTED && rejected.handle==12345,"unsupported morph kinds cannot masquerade as empty data");
         model.morphs[0].type=type;
         const auto index=model.jointTable[0].rigidB;model.jointTable[0].rigidB=-1;
@@ -264,6 +396,12 @@ void Run(MMDApp* app) {
     const auto restored=static_cast<const MmsObjectV1*>(objects.data)[0];
     const auto restoredAcs=static_cast<const MmsObjectV1*>(objects.data)[1];
     const auto restoredDefinitions=Definitions(app,api,reopened.handle,restored.object,pmx);
+    if(!Empty(definitionIds.flip)) {
+        Check(Same(definitionIds.flip,restoredDefinitions.flip) && Same(definitionIds.impulse,restoredDefinitions.impulse),
+              "PMX 2.1 definition IDs survive PMM reopen");
+        CheckMorph21Values(api,snapshot.handle,object.object);
+        std::puts("PASS PMX 2.1 old lease and reopened definitions");
+    }
     Check(Same(definitionIds.morph,restoredDefinitions.morph) && Same(definitionIds.rigid,restoredDefinitions.rigid) && Same(definitionIds.shape,restoredDefinitions.shape) && Same(definitionIds.joint,restoredDefinitions.joint),"morph and physics definition IDs survive PMM reopen");
     const auto& newMesh=Channel<MmsMeshV1>(api,reopened.handle,restored.object,MMS_CHANNEL_MESH);
     const auto& newMaterial=Channel<MmsMaterialV1>(api,reopened.handle,restored.object,MMS_CHANNEL_MATERIALS);

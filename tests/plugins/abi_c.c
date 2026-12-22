@@ -1,4 +1,21 @@
 #include <mms/display_names.h>
+#include <mms/bone_motion_curve.h>
+#include <mms/bone_curve_edit.h>
+_Static_assert(sizeof(MmsBoneCurveHandleV1) == 80 && offsetof(MmsBoneCurveHandleV1, bone) == 32 &&
+    offsetof(MmsBoneCurveHandleV1, firstFrame) == 56 && offsetof(MmsBoneCurveHandleV1, value) == 72 &&
+    sizeof(MmsBoneCurvePreviewV1) == 144 && offsetof(MmsBoneCurvePreviewV1, changed) == 136 &&
+    sizeof(MmsBoneCurveEditApiV1) == 32 && offsetof(MmsBoneCurveEditApiV1, preview) == 16,
+    "bone curve edit 1.0");
+_Static_assert(sizeof(MmsBoneCurveInfoV1) == 64 && offsetof(MmsBoneCurveInfoV1, keyCounts) == 28 &&
+    sizeof(MmsBoneCurveKeyV1) == 56 && offsetof(MmsBoneCurveKeyV1, tangent) == 8 &&
+    offsetof(MmsBoneCurveKeyV1, value) == 16 && offsetof(MmsBoneCurveKeyV1, outWeight) == 48 &&
+    sizeof(MmsBoneCurvePageV1) == 1832 && offsetof(MmsBoneCurvePageV1, axis) == 24 &&
+    offsetof(MmsBoneCurvePageV1, keys) == 40, "bone curve sampling layout");
+_Static_assert(sizeof(MmsSignedBoneValueAxisV1) == 56 && offsetof(MmsSignedBoneValueAxisV1, outWeight) == 24 &&
+    offsetof(MmsSignedBoneValueAxisV1, inSlope) == 48 && sizeof(MmsSignedBoneValuesV1) == 208 &&
+    offsetof(MmsSignedBoneValuesV1, bone) == 8 && offsetof(MmsSignedBoneValuesV1, keyIndex) == 24 &&
+    offsetof(MmsSignedBoneValuesV1, storedAxes) == 32 && offsetof(MmsSignedBoneValuesV1, axes) == 40,
+    "signed bone Value query layout");
 _Static_assert(_Generic(((MmsSceneApiV1*)0)->readName,
     MmsResult (MMS_CALL *)(void*, const MmsSceneNameQueryV1*, MmsSceneNameInfoV1*, char*, uint64_t):1, default:0),
     "display names expose the stable scene name signature");
@@ -45,6 +62,10 @@ _Static_assert(sizeof(MmsDx12DepthTransferV1) == 32 && offsetof(MmsDx12DepthTran
     offsetof(MmsDx12DepthTransferV1, stencilExpand) == 12 && offsetof(MmsDx12DepthTransferV1, depthResolve) == 16 &&
     offsetof(MmsDx12DepthTransferV1, depthSample) == 20 && offsetof(MmsDx12DepthTransferV1, stencilResolve) == 24 &&
     offsetof(MmsDx12DepthTransferV1, stencilSample) == 28, "depth and stencil transfer fields");
+_Static_assert(sizeof(MmsDx12SceneViewV1) == 184 && sizeof(MmsDx12SceneViewExcludeV1) == 8 &&
+    offsetof(MmsDx12SceneViewV1, exclude) == 168 &&
+    offsetof(MmsDx12ViewportFrameV1, recordSceneView) == offsetof(MmsDx12ViewportFrameV1, queryData) + sizeof(void*),
+    "DX12 same-frame view ABI");
 _Static_assert(offsetof(MmsDx12ViewportFrameV1, rasterFlags) == offsetof(MmsDx12ViewportFrameV1, reserved2) &&
     MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2 &&
     offsetof(MmsDx12ViewportFrameV1, queryData) == offsetof(MmsDx12ViewportFrameV1, frameDataContext) + sizeof(void*) &&
@@ -190,24 +211,29 @@ _Static_assert(sizeof(MmsUiRefreshApiV1) == 64, "refresh API");
 #include <mms/topology.h>
 #include <mms/schema_data.h>
 #include <mms/format_provider.h>
-#include <mms/compute_deformer.h>
+#include <mms/dx12_deformer.h>
 #include <mms/animation_layers.h>
 #include <mms/parameter_tracks.h>
 #include <mms/scene.h>
 #include <mms/storage.h>
+#include <mms/recovery.h>
+_Static_assert(sizeof(MmsRecoveryApiV1) == 24 && offsetof(MmsRecoveryApiV1, setRefreshCheck) == 16, "recovery");
 _Static_assert(sizeof(MmsSerializerV1) == 72 && offsetof(MmsSerializerV1, captureProject) == 56, "unified serializer 1.0");
 _Static_assert(sizeof(MmsStorageApiV1) == 32, "storage");
 _Static_assert(sizeof(MmsProjectSaveRequestV1) == 40 && offsetof(MmsProjectSaveRequestV1, projectPath) == 24, "project save request");
 _Static_assert(sizeof(MmsSceneQueryV1) == 80, "scene query");
 _Static_assert(sizeof(MmsSnapshotV1) == 40, "scene snapshot");
-_Static_assert(sizeof(MmsSceneApiV1) == 104 &&
+_Static_assert(sizeof(MmsSceneApiV1) == 112 &&
     offsetof(MmsSceneApiV1, acquireTextureImage) == 48 &&
     offsetof(MmsSceneApiV1, readEditorFlags) == 56, "unified scene 1.0 service");
 _Static_assert(offsetof(MmsSceneApiV1, describeLiveObjects) == 64 &&
     offsetof(MmsSceneApiV1, readLiveObjects) == 72 &&
     offsetof(MmsSceneApiV1, readAccessoryAttachment) == 80 &&
     offsetof(MmsSceneApiV1, readName) == 88 &&
-    offsetof(MmsSceneApiV1, readSourcePath) == 96, "live scene 1.0 methods");
+    offsetof(MmsSceneApiV1, readSourcePath) == 96 && offsetof(MmsSceneApiV1, queryRevisions) == 104 &&
+    sizeof(MmsSceneRevisionsV1) == 88 && offsetof(MmsSceneRevisionsV1, observedChannels) == 8 &&
+    offsetof(MmsSceneRevisionsV1, dirtyChannels) == 16 && offsetof(MmsSceneRevisionsV1, structureRevision) == 24 &&
+    offsetof(MmsSceneRevisionsV1, topologyRevision) == 56 && offsetof(MmsSceneRevisionsV1, textureRevision) == 80, "live scene 1.0 methods");
 _Static_assert(sizeof(MmsSceneObjectListV1) == 24 && sizeof(MmsSceneLiveObjectV1) == 40 &&
     sizeof(MmsSceneAttachmentV1) == 56, "live scene records");
 _Static_assert(sizeof(MmsSceneNameQueryV1) == 64 && offsetof(MmsSceneNameQueryV1, object) == 8 &&
@@ -286,7 +312,12 @@ _Static_assert(sizeof(MmsTaskStateV1) == 40, "task state");
 _Static_assert(sizeof(MmsTaskApiV1) == 56, "task api");
 _Static_assert(sizeof(MmsUiStyleMetricsV1) == 40, "ui style metrics");
 _Static_assert(sizeof(MmsUiPaletteV1) == 48, "ui palette");
-_Static_assert(sizeof(MmsUiStyleApiV1) == 48, "ui style api");
+_Static_assert(sizeof(MmsUiThemeTokensV1) == 104, "ui theme tokens");
+_Static_assert(offsetof(MmsUiThemeTokensV1, themeRevision) == 8 && offsetof(MmsUiThemeTokensV1, palette) == 56, "ui theme tokens offsets");
+_Static_assert(sizeof(MmsUiThemeOverrideV1) == 96, "ui theme override");
+_Static_assert(offsetof(MmsUiThemeOverrideV1, palette) == 16 && offsetof(MmsUiThemeOverrideV1, radiusSmallDip) == 84, "ui theme override offsets");
+_Static_assert(sizeof(MmsUiStyleApiV1) == 72, "ui style api");
+_Static_assert(offsetof(MmsUiStyleApiV1, getTheme) == 48 && offsetof(MmsUiStyleApiV1, clearThemeOverride) == 64, "ui style api offsets");
 _Static_assert(sizeof(MmsUiCanvasDescV1) == 24, "ui canvas desc");
 _Static_assert(sizeof(MmsUiCanvasRectV1) == 16, "ui canvas rect");
 _Static_assert(sizeof(MmsUiCanvasPixelsV1) == 40, "ui canvas pixels");
@@ -307,6 +338,27 @@ _Static_assert(sizeof(MmsComputeCapsV1) == 24, "compute caps");
 _Static_assert(sizeof(MmsDeformerEvalInputV1) == 104, "deformer eval input");
 _Static_assert(sizeof(MmsDeformerEvalOutputV1) == 32, "deformer eval output");
 _Static_assert(sizeof(MmsDx12DeformerRangeV1) == 48, "dx12 deformer range");
+_Static_assert(sizeof(MmsDx12DeformerConstantsV1) == 32 &&
+    offsetof(MmsDx12DeformerConstantsV1, bytes) == 8 &&
+    offsetof(MmsDx12DeformerConstantsV1, reserved) == 12 &&
+    offsetof(MmsDx12DeformerConstantsV1, cpu) == 16 &&
+    offsetof(MmsDx12DeformerConstantsV1, gpu) == 24, "dx12 deformer constants");
+_Static_assert(sizeof(MmsDx12DeformerMaterialRangeV1) == 8 &&
+    offsetof(MmsDx12DeformerMaterialRangeV1, indexCount) == 4, "dx12 material interval");
+_Static_assert(sizeof(MmsDx12DeformerMaterialsV1) == 40 &&
+    offsetof(MmsDx12DeformerMaterialsV1, rangeIndex) == 8 &&
+    offsetof(MmsDx12DeformerMaterialsV1, materialCount) == 12 &&
+    offsetof(MmsDx12DeformerMaterialsV1, materials) == 16 &&
+    offsetof(MmsDx12DeformerMaterialsV1, indices) == 24 &&
+    offsetof(MmsDx12DeformerMaterialsV1, topologyRevision) == 32, "dx12 material query");
+_Static_assert(sizeof(MmsDx12SkinVertexV1) == 192 && offsetof(MmsDx12SkinVertexV1, type) == 28 &&
+    offsetof(MmsDx12SkinVertexV1, weights) == 64 && offsetof(MmsDx12SkinVertexV1, r1) == 112, "skin vertex");
+_Static_assert(sizeof(MmsDx12SkinBoneV1) == 208 && offsetof(MmsDx12SkinBoneV1, stretch) == 80 &&
+    offsetof(MmsDx12SkinBoneV1, normalMatrix) == 128 && offsetof(MmsDx12SkinBoneV1, flags) == 176, "skin bone");
+_Static_assert(sizeof(MmsDx12DeformerSkinningV1) == 80 && offsetof(MmsDx12DeformerSkinningV1, rangeIndex) == 8 &&
+    offsetof(MmsDx12DeformerSkinningV1, bones) == 24 && offsetof(MmsDx12DeformerSkinningV1, boneOffset) == 48 &&
+    offsetof(MmsDx12DeformerSkinningV1, materialOffset) == 56 &&
+    offsetof(MmsDx12DeformerSkinningV1, bindVertexState) == 72, "deformer skin input");
 _Static_assert(sizeof(MmsDx12DeformerFrameV1) == 144, "dx12 deformer frame");
 _Static_assert(sizeof(MmsDeformerDescV1) == 64, "deformer desc");
 _Static_assert(sizeof(MmsComputeDeformerApiV1) == 56, "compute deformer api");
@@ -329,6 +381,10 @@ _Static_assert(sizeof(MmsTriangleV1) == 32 && sizeof(MmsMeshV1) == 80, "mesh lay
 _Static_assert(sizeof(MmsWeightV1) == 120 && sizeof(MmsBindingV1) == 104, "binding layout");
 _Static_assert(sizeof(MmsMaterialV1) == 272 && sizeof(MmsTextureV1) == 64, "material layout");
 _Static_assert(sizeof(MmsMorphV1) == 96 && sizeof(MmsRigidV1) == 296 && sizeof(MmsJointV1) == 336 && sizeof(MmsShapeV1) == 136, "definition layout");
+_Static_assert(MMS_MORPH_FLIP == 9 && MMS_MORPH_IMPULSE == 10 && sizeof(MmsMorphFlipElementV1) == 24 && offsetof(MmsMorphFlipElementV1, weight) == 16 &&
+    sizeof(MmsMorphImpulseElementV1) == 48 && offsetof(MmsMorphImpulseElementV1, local) == 16 &&
+    offsetof(MmsMorphImpulseElementV1, velocity) == 24 && offsetof(MmsMorphImpulseElementV1, torque) == 36,
+    "PMX 2.1 morph element layout");
 _Static_assert(sizeof(MmsMorphGroupElementV1) == 24 && sizeof(MmsMorphVertexElementV1) == 32 && sizeof(MmsMorphBoneElementV1) == 48 && sizeof(MmsMorphUvElementV1) == 32 && sizeof(MmsMorphMaterialElementV1) == 136, "morph element layout");
 
 /* New original-property refresh ABI: x64 pack(8) binary layout. */
@@ -496,13 +552,21 @@ _Static_assert(sizeof(MmsEvaluationSceneBoneV1) == 32, "MmsEvaluationSceneBoneV1
 _Static_assert(sizeof(MmsEvaluationFrameQueryV1) == 56, "MmsEvaluationFrameQueryV1 layout");
 _Static_assert(sizeof(MmsEvaluationFrameInfoV1) == 64, "MmsEvaluationFrameInfoV1 layout");
 _Static_assert(sizeof(MmsEvaluationScenePoseV1) == 296, "MmsEvaluationScenePoseV1 layout");
-_Static_assert(sizeof(MmsEvaluationApiV1) == 800, "unified MmsEvaluationApiV1 layout");
+_Static_assert(sizeof(MmsEvaluationApiV1) == 848, "unified MmsEvaluationApiV1 layout");
 _Static_assert(offsetof(MmsEvaluationApiV1, context) == 8, "evaluation context offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, sampleBone) == 48, "evaluation sampleBone offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, createSourceChannels) == 72, "evaluation createSourceChannels offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, describeSourceDisplay) == 104, "evaluation describeSourceDisplay offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, sampleParentState) == 152, "evaluation sampleParentState offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, getSceneCapabilities) == 160, "evaluation getSceneCapabilities offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, createCameraMotionSource) == 448, "evaluation createCameraMotionSource offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, describeCameraMotion) == 456, "evaluation describeCameraMotion offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, readCameraMotionKeys) == 464, "evaluation readCameraMotionKeys offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, replaceSignedCameraMotionRange) == 472, "evaluation replaceSignedCameraMotionRange offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, sampleCameraMotion) == 480, "evaluation sampleCameraMotion offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, createCameraSamplingSource) == 488, "evaluation createCameraSamplingSource offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, replaceNegativeCameraMotionCurves) == 496, "evaluation replaceNegativeCameraMotionCurves offset");
+_Static_assert(offsetof(MmsEvaluationApiV1, replacePositiveCameraMotionCurves) == 504, "evaluation replacePositiveCameraMotionCurves offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, replaceBoneMotionBatch) == 704, "evaluation replaceBoneMotionBatch offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, replaceSignedBoneMotionBatch) == 712, "evaluation replaceSignedBoneMotionBatch offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, createAccessoryMeshSource) == 720, "evaluation createAccessoryMeshSource offset");
@@ -511,6 +575,17 @@ _Static_assert(offsetof(MmsEvaluationApiV1, readBonePoses) == 768, "evaluation r
 _Static_assert(offsetof(MmsEvaluationApiV1, sampleBones) == 776, "evaluation sampleBones offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, sampleMorphs) == 784, "evaluation sampleMorphs offset");
 _Static_assert(offsetof(MmsEvaluationApiV1, queryData) == 792, "evaluation queryData offset");
+_Static_assert(sizeof(MmsSampleTimeV1) == 32 && sizeof(MmsSampleCapsV1) == 48 &&
+    sizeof(MmsSampleRequestV1) == 88 && offsetof(MmsSampleRequestV1, times) == 32 &&
+    offsetof(MmsSampleRequestV1, channels) == 72, "sample input layout");
+_Static_assert(sizeof(MmsSampleJobInfoV1) == 56 && sizeof(MmsSampleResultV1) == 48 &&
+    offsetof(MmsSampleResultV1, frame) == 32, "sample output layout");
+_Static_assert(offsetof(MmsEvaluationApiV1, sampleCapabilities) == 800 &&
+    offsetof(MmsEvaluationApiV1, requestSamples) == 808 &&
+    offsetof(MmsEvaluationApiV1, querySamples) == 816 &&
+    offsetof(MmsEvaluationApiV1, readSample) == 824 &&
+    offsetof(MmsEvaluationApiV1, cancelSamples) == 832 &&
+    offsetof(MmsEvaluationApiV1, releaseSamples) == 840, "evaluation samples layout");
 _Static_assert(_Generic(((MmsEvaluationApiV1*)0)->sampleBone, MmsResult (MMS_CALL *)(void*, MmsHandle, MmsId, MmsTime, MmsBoneChannelsV1*):1, default:0), "evaluation sample signature");
 _Static_assert(_Generic(((MmsEvaluationApiV1*)0)->sampleParent, MmsResult (MMS_CALL *)(void*, MmsHandle, uint32_t, MmsTime, MmsParentSelectionV1*):1, default:0), "parent sample signature");
 _Static_assert(_Generic(((MmsEvaluationApiV1*)0)->sampleParentState, MmsResult (MMS_CALL *)(void*, MmsHandle, uint32_t, MmsTime, MmsParentStateV1*):1, default:0), "parent state sample signature");
@@ -534,3 +609,86 @@ _Static_assert(sizeof(MmsPhysicsBakeJobInfoV1) == 48 && sizeof(MmsPhysicsBakeCap
 _Static_assert(sizeof(MmsDx9ValidationRequestV1) == 24, "DX9 validation request layout");
 _Static_assert(sizeof(MmsDx9ValidationContextV1) == 64, "DX9 validation context layout");
 _Static_assert(sizeof(MmsDx9ValidationContextApiV1) == 24, "DX9 validation table layout");
+
+#include <mms/ui_workspace.h>
+_Static_assert(sizeof(MmsUiDockNodeV1) == 104 && offsetof(MmsUiDockNodeV1, nodeId) == 8 &&
+    offsetof(MmsUiDockNodeV1, kind) == 16 && offsetof(MmsUiDockNodeV1, orientation) == 24 &&
+    offsetof(MmsUiDockNodeV1, splitRatio) == 32 && offsetof(MmsUiDockNodeV1, activeIndex) == 36 &&
+    offsetof(MmsUiDockNodeV1, elementId) == 40, "L2 workspace dock node C11 layout");
+_Static_assert(sizeof(MmsUiDockTreeInfoV1) == 24 && offsetof(MmsUiDockTreeInfoV1, treeRevision) == 8 &&
+    offsetof(MmsUiDockTreeInfoV1, nodeCount) == 16 && offsetof(MmsUiDockTreeInfoV1, rootNodeId) == 20,
+    "L2 workspace dock tree info C11 layout");
+_Static_assert(sizeof(MmsUiWorkspaceApiV1) == 200 && offsetof(MmsUiWorkspaceApiV1, queryDockTree) == 160 &&
+    offsetof(MmsUiWorkspaceApiV1, setDockTree) == 168 && offsetof(MmsUiWorkspaceApiV1, dockPanel) == 176 &&
+    offsetof(MmsUiWorkspaceApiV1, setSplitRatio) == 184 && offsetof(MmsUiWorkspaceApiV1, setActiveTab) == 192,
+    "unified workspace 1.0 C11 table");
+
+#include <mms/ui_keymap.h>
+_Static_assert(sizeof(MmsUiKeyBindingV1) == 152 && offsetof(MmsUiKeyBindingV1, virtualKey) == 8 &&
+    offsetof(MmsUiKeyBindingV1, commandId) == 24 && offsetof(MmsUiKeyBindingV1, scope) == 88,
+    "keymap binding C11 layout");
+_Static_assert(sizeof(MmsUiKeyResolveResultV1) == 160 && offsetof(MmsUiKeyResolveResultV1, matched) == 8 &&
+    offsetof(MmsUiKeyResolveResultV1, keymapRevision) == 24 && offsetof(MmsUiKeyResolveResultV1, commandId) == 32 &&
+    offsetof(MmsUiKeyResolveResultV1, scope) == 96, "keymap resolve result C11 layout");
+_Static_assert(sizeof(MmsUiKeymapApiV1) == 72 && offsetof(MmsUiKeymapApiV1, registerBinding) == 16 &&
+    offsetof(MmsUiKeymapApiV1, unregisterBinding) == 24 && offsetof(MmsUiKeymapApiV1, setActiveScopes) == 32 &&
+    offsetof(MmsUiKeymapApiV1, resolveKey) == 40 && offsetof(MmsUiKeymapApiV1, queryBindings) == 48 &&
+    offsetof(MmsUiKeymapApiV1, setUserOverride) == 56 && offsetof(MmsUiKeymapApiV1, clearUserOverride) == 64,
+    "unified keymap 1.0 C11 table");
+
+#include <mms/ui_shell.h>
+_Static_assert(sizeof(MmsUiShellViewportSurfaceV1) == 112 &&
+    offsetof(MmsUiShellViewportSurfaceV1, lease) == 8 &&
+    offsetof(MmsUiShellViewportSurfaceV1, deviceGeneration) == 16 &&
+    offsetof(MmsUiShellViewportSurfaceV1, device) == 40 &&
+    offsetof(MmsUiShellViewportSurfaceV1, sharedColorHandle) == 72 &&
+    offsetof(MmsUiShellViewportSurfaceV1, width) == 88 &&
+    offsetof(MmsUiShellViewportSurfaceV1, flags) == 104,
+    "L3 shell DX12 viewport surface C11 layout");
+_Static_assert(sizeof(MmsUiShellApiV1) == 120 &&
+    offsetof(MmsUiShellApiV1, queryViewportSurfaceCaps) == 96 &&
+    offsetof(MmsUiShellApiV1, acquireViewportSurface) == 104 &&
+    offsetof(MmsUiShellApiV1, releaseViewportSurface) == 112,
+    "unified L3 shell 1.0 C11 table");
+
+#include <mms/ui_overlay.h>
+_Static_assert(sizeof(MmsUiOverlayDescV1) == 56 &&
+    offsetof(MmsUiOverlayDescV1, mode) == 8 &&
+    offsetof(MmsUiOverlayDescV1, restoreContext) == 40 &&
+    offsetof(MmsUiOverlayDescV1, onRestoreEditor) == 48,
+    "L3 overlay desc C11 layout");
+_Static_assert(sizeof(MmsUiOverlayFrameV1) == 40 &&
+    offsetof(MmsUiOverlayFrameV1, bgraPremulPixels) == 24 &&
+    offsetof(MmsUiOverlayFrameV1, byteSize) == 32,
+    "L3 overlay frame C11 layout");
+_Static_assert(sizeof(MmsUiOverlayStateV1) == 48 &&
+    offsetof(MmsUiOverlayStateV1, frameRevision) == 40,
+    "L3 overlay state C11 layout");
+_Static_assert(sizeof(MmsUiOverlayApiV1) == 72 &&
+    offsetof(MmsUiOverlayApiV1, createOverlay) == 16 &&
+    offsetof(MmsUiOverlayApiV1, restoreNormalEditor) == 56 &&
+    offsetof(MmsUiOverlayApiV1, queryDesktopPetActive) == 64,
+    "unified L3 overlay 1.0 C11 table");
+
+#include <mms/ui_progress.h>
+_Static_assert(sizeof(MmsUiProgressDescV1) == 32 &&
+    offsetof(MmsUiProgressDescV1, flags) == 8 &&
+    offsetof(MmsUiProgressDescV1, titleUtf8) == 16 &&
+    offsetof(MmsUiProgressDescV1, initialStageUtf8) == 24,
+    "progress desc 1.0 C11 layout");
+_Static_assert(sizeof(MmsUiProgressUpdateV1) == 64 &&
+    offsetof(MmsUiProgressUpdateV1, progress) == 8 &&
+    offsetof(MmsUiProgressUpdateV1, current) == 16 &&
+    offsetof(MmsUiProgressUpdateV1, total) == 24 &&
+    offsetof(MmsUiProgressUpdateV1, stageTextUtf8) == 32 &&
+    offsetof(MmsUiProgressUpdateV1, itemTextUtf8) == 40 &&
+    offsetof(MmsUiProgressUpdateV1, subProgress) == 48 &&
+    offsetof(MmsUiProgressUpdateV1, weightRatio) == 52 &&
+    offsetof(MmsUiProgressUpdateV1, subStageTextUtf8) == 56,
+    "progress update 1.0 C11 layout");
+_Static_assert(sizeof(MmsUiProgressApiV1) == 48 &&
+    offsetof(MmsUiProgressApiV1, begin) == 16 &&
+    offsetof(MmsUiProgressApiV1, update) == 24 &&
+    offsetof(MmsUiProgressApiV1, end) == 32 &&
+    offsetof(MmsUiProgressApiV1, setTopmost) == 40,
+    "unified progress 1.0 C11 table");

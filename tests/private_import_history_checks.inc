@@ -1,6 +1,9 @@
 #include "mikumikustudio/model_import.hpp"
 #include "mikumikustudio/owned_text.hpp"
+#include "mikumikustudio/physics_backend.hpp"
 #include "../src/plugins/scene_identity.hpp"
+#include "../src/plugins/native_object_commands.hpp"
+#include "../src/plugins/native_pose_scope.hpp"
 #include <io.h>
 namespace {
 void PrivateAccessoryJournalChecks() {
@@ -105,6 +108,31 @@ void PrivateModelUnrecordedImportChecks() {
     for (int i = 0; i < 3; ++i) put(0.f);
     for (int i = 0; i < 4; ++i) put(0u); // morphs, display frames, rigid bodies, joints
     AccessoryImportFixture::Write(path, data);
+    {
+        StorageStore storage;
+        SharedHistory history(storage);
+        NativePoseTestBinding binding(*f.app, history);
+        f.app->MainWindow() = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED, 0, 0, 32, 32,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Check(f.app->MainWindow() != nullptr, "create a hidden model import host");
+        bool failedGrowth = false;
+        const auto failGrowth = [](unsigned char* raw, void* context) noexcept -> MmsResult {
+            auto& model = *mdl::Mdl(raw);
+            const auto required = mdl::KeyPoolCapacity(model.displayKeys) + 1;
+            failAfter = 0;
+            *static_cast<bool*>(context) = !mdl::DisplayKeyPoolEnsure(model, required);
+            failAfter = -1;
+            return MMS_E_MEMORY;
+        };
+        const auto revision = f.app->SceneRevision();
+        MmsResult result = MMS_OK;
+        Check(TryImportModelWithHistory(f.app.get(), path.c_str(), false, result, failGrowth, &failedGrowth) &&
+              result == MMS_E_MEMORY && failedGrowth, "a failed duplicate key allocation rejects the private model");
+        Check(!f.app->ModelSlot(0) && !history.UndoCount() && !history.RedoCount() &&
+              f.app->SceneRevision() == revision, "failed duplicate initialization leaves the scene and history unchanged");
+        DestroyWindow(f.app->MainWindow());
+        f.app->MainWindow() = nullptr;
+    }
     auto scene = std::make_shared<history_physics::ImportScene>(live);
     import_texture_cache::Preparation textures(*f.renderer, AccessoryImportMissingTexture);
     model_import::Prepared prepared;
@@ -133,8 +161,14 @@ void PrivateModelUnrecordedImportChecks() {
     Check(!history.UndoCount() && !history.RedoCount() && SceneObjectPresent(pointer, SceneObjectIdentity(pointer).id) &&
           mdl::Mdl(pointer)->scenePtr == &live && mdl::Mdl(pointer)->boneCount == 1 && !std::wcscmp(name, L"root"),
           "the scene keeps ownership of the imported skeleton and its live physics scene");
+    const auto solverIdentity = mdl::KeyPoolIdentity(mdl::Mdl(pointer)->displayKeys);
+    physics_backend::SetModelSolver(solverIdentity, physics_backend::kModelSolverBuiltin);
+    Check(physics_backend::GetModelSolver(solverIdentity) == physics_backend::kModelSolverBuiltin,
+          "the imported model owns its solver assignment");
     f.app->ModelSlot(7) = nullptr;
     ModelDispose(pointer);
+    Check(physics_backend::GetModelSolver(solverIdentity) == physics_backend::kModelSolverFollowGlobal,
+          "final disposal retires the model's solver assignment");
     std::free(pointer);
     f.app->Physics() = nullptr;
 }

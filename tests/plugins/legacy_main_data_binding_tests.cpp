@@ -1,17 +1,67 @@
 #include "legacy_main_data_binding.hpp"
+#include "legacy_module_redirect.hpp"
 #include "legacy_scene_memory.hpp"
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
 using mikumikustudio::MMDAppState;
 using mikumikustudio::plugins::LegacyMainDataBinding;
+using mikumikustudio::plugins::LegacyMmdVersion;
 using mikumikustudio::plugins::LegacyMemoryCapacities;
 using mikumikustudio::plugins::LegacySceneMemory;
 namespace {
 void Check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void ModuleRedirectChecks() {
+    using mikumikustudio::plugins::RedirectLegacyModuleNameA;
+    using mikumikustudio::plugins::RedirectLegacyModuleNameW;
+    using mikumikustudio::plugins::ShouldRedirectLegacyModuleA;
+    using mikumikustudio::plugins::ShouldRedirectLegacyModuleW;
+    Check(!ShouldRedirectLegacyModuleW(nullptr, true, true, false, true), "null wide name not redirected");
+    Check(!ShouldRedirectLegacyModuleA(nullptr, true, true, false, true), "null ansi name not redirected");
+    Check(!ShouldRedirectLegacyModuleW(L"", true, true, false, true), "empty wide name not redirected");
+    Check(!ShouldRedirectLegacyModuleA("", true, true, false, true), "empty ansi name not redirected");
+    Check(!ShouldRedirectLegacyModuleW(L"MikuMikuDance.exe", false, true, false, true), "no redirect without facade");
+    Check(!ShouldRedirectLegacyModuleW(L"MMDPlugin.dll", false, true, false, true), "no provider redirect without facade");
+    Check(!ShouldRedirectLegacyModuleW(L"MMHack.dll", false, true, false, true), "no hack redirect without facade");
+    Check(ShouldRedirectLegacyModuleW(L"MikuMikuDance.exe", true, false, false, false), "redirect host exe wide");
+    Check(ShouldRedirectLegacyModuleW(L"mikumikudance", true, false, false, false), "redirect host stem wide");
+    Check(ShouldRedirectLegacyModuleA("MIKUMIKUDANCE.EXE", true, false, false, false), "redirect host exe ansi");
+    Check(ShouldRedirectLegacyModuleA("mikumikudance", true, false, false, false), "redirect host stem ansi");
+    Check(!ShouldRedirectLegacyModuleW(L"MMDPlugin.dll", true, false, false, false), "provider flag gates MMDPlugin");
+    Check(ShouldRedirectLegacyModuleW(L"mmdplugin.dll", true, false, false, true), "redirect MMDPlugin wide");
+    Check(ShouldRedirectLegacyModuleA("MMDPlugin", true, false, false, true), "redirect MMDPlugin stem ansi");
+    Check(!ShouldRedirectLegacyModuleW(L"MMHack.dll", true, false, false, true), "MMHack requires builtin bridge");
+    Check(!ShouldRedirectLegacyModuleW(L"MMHack.dll", true, true, true, true), "external MMHack takes precedence");
+    Check(ShouldRedirectLegacyModuleW(L"mmhack.dll", true, true, false, true), "redirect MMHack builtin wide");
+    Check(ShouldRedirectLegacyModuleA("MMHack", true, true, false, true), "redirect MMHack builtin ansi");
+    Check(!ShouldRedirectLegacyModuleW(L"C:\\MikuMikuDance.exe", true, true, false, true), "backslash path untouched");
+    Check(!ShouldRedirectLegacyModuleW(L"sub/MMHack.dll", true, true, false, true), "slash path untouched");
+    Check(!ShouldRedirectLegacyModuleA("sub\\MMDPlugin.dll", true, true, false, true), "ansi path untouched");
+    Check(!ShouldRedirectLegacyModuleW(L"kernel32.dll", true, true, false, true), "system dll untouched");
+    Check(std::wcscmp(RedirectLegacyModuleNameW(L"kernel32.dll", true), L"kernel32.dll") == 0, "live system wide unchanged");
+    Check(std::strcmp(RedirectLegacyModuleNameA("kernel32.dll", true), "kernel32.dll") == 0, "live system ansi unchanged");
+    using mikumikustudio::plugins::HackAliasHandle;
+    using mikumikustudio::plugins::IsMMHackModuleNameA;
+    using mikumikustudio::plugins::IsMMHackModuleNameW;
+    using mikumikustudio::plugins::MapMMHackOrdinal;
+    using mikumikustudio::plugins::UnwrapHackAliasHandle;
+    Check(IsMMHackModuleNameW(L"MMHack.dll") && IsMMHackModuleNameW(L"mmhack") &&
+          IsMMHackModuleNameA("MMHACK.DLL") && IsMMHackModuleNameA("mmhack") &&
+          !IsMMHackModuleNameW(L"sub\\MMHack.dll") && !IsMMHackModuleNameA("MikuMikuDance.exe"),
+          "MMHack bare name matching");
+    const HMODULE fakeFacade = reinterpret_cast<HMODULE>(std::uintptr_t{0x180000000ull});
+    const HMODULE alias = HackAliasHandle(fakeFacade);
+    Check(alias != fakeFacade && UnwrapHackAliasHandle(alias) == fakeFacade && HackAliasHandle(nullptr) == nullptr,
+          "MMHack alias handle tag and unwrap");
+    Check(MapMMHackOrdinal(1) == 101 && MapMMHackOrdinal(11) == 111 && MapMMHackOrdinal(22) == 122 &&
+          MapMMHackOrdinal(23) == 23 && MapMMHackOrdinal(24) == 124 && MapMMHackOrdinal(25) == 125 &&
+          MapMMHackOrdinal(26) == 26, "MMHack ordinal shift table");
+}
+
 template<class T> T Function(HMODULE module, const char* name) {
     auto value = reinterpret_cast<T>(GetProcAddress(module, name));
     Check(value != nullptr, "fixture export missing"); return value;
@@ -208,6 +258,106 @@ void ResolverChecks(Fixture& fixture, Fixture& peer) {
     fixture.OrdinaryQueries(); peer.OrdinaryQueries();
 }
 
+void QueryLogChecks(Fixture& fixture) {
+    std::vector<std::string> log;
+    LegacyMainDataBinding binding(fixture.module, false, false, LegacyMmdVersion::V926,
+        LegacyMainDataBinding::VersionRead::WithOwnerScene, [&](const char* line) {
+            log.emplace_back(line);
+            SetLastError(ERROR_ACCESS_DENIED);
+        });
+    const auto word = Function<HMODULE(*)()>(fixture.module, "UnrelatedWordCheck");
+    const auto helper = Function<HMODULE(*)()>(fixture.module, "UnrelatedHelper");
+    const auto exe = GetModuleHandleW(nullptr);
+    for (int i = 0; i < 3; ++i) {
+        Check(word() == exe && helper() == exe, "ordinary PE/resource check lost the executable handle");
+    }
+    Check(log.size() == 2 && log[0].find("GetModuleHandleW request=NULL") != std::string::npos &&
+          log[1].find("GetModuleHandleA request=NULL") != std::string::npos,
+          "ordinary module diagnostics did not distinguish A/W or suppress duplicates");
+    SetLastError(ERROR_SUCCESS);
+    const auto* before = fixture.root();
+    const auto error = GetLastError();
+    Check(!before && !fixture.root(), "unexpected scene before publication");
+    Check(error == ERROR_SUCCESS, "diagnostic changed the Win32 last error");
+    int scene = 1;
+    binding.Publish(&scene);
+    Check(fixture.root() == &scene && fixture.root() == &scene, "published scene not available");
+    Check(log.size() == 4 && log[2].find("root query: scene unavailable") != std::string::npos &&
+          log[3].find("root query: scene available") != std::string::npos &&
+          log[3].find("callerRva=0x") != std::string::npos, "scene state transition not logged");
+}
+
+void VersionAnchorChecks(Fixture& v926Fixture, Fixture& v932Fixture) {
+    using VerFn = double(*)();
+    using RootFn = void*(*)();
+    auto checkVer = [](Fixture& f, double expected) {
+        const auto verW = reinterpret_cast<VerFn>(GetProcAddress(f.module, "ReferenceVersionW"));
+        const auto verA = reinterpret_cast<VerFn>(GetProcAddress(f.module, "ReferenceVersionA"));
+        const auto verNamedW = reinterpret_cast<VerFn>(GetProcAddress(f.module, "ReferenceVersionNamedW"));
+        const auto verNamedA = reinterpret_cast<VerFn>(GetProcAddress(f.module, "ReferenceVersionNamedA"));
+        Check(verW && verA && verNamedW && verNamedA, "version anchor exports missing");
+        Check(verW() == expected && verA() == expected &&
+              verNamedW() == expected && verNamedA() == expected,
+              "RVA 0x132EA8 version anchor mismatch on owner thread");
+        bool workerOk = false;
+        std::thread worker([&] {
+            workerOk = verW() == expected && verA() == expected &&
+                       verNamedW() == expected && verNamedA() == expected;
+        });
+        worker.join();
+        Check(workerOk, "RVA 0x132EA8 version anchor mismatch on worker thread");
+    };
+    {
+        LegacyMainDataBinding ordinary(v926Fixture.module, false, false, LegacyMmdVersion::V926);
+        bool acquired = false, listened = false;
+        ordinary.SetResolver([&] { acquired = true; return std::shared_ptr<void>{}; });
+        ordinary.SetListener([&]() -> void* { listened = true; return nullptr; });
+        checkVer(v926Fixture, 9.26);
+        Check(!acquired && !listened, "ordinary version reads started a scene or listener");
+    }
+    using VersionRead = LegacyMainDataBinding::VersionRead;
+    LegacyMainDataBinding b926(v926Fixture.module, false, false, LegacyMmdVersion::V926, VersionRead::WithOwnerScene);
+    LegacyMainDataBinding b932(v932Fixture.module, false, false, LegacyMmdVersion::V932, VersionRead::WithOwnerScene);
+    // Version anchor must work even before any scene root is published (early Initialize).
+    checkVer(v926Fixture, 9.26);
+    checkVer(v932Fixture, 9.32);
+    // Verify GetModuleHandleA root getter also resolves published root.
+    auto root926 = std::make_unique<MMDAppState>();
+    auto root932 = std::make_unique<MMDAppState>();
+    b926.Publish(root926.get());
+    b932.Publish(root932.get());
+    const auto rootA926 = reinterpret_cast<RootFn>(GetProcAddress(v926Fixture.module, "ReferenceRootA"));
+    const auto rootA932 = reinterpret_cast<RootFn>(GetProcAddress(v932Fixture.module, "ReferenceRootA"));
+    Check(rootA926 && rootA932 && rootA926() == root926.get() && rootA932() == root932.get(),
+          "GetModuleHandleA root getter mismatch");
+    const auto combined = [](Fixture& fixture, LegacyMainDataBinding& binding, double expected,
+                             const std::shared_ptr<int>& root) {
+        using Checked = void*(*)(double*);
+        const auto checkA = Function<Checked>(fixture.module, "CheckedRootA");
+        const auto checkW = Function<Checked>(fixture.module, "CheckedRootW");
+        const auto hasRoot = Function<bool(*)()>(fixture.module, "HasRoot");
+        const auto matches = [&](void* value) {
+            double a = 0, w = 0;
+            return checkA(&a) == value && checkW(&w) == value && a == expected && w == expected &&
+                   hasRoot() == (value != nullptr);
+        };
+        binding.SetResolver([&] { return root; });
+        Check(matches(root.get()), "version-first read did not acquire the scene on the same base");
+        bool isolated = false;
+        std::thread worker([&] { isolated = matches(nullptr); });
+        worker.join();
+        Check(isolated, "worker saw owner scene or lost version");
+        binding.Publish(nullptr);
+        Check(matches(nullptr), "withdrawn scene visible after a version read");
+        Check(Function<VerFn>(fixture.module, "ShortVersionW")() == expected &&
+              Function<VerFn>(fixture.module, "ShortVersionA")() == expected, "extensionless MMD name");
+    };
+    combined(v926Fixture, b926, 9.26, std::make_shared<int>(926));
+    combined(v932Fixture, b932, 9.32, std::make_shared<int>(932));
+    Check(b926.Unbind() && b932.Unbind(), "version anchor unbind");
+    v926Fixture.OrdinaryQueries(); v932Fixture.OrdinaryQueries();
+}
+
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -257,9 +407,14 @@ int wmain(int argc, wchar_t** argv) {
         optimized.OrdinaryQueries(); unoptimized.OrdinaryQueries();
         ResolverChecks(optimized, unoptimized);
         ResolverChecks(unoptimized, optimized);
+        QueryLogChecks(optimized);
+        QueryLogChecks(unoptimized);
+        VersionAnchorChecks(optimized, unoptimized);
+        VersionAnchorChecks(unoptimized, optimized);
         Check(FreeLibrary(optimized.module) != 0, "release optimized fixture"); optimized.module = nullptr;
         Check(FreeLibrary(unoptimized.module) != 0, "release unoptimized fixture"); unoptimized.module = nullptr;
         Check(!GetModuleHandleW(argv[1]) && !GetModuleHandleW(argv[2]), "binding retained a module after successful teardown");
+        ModuleRedirectChecks();
         std::wcout << L"PASS native reference getter: optimized/unoptimized, lazy ownership, reentrancy, stale results, deferred retirement, threads and hook ownership\n";
         return 0;
     } catch (const std::exception& error) {

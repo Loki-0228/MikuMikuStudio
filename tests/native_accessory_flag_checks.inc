@@ -93,6 +93,8 @@ void AccessoryFlagOrdinaryChecks() {
         plugins::Initialize(f.app.get());
         auto* history=plugins::NativeHistory(f.app.get());
         Check(history!=nullptr&&plugins::BoundNativePoseHistory(f.app.get())==nullptr,"ordinary Initialize(false) leaves migration unbound for accessory flags");
+        Check(history->Configure(plugins::SharedHistory::RecordingMode::AllOperations, 32, 256ull * 1024 * 1024) == MMS_OK,
+            "record accessory flag adjustments independently of saved history preferences");
         f.app->CameraMode()=1;f.app->SelectedAccessorySlot()=7;
         const auto before=AccessoryFlags(f.accessory);auto target=before;target[field]=before[field]?0:1;
         f.Toggle(field);

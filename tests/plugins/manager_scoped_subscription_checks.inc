@@ -37,9 +37,12 @@ struct Probe {
 static bool Same(const MmsUiTargetRefV1& a,const MmsUiTargetRefV1& b){return a.element==b.element&&a.instanceGeneration==b.instanceGeneration&&a.projectEpoch==b.projectEpoch;}
 static unsigned Prepared(const ScopedSubscriptionProbeState& state){unsigned total=0;for(auto count:state.prepared)total+=count;return total;}
 static void Negotiation(const ScopedSubscriptionProbeState& state){
-    CHECK(state.legacySize==48&&state.legacyMinor==0&&state.newSize==64&&state.newMinor==1);
-    CHECK(state.legacyCaps.supportedScopes==MMS_UI_REFRESH_SELF&&
+    CHECK(state.legacySize==sizeof(MmsUiRefreshSubscriptionApiV1)&&state.newSize==state.legacySize&&!state.legacyMinor&&!state.newMinor);
+    CHECK(state.legacyCaps.h.size==sizeof(MmsUiRefreshSubscriptionCapabilitiesV1)&&state.capabilities.h.size==state.legacyCaps.h.size);
+    CHECK(state.legacyCaps.supportedScopes==state.capabilities.supportedScopes&&
         state.capabilities.supportedScopes==(MMS_UI_REFRESH_SELF|MMS_UI_REFRESH_SUBTREE|MMS_UI_REFRESH_DEPENDENTS));
+    CHECK(state.legacyCaps.maxSubscriptionsPerPlugin==state.capabilities.maxSubscriptionsPerPlugin&&
+        state.legacyCaps.supportedKinds==state.capabilities.supportedKinds);
     CHECK(state.truncatedQuery==MMS_E_ARGUMENT&&state.negotiationPreserved&&state.editQuery==MMS_E_NOT_FOUND&&!state.explicitRequests);
 }
 static void Identity(Manager& manager,const std::string& id,const ScopedSubscriptionProbeState& state){

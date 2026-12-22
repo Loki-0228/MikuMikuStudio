@@ -9,11 +9,25 @@ std::vector<unsigned char> BottomUpQuadrants(int width,int height) {
     }
     return pixels;
 }
+std::vector<unsigned char> MappedBgra(const std::vector<unsigned char>& packed, int width,
+                                      int height, std::size_t pitch) {
+    // No padding after the last row, as with GetCopyableFootprints.
+    std::vector<unsigned char> mapped(pitch * (height - 1) + width * 4, 0xA7);
+    for (int y = 0; y < height; ++y)
+        std::memcpy(mapped.data() + y * pitch, packed.data() + (height - 1 - y) * width * 4, width * 4);
+    return mapped;
+}
 void CheckOddH264Padding() {
-    for (int height : {5, 6}) for (int width : {7, 8}) {
+    std::uint32_t seed = 0x23456789u;
+    for (int height : {1, 5, 6}) for (int width : {1, 7, 8, 9, 14, 15, 16, 17, 63, 64}) {
         const int codedWidth = CodedExtent(width), codedHeight = CodedExtent(height);
         std::vector<unsigned char> source(width * height * 4);
-        for (size_t i = 0; i < source.size(); ++i) source[i] = static_cast<unsigned char>(i);
+        for (auto& byte : source) {
+            seed = seed * 1664525u + 1013904223u;
+            byte = static_cast<unsigned char>(seed >> 24);
+        }
+        const std::size_t pitch = width * 4 + 13;
+        const auto mapped = MappedBgra(source, width, height, pitch);
         std::vector<unsigned char> expected(codedWidth * codedHeight * 4), rgb(expected.size());
         for (int y = 0; y < codedHeight; ++y) for (int x = 0; x < codedWidth; ++x) {
             const auto* pixel = source.data() + ((height - 1 - std::min(y, height - 1)) * width + std::min(x, width - 1)) * 4;
@@ -21,10 +35,26 @@ void CheckOddH264Padding() {
         }
         CopyPaddedBgra(source.data(), width, height, rgb.data());
         Check(rgb == expected, "RGB32 pads right and bottom edges without scaling, cropping or flipping");
+        std::fill(rgb.begin(), rgb.end(), static_cast<unsigned char>(0));
+        CopyPaddedBgra(mapped.data(), width, height, rgb.data(), pitch);
+        Check(rgb == expected, "top-down mapped RGB32 ignores row padding and writes a bottom-up sample");
         std::vector<unsigned char> nv12(codedWidth * codedHeight * 3 / 2), control(nv12.size());
         ConvertBgraToNv12(source.data(), width, height, nv12.data());
-        ConvertBgraToNv12(expected.data(), codedWidth, codedHeight, control.data());
+        // Use scalar 2x2 tiles to check vector blocks, tails and edge extension.
+        for (int y = 0; y < codedHeight; y += 2) for (int x = 0; x < codedWidth; x += 2) {
+            const auto* top = expected.data() + ((codedHeight - y - 1) * codedWidth + x) * 4;
+            unsigned char tile[16], output[6];
+            std::memcpy(tile, top - codedWidth * 4, 8);
+            std::memcpy(tile + 8, top, 8);
+            ConvertBgraToNv12(tile, 2, 2, output);
+            std::memcpy(control.data() + y * codedWidth + x, output, 2);
+            std::memcpy(control.data() + (y + 1) * codedWidth + x, output + 2, 2);
+            std::memcpy(control.data() + (codedHeight + y / 2) * codedWidth + x, output + 4, 2);
+        }
         Check(nv12 == control, "NV12 odd-source conversion matches the edge-extended reference");
+        std::fill(nv12.begin(), nv12.end(), static_cast<unsigned char>(0));
+        ConvertBgraToNv12(mapped.data(), width, height, nv12.data(), pitch);
+        Check(nv12 == control, "mapped NV12 conversion exactly matches scalar 2x2 tiles");
     }
 }
 void H264InputOrientation() {
@@ -50,7 +80,21 @@ void H264InputOrientation() {
                 uv(0,height/2-1,0)==239&&uv(0,height/2-1,1)==117&&uv(width-2,height/2-1,0)==128&&uv(width-2,height/2-1,1)==128,
                 "NV12 chroma follows the same vertical direction without swapping U and V");
         }else Check(capturedFrame==pixels,"software RGB32 bytes are unchanged");
-        gRecordings.erase(&recorder);captureFrame=false;
+        const auto expected = capturedFrame;
+        constexpr std::size_t pitch = 256;
+        const auto mapped = MappedBgra(pixels, width, height, pitch);
+        capturedFrame.clear();
+        Check(WriteBuiltInH264FrameTopDown(&recorder, mapped.data(), pitch, mapped.size()) &&
+              capturedFrame == expected && gRecordings.at(&recorder)->frameIndex == 2,
+              "mapped input reaches the same encoder format and advances the frame count once");
+        const auto writes = frameWrites;
+        Check(!WriteBuiltInH264FrameTopDown(&recorder, mapped.data(), nv12 ? pitch : width * 4 - 1,
+                                            mapped.size() - 1) && frameWrites == writes,
+              "reject truncated mapped rows or a short pitch before writing a sample");
+        std::int32_t failure = 0;
+        Check(!FinishBuiltInH264Recording(&recorder, 2, &failure) && failure == E_INVALIDARG,
+              "a malformed mapping fails finalization even after the expected number of frames");
+        captureFrame=false;
     }
 }
 void H264EncodedOrientation(const std::filesystem::path& root, bool odd = false) {
@@ -59,6 +103,8 @@ void H264EncodedOrientation(const std::filesystem::path& root, bool odd = false)
     const int renderWidth = odd ? width - 1 : width;
     const int renderHeight = odd ? height - 1 : height;
     const auto pixels=BottomUpQuadrants(renderWidth,renderHeight);
+    constexpr std::size_t pitch = width * 4;
+    const auto mapped = MappedBgra(pixels, renderWidth, renderHeight, pitch);
     for(bool nv12:{false,true}){
         const auto path=root/(nv12?L"nv12-input.mp4":L"rgb32-input.mp4");
         Check(!std::filesystem::exists(path),"encode only fresh owned output files");
@@ -79,7 +125,10 @@ void H264EncodedOrientation(const std::filesystem::path& root, bool odd = false)
                 30,1000000,nv12,&recording->videoStream)),"create real MP4 encoder with RGB32 or NV12 input");
             Check(SUCCEEDED(recording->writer->BeginWriting()),"start real orientation encoding");
             gRecordings.emplace(&recorder,std::move(recording));
-            for(int frame=0;frame<3;++frame)Check(WriteBuiltInH264Frame(&recorder,pixels.data(),pixels.size()),"encode asymmetric colour frame");
+            for (int frame = 0; frame < 3; ++frame)
+                Check(odd ? WriteBuiltInH264FrameTopDown(&recorder, mapped.data(), pitch, mapped.size())
+                          : WriteBuiltInH264Frame(&recorder, pixels.data(), pixels.size()),
+                      "encode asymmetric colour frame");
         };
         encode();
         if (!nv12) {

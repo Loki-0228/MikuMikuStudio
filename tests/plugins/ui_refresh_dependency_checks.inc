@@ -47,8 +47,11 @@ static void GraphAndAtomicFailures() {
     auto other = x.queue.DependencyApi(x.other);
     CHECK(other.unregisterDependency(other.context, ab) == MMS_E_ARGUMENT);
     // Matching textual owner IDs do not share edge ownership or graph revision.
-    RefreshClient sameName{&x.queue, x.client.owner}; auto alias = x.queue.DependencyApi(sameName);
+    UiClient sameId{&x.registry, x.client.owner};
+    RefreshClient sameName{&x.queue, x.client.owner, &sameId}; auto alias = x.queue.DependencyApi(sameName);
     CHECK(alias.unregisterDependency(alias.context, ab) == MMS_E_ARGUMENT);
+    d = x.EdgeDesc(x.group, x.element);
+    CHECK(alias.registerDependency(alias.context, &d, &unchanged) == MMS_E_ARGUMENT && unchanged == 771);
     d = x.EdgeDesc(x.group, x.element); d.upstream.projectEpoch += 1;
     CHECK(dep.registerDependency(dep.context, &d, &unchanged) == MMS_E_STALE && unchanged == 771);
     d = x.EdgeDesc(x.group, x.element); d.dependent.instanceGeneration += 1;
@@ -99,7 +102,7 @@ static void MapAllocationRollback() {
     Fixture x; x.Edge(x.group, x.element);
     const auto pending = x.Submit(x.Dependents(x.group, MMS_UI_REFRESH_REPAINT));
     const auto d = x.EdgeDesc(x.group, x.panelElement);
-    RefreshClient newcomer{&x.queue, x.client.owner}; const auto api = x.queue.DependencyApi(newcomer);
+    RefreshClient newcomer{&x.queue, x.client.owner, &x.owner}; const auto api = x.queue.DependencyApi(newcomer);
     auto fail = [&](const MmsUiRefreshDependencyApiV1& service, size_t bytes) {
         MmsHandle unchanged = 997; const auto before = overflow_allocation_fault::hits;
         overflow_allocation_fault::bytes = bytes;

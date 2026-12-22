@@ -19,6 +19,7 @@
 #include "mikumikustudio/accessory_import.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
+#include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
@@ -37,7 +38,6 @@
 #if defined(REQUIRE_MME) && defined(_WIN64)
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/background_save.hpp"
-#include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/pmm_paths.hpp"
 #include <iterator>
@@ -45,7 +45,11 @@
 #endif
 #if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/native_pose_scope.hpp"
+#include "../src/plugins/history_runtime.hpp"
 #include "../src/plugins/native_object_commands.hpp"
+#include "mikumikustudio/history_physics.hpp"
+#include "mikumikustudio/import_texture_cache.hpp"
+#include "mikumikustudio/model_import.hpp"
 #endif
 #include <commctrl.h>
 #include <cstdio>
@@ -1878,12 +1882,21 @@ int wmain(int argc, wchar_t** argv) {
     const bool cameraStartup = argc > 3 && std::wcscmp(argv[3], L"--pmm-camera-startup") == 0;
     const bool cameraLoad = cameraStartup ||
         (argc > 3 && std::wcscmp(argv[3], L"--pmm-camera-load") == 0);
-    const bool facadeProbe = argc > 3 && std::wcscmp(argv[3], L"--facade-real") == 0;
+    const bool effekseerOnly = argc > 3 && std::wcscmp(argv[3], L"--facade-effekseer") == 0;
+    const bool keyboardOnly = argc > 3 && std::wcscmp(argv[3], L"--facade-keyboard") == 0;
+    const bool cameraOnly = keyboardOnly || (argc > 3 && std::wcscmp(argv[3], L"--facade-camera") == 0);
+    const bool facadeProbe = cameraOnly || effekseerOnly || (argc > 3 && std::wcscmp(argv[3], L"--facade-real") == 0);
     const bool legacyProbe = facadeProbe || (argc > 3 && std::wcscmp(argv[3], L"--legacy-package") == 0);
+    if (legacyProbe && argc == 6) {
+        constexpr auto& prefix = isolated_test_desktop::childOption;
+        if (std::wcsncmp(argv[5], prefix, _countof(prefix)-1) != 0 ||
+            !isolated_test_desktop::Start(argv[5]+_countof(prefix)-1, 0, nullptr).runHere) return 2;
+    }
     const bool rayGizmo = argc > 3 && std::wcscmp(argv[3], L"--bone-gizmo-ray") == 0;
     const bool savePair = argc > 3 && std::wcscmp(argv[3], L"--mme-save-pair") == 0;
     const bool panOrbit = argc > 3 && std::wcscmp(argv[3], L"--pan-orbit") == 0;
-    const bool deletePrompt = argc > 3 && std::wcscmp(argv[3], L"--delete-prompt-view") == 0;
+    const bool dx9Readback = argc == 5 && std::wcscmp(argv[3], L"--dx9-delete-prompt-readback") == 0;
+    const bool deletePrompt = dx9Readback || (argc > 3 && std::wcscmp(argv[3], L"--delete-prompt-view") == 0);
     const bool dx12DeletePrompt = argc > 3 && std::wcscmp(argv[3], L"--dx12-delete-prompt-view") == 0;
     if (dx12DeletePrompt && argc != 5) return 2;
     if ((panOrbit || deletePrompt || dx12DeletePrompt) && argc == 5) {
@@ -1911,11 +1924,13 @@ int wmain(int argc, wchar_t** argv) {
 #endif
     }
     const bool sendInput = facadeProbe && GetEnvironmentVariableW(L"MMDFACADE_TEST_SENDINPUT", nullptr, 0);
+    if ((effekseerOnly || cameraOnly) && sendInput) return 2;
     bool dx12 = false, dx9 = false;
     for (int i = 4; i < argc; ++i) { dx12 |= std::wcscmp(argv[i], L"--dx12") == 0; dx9 |= std::wcscmp(argv[i], L"--dx9") == 0; }
     if (legacyProbe) { EnableD3D12Native(dx12 && !dx9); plugins::SelectMmeRenderBackend(dx12 && !dx9); }
     HHOOK cameraLoadHook = (cameraLoad || legacyProbe || rayGizmo || savePair) ? SetWindowsHookExW(WH_CBT,
-        GuardCameraLoadProbe, nullptr, GetCurrentThreadId()) : nullptr;
+        effekseerOnly ? mmdfacade_real_checks::GuardEffekseerProbe : GuardCameraLoadProbe,
+        nullptr, GetCurrentThreadId()) : nullptr;
     if (cameraLoad || legacyProbe || rayGizmo || savePair)
         Check(cameraLoadHook != nullptr, "install hidden integration dialog guard");
     const bool menusOnly = std::wcscmp(argv[1], L"--menus-only") == 0;
@@ -1949,8 +1964,12 @@ int wmain(int argc, wchar_t** argv) {
     g_Block = app;
     app->state = MMDAppState{};
     app->InitDefaults();
+    // WinMain assigns an identity to the initial untitled scene before plugin startup.
+    if (effekseerOnly) app->AdvanceSceneGeneration();
     if (cameraStartup) wcscpy_s(app->EnvFileName(), 256, scenePath);
     if (rayGizmo) std::puts("Ray gizmo: initialize hidden renderer");
+    mmdfacade_real_checks::InputRegistration inputHooks;
+    if (cameraOnly) Check(inputHooks.Begin(), "observe legacy input registration in the test host");
     if (!InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE)) {
         if (savePair) std::fprintf(stderr, "Windows host initialization failed: %s\n",
                                    plugins::LegacyMmeStatus().error.c_str());
@@ -1958,7 +1977,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     ShowWindow(app->MainWindow(), SW_HIDE);
     if (deletePrompt || dx12DeletePrompt) {
-        delete_prompt_viewport::Run(app,scenePath,dx12DeletePrompt);
+        delete_prompt_viewport::Run(app,scenePath,dx12DeletePrompt,dx9Readback);
         ShutdownCleanup(app); delete app; g_Block = nullptr;
         return 0;
     }
@@ -1995,10 +2014,30 @@ int wmain(int argc, wchar_t** argv) {
             UnhookWindowsHookEx(cameraLoadHook); cameraLoadHook = nullptr;
             if (!original_camera_sendinput_checks::Run(app)) { ShutdownCleanup(app); delete app; g_Block=nullptr; return 77; }
         }
-        mmdfacade_real_checks::Run(app,scenePath);
+        int result = 0;
+        try {
+            if (cameraOnly) {
+                inputHooks.End();
+                mmdfacade_real_checks::Check(GetModuleHandleW(L"MMDFirstPersonCamera.dll") &&
+                    !GetModuleHandleW(L"MMSFirstPersonCamera.dll"), "only original camera loaded");
+                mmdfacade_real_checks::Check(inputHooks.Keyboard(), "one local UI keyboard observer registered");
+                mmdfacade_real_checks::Check(isolated_test_desktop::active, "camera input requires a private desktop");
+                UnhookWindowsHookEx(cameraLoadHook);
+                cameraLoadHook = nullptr;
+                ShowWindow(app->MainWindow(), SW_SHOW);
+                mmdfacade_real_checks::CheckCameraInput(app,true,inputHooks.Keyboard(),keyboardOnly,inputHooks.Mouse());
+            } else {
+                mmdfacade_real_checks::Run(app,scenePath,effekseerOnly);
+            }
+        } catch (const mmdfacade_real_checks::Failure& error) {
+            std::fprintf(stderr,"FAIL: %s\n",error.reason);
+            result = 7;
+        }
         ShutdownCleanup(app); delete app; g_Block=nullptr;
-        UnhookWindowsHookEx(cameraLoadHook);
-        return 0;
+        if (cameraLoadHook) UnhookWindowsHookEx(cameraLoadHook);
+        if (effekseerOnly && mmdfacade_real_checks::dialogs) result = 7;
+        std::printf("Facade probe shutdown complete, result=%d\n",result);
+        return result;
     }
 
 #if defined(REQUIRE_MME) && defined(_WIN64)
@@ -2023,35 +2062,25 @@ int wmain(int argc, wchar_t** argv) {
             app->state.messageSeen = 10; RenderFrameScene(app);
         };
         renderProbe();
-        // Pin the complete old state-query ABI by both name and ordinal.
-        {
-            HMODULE hack = GetModuleHandleW(L"MMHack.dll");
-            Check(hack != nullptr, "MMHack state-query module is loaded");
-            Check(GetProcAddress(hack, "GetAcsAttachedPmd") != nullptr && GetProcAddress(hack, "GetAcsAttachedPmd") == GetProcAddress(hack, MAKEINTRESOURCEA(1)), "MMHack ABI GetAcsAttachedPmd @1");
-            Check(GetProcAddress(hack, "GetBlendMode") != nullptr && GetProcAddress(hack, "GetBlendMode") == GetProcAddress(hack, MAKEINTRESOURCEA(2)), "MMHack ABI GetBlendMode @2");
-            Check(GetProcAddress(hack, "GetClearColor") != nullptr && GetProcAddress(hack, "GetClearColor") == GetProcAddress(hack, MAKEINTRESOURCEA(3)), "MMHack ABI GetClearColor @3");
-            Check(GetProcAddress(hack, "GetCurrentDrawType") != nullptr && GetProcAddress(hack, "GetCurrentDrawType") == GetProcAddress(hack, MAKEINTRESOURCEA(4)), "MMHack ABI GetCurrentDrawType @4");
-            Check(GetProcAddress(hack, "GetCurrentEffect") != nullptr && GetProcAddress(hack, "GetCurrentEffect") == GetProcAddress(hack, MAKEINTRESOURCEA(5)), "MMHack ABI GetCurrentEffect @5");
-            Check(GetProcAddress(hack, "GetCurrentFrameTime") != nullptr && GetProcAddress(hack, "GetCurrentFrameTime") == GetProcAddress(hack, MAKEINTRESOURCEA(6)), "MMHack ABI GetCurrentFrameTime @6");
-            Check(GetProcAddress(hack, "GetCurrentModelID") != nullptr && GetProcAddress(hack, "GetCurrentModelID") == GetProcAddress(hack, MAKEINTRESOURCEA(7)), "MMHack ABI GetCurrentModelID @7");
-            Check(GetProcAddress(hack, "GetCurrentSubsetIndex") != nullptr && GetProcAddress(hack, "GetCurrentSubsetIndex") == GetProcAddress(hack, MAKEINTRESOURCEA(8)), "MMHack ABI GetCurrentSubsetIndex @8");
-            Check(GetProcAddress(hack, "GetDrawnWindow") != nullptr && GetProcAddress(hack, "GetDrawnWindow") == GetProcAddress(hack, MAKEINTRESOURCEA(9)), "MMHack ABI GetDrawnWindow @9");
-            Check(GetProcAddress(hack, "GetLightViewProjMatrix") != nullptr && GetProcAddress(hack, "GetLightViewProjMatrix") == GetProcAddress(hack, MAKEINTRESOURCEA(10)), "MMHack ABI GetLightViewProjMatrix @10");
-            Check(GetProcAddress(hack, "GetMMDMainWindow") != nullptr && GetProcAddress(hack, "GetMMDMainWindow") == GetProcAddress(hack, MAKEINTRESOURCEA(11)), "MMHack ABI GetMMDMainWindow @11");
-            Check(GetProcAddress(hack, "GetMaterialName") != nullptr && GetProcAddress(hack, "GetMaterialName") == GetProcAddress(hack, MAKEINTRESOURCEA(12)), "MMHack ABI GetMaterialName @12");
-            Check(GetProcAddress(hack, "GetSphereMapMode") != nullptr && GetProcAddress(hack, "GetSphereMapMode") == GetProcAddress(hack, MAKEINTRESOURCEA(13)), "MMHack ABI GetSphereMapMode @13");
-            Check(GetProcAddress(hack, "GetSphereMapTexture") != nullptr && GetProcAddress(hack, "GetSphereMapTexture") == GetProcAddress(hack, MAKEINTRESOURCEA(14)), "MMHack ABI GetSphereMapTexture @14");
-            Check(GetProcAddress(hack, "GetTexture") != nullptr && GetProcAddress(hack, "GetTexture") == GetProcAddress(hack, MAKEINTRESOURCEA(15)), "MMHack ABI GetTexture @15");
-            Check(GetProcAddress(hack, "GetToonTexture") != nullptr && GetProcAddress(hack, "GetToonTexture") == GetProcAddress(hack, MAKEINTRESOURCEA(16)), "MMHack ABI GetToonTexture @16");
-            Check(GetProcAddress(hack, "IsDebugMode") != nullptr && GetProcAddress(hack, "IsDebugMode") == GetProcAddress(hack, MAKEINTRESOURCEA(17)), "MMHack ABI IsDebugMode @17");
-            Check(GetProcAddress(hack, "IsEditMode") != nullptr && GetProcAddress(hack, "IsEditMode") == GetProcAddress(hack, MAKEINTRESOURCEA(18)), "MMHack ABI IsEditMode @18");
-            Check(GetProcAddress(hack, "IsEffectFileUsed") != nullptr && GetProcAddress(hack, "IsEffectFileUsed") == GetProcAddress(hack, MAKEINTRESOURCEA(19)), "MMHack ABI IsEffectFileUsed @19");
-            Check(GetProcAddress(hack, "IsToonUsed") != nullptr && GetProcAddress(hack, "IsToonUsed") == GetProcAddress(hack, MAKEINTRESOURCEA(20)), "MMHack ABI IsToonUsed @20");
-            Check(GetProcAddress(hack, "LoadedPMMFile") != nullptr && GetProcAddress(hack, "LoadedPMMFile") == GetProcAddress(hack, MAKEINTRESOURCEA(21)), "MMHack ABI LoadedPMMFile @21");
-            Check(GetProcAddress(hack, "SavedPMMFile") != nullptr && GetProcAddress(hack, "SavedPMMFile") == GetProcAddress(hack, MAKEINTRESOURCEA(22)), "MMHack ABI SavedPMMFile @22");
-            auto effect = reinterpret_cast<void* (__cdecl*)()>(GetProcAddress(hack, "GetCurrentEffect"));
-            Check(effect() != nullptr, "MMHack captured the host standard effect");
+        // The merged bridge preserves the 37 host ordinals and moves the
+        // MMHack block by 100. Check the module selected by the actual loader.
+        const auto hack = LegacyMmeHackModule();
+        Check(hack != nullptr, "MMHack state-query module is loaded");
+        const unsigned ordinalBase = hack == GetModuleHandleW(L"MMDFacade.dll") ? 100u : 0u;
+        const char* queries[] = {
+            "GetAcsAttachedPmd", "GetBlendMode", "GetClearColor", "GetCurrentDrawType",
+            "GetCurrentEffect", "GetCurrentFrameTime", "GetCurrentModelID", "GetCurrentSubsetIndex",
+            "GetDrawnWindow", "GetLightViewProjMatrix", "GetMMDMainWindow", "GetMaterialName",
+            "GetSphereMapMode", "GetSphereMapTexture", "GetTexture", "GetToonTexture",
+            "IsDebugMode", "IsEditMode", "IsEffectFileUsed", "IsToonUsed", "LoadedPMMFile", "SavedPMMFile"
+        };
+        for (unsigned i = 0; i < _countof(queries); ++i) {
+            const auto function = GetProcAddress(hack, queries[i]);
+            Check(function && function == GetProcAddress(hack, MAKEINTRESOURCEA(ordinalBase + 1 + i)), queries[i]);
         }
+        std::printf("MMHack state queries=%u ordinal base=%u\n", unsigned(_countof(queries)), ordinalBase);
+        auto currentEffect = reinterpret_cast<void* (__cdecl*)()>(GetProcAddress(hack, "GetCurrentEffect"));
+        Check(currentEffect() != nullptr, "MMHack captured the host standard effect");
         // Exercise the actual MMEffect import after the module-directory shim,
         // using an EMM whose relative FX exists only beside the project.
         {
@@ -2080,18 +2109,24 @@ int wmain(int argc, wchar_t** argv) {
                 }
             }
             Check(open != nullptr, "MMEffect supplies its real CreateFileA import");
-            const auto expanded = legacy.directory / L"effects" / L"relative.fx";
-            std::string path;
-            Check(text_encoding::EncodeExact(expanded.c_str(), GetACP(), path), "encode cache-expanded effect path");
-            HANDLE file = open(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            Check(file != INVALID_HANDLE_VALUE, "MMEffect cache-expanded path opens the project effect");
-            char bytes[64]{}; DWORD count = 0;
-            const bool read = ReadFile(file, bytes, sizeof(bytes), &count, nullptr) != FALSE;
-            CloseHandle(file);
-            Check(read && std::string(bytes, count) == "project-relative-effect", "MMEffect import reads exact project-relative content");
+            wchar_t effectPath[32768]{};
+            const auto length = GetModuleFileNameW(reinterpret_cast<HMODULE>(base), effectPath, _countof(effectPath));
+            Check(length && length < _countof(effectPath), "query the loaded effect path");
+            const auto mappedDirectory = std::filesystem::path(effectPath).parent_path();
+            for (const auto& directory : {legacy.directory, mappedDirectory}) {
+                const auto expanded = directory / L"effects" / L"relative.fx";
+                std::string path;
+                Check(text_encoding::EncodeExact(expanded.c_str(), GetACP(), path), "encode cache-expanded effect path");
+                HANDLE file = open(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                Check(file != INVALID_HANDLE_VALUE, "MMEffect cache-expanded path opens the project effect");
+                char bytes[64]{}; DWORD count = 0;
+                const bool read = ReadFile(file, bytes, sizeof(bytes), &count, nullptr) != FALSE;
+                CloseHandle(file);
+                Check(read && std::string(bytes, count) == "project-relative-effect", "MMEffect import reads exact project-relative content");
+            }
             Check(openWide != nullptr && !legacy.settingsFile.empty(), "MMEffect wide import and stable preferences are available");
             const auto virtualIni = legacy.directory / L"MMEffect.ini";
-            file = openWide(virtualIni.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            HANDLE file = openWide(virtualIni.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (file == INVALID_HANDLE_VALUE) {
                 const auto error = GetLastError(); HMODULE owner = nullptr; wchar_t name[32768]{};
                 GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(openWide), &owner);
@@ -2105,6 +2140,18 @@ int wmain(int argc, wchar_t** argv) {
                 WriteFile(file, marker, sizeof(marker)-1, &written, nullptr) && written == sizeof(marker)-1;
             CloseHandle(file);
             Check(saved && !std::filesystem::exists(virtualIni), "MMEffect writes stable settings without creating cache INI");
+            file = openWide((mappedDirectory / L"MMEffect.ini").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            Check(file != INVALID_HANDLE_VALUE, "loader spelling reads stable settings");
+            LARGE_INTEGER offset{};
+            offset.QuadPart = -static_cast<LONGLONG>(sizeof(marker) - 1);
+            char tail[sizeof(marker)]{};
+            DWORD count = 0;
+            const bool aliasRead = SetFilePointerEx(file, offset, nullptr, FILE_END) &&
+                ReadFile(file, tail, sizeof(marker) - 1, &count, nullptr);
+            CloseHandle(file);
+            Check(aliasRead && count == sizeof(marker) - 1 && std::memcmp(tail, marker, count) == 0,
+                  "both spellings use one persistent settings file");
             PrepareEffectProjectPaths(nullptr);
         }
         HMODULE deviceModule = nullptr;
@@ -2112,8 +2159,7 @@ int wmain(int argc, wchar_t** argv) {
             reinterpret_cast<LPCWSTR>((*reinterpret_cast<void***>(app->Renderer()->device))[41]), &deviceModule);
         wchar_t devicePath[1024]{}; GetModuleFileNameW(deviceModule, devicePath, 1024);
         std::printf("legacy device BeginScene module: %ls\n", devicePath);
-        auto mainWindow = reinterpret_cast<HWND(WINAPI*)()>(GetProcAddress(GetModuleHandleW(L"MMHack.dll"), "GetMMDMainWindow"));
-        auto currentEffect = reinterpret_cast<void*(WINAPI*)()>(GetProcAddress(GetModuleHandleW(L"MMHack.dll"), "GetCurrentEffect"));
+        auto mainWindow = reinterpret_cast<HWND(WINAPI*)()>(GetProcAddress(hack, "GetMMDMainWindow"));
         std::printf("legacy main=%p host=%p effect=%p menuItems=%d\n", mainWindow(), app->MainWindow(), currentEffect(), GetMenuItemCount(GetMenu(app->MainWindow())));
         renderProbe();
         for (int i = 0; i < GetMenuItemCount(GetMenu(app->MainWindow())); ++i) {
@@ -2121,10 +2167,9 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("menu %d %ls %u\n", i, text, GetMenuState(GetSubMenu(GetMenu(app->MainWindow()), i), 40005, MF_BYCOMMAND));
         }
         Check(GetMenuState(GetMenu(app->MainWindow()), 40005, MF_BYCOMMAND) != UINT(-1), "real MME menu is installed");
-        const auto hack = GetModuleHandleW(L"MMHack.dll");
         const auto preparation = GetProcAddress(hack, "MMSSetMmeAccessoryPreparation");
         if (preparation)
-            Check(preparation == GetProcAddress(hack, MAKEINTRESOURCEA(25)), "private MMHack import scope ordinal");
+            Check(preparation == GetProcAddress(hack, MAKEINTRESOURCEA(ordinalBase + 25)), "private MMHack import scope ordinal");
         if (build_profile::original) LoadAccessoryFile(scenePath);
         else accessory_import::LoadFromEditor(scenePath);
         Check(app->AccessorySlot(0) != nullptr, "load real accessory through MMHack hooks");

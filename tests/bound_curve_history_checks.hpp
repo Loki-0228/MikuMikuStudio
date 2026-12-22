@@ -284,9 +284,11 @@ void CameraShapeDragAndBudget(){
     Fixture f(p::SharedHistory::RecordingMode::AllOperations,true);
     f.stage="CameraShapeDragAndBudget";
     const auto original=f.Read(curve_host::Kind::Camera);const auto capacity=mdl::KeyPoolCapacity(f.app->CameraKeys());
+    const auto playhead=f.app->CurrentFrame();
     const auto point=SendMessageW(f.editor,WM_APP+301,10,0);
     SendMessageW(GetDlgItem(f.editor,canvasId),WM_LBUTTONDBLCLK,MK_LBUTTON,point);
-    Check(f.history.UndoCount()==1&&f.Has(curve_host::Kind::Camera,10),"real canvas native-preserving double click commits once");
+    Check(f.history.UndoCount()==1&&f.Has(curve_host::Kind::Camera,10)&&f.app->CurrentFrame()==playhead,
+          "real canvas native-preserving double click commits once without moving the playhead");
     Check(mdl::KeyPoolCapacity(f.app->CameraKeys())>capacity,"actual curve insertion grows its managed native pool");
     auto inserted=f.Read(curve_host::Kind::Camera);
     Check(!inserted[0].preservedCameraIntervals.empty()&&inserted[0].track.keys.size()==3&&inserted[1].track.keys.size()==2,

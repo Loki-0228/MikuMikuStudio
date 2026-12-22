@@ -67,11 +67,17 @@ def _monitor(desktop, directory, report):
                     raise RuntimeError('Monitor started outside its private job')
                 ready = directory / 'ready.json'
                 deadline = time.monotonic() + 15
-                while not ready.exists():
-                    if proc.poll() is not None or time.monotonic() >= deadline:
-                        raise RuntimeError(f'Monitor failed to start (exit {proc.poll()})')
-                    time.sleep(.02)
-                report['ready'] = json.loads(ready.read_text(encoding='utf8'))
+                # A Windows rename can expose the new name briefly before
+                # the producer closes its delete-sharing handle.
+                while True:
+                    try:
+                        receipt = ready.read_text(encoding='utf8')
+                        break
+                    except (FileNotFoundError, PermissionError):
+                        if proc.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError(f'Monitor failed to start (exit {proc.poll()})')
+                        time.sleep(.02)
+                report['ready'] = json.loads(receipt)
                 if report['ready'] != dict(desktop=desktop, input=False, pid=proc.pid, tid=proc.tid, init=0):
                     raise RuntimeError('Monitor ready receipt differs from the launched process')
                 yield

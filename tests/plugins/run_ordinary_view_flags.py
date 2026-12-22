@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 
+from legacy_mmd_cache import MME_CACHE, cache_shape, cached_modules, utf16_length as units
 from run_camera_motion_write_probe import digest, isolated_env
 from run_mmdfacade_candidates import modules
 from run_model_import_probe import ModelImportEditor
@@ -70,22 +71,14 @@ def check_flags(editor, main, native, report):
                     raise AssertionError(f'{name}: native mask {flags:#x} disagrees with UI {ui} at {stage}')
 
 
-def units(path):
-    return len(str(path).encode('utf-16-le')) // 2
-
-
-def cached_observer(root, name):
-    return list((root / 'cache/plugins/legacy_mmdplugin').glob('*/*/' + name))
-
-
 def run(release, output, mme, native_probe, cache_entry_length=None, reopen=False):
     output.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='vf-', dir=output)).resolve()
     fixture_name = 'legacy_scene_dispatch_fixture.dll'
     observer_name = fixture_name if cache_entry_length else 'view.dll'
     if cache_entry_length:
-        # Automatic package ID = auto.legacy. + 16 hex digits, content key = SHA-256.
-        shape = root / 'cache/plugins/legacy_mmdplugin' / ('auto.legacy.' + '0' * 16) / ('0' * 64) / observer_name
+        # The SHA-256 directory includes both package identity and image contents.
+        shape = cache_shape(root, observer_name)
         padding = cache_entry_length - units(shape)
         if padding:
             if not 2 <= padding <= 256:
@@ -117,7 +110,7 @@ def run(release, output, mme, native_probe, cache_entry_length=None, reopen=Fals
     def launch(run, trace, process_log):
         env = dict(isolated_env(root), MMS_TEST_ORDINARY_GETTER='1', MMS_TEST_DISABLE_IME='1',
                    MIKUMIKUSTUDIO_TRACE_FILE=str(trace))
-        run['cachePresentAtStart'] = bool(cached_observer(root, observer_name))
+        run['cachePresentAtStart'] = bool(cached_modules(root, observer_name))
         with private_desktop() as desktop:
             args = [str(exe), '--test-ui=isolated', '--test-desktop=' + desktop, '--dx9', str(model)]
             with gui_test_host(args, root, desktop, env, process_log) as process:
@@ -139,11 +132,11 @@ def run(release, output, mme, native_probe, cache_entry_length=None, reopen=Fals
                             'manifestless ABI 3 getter')
                 native = editor.wait(editor.probe, 'manifestless native plugin') if native_probe else None
                 check_flags(editor, main, native, run['flags'])
-                cached, = cached_observer(root, observer_name)
+                cached, = cached_modules(root, observer_name)
                 loaded = [Path(path) for path in modules(process.handle)]
                 expected_files = [cached, dependency]
                 if mme:
-                    cached_mme, = (root / 'cache/plugins/legacy_mme').glob('*/MMEffect.dll')
+                    cached_mme, = cached_modules(root, 'MMEffect.dll', MME_CACHE)
                     expected_files.append(cached_mme)
                 for source in expected_files:
                     matches = [path for path in loaded if path.name.lower() == source.name.lower()]
@@ -182,7 +175,7 @@ def run(release, output, mme, native_probe, cache_entry_length=None, reopen=Fals
     except Exception as error:
         report['error'] = str(error)
         report['cachedEntries'] = [{'path': str(p), 'pathUtf16Units': units(p),
-                                    'sha256': digest(p)} for p in cached_observer(root, observer_name)]
+                                    'sha256': digest(p)} for p in cached_modules(root, observer_name)]
         raise
     finally:
         (root / 'verification.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

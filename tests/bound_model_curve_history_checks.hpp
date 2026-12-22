@@ -205,5 +205,64 @@ void CurrentDisplayState(){
     // This verifies native display/IK publication. The fixture has no CCD
     // links or renderer; it deliberately does not claim viewport IK solving.
 }
-void Run(){CommonChronology();CancellationBudgetAndGuards();MalformedMorphCollections();CurrentDisplayState();}
+void InsertNativeBoneAtTime() {
+    Fixture f;
+    f.stage="BoundModel/InsertNativeBoneAtTime";
+    f.Bones(0,0,0);
+    f.Seek(3);
+    const auto canvas=GetDlgItem(f.editor,shared::canvasId);
+    const auto click=[&](int frame,bool right){
+        auto point=SendMessageW(f.editor,WM_APP+301,frame,0);
+        if(right) {
+            point=MAKELPARAM(LOWORD(point),HIWORD(point)+23);
+            SendMessageW(canvas,WM_RBUTTONDOWN,MK_RBUTTON,point);
+            SendMessageW(canvas,WM_RBUTTONUP,0,point);
+        } else {
+            SendMessageW(canvas,WM_LBUTTONDOWN,MK_LBUTTON,point);
+            SendMessageW(canvas,WM_LBUTTONUP,0,point);
+            SendMessageW(canvas,WM_LBUTTONDBLCLK,MK_LBUTTON,point);
+            SendMessageW(canvas,WM_LBUTTONUP,0,point);
+        }
+    };
+    Checkpoint before(f);
+    click(10,true);
+    const auto& m=*f.first.record;
+    const auto slot=m.boneKeys[0].next;
+    Check(f.app->CurrentFrame()==3 && f.history.UndoCount()==1 && slot!=2 &&
+        m.boneKeys[slot].frame==10 && m.boneKeys[slot].next==2 && m.boneKeys[slot].allocated &&
+        m.boneKeys[1].next==3 && !bc::Has(f.first.Raw(),0),
+        "right click inserts a linked native pose on the active bone only and preserves the playhead");
+    Checkpoint inserted(f);
+    const auto view=[&]{
+        CurveEditorAxisState axis{};
+        Check(SendMessageW(f.editor,WM_APP+394,0,reinterpret_cast<LPARAM>(&axis))!=0,"read bone editor view");
+        return axis;
+    };
+    const auto original=view();
+    const auto mode=GetDlgItem(f.editor,1030);
+    for(int row:{1,0}){
+        Check(SendMessageW(mode,CB_SETCURSEL,row,0)==row,"switch native and free bone panels");
+        SendMessageW(f.editor,WM_COMMAND,MAKEWPARAM(1030,CBN_SELCHANGE),reinterpret_cast<LPARAM>(mode));
+        const auto after=view();
+        double controls[4]{};
+        Check(SendDlgItemMessageW(f.editor,1002,CB_GETCURSEL,0,0)==row && GetDlgItemInt(f.editor,1041,nullptr,FALSE)==10 &&
+              SendMessageW(f.editor,WM_APP+302,0,reinterpret_cast<LPARAM>(controls)) &&
+              (row ? (0<controls[0] && controls[0]<controls[2] && controls[2]<10) : controls[2]>10),
+              "bone panel mode follows the matching source with the selected interval in its own units");
+        Check(after.timeStart==original.timeStart && after.timeEnd==original.timeEnd &&
+              after.viewLow==original.viewLow && after.viewHigh==original.viewHigh &&
+              f.app->CurrentFrame()==3 && f.history.UndoCount()==1 && !bc::Has(f.first.Raw(),0),
+              "switching bone panel preserves the view, playhead, history and unmodified native data");
+    }
+    inserted.Match(f);
+    click(10,true);
+    Check(f.history.UndoCount()==1 && f.app->CurrentFrame()==3,"reselecting an existing native key does not seek or write");
+    f.History(false);before.Match(f);
+    f.History(true);inserted.Match(f);
+    click(15,false);
+    Check(f.app->CurrentFrame()==3 && f.history.UndoCount()==2 && m.boneKeys[m.boneKeys[slot].next].frame==15,
+        "double click in the native bone editor inserts at the curve and keeps the playhead");
+    f.History(false);inserted.Match(f);
+}
+void Run(){InsertNativeBoneAtTime();CommonChronology();CancellationBudgetAndGuards();MalformedMorphCollections();CurrentDisplayState();}
 } // namespace bound_model_curve_history_checks

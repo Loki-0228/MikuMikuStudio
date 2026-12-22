@@ -28,7 +28,8 @@ template<class T>void CheckApiTable(const T& actual,const T& expected){
 }
 template<class T>T Poison(){T out;std::memset(&out,0xa5,sizeof(out));return out;}
 template<class T>bool Unchanged(const T& out){const auto before=Poison<T>();return Same(out,before);}
-enum Op{Query,Caps,Capture,SourceInfo,SourceModel,SourceBone,Evaluate,FrameInfo,FrameModel,Read,Retain,Release,Count};
+enum Op{Query,Caps,Capture,SourceInfo,SourceModel,SourceBone,Evaluate,FrameInfo,FrameModel,Read,Retain,Release,
+    SampleCaps,SubmitJob,QueryJob,ReadItem,CancelJob,FreeJob,Count};
 struct Fake {
     struct Slot{MmsHandle handle=0;bool frame=false;uint64_t capture=0,frameId=0;MmsTime time{0,1};};
     MmsEvaluationApiV1 table{};std::array<Slot,128> slots{};
@@ -485,9 +486,168 @@ void MaterialSdk(){
     fake.queryResult=MMS_OK;sdk::EvaluationMeshServices fallback;CHECK(sdk::EvaluationMeshServices::Query(fake.MeshHost(),fallback)==MMS_OK&&fallback.ready());
     Fake oldHost;sdk::EvaluationMaterialServices absent;CHECK(sdk::EvaluationMaterialServices::Query(oldHost.Host(),absent)==MMS_E_UNSUPPORTED&&!absent.ready());
 }
+struct SampleFake : MaterialFake {
+    MmsHandle job=0;
+    MmsSampleRequestV1 request{};
+    MmsSampleJobInfoV1 info{};
+    std::array<MmsSampleTimeV1,2> times{};
+    bool signedSource=false;
+    SampleFake(){
+        table=material;
+        table.getReferenceCapabilities=[](void*,MmsEvaluationReferenceCapsV1*){return MMS_E_UNSUPPORTED;};
+        table.createReferenceSceneSource=Create;
+        table.readMaterialReferences=[](void*,MmsHandle,uint32_t,uint32_t,MmsEvaluationMaterialReferencesV1*){return MMS_E_UNSUPPORTED;};
+        table.readToonTable=[](void*,MmsHandle,uint32_t,MmsEvaluationToonTableV1*){return MMS_E_UNSUPPORTED;};
+        table.createSignedSceneSource=[](void* c,const MmsEvaluationSignedSceneQueryV1*,MmsHandle* out){
+            Samples(c).signedSource=true;
+            const MmsEvaluationSceneQueryV1 q{H<MmsEvaluationSceneQueryV1>(),0,0,0};
+            return Create(c,&q,out);
+        };
+        table.evaluateSignedFrame=EvaluateFrame;
+        table.sampleCapabilities=GetSampleCaps;table.requestSamples=Submit;table.querySamples=Inspect;
+        table.readSample=ReadSample;table.cancelSamples=Cancel;table.releaseSamples=Free;
+    }
+    static SampleFake& Samples(void* c){return static_cast<SampleFake&>(Self(c));}
+    static MmsResult MMS_CALL GetSampleCaps(void* c,MmsSampleCapsV1* out){
+        auto& f=Samples(c);
+        *out={H<MmsSampleCapsV1>(),32768,8192,2,1,MMS_EVALUATION_SCENE_SKELETON,MMS_SAMPLE_STAGE_ANIMATION,MMS_SAMPLE_NO_PHYSICS,0};
+        f.HeaderFault(SampleCaps,*out);
+        return f.Touch(SampleCaps);
+    }
+    static MmsResult MMS_CALL Submit(void* c,const MmsSampleRequestV1* q,MmsHandle* out){
+        auto& f=Samples(c);*out=illegal;
+        if(const auto rc=f.Touch(SubmitJob))return rc;
+        const auto* slot=f.Find(q->source);
+        if(!slot||slot->frame||f.job||!q->times.data||!q->times.count||q->times.count>f.times.size())return MMS_E_ARGUMENT;
+        if(f.bad[SubmitJob]){*out=q->source;return MMS_OK;}
+        f.request=*q;
+        std::memcpy(f.times.data(),q->times.data,q->times.count*sizeof(MmsSampleTimeV1));
+        f.info={H<MmsSampleJobInfoV1>(),q->requestId,slot->capture,77+f.identity,0,MMS_SAMPLE_QUEUED,
+                static_cast<uint32_t>(q->times.count),0,0};
+        *out=f.job=f.next++;
+        return MMS_OK;
+    }
+    static MmsResult MMS_CALL Inspect(void* c,MmsHandle job,MmsSampleJobInfoV1* out){
+        auto& f=Samples(c);if(job!=f.job)return MMS_E_NOT_FOUND;
+        *out=f.info;f.HeaderFault(QueryJob,*out);
+        if(f.bad[QueryJob]==4)++out->requestId;
+        if(f.bad[QueryJob]==5)++out->succeeded;
+        return f.Touch(QueryJob);
+    }
+    static MmsResult MMS_CALL ReadSample(void* c,MmsHandle job,uint32_t i,MmsSampleResultV1* out){
+        auto& f=Samples(c);if(job!=f.job)return MMS_E_NOT_FOUND;
+        out->frame=illegal;
+        if(const auto rc=f.Touch(ReadItem))return rc;
+        if(f.info.state==MMS_SAMPLE_CANCELLED)return MMS_E_CANCELLED;
+        if(i>=f.info.completed)return MMS_E_NOT_READY;
+        const auto& t=f.times[i];
+        *out={H<MmsSampleResultV1>(),t.sampleId,t.time,0,MMS_OK,MMS_SAMPLE_NO_PHYSICS};
+        if(t.time.numerator<0&&!f.signedSource)out->status=MMS_E_ARGUMENT;
+        else out->frame=f.Issue({0,true,f.info.captureId,f.serial++,t.time});
+        f.HeaderFault(ReadItem,*out);
+        if(f.bad[ReadItem]==4)out->physicsPolicy=MMS_SAMPLE_BAKED_STATE;
+        if(f.bad[ReadItem]==5)out->status=MMS_E_FAILED;
+        return MMS_OK;
+    }
+    static MmsResult MMS_CALL Cancel(void* c,MmsHandle job){
+        auto& f=Samples(c);if(job!=f.job)return MMS_E_NOT_FOUND;
+        if(const auto rc=f.Touch(CancelJob))return rc;
+        f.info.state=MMS_SAMPLE_CANCELLED;return MMS_OK;
+    }
+    static MmsResult MMS_CALL Free(void* c,MmsHandle job){
+        auto& f=Samples(c);if(job!=f.job)return MMS_E_NOT_FOUND;
+        if(const auto rc=f.Touch(FreeJob))return rc;
+        f.job=0;return MMS_OK;
+    }
+};
+
+void SampleSdk(){
+    static_assert(!std::is_copy_constructible_v<sdk::EvaluationSampleJob>);
+    static_assert(!std::is_move_assignable_v<sdk::EvaluationSampleJob>);
+    static_assert(std::is_nothrow_move_constructible_v<sdk::EvaluationSampleJob>);
+    static_assert(std::is_nothrow_destructible_v<sdk::EvaluationSampleJob>);
+    stage="sample capabilities";
+    const MmsSampleTimeV1 times[]={{H<MmsSampleTimeV1>(),101,{1,30}},{H<MmsSampleTimeV1>(),102,{-1,60}}};
+    sdk::EvaluationSampleJob pending;
+    auto caps=Poison<MmsSampleCapsV1>();
+    SampleFake f;
+    {
+        const auto release=f.table.releaseSamples;f.table.releaseSamples=nullptr;
+        sdk::EvaluationSceneSource basic;CHECK(Service(f).Capture(basic)==MMS_OK);
+        CHECK(basic.SampleCapabilities(caps)==MMS_E_UNSUPPORTED&&Unchanged(caps));
+        CHECK(basic.RequestSamples(times,2,42,pending)==MMS_E_UNSUPPORTED&&!pending);
+        sdk::EvaluationSceneFrame frame;CHECK(basic.Evaluate({0,1},frame)==MMS_OK);
+        f.table.releaseSamples=release;
+    }
+    sdk::EvaluationSceneSource source;
+    CHECK(source.SampleCapabilities(caps)==MMS_E_NOT_READY&&Unchanged(caps));
+    CHECK(Service(f).Capture(source)==MMS_OK);
+    f.bad[SampleCaps]=1;CHECK(source.SampleCapabilities(caps)==MMS_E_VERSION&&Unchanged(caps));
+    f.bad[SampleCaps]=0;CHECK(source.SampleCapabilities(caps)==MMS_OK&&caps.maxSamples==2);
+    CHECK(source.RequestSamples(nullptr,2,42,pending)==MMS_E_ARGUMENT);
+    CHECK(source.RequestSamples(times,2,0,pending)==MMS_E_ARGUMENT);
+    CHECK(source.RequestSamples(times,3,42,pending)==MMS_E_MEMORY);
+    CHECK(source.RequestSamples(times,2,42,pending,{0,0,MMS_SAMPLE_CACHED_STATE})==MMS_E_UNSUPPORTED);
+    CHECK(source.RequestSamples(times,2,42,pending,{0,9000})==MMS_E_ARGUMENT);
+    CHECK(!pending&&!f.calls[SubmitJob]);
+    f.results[SubmitJob]=MMS_E_STALE;CHECK(source.RequestSamples(times,2,42,pending)==MMS_E_STALE&&!pending);
+    f.results[SubmitJob]=MMS_OK;f.bad[SubmitJob]=1;
+    CHECK(source.RequestSamples(times,2,42,pending)==MMS_E_FAILED&&!pending&&!f.calls[FreeJob]);
+    f.bad[SubmitJob]=0;CHECK(source.RequestSamples(times,2,42,pending,{16384,4096})==MMS_OK);
+    CHECK(source.RequestSamples(times,2,43,pending)==MMS_E_BUSY&&pending.get()==f.job);
+    const auto& q=f.request;
+    CHECK(Same(q.h,H<MmsSampleRequestV1>())&&q.source==source.get()&&q.expectedSourceRevision==77&&q.requestId==42);
+    CHECK(q.times.data==times&&q.times.count==2&&q.times.recordVersion==1&&q.times.stride==sizeof(MmsSampleTimeV1));
+    CHECK(q.channels==MMS_EVALUATION_SCENE_SKELETON&&q.stage==MMS_SAMPLE_STAGE_ANIMATION&&q.physicsPolicy==MMS_SAMPLE_NO_PHYSICS);
+    CHECK(!q.flags&&q.maximumBytes==16384&&q.maxWorkspaceBytes==4096);
+    CHECK(source.Release()==MMS_OK&&f.Live()==0);
+
+    stage="sample results";
+    sdk::EvaluationSampleJob job(std::move(pending));
+    auto info=Poison<MmsSampleJobInfoV1>();
+    CHECK(!pending&&job.get()==f.job&&pending.Query(info)==MMS_E_NOT_READY&&pending.Release()==MMS_OK&&!f.calls[FreeJob]);
+    for(int fault:{4,5}){f.bad[QueryJob]=fault;CHECK(job.Query(info)==MMS_E_FAILED&&Unchanged(info));}
+    f.bad[QueryJob]=0;CHECK(job.Query(info)==MMS_OK&&info.state==MMS_SAMPLE_QUEUED&&info.requestId==42);
+    sdk::EvaluationSampleResult row;row.sampleId=99;
+    const auto before=f.calls[Release];
+    CHECK(job.Read(0,row)==MMS_E_NOT_READY&&row.sampleId==99&&!row.frame&&f.calls[Release]==before);
+    CHECK(job.Read(2,row)==MMS_E_ARGUMENT&&row.sampleId==99);
+    f.info.state=MMS_SAMPLE_COMPLETE;f.info.completed=2;f.info.succeeded=1;
+    CHECK(job.Query(info)==MMS_OK&&info.completed==2&&info.succeeded==1);
+    CHECK(job.Read(1,row)==MMS_OK&&row.sampleId==102&&row.status==MMS_E_ARGUMENT&&!row.frame&&row.time.numerator==-1);
+    for(int fault:{1,4,5}){
+        f.bad[ReadItem]=fault;
+        CHECK(job.Read(0,row)==(fault==1?MMS_E_VERSION:MMS_E_FAILED));
+        CHECK(row.sampleId==102&&row.time.numerator==-1&&row.status==MMS_E_ARGUMENT&&!row.frame&&f.Live()==0);
+    }
+    CHECK(f.calls[Release]==before+3);
+    f.bad[ReadItem]=0;CHECK(job.Read(0,row)==MMS_OK&&row.frame&&row.sampleId==101&&row.status==MMS_OK);
+    CHECK(row.physicsPolicy==MMS_SAMPLE_NO_PHYSICS&&row.time.denominator==30);
+    const auto issued=row.frame.get();CHECK(job.Read(1,row)==MMS_E_BUSY&&row.frame.get()==issued);
+    sdk::EvaluationSceneFrame frame(std::move(row.frame));
+    CHECK(job.Cancel()==MMS_OK&&job&&job.Query(info)==MMS_OK&&info.state==MMS_SAMPLE_CANCELLED);
+    CHECK(job.Read(0,row)==MMS_E_CANCELLED&&!row.frame&&row.sampleId==101);
+    f.throws[FreeJob]=1;CHECK(job.Release()==MMS_E_MEMORY&&job.get()==f.job);
+    f.throws[FreeJob]=0;CHECK(job.Release()==MMS_OK&&!job&&!f.job&&f.calls[FreeJob]==2);
+    MmsEvaluationFrameInfoV1 details{};
+    CHECK(frame.Info(details)==MMS_OK&&details.captureId==info.captureId&&details.time.denominator==30);
+    CHECK(frame.Release()==MMS_OK&&f.lastReleased==issued&&!f.Live());
+
+    stage="signed sample ownership";
+    sdk::EvaluationSignedSceneServices signedService;
+    CHECK(sdk::EvaluationSignedSceneServices::Query(f.Host(),signedService)==MMS_OK&&signedService.Capture(source)==MMS_OK);
+    {
+        sdk::EvaluationSampleJob scoped;
+        CHECK(source.RequestSamples(times+1,1,43,scoped)==MMS_OK&&source.Release()==MMS_OK);
+        f.info.state=MMS_SAMPLE_COMPLETE;f.info.completed=f.info.succeeded=1;
+        CHECK(scoped.Read(0,row)==MMS_OK&&row.status==MMS_OK&&row.sampleId==102);
+    }
+    CHECK(!f.job&&f.calls[FreeJob]==3&&row.frame.Info(details)==MMS_OK&&details.time.numerator==-1);
+    CHECK(row.frame.Release()==MMS_OK&&!f.Live());
+}
 } // namespace
 int main(){
-    try{Negotiation();Ownership();FailedReads();FailedOwnership();ReleaseAndTransfer();ThreadAuthority();MeshSdk();MaterialSdk();}
+    try{Negotiation();Ownership();FailedReads();FailedOwnership();ReleaseAndTransfer();ThreadAuthority();MeshSdk();MaterialSdk();SampleSdk();}
     catch(const std::exception& error){failAfter=-1;std::fprintf(stderr,"EXCEPTION %s: %s\n",stage,error.what());return 1;}
     catch(...){failAfter=-1;std::fprintf(stderr,"EXCEPTION %s\n",stage);return 1;}
     std::printf("evaluation_cpp_sdk_tests: %u checks passed\n",checks);return 0;

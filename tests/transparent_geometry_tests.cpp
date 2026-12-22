@@ -4,22 +4,20 @@
 // Contract under test (include/mikumikustudio/transparent_geometry.hpp and
 // TransparentSortPrecision from view_options.hpp):
 //
-//   * High orders whole faces by their centre depth, far to near, and
-//     breaks an equal depth by ordinal.
-//   * Standard orders the same depth key with 64 counting buckets; Low uses 16.
-//     Both process far-to-near buckets in one
-//     pass. A deeper face can never follow a shallower one that sits in another
+//   * Maximum with splitting disabled orders whole faces by projected centre
+//     depth, far to near, and breaks an equal depth by ordinal.
+//   * Low, Standard and High use 16, 64 and 256 stable counting buckets.
+//     These fixtures omit linear depth to exercise the projected-depth fallback.
+//     A deeper face can never follow a shallower one that sits in another
 //     bucket, but faces sharing a bucket keep the input order, so a nearer face
 //     may well precede a farther one.
 //   * All three lower tiers only reorder: every valid input face comes back
 //     exactly once with all of its vertex components unchanged.
-//   * Only Maximum may split; the splitting regressions below run at
-//     Maximum, which carries the BSP budget the retired VeryHigh tier used to
-//     carry, so their geometry coverage is unchanged.
-//   * Order() returns fragments back-to-front. A fragment earlier in the
+//   * Native Maximum may split and returns fragments back-to-front.
+//     A fragment earlier in the
 //     result is farther from the camera (larger NDC z) and is drawn first, so
 //     at any one screen point the depth along the result never increases.
-//   * The input vector is the single sequence across all draws and models.
+//   * These fixtures have one object with multiple draws in authored order.
 //     Coplanar faces have no depth order at all and keep that sequence.
 //   * Fragments produced by splitting carry the draw/ordinal of the triangle
 //     they came from, and every input triangle keeps appearing.
@@ -563,7 +561,7 @@ void TestPerspectiveInterpolation() {
 // Inside one level all depths are equal, so those faces share a bucket and must
 // keep the input order. The ordinals inside a level descend while the input
 // order ascends, which tells the stable bucket order apart from the ordinal
-// tie-break the Standard tier applies to equal depths.
+// tie-break that whole-face Maximum applies to equal depths.
 //
 // Draws are 100 + k, so a single draw spans all eight levels: an order that is
 // only correct inside one draw cannot pass the checks below.
@@ -629,7 +627,7 @@ void TestStandardBucketOrderAcrossDraws() {
 }
 
 // ---------------------------------------------------------------------------
-// High: per-triangle depth, ordinal breaks an equal depth.
+// Whole-face Maximum: per-triangle depth, ordinal breaks an equal depth.
 // ---------------------------------------------------------------------------
 // Five faces in three depth groups. The input order disagrees with both the
 // depth order and the ordinal order, so sorting by input order, or ignoring the
@@ -640,7 +638,7 @@ void TestStandardBucketOrderAcrossDraws() {
 //   near  depth 0.0  : ordinals 7, 2  -> 2 before 7
 //
 // Expected: deep(3), deep(9), mid(5), near(2), near(7).
-void TestHighDepthOrderAndOrdinalTies() {
+void TestMaximumDepthOrderAndOrdinalTies() {
     const double kDeep = 0.5, kMid = 0.25, kNear = 0.0;  // on all three vertices
     Triangle d9 = MakeTriangle(MakeVertex(-0.9, -0.9, kDeep, 1.0),
                                MakeVertex(-0.1, -0.9, kDeep, 1.0),
@@ -660,51 +658,52 @@ void TestHighDepthOrderAndOrdinalTies() {
     std::vector<Triangle> input{d9, n7, m5, d3, n2};
 
     Statistics stats;
-    const std::vector<Triangle> out = Order(input, TransparentSortPrecision::High, stats);
+    const auto out = Order(input, TransparentSortPrecision::Maximum, stats, true, false);
 
-    Check(stats.splitCount == 0, "high: High must not split a face");
-    Check(out.size() == input.size(), "high: no face may be added or lost");
-    Check(stats.bucketCount == 0, "high: High uses no counting bucket");
-    CheckExactReorder(input, out, "high: every face and vertex survives exactly once");
+    Check(stats.splitCount == 0, "whole Maximum: splitting is disabled");
+    Check(out.size() == input.size(), "whole Maximum: no face may be added or lost");
+    Check(stats.bucketCount == 0, "whole Maximum: no counting bucket");
+    CheckExactReorder(input, out, "whole Maximum: every face and vertex survives exactly once");
 
     const std::uint32_t expected[5] = {3, 9, 5, 2, 7};
     for (int i = 0; i < 5; ++i) {
         Check(i < static_cast<int>(out.size()) &&
                   out[static_cast<std::size_t>(i)].ordinal == expected[i],
-              "high: depth order with the ordinal tie-break");
+              "whole Maximum: depth order with the ordinal tie-break");
     }
-    Check(Inversions(out) == 0, "high: no inversion at all");
+    Check(Inversions(out) == 0, "whole Maximum: no inversion at all");
 
-    // Standard reuses the same depth key but not the tie-break: inside one depth
-    // group it keeps the input order, so the two tiers must disagree here.
-    Statistics standardStats;
-    const std::vector<Triangle> standard = Order(input, TransparentSortPrecision::Standard, standardStats);
-    const std::uint32_t standardExpected[5] = {9, 3, 5, 7, 2};
-    for (int i = 0; i < 5; ++i) {
-        Check(i < static_cast<int>(standard.size()) &&
-                  standard[static_cast<std::size_t>(i)].ordinal == standardExpected[i],
-              "high: Standard keeps the input order inside a depth group");
+    // Every bucket tier keeps the input order inside each depth group.
+    const std::uint32_t stableExpected[5] = {9, 3, 5, 7, 2};
+    for (auto tier : {TransparentSortPrecision::Low, TransparentSortPrecision::Standard, TransparentSortPrecision::High}) {
+        Statistics bucketStats;
+        const auto stable = Order(input, tier, bucketStats, true);
+        Check(bucketStats.bucketCount == 3 && !bucketStats.splitCount, "ties: three occupied depth buckets");
+        CheckExactReorder(input, stable, "ties: all whole faces survive bucket ordering");
+        for (int i = 0; i < 5; ++i) {
+            Check(i < static_cast<int>(stable.size()) &&
+                      stable[static_cast<std::size_t>(i)].ordinal == stableExpected[i],
+                  "ties: bucket order stays stable within a depth group");
+        }
+        bool same = out.size() == stable.size();
+        for (std::size_t i = 0; same && i < out.size(); ++i) same = SameTag(out[i], stable[i]);
+        Check(!same, "ties: stable buckets and whole Maximum must differ on this input");
     }
-    bool same = out.size() == standard.size();
-    for (std::size_t i = 0; same && i < out.size(); ++i) same = SameTag(out[i], standard[i]);
-    Check(!same, "high: Standard and High must not agree on this input");
 }
 
 // ---------------------------------------------------------------------------
-// Standard: an inversion inside one bucket, which High never produces.
+// Inversions inside stable buckets compared with whole-face Maximum.
 // ---------------------------------------------------------------------------
 // Two anchors fix the depth span at exactly [0, 1]: the far anchor has depth 1
-// (one vertex at z = 1, two at z = 0) and the near anchor depth 0. One bucket is
-// therefore 1/64 = 0.015625 wide. Sixty-five cluster faces carry the depths
+// (one vertex at z = 1, two at z = 0) and the near anchor depth 0. The finest
+// bucket is 1/256 wide. Sixty-five cluster faces carry the depths
 // 0.5 + j*1e-9 for j = 0..64, a range of 6.4e-8, far less than one bucket: the
 // whole cluster fits in at most two buckets, so at least 33 of its faces end up
 // in the same one. The cluster is written nearest first.
 //
-// High sorts by depth, so its result descends and holds no inversion. Standard
-// keeps the input order inside a bucket, so that bucket emits its cluster faces
-// nearest first: the result must contain a nearer-before-farther pair and it
-// cannot equal High's.
-void TestStandardBucketInversionVersusHigh() {
+// Whole-face Maximum sorts by depth. Each bucket tier emits its cluster faces
+// nearest first, producing at least one nearer-before-farther pair.
+void TestBucketInversionVersusMaximum() {
     const int kCluster = 65;
     std::vector<Triangle> input;
     // Far anchor: depth = 1 + 0 + 0, the span maximum.
@@ -724,26 +723,26 @@ void TestStandardBucketInversionVersusHigh() {
                                  MakeVertex(0.2, -0.5, 0.0, 1.0),
                                  MakeVertex(-0.5, 0.2, 0.0, 1.0), 3, 2));
 
-    Statistics standardStats, highStats;
-    const std::vector<Triangle> standard = Order(input, TransparentSortPrecision::Standard, standardStats);
-    const std::vector<Triangle> high =
-        Order(input, TransparentSortPrecision::High, highStats);
+    Statistics exactStats;
+    const auto exact = Order(input, TransparentSortPrecision::Maximum, exactStats, true, false);
+    Check(!exactStats.splitCount && !exactStats.bucketCount, "inversion: whole Maximum uses no splits or buckets");
+    CheckExactReorder(input, exact, "inversion: whole Maximum preserves every face and vertex");
+    Check(Inversions(exact) == 0, "inversion: whole Maximum never inverts depth");
 
-    Check(standardStats.splitCount == 0, "standard-inversion: Standard must not split a face");
-    Check(highStats.splitCount == 0, "standard-inversion: High must not split a face");
-    Check(standard.size() == input.size(), "standard-inversion: no face may be added or lost");
-    CheckExactReorder(input, standard, "standard-inversion: every face and vertex survives exactly once");
+    for (auto tier : {TransparentSortPrecision::Low, TransparentSortPrecision::Standard, TransparentSortPrecision::High}) {
+        Statistics stats;
+        const auto stable = Order(input, tier, stats, true);
+        Check(!stats.splitCount, "inversion: bucket ordering must not split a face");
+        Check(stable.size() == input.size(), "inversion: no face may be added or lost");
+        CheckExactReorder(input, stable, "inversion: every face and vertex survives exactly once");
+        Check(!stable.empty() && stable.front().ordinal == 1, "inversion: the far anchor comes first");
+        Check(!stable.empty() && stable.back().ordinal == 2, "inversion: the near anchor comes last");
+        Check(Inversions(stable) > 0, "inversion: a nearer face may precede a farther one");
 
-    // The anchors sit far outside the cluster's range, so they must bracket it.
-    Check(!standard.empty() && standard.front().ordinal == 1, "standard-inversion: the far anchor comes first");
-    Check(!standard.empty() && standard.back().ordinal == 2, "standard-inversion: the near anchor comes last");
-
-    Check(Inversions(standard) > 0, "standard-inversion: a nearer face may precede a farther one");
-    Check(Inversions(high) == 0, "standard-inversion: High never inverts depth");
-
-    bool same = standard.size() == high.size();
-    for (std::size_t i = 0; same && i < standard.size(); ++i) same = SameTag(standard[i], high[i]);
-    Check(!same, "standard-inversion: Standard and High must differ");
+        bool same = stable.size() == exact.size();
+        for (std::size_t i = 0; same && i < stable.size(); ++i) same = SameTag(stable[i], exact[i]);
+        Check(!same, "inversion: bucket tiers and whole Maximum must differ");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -946,9 +945,10 @@ void TestLowerStrengths() {
     const auto low = Order(input, TransparentSortPrecision::Low, lowStats);
     const auto standard = Order(input, TransparentSortPrecision::Standard, standardStats);
     const auto high = Order(input, TransparentSortPrecision::High, highStats);
-    Check(lowStats.bucketCount == 16 && standardStats.bucketCount == 64 && highStats.bucketCount == 0,
-          "lower strengths: 16 buckets, 64 buckets, whole-face stable depth sort");
-    Check(low[0].ordinal == 60 && low[1].ordinal == 61 &&
+    Check(lowStats.bucketCount == 16 && standardStats.bucketCount == 64 && highStats.bucketCount == 64,
+          "lower strengths: 64 distinct depths occupy 16, 64 and 64 buckets");
+    Check(low.size() >= 2 && standard.size() >= 2 && !high.empty() &&
+          low[0].ordinal == 60 && low[1].ordinal == 61 &&
           standard[0].ordinal == 63 && standard[1].ordinal == 62 && high[0].ordinal == 63,
           "lower strengths: coarse bucket keeps source order while finer sort separates depths");
     for (const auto* result : {&low, &standard, &high})
@@ -966,8 +966,8 @@ int main() {
     TestCyclicOcclusionRing();
     TestPerspectiveInterpolation();
     TestStandardBucketOrderAcrossDraws();
-    TestHighDepthOrderAndOrdinalTies();
-    TestStandardBucketInversionVersusHigh();
+    TestMaximumDepthOrderAndOrdinalTies();
+    TestBucketInversionVersusMaximum();
     TestStandardDegenerateAndNonFiniteInputs();
     if (failures) {
         std::fprintf(stderr, "%d failures\n", failures);

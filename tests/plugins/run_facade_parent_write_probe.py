@@ -25,6 +25,7 @@ import psutil
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
+from legacy_mmd_cache import is_mme_generation
 from private_ui_desktop import gui_test_host, private_desktop, thread_desktop_name
 from facade_parent_key_evidence import compare_captures
 from run_accessory_motion_probe import FIXTURES, generate
@@ -512,7 +513,7 @@ def mapped_modules(process, install, inputs):
         checked[name] = dict(path=str(found[0]), sha256=digest(found[0]))
     effects = [path for path in paths if path.name.casefold() == "mmeffect.dll"]
     expected, changes = expected_mme_image(inputs["MMEffect.dll"]["path"])
-    if len(effects) != 1 or not effects[0].is_relative_to(install / "cache/plugins/legacy_mme") or effects[0].read_bytes() != expected:
+    if len(effects) != 1 or not is_mme_generation(install, effects[0].parent) or effects[0].read_bytes() != expected:
         raise RuntimeError(f"Pinned original MME was not mapped with exactly the permitted import rewrite: {effects}")
     checked["MMEffect.dll"] = dict(path=str(effects[0]), sha256=digest(effects[0]),
         originalSourceSha256=ORIGINAL_MME_SHA256, exactImportRewriteVerified=True, rewrittenRanges=changes)

@@ -42,6 +42,15 @@ void CheckRejected(NativeLoader& loader, const fs::path& provider, const fs::pat
     Check(!Attached(), "DllMain ran before PE rejection");
     Check(!GetModuleHandleW(entry.filename().c_str()), "rejected entry remains loaded");
     Check(!GetModuleHandleW(provider.filename().c_str()), "provider was left loaded by rejection");
+    auto automatic = Entry(entry);
+    automatic.major = 0;
+    automatic.legacyProfile = "mmd_plugin_auto";
+    rejected = false;
+    try { loader.Load(automatic, {}, provider); }
+    catch (const std::invalid_argument& error) {
+        rejected = std::string_view(error.what()) == "legacy MMDPlugin missing direct export destroy3";
+    }
+    Check(rejected && !Attached(), "automatic discovery must not accept a forwarded destroy3");
 }
 } // namespace
 
@@ -68,8 +77,15 @@ int wmain(int argc, wchar_t** argv) {
             }
             Check(rejected && !Attached(), "ABI 2 must not use ABI 3 factories or run DllMain");
         }
-        CheckRejected(loader, provider, fs::absolute(argv[3]));
         CheckRejected(loader, provider, fs::absolute(argv[4]));
+        const auto missing = fs::absolute(argv[3]);
+        {
+            const auto loaded = loader.Load(Entry(missing), {}, provider);
+            Check(loaded.entry && Attached() && GetProcAddress(loaded.entry, "create3") &&
+                  !GetProcAddress(loaded.entry, "destroy3"), "ABI 3 single factory without destroy3");
+        }
+        Check(!GetModuleHandleW(missing.filename().c_str()), "preflight without construction must not retain code");
+        SetEnvironmentVariableW(attachMarker, nullptr);
         {
             const auto loaded = loader.Load(Entry(direct), {}, provider);
             Check(loaded.entry && Attached(), "direct exports did not load or fixture marker failed");

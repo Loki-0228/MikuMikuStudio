@@ -1,6 +1,7 @@
 #include "../src/plugins/native_vmd_source.hpp"
 namespace {
 struct VmdAccessoryFixture:GlobalPasteFixture {
+    plugins::NativePoseTestBinding binding{*app,history};
     mdl::AccessoryRecord second{};
     VmdAccessoryFixture(){
         std::memcpy(accessory.name,"same",5);accessory.order=2;

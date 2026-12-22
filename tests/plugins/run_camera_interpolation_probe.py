@@ -12,7 +12,10 @@ from run_geometry_probe import accessory
 
 
 def main():
-    binary, plugin, output = [Path(value).resolve() for value in sys.argv[1:]]
+    binary, plugin, output = [Path(value).resolve() for value in sys.argv[1:4]]
+    private = sys.argv[4:] == ["--private-desktop"]
+    if sys.argv[4:] and not private:
+        raise ValueError("unknown desktop option")
     output.mkdir(exist_ok=False)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from pmd_selection_fixtures import make_fixture
@@ -45,14 +48,23 @@ def main():
         startup = subprocess.STARTUPINFO()
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = 0
-        with (root / "result.log").open("w", encoding="utf-8") as log:
-            result = subprocess.run([str(root / filename), "--camera-interpolation-only"], cwd=root, env=env,
-                                    startupinfo=startup, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+        command = [str(root / filename), "--camera-interpolation-only"]
+        if private:
+            from private_ui_desktop import gui_test_host, private_desktop
+            with private_desktop() as desktop:
+                command.extend(["--test-ui=isolated", "--test-desktop=" + desktop])
+                with gui_test_host(command, root, desktop, env, root / "result.log", allow_windowless_exit=True) as process:
+                    exit_code = process.wait(180)
+        else:
+            with (root / "result.log").open("w", encoding="utf-8") as log:
+                exit_code = subprocess.run(command, cwd=root, env=env, startupinfo=startup, stdout=log,
+                                           stderr=subprocess.STDOUT, timeout=180).returncode
         text = (root / "result.log").read_text(encoding="utf-8", errors="replace")
         print(kind, text)
         unchanged = all(path.is_file() and digest(path) == before[str(path)] for path in (model, obj))
         marker = "PASS actual camera 431/432, six channels/all, real DLL mixed undo/redo, no-op and blocked requests"
-        report["cases"].append({"kind": kind, "name": filename, "exitCode": result.returncode,
+        report["cases"].append({"kind": kind, "name": filename, "exitCode": exit_code,
+                                "desktop": desktop if private else None,
                                 "fixturesUnchanged": unchanged, "completed": marker in text,
                                 "modelSha256": before[str(model)], "accessorySha256": before[str(obj)]})
         (output / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")

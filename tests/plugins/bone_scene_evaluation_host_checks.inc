@@ -9,6 +9,7 @@ namespace mikumikustudio { bool UpdateModelVertexBuffersCpu(MMDApp*, unsigned ch
 // Include after bone_evaluation_host_checks.inc. Its native fresh-basis helper
 // and deep source/history proofs are shared; the scene oracle below is native.
 #if !MMD_ORIGINAL_PROFILE
+#include "../../src/plugins/native_bone_registration.hpp"
 namespace bone_scene_evaluation_probe {
 namespace {
 using Poses=bone_evaluation_probe::Poses;
@@ -174,6 +175,7 @@ struct Proof {
     explicit Proof(MMDApp* value):app(value) {for(unsigned i=0;i<3;++i){models[i]=std::make_unique<bone_evaluation_probe::Proof>(app,app->ModelSlot(i));payloads[i]=DisplayBytes(*mdl::Mdl(app->ModelSlot(i)));}}
     void Verify()const{for(unsigned i=0;i<3;++i){models[i]->Verify();Check(payloads[i]==DisplayBytes(*mdl::Mdl(app->ModelSlot(i))),"scene capture preserves every nested display key payload");}}
 };
+#include "bone_scene_samples_host_checks.inc"
 void Seed(MMDApp* app) {
     for(unsigned slot=0;slot<3;++slot) {
         auto* raw=app->ModelSlot(slot);bone_evaluation_probe::Seed(raw);auto& m=*mdl::Mdl(raw);
@@ -220,6 +222,7 @@ void Run(MMDApp* app) {
         "real target motion changes consumer and transitive dependent skinned vertices");
     for(unsigned slot=0;slot<3;++slot){bone_scale::RestoreTransforms(app->ModelSlot(slot));mdl::Mdl(app->ModelSlot(slot))->boneTable[0].trans[0]=123;}
     app->CurrentFrame()=0;app->SceneModified()=0;
+    CheckSampleJobs(app,original,edited,key);
     // Current time is inactive: nevertheless every future reference is validated.
     auto& future=mdl::Mdl(app->ModelSlot(0))->displayKeys[2].selectorStates[0];const auto futureSaved=future;
     for(const auto invalid:{mdl::BoneReference{99,0},mdl::BoneReference{1,100000}}){future=invalid;bool rejected=false;

@@ -237,6 +237,15 @@ LRESULT CALLBACK ShortcutOwner(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT
 }
 bool saveShortcutEdit = false;
 unsigned editorTicks = 0;
+constexpr WORD altRight = MAKEWORD(VK_RBUTTON, HOTKEYF_ALT);
+constexpr WORD ctrlRight = MAKEWORD(VK_RBUTTON, HOTKEYF_CONTROL);
+std::size_t SurfacePickRow() {
+    const auto& actions = shortcut_settings::EditableActions();
+    for (std::size_t i = 0; i < actions.size(); ++i)
+        if (std::strcmp(actions[i].id, "viewport.surfacePick") == 0) return i;
+    Check(false, "surface pick is an editable action");
+    return actions.size();
+}
 VOID CALLBACK EditShortcut(HWND, UINT, UINT_PTR timer, DWORD) {
     Check(++editorTicks < 150, "shortcut editor opens within timeout");
     HWND dialog = nullptr;
@@ -256,6 +265,32 @@ VOID CALLBACK EditShortcut(HWND, UINT, UINT_PTR timer, DWORD) {
     Check(SendDlgItemMessageW(dialog,102,HKM_GETHOTKEY,0,0) == VK_F7,
           "switching actions presents the imported chord");
     SendDlgItemMessageW(dialog,102,HKM_SETHOTKEY,VK_F6,0);
+    SendMessageW(actions,LB_SETCURSEL,SurfacePickRow(),0);
+    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(101,LBN_SELCHANGE),reinterpret_cast<LPARAM>(actions));
+    const auto mouse = GetDlgItem(dialog,103);
+    const auto selected = SendMessageW(mouse,CB_GETCURSEL,0,0);
+    Check(mouse && selected != CB_ERR && SendMessageW(mouse,CB_GETITEMDATA,selected,0) == altRight,
+          "surface picker loads the default mouse chord after a legacy import or cancel");
+    int replacement = -1;
+    bool hasShiftLeft = false;
+    int f8Left = -1;
+    const auto count = SendMessageW(mouse,CB_GETCOUNT,0,0);
+    for (int i = 0; i < count; ++i) {
+        const auto chord = SendMessageW(mouse,CB_GETITEMDATA,i,0);
+        if (chord == ctrlRight) replacement = i;
+        if (chord == MAKEWORD(VK_LBUTTON,HOTKEYF_SHIFT)) hasShiftLeft = true;
+        if (chord == MAKEWORD(VK_LBUTTON,VK_F8)) f8Left = i;
+    }
+    Check(hasShiftLeft && f8Left >= 0, "modified left clicks and function-key left clicks are available");
+    SendMessageW(mouse,CB_SETCURSEL,f8Left,0);
+    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(103,CBN_SELCHANGE),reinterpret_cast<LPARAM>(mouse));
+    wchar_t hint[256]{};
+    GetDlgItemTextW(dialog,112,hint,256);
+    Check(std::wstring(hint).find(shortcut_settings::EditableActions()[0].label[0]) != std::wstring::npos,
+          "F8+click names the existing F8 front view action before saving");
+    Check(replacement >= 0 && SendMessageW(mouse,CB_SETCURSEL,replacement,0) == replacement,
+          "select Ctrl+right click in the real mouse shortcut list");
+    SendMessageW(dialog,WM_COMMAND,MAKEWPARAM(103,CBN_SELCHANGE),reinterpret_cast<LPARAM>(mouse));
     Check(PostMessageW(dialog,WM_COMMAND,saveShortcutEdit ? IDOK : IDCANCEL,0)!=FALSE,
           "queue editor confirmation through its modal message loop");
 }
@@ -266,7 +301,8 @@ void ShortcutChecks(const fs::path& directory) {
     const auto& defaults=exported.At("bindings");
     Check(defaults.object.size()==shortcut_settings::EditableActions().size() &&
           defaults.At("view.front").UInt()==0 && defaults.At("view.axis").UInt()==0 &&
-          defaults.At("edit.undo").UInt()==0,"every catalog action is exported unbound by default");
+          defaults.At("edit.undo").UInt()==0 && defaults.At("viewport.surfacePick").UInt()==altRight,
+          "default export includes Alt+right click and unbound button actions");
     Check(shortcut_settings::EditableActions().size() >= 28 &&
           shortcut_settings::FixedShortcuts().size() >= 44,"settings expose the complete keyboard map");
     Check(shortcut_settings::EditableActions()[6].command == 557 &&
@@ -279,6 +315,19 @@ void ShortcutChecks(const fs::path& directory) {
     Check(!shortcut_settings::ValidSection(R"({"view.front":632,"view.back":632})"),"duplicate Ctrl+F9 rejected");
     Check(!shortcut_settings::ValidSection(R"({"view.front":583})"),"existing Ctrl+G is unavailable");
     Check(!shortcut_settings::ValidSection(R"({"view.front":"118"})"),"incorrect type rejected");
+    Check(!shortcut_settings::ValidSection(R"({"viewport.surfacePick":2})"),
+          "surface pick cannot take over an unmodified right click");
+    Check(!shortcut_settings::ValidSection(R"({"view.front":514})"),
+          "button actions cannot claim Ctrl+right click");
+    const auto f8Left = std::to_string(MAKEWORD(VK_LBUTTON,VK_F8));
+    Check(!shortcut_settings::ValidSection(R"({"view.front":119,"viewport.surfacePick":)" + f8Left + "}"),
+          "F8 on key down conflicts with F8 held for a click");
+    Check(shortcut_settings::ValidSection(R"({"view.front":631,"viewport.surfacePick":)" + f8Left + "}"),
+          "Ctrl+F8 and unmodified F8 held for a click remain distinct");
+    Check(!shortcut_settings::ValidSection(R"({"viewport.surfacePick":)" +
+          std::to_string(MAKEWORD(VK_RBUTTON,VK_F8)) + "}"), "function key requires left click");
+    Check(!shortcut_settings::ValidSection(R"({"viewport.surfacePick":)" +
+          std::to_string(MAKEWORD(VK_LBUTTON,VK_F10)) + "}"), "F10 is reserved for menus");
     Check(system_settings::WriteSection("shortcuts",R"({"futureField":{"preserve":42}})")==system_settings::Result::Ok,
           "seed a forward-compatible section member");
     auto write=[&](const char* json) {
@@ -286,6 +335,8 @@ void ShortcutChecks(const fs::path& directory) {
     };
     write(R"({"format":"mms-shortcuts","version":1,"bindings":{"view.front":119,"view.axis":118}})");
     Check(shortcut_settings::TransferFile(profile,true),"import two distinct assignments");
+    Check(shortcut_settings::EditableText(SurfacePickRow(),1).find(L"Alt+Right click") != std::wstring::npos,
+          "profiles predating surface pick use its default chord");
     Check(Section("shortcuts").At("futureField").At("preserve").UInt()==42,"preserve unknown local members");
     auto before=Bytes();
     write(R"({"format":"mms-shortcuts","version":1,"bindings":{"view.front":119,"view.back":119}})");
@@ -317,12 +368,51 @@ void ShortcutChecks(const fs::path& directory) {
         KillTimer(nullptr,timer);
         Check(Section("shortcuts").At("view.axis").UInt()==(save ? VK_F6 : VK_F7),
               "save persists the edit and cancel discards it");
+        const auto expected = save ? ctrlRight : altRight;
+        Check(Section("shortcuts").At("viewport.surfacePick").UInt() == expected &&
+              shortcut_settings::SurfacePickChord() == expected,
+              "save and cancel keep the active surface pick chord in sync with disk");
+        shortcut_settings::Reload();
+        Check(shortcut_settings::SurfacePickChord() == expected &&
+              shortcut_settings::EditableText(SurfacePickRow(),1).find(save ? L"Ctrl+Right click" : L"Alt+Right click") != std::wstring::npos,
+              "reloading restores the saved surface pick chord and its settings row");
         std::printf("shortcut editor verified save=%d\n",save);
     }
     UnhookWindowsHookEx(guard);
     std::puts("shortcut editor guard removed");
     RemoveWindowSubclass(window,ShortcutOwner,1);
     DestroyWindow(window);
+    Check(shortcut_settings::TransferFile(profile,false) &&
+          plugins::Json::Parse(plugins::ReadFile(profile)).At("bindings").At("viewport.surfacePick").UInt() == ctrlRight,
+          "export includes the replacement surface pick chord");
+    Check(system_settings::WriteSection("shortcuts",R"({"viewport.surfacePick":1026})") == system_settings::Result::Ok,
+          "restore Alt+right click in the isolated section before reimport");
+    shortcut_settings::Reload();
+    Check(shortcut_settings::SurfacePickChord() == altRight && shortcut_settings::TransferFile(profile,true) &&
+          shortcut_settings::SurfacePickChord() == ctrlRight,
+          "import immediately reinstates the exported mouse chord");
+    before = Bytes();
+    write(R"({"format":"mms-shortcuts","version":1,"bindings":{"viewport.surfacePick":2}})");
+    Check(!shortcut_settings::TransferFile(profile,true) && Bytes() == before &&
+          shortcut_settings::SurfacePickChord() == ctrlRight,
+          "invalid surface pick import leaves both disk and the active chord untouched");
+    write(R"({"format":"mms-shortcuts","version":1,"bindings":{"viewport.surfacePick":30465}})");
+    Check(shortcut_settings::TransferFile(profile,true), "replace the F8 action with F8 plus left click");
+    test[VK_F8] = 0x80;
+    Check(GetKeyboardState(saved) && SetKeyboardState(test), "hold F8 on this thread");
+    msg.message = WM_KEYDOWN; msg.wParam = VK_F8; msg.lParam = 0;
+    shortcut_settings::ObserveFunctionKey(msg, true);
+    Check(!shortcut_settings::MatchesSurfacePick(VK_LBUTTON,MK_LBUTTON),
+          "a plugin that handled F8 owns that press");
+    msg.lParam = 1LL << 30;
+    shortcut_settings::ObserveFunctionKey(msg, false);
+    Check(!shortcut_settings::MatchesSurfacePick(VK_LBUTTON,MK_LBUTTON), "repeat cannot reclaim F8");
+    msg.lParam = 0;
+    shortcut_settings::ObserveFunctionKey(msg, false);
+    Check(shortcut_settings::MatchesSurfacePick(VK_LBUTTON,MK_LBUTTON) &&
+          !shortcut_settings::MatchesSurfacePick(VK_LBUTTON,MK_LBUTTON|MK_CONTROL),
+          "a new F8 press matches only an unmodified left click");
+    Check(SetKeyboardState(saved) != FALSE, "restore thread keyboard state after F8");
     std::printf("PASS shortcuts %u checks\n",checks);
 }
 

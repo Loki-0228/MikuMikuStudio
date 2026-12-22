@@ -13,6 +13,61 @@ using native_property_input_checks::FindField;
 using native_property_input_checks::Pump;
 constexpr const char* roots[]{"mms.sidebar.left.extensions", "mms.sidebar.right.extensions"};
 constexpr int sidebar = 171;
+void CheckWheelRouting(HWND area, HWND child) {
+    RECT bounds{};
+    CHECK(GetWindowRect(area,&bounds)&&bounds.right>bounds.left&&bounds.bottom>bounds.top);
+    const auto position=[&]{
+        SCROLLINFO info{sizeof(info),SIF_POS};
+        CHECK(GetScrollInfo(area,SB_VERT,&info));
+        return info.nPos;
+    };
+    const auto before=position();
+    CHECK(before>0);
+    const auto wheel=MAKEWPARAM(0,WHEEL_DELTA);
+    const POINT point{bounds.left+1,bounds.top+1};
+    const auto inside=MAKELPARAM(point.x,point.y);
+    SendMessageW(area,WM_MOUSEWHEEL,wheel,MAKELPARAM(bounds.right,bounds.top));
+    CHECK(position()==before);
+    SetCapture(child);
+    CHECK(GetCapture()==child);
+    SendMessageW(area,WM_MOUSEWHEEL,wheel,inside);
+    const auto during=position();
+    CHECK(ReleaseCapture()&&during==before);
+    // TB_LINEUP and SB_LINEUP share a code. A child notification must not
+    // scroll the workspace or a sidebar that owns its own native scrollbars.
+    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES};
+    CHECK(InitCommonControlsEx(&controls));
+    const auto instance=GetModuleHandleW(nullptr);
+    const auto vertical=CreateWindowExW(0,TRACKBAR_CLASSW,L"",WS_CHILD|TBS_VERT,
+        0,0,20,80,area,nullptr,instance,nullptr);
+    CHECK(vertical);
+    SendMessageW(area,WM_VSCROLL,TB_LINEUP,reinterpret_cast<LPARAM>(vertical));
+    CHECK(DestroyWindow(vertical));
+    CHECK(position()==before);
+    HWND popup=nullptr;
+    BOOL interactive=TRUE;
+    CHECK(GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),UOI_IO,
+        &interactive,sizeof(interactive),nullptr));
+    if(!interactive){
+        popup=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,
+            point.x-24,point.y-10,64,24,GetAncestor(area,GA_ROOT),nullptr,instance,nullptr);
+        CHECK(popup);
+        const auto slider=CreateWindowExW(0,TRACKBAR_CLASSW,L"",WS_CHILD|WS_VISIBLE,
+            0,0,64,24,popup,nullptr,instance,nullptr);
+        CHECK(slider&&SetWindowPos(popup,HWND_TOP,0,0,0,0,SWP_SHOWWINDOW|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE));
+        CHECK(!GetCapture()&&WindowFromPoint(point)==slider);
+        SendMessageW(area,WM_MOUSEWHEEL,wheel,inside);
+        const auto obscured=position();
+        ShowWindow(popup,SW_HIDE);
+        CHECK(obscured==before&&WindowFromPoint(point)!=slider);
+    }
+    SendMessageW(area,WM_MOUSEWHEEL,wheel,inside);
+    CHECK(position()==0);
+    if(popup){
+        CHECK(DestroyWindow(popup));
+        std::cout<<"PASS popup slider wheel isolation and hidden recovery\n";
+    }
+}
 RECT In(HWND parent, HWND child) {
     RECT rect{}; CHECK(GetWindowRect(child, &rect)); SetLastError(ERROR_SUCCESS);
     CHECK(MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&rect), 2) || GetLastError() == ERROR_SUCCESS);
@@ -237,7 +292,7 @@ void ScrollingAndIndependentColumns(){
         SendMessageW(f.Area(side),WM_VSCROLL,SB_LINEDOWN,0);SCROLLINFO after{sizeof(after),SIF_ALL};CHECK(GetScrollInfo(f.Area(side),SB_VERT,&after));
         CHECK(after.nPos>before.nPos&&In(f.window.value,f.wrappers[side]).top<current.top);const auto unmoved=In(f.window.value,f.wrappers[1-side]);CHECK(EqualRect(&other,&unmoved));
         CHECK(FindField(f.Area(side))==fields[side]&&f.AnyTarget(f.inputs[side]).target.instanceGeneration==(side?b:a).target.instanceGeneration);
-        SendMessageW(f.Area(side),WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),0);SCROLLINFO restored{sizeof(restored),SIF_POS};CHECK(GetScrollInfo(f.Area(side),SB_VERT,&restored)&&restored.nPos==before.nPos);
+        CheckWheelRouting(f.Area(side),fields[side]);
     }
     f.Pure();
 }

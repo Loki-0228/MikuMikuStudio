@@ -16,6 +16,40 @@ struct State {
 };
 State* active = nullptr;
 
+// A private desktop can return S_PRESENT_OCCLUDED for every DX9 Present.
+// Only the explicit readback run accepts those submissions. Keep the real
+// HRESULT, FPS counters and the normal visible-frame check unchanged.
+struct ReadbackProbe {
+    inline static decltype(&legacy_mmd_plugin::PresentEditorViewport) original = nullptr;
+    inline static std::uint64_t occluded = 0;
+    bool installed = false, initialized = false;
+
+    static HRESULT Observe(IDirect3DDevice9* device, const RECT& area, HWND window, MMDApp* app) noexcept {
+        const auto hr = original(device, area, window, app);
+        if (hr == S_PRESENT_OCCLUDED && app == g_Block && app && window == app->MainWindow() &&
+            app->frameRate.ready) ++occluded;
+        return hr;
+    }
+    void Install() {
+        const auto status = MH_Initialize();
+        initialized = status == MH_OK;
+        Check(initialized || status == MH_ERROR_ALREADY_INITIALIZED, "initialize DX9 readback observer");
+        void* target = reinterpret_cast<void*>(&legacy_mmd_plugin::PresentEditorViewport);
+        Check(MH_CreateHook(target, reinterpret_cast<void*>(&Observe), reinterpret_cast<void**>(&original)) == MH_OK &&
+              MH_EnableHook(target) == MH_OK, "observe the private DX9 editor presentation status");
+        installed = true;
+    }
+    ~ReadbackProbe() {
+        if (!installed) return;
+        void* target = reinterpret_cast<void*>(&legacy_mmd_plugin::PresentEditorViewport);
+        Check(MH_DisableHook(target) == MH_OK && MH_RemoveHook(target) == MH_OK, "restore DX9 Present");
+        if (initialized) Check(MH_Uninitialize() == MH_OK, "release DX9 readback observer");
+    }
+};
+std::uint64_t FrameCount(MMDApp* app) {
+    return app->frameRate.presentedFrames + ReadbackProbe::occluded;
+}
+
 void CheckDx9Image(const State& state) {
     const auto pixels = ReadGizmoPixels(state.app->Renderer()->device, state.sample);
     size_t marked = 0, black = 0;
@@ -31,7 +65,7 @@ void CheckDx9Image(const State& state) {
 
 void Expose(State& state, Phase next) {
     state.phase = next;
-    state.previousPresents = state.app->frameRate.presentedFrames;
+    state.previousPresents = FrameCount(state.app);
     state.deadline = GetTickCount64() + 10000;
     if (state.nativeDx12) {
         const HWND scene = dx12_delete_prompt::sceneWindow;
@@ -50,7 +84,7 @@ void CALLBACK ObserveVisibleDialog(HWND prompt, UINT, UINT_PTR, DWORD) {
     Check(IsWindowVisible(prompt) && !IsWindowEnabled(app->MainWindow()) && !app->SceneMutationInProgress(),
           "observe an open deletion confirmation while its owner is disabled");
     const auto filename = L"prompt-" + std::to_wstring(state.prompts);
-    const auto presented = app->frameRate.presentedFrames;
+    const auto presented = FrameCount(app);
     if (presented <= state.previousPresents) {
         if (GetTickCount64() < state.deadline) return;
         std::fprintf(stderr, "prompt=%u phase=%d presented=%llu before=%llu\n", state.prompts,
@@ -59,7 +93,7 @@ void CALLBACK ObserveVisibleDialog(HWND prompt, UINT, UINT_PTR, DWORD) {
               ? "opening the confirmation must naturally present before any test exposure"
               : "the production modal message loop must present following viewport exposure");
     }
-    std::printf("DELETE_PROMPT response=%u phase=%d natural presents=%llu -> %llu\n",
+    std::printf("DELETE_PROMPT response=%u phase=%d natural submissions=%llu -> %llu\n",
                 state.response, static_cast<int>(state.phase), state.previousPresents, presented);
     if (state.phase == Phase::FirstVisibleFrame) {
         // This timer runs after normal activation inside MessageBox's own loop.
@@ -97,7 +131,7 @@ LRESULT CALLBACK Observe(int code, WPARAM wp, LPARAM lp) {
             ++active->prompts;
             active->dialog = prompt;
             active->phase = Phase::FirstVisibleFrame;
-            active->previousPresents = active->app->frameRate.presentedFrames;
+            active->previousPresents = FrameCount(active->app);
             active->deadline = GetTickCount64() + 10000;
             Check(SetTimer(prompt, kProbeTimer, 50, ObserveVisibleDialog) != 0,
                   "observe the deletion confirmation from inside its message loop");
@@ -109,23 +143,25 @@ LRESULT CALLBACK Observe(int code, WPARAM wp, LPARAM lp) {
 }
 
 void WaitForEditorFrame(MMDApp* app) {
-    const auto before = app->frameRate.presentedFrames;
+    const auto before = FrameCount(app);
     const auto deadline = GetTickCount64() + 10000;
     Check(InvalidateRect(app->MainWindow(), &app->ViewportRect(), FALSE), "expose the enabled editor");
-    while (app->frameRate.presentedFrames <= before && GetTickCount64() < deadline) {
+    while (FrameCount(app) <= before && GetTickCount64() < deadline) {
         MSG message{};
         for (int count = 0; count < 16 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++count) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
         updates::SafePoint(app);
-        if (app->frameRate.presentedFrames <= before)
+        if (FrameCount(app) <= before)
             MsgWaitForMultipleObjects(0, nullptr, FALSE, 16, QS_ALLINPUT);
     }
-    Check(app->frameRate.presentedFrames > before, "enabled editor presents through its ordinary message pump");
+    Check(FrameCount(app) > before, "enabled editor presents through its ordinary message pump");
 }
-void Run(MMDApp* app, const wchar_t* path, bool nativeDx12 = false) {
+void Run(MMDApp* app, const wchar_t* path, bool nativeDx12 = false, bool readback = false) {
     Check(isolated_test_desktop::active, "display the real confirmation only on a private desktop");
+    ReadbackProbe probe;
+    if (readback) probe.Install();
     ShowWindow(app->MainWindow(),SW_SHOWNOACTIVATE);
     if (!nativeDx12) EnableD3D12Native(false);
     const bool accessory = std::filesystem::path(path).extension() == L".x";
@@ -217,6 +253,9 @@ void Run(MMDApp* app, const wchar_t* path, bool nativeDx12 = false) {
     SendMessageW(app->MainWindow(), WM_COMMAND, 400, 0);
     Check(object() == original, "undo after redo restores the same object");
     checkRestoredModel(L"after-second-undo.bmp");
-    std::printf("PASS %s delete prompt viewport and undo\n", accessory ? "accessory" : "model");
+    if (readback)
+        std::printf("DX9 occluded=%llu presented=%llu\n", ReadbackProbe::occluded, app->frameRate.presentedFrames);
+    std::printf("PASS %s delete prompt %s and undo\n", accessory ? "accessory" : "model",
+                readback ? "readback" : "viewport");
 }
 }

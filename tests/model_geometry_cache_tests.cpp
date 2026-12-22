@@ -530,7 +530,7 @@ void AllocationAndFreshHitCopy() {
         Check(failedAllocation&&!copy.Ready()&&!copy.ReleaseVertices()&&!copy.ReleaseIndices(),"failure in either fresh-array allocation leaves no half-ready HitCopy");}
     gc::HitCopy<mdl::PmxVertex> first(s,f.vertices),second(s,f.vertices);Check(first.Ready()&&second.Ready(),"fresh helper restores both complete arrays before handoff");
     std::unique_ptr<mdl::PmxVertex,gc::GeometryDelete> av(first.ReleaseVertices()),bv(second.ReleaseVertices());
-    std::unique_ptr<std::int32_t,gc::GeometryDelete> ai(first.ReleaseIndices()),bi(second.ReleaseIndices());
+    std::unique_ptr<std::int32_t,gc::IndexDelete> ai(first.ReleaseIndices()),bi(second.ReleaseIndices());
     Check(av&&bv&&ai&&bi&&av.get()!=bv.get()&&ai.get()!=bi.get(),"every HitCopy owns independently allocated mutable arrays");
     av.get()[0].position[0]=1234;ai.get()[0]=1234;
     Check(ref::ParsedFields(bv.get()[0],f.uv)==ref::ParsedFields(data.pmx[0],f.uv)&&bi.get()[0]==data.indices[0],"mutating one helper result cannot mutate another or the snapshot");

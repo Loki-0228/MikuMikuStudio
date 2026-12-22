@@ -1,9 +1,8 @@
 // Included after the scene fixtures; compiled against the actual reference SDK.
-// Synthetic layouts deliberately do not initialize a Manager or native Facade
-// client. Keep their capture explicit instead of weakening production service
-// requirements when a real plugin has not completed its native lifecycle.
-LegacySceneSession::Capture SyntheticSessionCapture(MMDApp& app) {
-    return [&app] {
+// Synthetic layouts do not require a native Facade client. Keep their capture
+// explicit instead of weakening production service requirements.
+LegacySceneSession::Capture SyntheticSessionCapture(MMDApp& app, LegacyMmdLayout layout = {}) {
+    return [&app, layout] {
         LegacyMemoryCapacities caps;
         for (unsigned slot = 0; slot < kModelSlotCount; ++slot) {
             if (const auto* model = mdl::Mdl(app.ModelSlot(slot)))
@@ -17,9 +16,258 @@ LegacySceneSession::Capture SyntheticSessionCapture(MMDApp& app) {
         caps.lightIdentity = mdl::KeyPoolIdentity(app.LightKeys());
         caps.shadow = mdl::KeyPoolCapacity(static_cast<mdl::SelfShadowKey*>(app.state.selfShadowKeyTrack));
         caps.gravity = mdl::KeyPoolCapacity(static_cast<mdl::GravityKey*>(app.state.gravityKeyTrack));
-        return std::make_unique<LegacySceneMemory>(app.state, caps, app.SceneGeneration(), app.SceneRevision(),
-            true, &app.SceneLight(), true);
+        const auto revision = app.SceneRevision();
+        return std::make_unique<LegacySceneMemory>(app.state, legacy_test::ModelMarks{app.state, revision, SceneObjectIdentity}.Bind(caps),
+            app.SceneGeneration(), revision, true, &app.SceneLight(), true, nullptr, layout);
     };
+}
+
+void SessionKeyboardInput() {
+    Scene f;
+    f.binding.reset();
+    auto& app = *f.app;
+    // Use the ordinary journal without loading plugins from the developer's installation.
+    const auto empty = std::filesystem::temp_directory_path() /
+        (L"mms-camera-input-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64())) / L"PLUGINS";
+    Check(!std::filesystem::exists(empty), "unexpected keyboard test package directory");
+    struct Runtime {
+        MMDApp* previous = g_Block;
+        HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, nullptr, nullptr);
+        std::wstring pluginsPath;
+        ~Runtime() {
+            plugins::Shutdown();
+            g_Block = previous;
+            if (window) DestroyWindow(window);
+            SetEnvironmentVariableW(L"MMS_PLUGIN_TEST_DIR", pluginsPath.empty() ? nullptr : pluginsPath.c_str());
+        }
+    } runtime;
+    const auto size = GetEnvironmentVariableW(L"MMS_PLUGIN_TEST_DIR", nullptr, 0);
+    if (size) {
+        runtime.pluginsPath.resize(size);
+        runtime.pluginsPath.resize(GetEnvironmentVariableW(L"MMS_PLUGIN_TEST_DIR", runtime.pluginsPath.data(), size));
+    }
+    Check(runtime.window && SetEnvironmentVariableW(L"MMS_PLUGIN_TEST_DIR", empty.c_str()), "isolate keyboard host");
+    app.MainWindow() = runtime.window;
+    g_Block = &app;
+    plugins::Initialize(&app);
+    auto* history = NativeHistory(&app);
+    using Mode = SharedHistory::RecordingMode;
+    Check(history && !BoundNativePoseHistory(&app) && history->Configure(Mode::AllOperations, 8, 1 << 20) == MMS_OK,
+          "ordinary camera input journal");
+    auto capture = SyntheticSessionCapture(app);
+    unsigned captures = 0;
+    LegacySceneSession session(app, *history, LegacySceneSession::Scope::Ordinary, [&] { ++captures; return capture(); });
+    Check(session.Begin() == MMS_OK, "camera constructor begin");
+    auto owner = session.Acquire();
+    auto* cached = static_cast<Reference*>(owner.get());
+    Check(cached && session.End().result == MMS_OK && captures == 1, "constructor caches one scene root");
+
+    app.CurrentFrame() = 17;
+    app.CameraPositionZ() = 11;
+    std::array<unsigned char, 4 * sizeof(mdl::CameraKey)> keys{};
+    std::memcpy(keys.data(), app.CameraKeys(), keys.size());
+    auto input = [&](bool allow = true) {
+        Check(session.Begin() == MMS_OK, "keyboard callback begin");
+        session.PrepareKeyboardInput(allow);
+        Check(cached->camera_pos.z == app.CameraPositionZ(), "keyboard borrows current position at the cached address");
+        cached->camera_pos.z += 4;
+    };
+    auto rejected = [&](LegacySceneSession::Result outcome, MmsResult expected) {
+        Check(outcome.result == expected && !outcome.committed && app.CameraPositionZ() == 11 &&
+              !history->UndoCount() && cached->camera_pos.z == 3 && captures == 1,
+              "rejected input restores cached bytes without capture, writeback or history");
+    };
+    input(false);
+    rejected(session.End(), MMS_OK);
+    input();
+    const auto width = cached->output_width;
+    cached->output_width ^= 1;
+    rejected(session.End(), MMS_E_UNSUPPORTED);
+    Check(cached->output_width == width, "old camera distance offset must not overwrite output width");
+    input();
+    ++app.CurrentFrame();
+    rejected(session.End(), MMS_E_STALE);
+    --app.CurrentFrame();
+    input();
+    Check(session.Begin() == MMS_OK && session.End(false).result == MMS_E_FAILED, "cancel nested input");
+    rejected(session.End(), MMS_E_FAILED);
+    input();
+    rejected(session.End(false), MMS_E_FAILED);
+    input();
+    failAfter = 0;
+    const auto failed = session.End();
+    failAfter = -1;
+    rejected(failed, MMS_E_MEMORY);
+
+    input();
+    Check(session.Acquire().get() == cached && cached->camera_pos.z == 11 && captures == 2,
+          "fresh getter replaces keyboard projection with a read-only scene");
+    cached->camera_pos.z = 80;
+    Check(!session.End().committed && app.CameraPositionZ() == 11 && !history->UndoCount(), "getter write stays private");
+    input();
+    Check(session.End().committed && app.CameraPositionZ() == 15 && history->UndoCount() == 1, "keyboard move");
+    input();
+    Check(session.End().committed && app.CameraPositionZ() == 19 && history->UndoCount() == 2 && captures == 2,
+          "next movement starts at the published position without recapturing geometry");
+    Check(history->History(false) == MMS_OK && app.CameraPositionZ() == 15, "ordinary keyboard undo");
+    input(false);
+    Check(!session.End().committed && history->RedoCount() == 1 && history->History(true) == MMS_OK &&
+          app.CameraPositionZ() == 19, "HC_NOREMOVE preserves redo");
+    Check(history->Reset() == MMS_OK && history->SetMode(Mode::ExplicitOnly) == MMS_OK, "disable recording adjustments");
+    input();
+    Check(session.End().committed && app.CameraPositionZ() == 23 && !history->UndoCount() && captures == 2 &&
+          app.CurrentFrame() == 17 && mdl::KeyPoolCapacity(app.CameraKeys()) == 4 &&
+          !std::memcmp(keys.data(), app.CameraKeys(), keys.size()), "keyboard respects recording preference and leaves keys intact");
+    using Action = LegacySceneSession::MouseAction;
+    const auto sample = [&](Action action) {
+        Check(session.Begin() == MMS_OK && session.PrepareMouseInput(action), "prepare camera mouse input");
+    };
+    const auto press = [&] {
+        sample(Action::Press);
+        Check(session.End().result == MMS_OK && session.CameraDragCurrent(), "start mouse gesture");
+    };
+    const auto distance = cached->camera_distance;
+    const auto baselineWidth = cached->output_width;
+    Check(history->SetMode(Mode::AllOperations) == MMS_OK, "record camera drags");
+    app.CameraDistance() = -31;
+    Check(!session.CameraDragCurrent() && session.Begin() == MMS_OK &&
+          !session.PrepareMouseInput(Action::Press, false) && !cached->camera_mode,
+          "a rejected press cannot arm camera controls via a cached pointer");
+    session.End(false);
+    Check(cached->camera_mode && !session.CameraDragCurrent(), "restore camera mode after a rejected press");
+    press();
+    sample(Action::Move);
+    Check(cached->camera_distance == -31 && cached->output_width == baselineWidth, "reference distance projection");
+    cached->camera_distance = -15;
+    cached->output_width ^= 1;
+    Check(session.End().result == MMS_E_UNSUPPORTED && !session.CameraDragCurrent() &&
+        app.CameraDistance() == -31 && cached->output_width == baselineWidth, "reject mixed output width");
+    const auto preview = [&] {
+        press();
+        sample(Action::Move);
+        cached->camera_distance = 0;
+        cached->camera_pos.z = -8;
+        const auto moved = session.End();
+        Check(!moved.result && !moved.committed && session.CameraDragCurrent() && !history->UndoCount() &&
+              app.CameraPositionZ() == -8 && app.CameraDistance() == 0 && cached->output_width == baselineWidth,
+              "preview does not append history or leave the distance in the output width");
+    };
+    preview();
+    sample(Action::Release);
+    failAfter = 0;
+    const auto aborted = session.End();
+    failAfter = -1;
+    Check(aborted.result == MMS_E_MEMORY && !history->UndoCount() && app.CameraPositionZ() == 23 &&
+          app.CameraDistance() == -31 && !session.CameraDragCurrent(), "failed release restores the initial pose");
+    preview();
+    sample(Action::Move);
+    cached->camera_pos.z = std::numeric_limits<float>::infinity();
+    Check(session.End().result != MMS_OK && !session.CameraDragCurrent() &&
+          app.CameraPositionZ() == 23 && app.CameraDistance() == -31, "nonfinite second sample cancels the drag");
+    preview();
+    app.CameraPositionZ() = 101;
+    ++app.CurrentFrame();
+    session.CancelCameraDrag();
+    Check(app.CameraPositionZ() == 101 && !history->UndoCount(), "cancellation cannot overwrite another frame");
+    --app.CurrentFrame();
+    app.CameraPositionZ() = 23; app.CameraDistance() = -31;
+    press();
+    sample(Action::Move);
+    cached->camera_distance = -9;
+    Check(session.End().result == MMS_OK && app.CameraDistance() == -9, "preview reference distance");
+    sample(Action::Release);
+    Check(session.End().committed && history->UndoCount() == 1 && captures == 2 &&
+          cached->output_width == baselineWidth && cached->camera_distance == distance &&
+          !std::memcmp(keys.data(), app.CameraKeys(), keys.size()), "one reference-layout drag preserves keys and cached fields");
+    Check(session.Retire(), "retire ordinary camera session");
+    Check(history->History(false) == MMS_OK && app.CameraDistance() == -31 &&
+          history->History(true) == MMS_OK && app.CameraDistance() == -9, "drag replays after session retirement");
+    Check(history->Reset() == MMS_OK, "clear recorded camera gesture");
+
+    const LegacyMmdLayout v926{LegacyMmdVersion::V926};
+    app.RenderWidth() = 1600;
+    app.CameraDistance() = -31;
+    app.CameraFov() = 45;
+    app.CameraKeys()[0].parentModel = -1;
+    app.CameraKeys()[0].fov = 45;
+    LegacySceneSession oldSession(app, *history, LegacySceneSession::Scope::Ordinary, SyntheticSessionCapture(app, v926));
+    Check(oldSession.Begin() == MMS_OK, "9.26 constructor");
+    auto oldStorage = oldSession.Acquire();
+    auto* oldRoot = static_cast<unsigned char*>(oldStorage.get());
+    Check(oldRoot && !oldSession.End().result, "9.26 getter");
+    const auto oldPose = [&] {
+        float value;
+        std::memcpy(&value, oldRoot + 0xA18F8, sizeof(value));
+        return value;
+    };
+    int output = 0;
+    std::memcpy(&output, oldRoot + 0xA18F0, sizeof(output));
+    Check(output == 1600 && oldPose() == -31, "9.26 dimensions and distance are visible before any input");
+    Check(oldSession.Begin(SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+          oldSession.Acquire().get() == oldRoot, "command uses the same 9.26 root");
+    const float requested = -37;
+    std::memcpy(oldRoot + 0xA18F8, &requested, sizeof(requested));
+    const auto command = oldSession.End();
+    if (!command.committed) std::cerr << "9.26 camera command result " << command.result << '\n';
+    Check(command.committed && app.CameraDistance() == requested && app.RenderWidth() == 1600,
+          "command and input use the same 9.26 distance");
+    Check(oldSession.Begin() == MMS_OK && oldSession.PrepareMouseInput(Action::Press) && !oldSession.End().result &&
+          oldSession.Begin() == MMS_OK && oldSession.PrepareMouseInput(Action::Move) && oldPose() == requested,
+          "9.26 input reads the latest command");
+    oldRoot[0xA18F0] ^= 1;
+    std::memset(oldRoot + 0xA18F8, 0, sizeof(float));
+    Check(oldSession.End().result == MMS_E_UNSUPPORTED && app.CameraDistance() == requested &&
+          app.RenderWidth() == 1600 && history->UndoCount() == 1, "9.26 rejects mixed width and distance");
+    Check(oldSession.Begin() == MMS_OK && oldSession.PrepareMouseInput(Action::Press) &&
+          oldSession.Acquire().get() == oldRoot && !oldSession.End().result &&
+          oldSession.Begin() == MMS_OK && oldSession.PrepareMouseInput(Action::Move), "two mouse observers");
+    std::memset(oldRoot + 0xA18F8, 0, sizeof(float));
+    Check(oldSession.Acquire().get() == oldRoot && oldPose() == 0 && oldSession.Acquire().get() == oldRoot &&
+          !oldSession.End().result && app.CameraDistance() == 0 && oldSession.CameraDragCurrent(),
+          "a later observer reading the getter keeps the earlier observer's edit");
+    oldSession.CancelCameraDrag();
+    Check(app.CameraDistance() == requested && history->UndoCount() == 1, "cancel shared preview");
+    Check(oldSession.Retire() && history->History(false) == MMS_OK && app.CameraDistance() == -31 &&
+          !history->Reset(), "9.26 command history remains independent of layout lifetime");
+
+    // Exercise both the active key and the last byte of a large unused pool.
+    // Report input latency without imposing a hardware-dependent threshold.
+    constexpr size_t capacity = 262144;
+    mdl::KeyPoolDestroy(app.CameraKeys());
+    app.CameraKeys() = mdl::KeyPoolCreate<mdl::CameraKey>(capacity);
+    LegacySceneSession large(app, *history, LegacySceneSession::Scope::Ordinary, SyntheticSessionCapture(app));
+    Check(large.Begin() == MMS_OK, "large camera getter");
+    auto storage = large.Acquire();
+    auto* root = static_cast<Reference*>(storage.get());
+    Check(root && !large.End().result, "large camera projection");
+    const auto begin = [&](Action action) {
+        Check(large.Begin() == MMS_OK && large.PrepareMouseInput(action), "large drag");
+    };
+    begin(Action::Press);
+    Check(!large.End().result, "large press");
+    LARGE_INTEGER frequency{}, start{}, stop{};
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    constexpr int moves = 100;
+    for (int i = 0; i < moves; ++i) {
+        begin(Action::Move);
+        root->camera_pos.z += 1;
+        Check(!large.End().result, "large move");
+    }
+    QueryPerformanceCounter(&stop);
+    std::cout << "Camera input " << capacity * sizeof(mdl::CameraKey) << " bytes, " << moves << " moves, "
+              << (stop.QuadPart-start.QuadPart)*1e6/(moves*frequency.QuadPart) << " us/move\n";
+    Check(app.CameraPositionZ() == 23 + moves, "large preview position");
+    begin(Action::Move);
+    auto* bytes = reinterpret_cast<unsigned char*>(static_cast<MMDAppState*>(storage.get())->cameraKeyTrack);
+    bytes[capacity * sizeof(mdl::CameraKey)-1] = 1;
+    Check(large.End().result == MMS_E_UNSUPPORTED && app.CameraPositionZ() == 23 &&
+          !bytes[capacity * sizeof(mdl::CameraKey)-1] && !history->UndoCount(), "a distant tail write cancels all samples");
+    begin(Action::Press);
+    Check(!large.End().result, "restart after rejected tail write");
+    begin(Action::Move);
+    bytes[0] ^= 1;
+    Check(large.End().result == MMS_E_UNSUPPORTED && !history->UndoCount(), "reject a change to an active camera key");
 }
 
 void SessionMeshes(const wchar_t* fixturePath) {
@@ -203,7 +451,9 @@ std::unique_ptr<LegacySceneMemory> SessionSnapshot(BoneScene& f) {
     LegacyMemoryCapacities caps; caps.camera = mdl::KeyPoolCapacity(f.app->CameraKeys());
     for (unsigned slot = 0; slot < kModelSlotCount; ++slot) if (auto* m = mdl::Mdl(f.app->ModelSlot(slot)))
         caps.models[slot] = {mdl::BoneKeyCapacity(*m), mdl::MorphKeyCapacity(*m), mdl::KeyPoolCapacity(m->displayKeys), mdl::BoneKeyPoolIdentity(m->boneKeys), mdl::MorphKeyPoolIdentity(m->morphKeys)};
-    return std::make_unique<LegacySceneMemory>(f.app->state, caps, f.app->SceneGeneration(), f.app->SceneRevision());
+    const auto revision = f.app->SceneRevision();
+    return std::make_unique<LegacySceneMemory>(f.app->state, legacy_test::ModelMarks{f.app->state, revision, SceneObjectIdentity}.Bind(caps),
+                                              f.app->SceneGeneration(), revision);
 }
 void SessionFailureRecovery() {
     for (const auto mode : {SharedHistory::RecordingMode::AllOperations, SharedHistory::RecordingMode::ExplicitOnly})

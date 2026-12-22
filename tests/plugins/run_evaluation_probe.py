@@ -22,8 +22,7 @@ shutil.copy2(plugin, package / 'mms_evaluation_host_probe.dll')
 manifest = dict(schemaVersion=1, id='org.example.evaluation-host', name='Evaluation test',
     version='1.0.0', kind='native', abi=dict(major=1, minMinor=0),
     entry='mms_evaluation_host_probe.dll', architecture='x64', minWindows='6.1.7601',
-    capabilities=['scene.evaluate'], requiresServices=[dict(id='mms.scene.evaluate', major=1,
-        minMinor=2 if mode in ('--evaluation-display-only', '--evaluation-display-ik-only') else 1 if mode == '--evaluation-morph-only' else 0)],
+    capabilities=['scene.evaluate'], requiresServices=[dict(id='mms.scene.evaluate', major=1, minMinor=0)],
     dependencies=[], nativeDependencies=[], reloadPolicy='restart')
 (package / 'plugin.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
 env = dict(os.environ, TEMP=str(output/'temp'), TMP=str(output/'temp'),

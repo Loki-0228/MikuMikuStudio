@@ -14,13 +14,14 @@ from unittest.mock import patch
 import zipfile
 
 from run_windows_abi_candidate import (
-    CTEST_CASES, FACADE, MANUAL_CASES, TEMPLATE, TEMPLATE_SOURCES, Evidence,
-    cache_values, digest, require_pe_x64, verify_combined_facade, verify_package, verify_template,
+    CTEST_CASES, FACADE, MANUAL_CASES, TEMPLATE, Evidence,
+    cache_values, digest, require_pe_x64, template_sources, verify_combined_facade, verify_package, verify_template,
 )
 from verify_candidate_export_alpha import verify
 
 
 HOST = Path("MikuMikuStudio.exe")
+ALEMBIC = Path("plugins/MmsAlembicIO.dll")
 
 
 class Fixture(unittest.TestCase):
@@ -40,19 +41,17 @@ class PackageTests(Fixture):
         super().setUp()
         self.release, self.install, self.build, self.licenses = (
             self.root / name for name in ("release", "install", "build", "licenses"))
-        self.archive = self.put(self.root / "template.zip", b"copy check")
-        self.config = self.put(self.root / "config.json", b"{}")
+        self.archive = self.root / "template.zip"
+        self.config = self.put(self.root / "PLUGINS/config.json", b"{}")
         self.put(self.licenses / "cmake-only.txt", b"install-only notice")
         self.put(self.install / "licenses/cmake-only.txt", b"install-only notice")
         for tree in (self.release, self.install, self.build):
-            for name in (HOST, FACADE, "PLUGINS/first-person-camera/MMSFirstPersonCamera.dll"):
+            for name in (HOST, FACADE, ALEMBIC):
                 self.put(tree / name, str(name).encode())
         files = {
             "LICENSE": "LICENSE",
             "licenses/native_ui-LICENSE.txt": "third_party/native_ui/LICENSE",
             "licenses/Bullet3-LICENSE.txt": "third_party/bullet3/LICENSE.txt",
-            "PLUGINS/first-person-camera/LICENSE": "src/legacy_first_person/LICENSE",
-            "PLUGINS/first-person-camera/README.md": "src/legacy_first_person/README.md",
         }
         for notice in ("Alembic-LICENSE.txt", "FXAA-LICENSE.txt", "Imath-LICENSE.md", "MinHook-LICENSE.txt",
                        "README.md", "SMAA-LICENSE.txt", "ufbx-LICENSE.txt"):
@@ -60,18 +59,44 @@ class PackageTests(Fixture):
         for name, source in files.items():
             for path in (self.root / source, self.install / name, self.release / name):
                 self.put(path, source.encode())
-        self.put(self.release / TEMPLATE, self.archive.read_bytes())
-        self.put(self.release / "PLUGINS/config.json", self.config.read_bytes())
-        self.put(self.install / "PLUGINS/config.json", self.config.read_bytes())
+        self.put(self.release / "plugins/config.json", self.config.read_bytes())
+        self.put(self.install / "plugins/config.json", self.config.read_bytes())
         self.put(self.install / "an-allowed-runtime.dll", b"runtime")
 
-    def check(self):
-        return verify_package(self.release, self.install, self.build, self.archive, self.licenses, self.config)
+    def check(self, archive=None):
+        return verify_package(self.release, self.install, self.build, archive, self.licenses, self.config)
 
     def test_exact_release_and_install_facade(self):
-        facade = self.check()[FACADE.as_posix()]
-        self.assertEqual(facade["sha256"], digest(self.build / FACADE))
-        self.assertEqual(facade["copies"], [str(self.release / FACADE), str(self.install / FACADE)])
+        hashes = self.check()
+        self.assertNotIn(TEMPLATE.as_posix(), hashes)
+        for name in (HOST, FACADE, ALEMBIC):
+            record = hashes[name.as_posix()]
+            self.assertEqual(record["sha256"], digest(self.build / name))
+            self.assertEqual(record["copies"], [str(self.release / name), str(self.install / name)])
+
+    def test_template_must_be_requested_and_match_input(self):
+        self.put(self.archive, b"copy check")
+        with self.assertRaisesRegex(ValueError, "top-level release"):
+            self.check(self.archive)
+        self.put(self.release / TEMPLATE, self.archive.read_bytes())
+        with self.assertRaisesRegex(ValueError, "top-level release"):
+            self.check()
+        record = self.check(self.archive)[TEMPLATE.as_posix()]
+        self.assertEqual(record["copies"], [str(self.release / TEMPLATE)])
+        self.put(self.release / TEMPLATE, b"changed")
+        with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
+            self.check(self.archive)
+
+    def test_refuse_root_alembic_or_misnamed_install(self):
+        stale = self.put(self.install / ALEMBIC.name, (self.build / ALEMBIC).read_bytes())
+        with self.assertRaisesRegex(ValueError, "root Alembic"):
+            self.check()
+        stale.unlink()
+        plugin_dir = self.install / "plugins"
+        plugin_dir.rename(self.install / "temporary")
+        (self.install / "temporary").rename(self.install / "PLUGINS")
+        with self.assertRaisesRegex(ValueError, "missing or misnamed"):
+            self.check()
 
     def test_refuse_standalone_compatibility_dlls(self):
         for tree in (self.release, self.install):
@@ -112,10 +137,10 @@ class PackageTests(Fixture):
         with self.assertRaisesRegex(ValueError, "license inventory"):
             self.check()
 
-    def test_match_main_template_and_third_party_licenses_to_their_sources(self):
+    def test_match_main_and_third_party_licenses_to_their_sources(self):
         for tree in (self.release, self.install):
             for name in ("LICENSE", "licenses/native_ui-LICENSE.txt", "licenses/ufbx-LICENSE.txt",
-                         "licenses/Bullet3-LICENSE.txt", "PLUGINS/first-person-camera/LICENSE"):
+                         "licenses/Bullet3-LICENSE.txt"):
                 with self.subTest(tree=tree, name=name):
                     path = tree / name
                     original = path.read_bytes()
@@ -149,10 +174,11 @@ class PackageTests(Fixture):
             cache_values(self.build, self.root)
 
     def test_template_identity_and_members(self):
-        files = {name: path.encode() for name, path in TEMPLATE_SOURCES.items()}
+        paths = template_sources()
+        files = {name: path.encode() for name, path in paths.items()}
         hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
         source = {"head": "current", "files_sha256": {
-            **{path: hashes[name] for name, path in TEMPLATE_SOURCES.items()},
+            **{path: hashes[name] for name, path in paths.items()},
             "tools/package-adaptive-ui-template.py": "packager"}}
         manifest = {"schemaVersion": 1, "name": "mms-adaptive-ui-template", "binariesIncluded": False,
                     "sourceCommit": "current", "baseCommit": "current", "packagerSha256": "packager", "files": hashes}
@@ -179,7 +205,7 @@ class PackageTests(Fixture):
     def test_windows_runner_does_not_create_output_on_linux(self):
         evidence = self.root / "new"
         result = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("run_windows_abi_candidate.py")),
-                                 "--build", str(self.build), "--ui-template", str(self.archive),
+                                 "--build", str(self.build),
                                  "--evidence", str(evidence)], capture_output=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn(b"Windows only", result.stderr)

@@ -15,10 +15,10 @@ def text(value):
 VSQ_FACES = ("あ", "い", "う", "お")
 
 def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False, materials=((15, 6),),
-        texture_name="color.bmp"):
-    # MMS's current file importer accepts PMX 2.0. The QDEF ABI record is
-    # exercised separately by the C++ probe, not mislabeled as 2.1 file support.
-    data = bytearray(b"PMX " + p("<f", 2.0) + bytes([8, 0, 1, 1, 1, 1, 1, 1, 1]))
+        texture_name="color.bmp", morph21=False):
+    if morph21 and include_bone_row:
+        raise ValueError("The PMX 2.1 impulse fixture needs the rigid body table")
+    data = bytearray(b"PMX " + p("<f", 2.1 if morph21 else 2.0) + bytes([8, 0, 1, 1, 1, 1, 1, 1, 1]))
     for name in ("接口测试", "ABI geometry", "", ""):
         data += text(name)
     data += p("<i", 5)
@@ -45,13 +45,21 @@ def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False,
         data += text("骨骼" + str(i)) + text("bone" + str(i))
         flags = 30 if include_bone_row and i == 1 else 26
         data += p("<3fbiH3f", 0, i, 0, i - 1, 0, flags, 0, 1, 0)
-    data += p("<i", 6 + (len(VSQ_FACES) if include_vsq_faces else 0))
+    data += p("<i", 6 + (4 if morph21 else 0) + (len(VSQ_FACES) if include_vsq_faces else 0))
     data += text("vertex") + text("") + p("<BBiB3f", 4, 1, 1, 0, 1, 0, 0)
     data += text("uv") + text("") + p("<BBiB4f", 4, 3, 1, 0, .1, .2, 0, 0)
     data += text("uv1") + text("") + p("<BBiB4f", 4, 4, 1, 0, .1, .2, .3, .4)
     data += text("material") + text("") + p("<BBibB28f", 4, 8, 1, 0, 1, *([.1] * 28))
     data += text("bone") + text("") + p("<BBib7f", 4, 2, 1, 1, 1, 2, 3, 0, 0, 0, 1)
     data += text("group") + text("") + p("<BBibf", 4, 0, 1, 0, .5)
+    if morph21:
+        data += text("flip") + text("") + p("<BBibfbfbf", 3, 9, 3, 4, -.125, 0, 1.375, 4, .25)
+        data += text("impulse") + text("") + p("<BBi", 2, 10, 3)
+        data += p("<bB6f", 2, 1, 1, -2, 3.5, -4.25, 5, -6)
+        data += p("<bB6f", 1, 0, *([0.] * 6))
+        data += p("<bB6f", -1, 0, 0, .125, .5, 0, -.5, .25)
+        data += text("empty-flip") + text("") + p("<BBi", 4, 9, 0)
+        data += text("empty-impulse") + text("") + p("<BBi", 4, 10, 0)
     if include_vsq_faces:
         for face in VSQ_FACES:
             data += text(face) + text("") + p("<BBiB3f", 3, 1, 1, 0, .1, 0, 0)
@@ -76,6 +84,8 @@ def pmx(include_face_row=False, include_vsq_faces=False, include_bone_row=False,
                   i, i + 4, 0, .1 * i, .2 * i, .3 * i, 2, .1, .2, .3, .4, i)
     data += p("<i", 1) + text("joint") + text("") + p("<Bbb24f", 0, 0, 1,
         .5, 4.5, 0, .05, .1, .15, -1, -2, -3, 1, 2, 3, -.1, -.2, -.3, .1, .2, .3, 2, 3, 4, 5, 6, 7)
+    if morph21:
+        data += p("<i", 0)  # soft bodies
     return data
 
 def pmd(include_vsq_faces=False, include_bone_row=False, material_index_counts=(6,), material_edges=None,
@@ -129,7 +139,7 @@ def main():
     from pmd_selection_fixtures import make_fixture
     from private_ui_desktop import gui_test_host, private_desktop
     report = {"binary": str(binary), "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "cases": []}
-    for kind, variant in (("pmx", ""), ("pmd", ""), ("pmx", "missing"), ("pmd", "missing"), ("pmd", "screen")):
+    for kind, variant in (("pmx", "morph21"), ("pmx", ""), ("pmd", ""), ("pmx", "missing"), ("pmd", "missing"), ("pmd", "screen")):
         missing, screen = variant == "missing", variant == "screen"
         case = f"{kind}-{variant}" if variant else kind
         folder = output / case
@@ -140,7 +150,8 @@ def main():
         if screen:
             model_name = accessory_name = "screen.bmp"
             shutil.copyfile(folder / "color.bmp", folder / model_name)
-        model.write_bytes((pmx if kind == "pmx" else pmd)(texture_name=model_name))
+        model.write_bytes(pmx(texture_name=model_name, morph21=variant == "morph21") if kind == "pmx"
+                          else pmd(texture_name=model_name))
         (folder / "triangle.x").write_text(accessory(accessory_name), encoding="ascii")
         if not missing and not screen:
             pixels = bytes((20, 50, 80)) * (8 * 4)
@@ -155,13 +166,14 @@ def main():
             env["MMS_GEOMETRY_SCREEN_TEXTURE"] = "1"
         else:
             env.pop("MMS_GEOMETRY_SCREEN_TEXTURE", None)
-        env.update(LOCALAPPDATA=str(folder / "local"), MMS_SCENE_TEST_MODEL=str(model),
+        env.update(LOCALAPPDATA=str(folder / "local"), MMS_GEOMETRY_MORPH21=str(int(variant == "morph21")),
+                   MMS_SCENE_TEST_MODEL=str(model),
                    MMS_SCENE_TEST_ACCESSORY=str(folder / "triangle.x"), MMS_GEOMETRY_MISSING_TEXTURES=str(int(missing)))
         with private_desktop() as desktop:
             command = [str(folder / "probe.exe"), "--geometry-only", "--test-ui=isolated", "--test-desktop=" + desktop]
             with gui_test_host(command, folder, desktop, env, folder / "result.log") as child:
                 status = child.wait(120)
-        report["cases"].append({"kind": kind, "missingTextures": missing, "virtualScreen": screen,
+        report["cases"].append({"kind": kind, "variant": variant, "missingTextures": missing, "virtualScreen": screen,
                                  "command": command, "exitCode": status,
                                  "verifiedDesktop": child.actual_desktop,
                                  "modelSha256": hashlib.sha256(model.read_bytes()).hexdigest()})

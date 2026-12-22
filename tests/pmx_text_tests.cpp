@@ -9,6 +9,7 @@
 #include "mikumikustudio/path_workspace.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/sequential_file_reader.hpp"
+#include "../src/model/pmx_input.hpp"
 #include <Windows.h>
 #include <cstdio>
 #include <cstdlib>
@@ -326,6 +327,73 @@ void OwnToonBoundaries() {
     }
     std::printf("PASS %u own-toon boundary cases, buffered and unbuffered, 1/2/4-byte indices\n", cases);
 }
+struct CallbackInput {
+    enum class Result { normal, error, oversized, eof };
+    int descriptor;
+    std::size_t offset;
+    Result result;
+    unsigned faults = 0, closes = 0;
+    static int Read(void* context, int descriptor, void* buffer, unsigned count) noexcept {
+        auto& input = *static_cast<CallbackInput*>(context);
+        Check(input.descriptor == descriptor && !input.closes, "PMX callback descriptor still open");
+        if (input.result != Result::normal) {
+            const auto position = _telli64(descriptor);
+            Check(position >= 0, "PMX callback physical position");
+            if (static_cast<std::size_t>(position) >= input.offset) {
+                ++input.faults;
+                if (input.result == Result::oversized) return static_cast<int>(count) + 1;
+                return input.result == Result::eof ? 0 : -1;
+            }
+            // Split an otherwise valid physical refill exactly at the fault.
+            count = (std::min)(count, static_cast<unsigned>(input.offset - position));
+        }
+        return _read(descriptor, buffer, count);
+    }
+    static int Close(void* context, int descriptor) noexcept {
+        auto& input = *static_cast<CallbackInput*>(context);
+        Check(input.descriptor == descriptor && !input.closes++, "PMX callback closes once");
+        return _close(descriptor);
+    }
+};
+void CallbackReads() {
+    const auto baseline = owned_text::Count();
+    auto bytes = AfterBone();
+    for (int i = 0; i < 3; ++i) Put(bytes, std::uint32_t{0}); // morphs, frames, rigid bodies
+    const auto joints = bytes.size();
+    Put(bytes, std::uint32_t{0});
+    using Result = CallbackInput::Result;
+    const auto run = [&](Result result, std::size_t offset, bool omitJoints = false) {
+        wchar_t directory[MAX_PATH]{}, path[MAX_PATH]{};
+        Check(GetTempPathW(MAX_PATH, directory) && GetTempFileNameW(directory, L"cbp", 0, path),
+              "create PMX callback fixture");
+        const auto size = static_cast<unsigned>(omitJoints ? joints : bytes.size());
+        const int fd = _wopen(path, _O_BINARY | _O_RDWR | _O_TRUNC);
+        Check(fd >= 0 && _write(fd, bytes.data(), size) == static_cast<int>(size) &&
+              _lseek(fd, 3, SEEK_SET) == 3, "open PMX callback fixture after signature");
+        CallbackInput input{fd, offset, result};
+        const fileio::DescriptorCallbacks callbacks{&input, CallbackInput::Read, CallbackInput::Close};
+        auto model = std::make_unique<mdl::ModelRecord>();
+        auto* raw = reinterpret_cast<unsigned char*>(model.get());
+        PathResolutionWorkspace paths{};
+        const bool expected = result == Result::normal;
+        Check(LoadPMXWithCallbacks(raw, &renderer, 0, 0, paths, fd, &callbacks) == expected &&
+              (model->loadComplete != 0) == expected, "only complete callback input publishes a model");
+        Check(input.closes == 1 && input.faults <= 1, "PMX stops on failed field and closes exactly once");
+        if (expected)
+            Check(model->boneCount == 1 && text_encoding::BoneName(model->boneTable[0], false) == L"A",
+                  "valid callback input preserves bone data");
+        ModelDispose(raw);
+        Check(owned_text::Count() == baseline && DeleteFileW(path), "callback PMX releases text and descriptor");
+    };
+    run(Result::normal, 0);
+    run(Result::normal, 0, true);
+    run(Result::error, joints - 4);       // mandatory rigid count
+    run(Result::oversized, joints - 4);
+    run(Result::eof, joints - 2);         // partial mandatory count
+    run(Result::eof, joints);             // physical bytes remain
+    run(Result::error, joints, true);     // failing read at a legal EOF
+    run(Result::eof, joints + 1);         // partial optional count
+}
 void JointCountBoundaries() {
     const auto baseline = owned_text::Count();
     auto complete = AfterBone();
@@ -366,6 +434,7 @@ int main() {
         fileio::bufferedReads = buffered;
         CustomMorphDisplay();
         JointCountBoundaries();
+        CallbackReads();
         for (int name = 0; name < 4; ++name) {
             for (unsigned prefix : {1u, 3u, 2u, 0x80000000u, 0xFFFFFFFEu}) {
                 auto bytes = Header(name); Put(bytes, prefix); Reject(bytes); ++cases;
@@ -400,4 +469,5 @@ int main() {
     }
     std::printf("PASS %u malformed PMX text cases, buffered and unbuffered\n", cases);
     std::puts("PASS 10 PMX joint count boundary cases, buffered and unbuffered");
+    std::puts("PASS 16 PMX callback input cases, buffered and unbuffered");
 }

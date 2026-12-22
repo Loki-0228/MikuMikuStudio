@@ -43,14 +43,21 @@ static void ViewportServiceCase(const fs::path& base, const fs::path& fixture, b
     }
     MmsDx12ViewportApiV1 vp{};
     const auto existing = query[0](MMS_DX12_VIEWPORT_SERVICE, 1, 0, sizeof(vp), &vp);
+    CHECK(existing == MMS_OK || (absent && existing == MMS_E_NOT_FOUND));
+    if (existing == MMS_OK) {
+        CHECK(vp.h.size == sizeof(vp) && vp.h.major == 1 && vp.h.minor == 0);
+        CHECK(vp.readSceneSamples && vp.setLayerProducer && vp.publishLayer);
+        MmsDx12ViewportApiV1 rejected{};
+        CHECK(query[0](MMS_DX12_VIEWPORT_SERVICE, 1, 0, sizeof(vp) - 1, &rejected) == MMS_E_ARGUMENT);
+        CHECK(query[0](MMS_DX12_VIEWPORT_SERVICE, 1, 1, sizeof(vp), &rejected) == MMS_E_VERSION);
+        CHECK(!rejected.h.size && !rejected.context && !rejected.publishLayer);
+    }
     if (history) {
-        CHECK(existing == MMS_OK || (absent && existing == MMS_E_NOT_FOUND));
         ExportHistoryCase(manager, query, vp, absent);
         CHECK(manager.Stop());
         return;
     }
     if (sampler) {
-        CHECK(existing == MMS_OK || (absent && existing == MMS_E_NOT_FOUND));
         SamplerDefaultsCase(manager, query, vp, absent);
         CHECK(manager.Stop());
         return;
@@ -63,13 +70,10 @@ static void ViewportServiceCase(const fs::path& base, const fs::path& fixture, b
     if (absent) {
         CHECK(negotiate(1, 0, sizeof(table)) == MMS_E_NOT_FOUND);
         CHECK(!std::memcmp(&table, &pristine, sizeof(table)));
-        // Both an older DX12 host and a build without DX12 can lack this optional service.
-        CHECK(existing == MMS_E_NOT_FOUND || (existing == MMS_OK && vp.h.size == 240 && vp.readSceneSamples));
         CHECK(manager.Stop());
         std::cout << "absent depth transfer service, existing viewport query=" << existing << '\n';
         return;
     }
-    CHECK(existing == MMS_OK && vp.h.size == 240 && vp.h.major == 1 && !vp.h.minor && vp.readSceneSamples);
     CHECK(negotiate(2, 0, sizeof(table)) == MMS_E_VERSION);
     CHECK(negotiate(1, 1, sizeof(table)) == MMS_E_VERSION);
     CHECK(negotiate(1, 0, sizeof(table.api) - 1) == MMS_E_ARGUMENT);

@@ -83,6 +83,7 @@ void NativeAccessorySparseRegistrationChecks(){
         const auto keys=AccessoryRegistrationKeys(*f.app);const auto marks=AccessoryRegistrationMarks(*f.app);const auto pose=f.accessory;
         Check(f.history.SetMode(mode)==MMS_OK,"configure sparse explicit accessory recording mode");std::shared_ptr<HistoryChange> change;
         Check(PlanAccessoryRegistration(*f.app,7,AccessoryRegistrationInputOf(f.accessory),change)==MMS_OK&&change&&AccessoryRegistrationKeysEqual(*f.app,keys)&&AccessorySparseSame(before,AccessorySparseRead(*f.app)),"same native payload plans missing authored registration without live writes");
+        NativePoseTestBinding binding(*f.app,f.history);
         AccessorySparseCommit(f,change);const auto after=AccessorySparseRead(*f.app);AccessorySparseFullFrames(after,{frame});
         Check(!AccessorySparseHas(after[0],frame==10?30:10),"explicit registration does not restore unrelated sparse frames");
         Check(after[1].track.keys[0].outWeight==before[1].track.keys[0].outWeight&&after[1].track.keys[0].outSlope==before[1].track.keys[0].outSlope,"registration retains existing neighboring authored handles");
@@ -108,6 +109,7 @@ void NativeAccessorySparseRegistrationChecks(){
             Check(PlanGlobalVmdImport(*f.app,nullptr,file.path.c_str(),change)==MMS_OK&&change,"same-valued VMD accessory records restore sparse authoring in one private transaction");
         }else Check(PlanGlobalKeyPaste(*f.app,source,change)==MMS_OK&&change,"same-valued paste with offset independent of playhead restores sparse authoring");
         Check(AccessoryRegistrationKeysEqual(*f.app,keys)&&AccessorySparseSame(before,AccessorySparseRead(*f.app)),"paste/import planning never publishes sparse authoring early");
+        NativePoseTestBinding binding(*f.app,f.history);
         AccessorySparseCommit(f,change);const auto after=AccessorySparseRead(*f.app);AccessorySparseFullFrames(after,{10,30});Check(f.history.UndoCount()==1&&f.app->CurrentFrame()==7,"all explicit accessory frames publish in one node and preserve playhead");
         std::shared_ptr<HistoryChange> noop;
         Check((vmd?PlanGlobalVmdImport(*f.app,nullptr,file.path.c_str(),noop):PlanGlobalKeyPaste(*f.app,source,noop))==MMS_OK&&!noop,"identical paste/import becomes a no-op after restoring all authored keys");
@@ -131,11 +133,13 @@ void NativeAccessorySparseRegistrationChecks(){
         Check(ready,"sparse candidate allocation sweep reaches complete author target");
         SharedHistory limited(f.storage,{},32,1);std::unique_ptr<SharedHistory::NativeTransaction> token;
         Check(limited.PrepareNative("sparse authored budget",change,token)==MMS_E_MEMORY&&!token&&AccessorySparseSame(before,AccessorySparseRead(*f.app)),"retained sparse author seed and explicit frames participate in history memory admission");
+        NativePoseTestBinding binding(*f.app,f.history);
         Check(f.history.PrepareNative("sparse cancel",change,token)==MMS_OK,"reserve cancelable sparse author transaction");token.reset();
         Check(!f.history.UndoCount()&&AccessorySparseSame(before,AccessorySparseRead(*f.app)),"canceling sparse transaction leaves deleted authored keys absent");
         Check(f.history.PrepareNative("sparse author stale",change,token)==MMS_OK,"prepare sparse transaction before a competing curve author changes");
         auto replacement=before;replacement[1].track.keys[0].outSlope+=.125;std::wstring error;Check(curve_host::Write(*f.app,curve_host::Kind::Accessory,7,replacement,error),"publish competing curve author without changing native key values");const auto current=AccessorySparseRead(*f.app);
-        Check(f.history.CommitNative(std::move(token))==MMS_E_STALE&&!f.history.UndoCount()&&AccessorySparseSame(current,AccessorySparseRead(*f.app)),"stale sparse transaction never overwrites the competing author");
+        Check(f.history.UndoCount()==1, "the competing bound curve edit owns its history entry");
+        Check(f.history.CommitNative(std::move(token))==MMS_E_STALE&&f.history.UndoCount()==1&&AccessorySparseSame(current,AccessorySparseRead(*f.app)),"stale sparse transaction never overwrites the competing author");
     }
 }
 }

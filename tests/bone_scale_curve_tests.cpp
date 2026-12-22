@@ -127,6 +127,27 @@ void CurveStorage() {
     Check(bs::Linear(bs::KeyCurve(model, 1)),
           "an untouched key slot reports the linear default");
 
+    constexpr bs::Curve diagonal{40, 40, 107, 107};
+    Check(bs::Linear(diagonal) && bs::CurveTime(diagonal, 0.375f) == 0.375f,
+          "custom diagonal handles retain linear playback");
+    bs::SetKeyCurve(model, 1, diagonal);
+    Check(bs::KeyCurve(model, 1) == diagonal,
+          "native scale key retains exact non-default diagonal handles");
+    bs::AuthoringState staged;
+    Check(staged.SetKeyCurve(1, diagonal) && staged.KeyCurve(1) == diagonal &&
+              staged.Equals(bs::AuthoringState::Capture(model)),
+          "detached authoring and native storage agree on diagonal handles");
+    {
+        bs::Registration payload(bs::Matrix{}, diagonal);
+        bs::ApplyRegistration(model, 2, true);
+    }
+    Check(bs::KeyCurve(model, 2) == diagonal,
+          "an explicit linear registration preserves its custom control points");
+    bs::ClearKey(model, 2);
+    bs::SetKeyCurve(model, 1, bs::LinearCurve());
+    Check(bs::Capture(model).curves.empty(),
+          "restoring the default control bytes clears sparse curve storage");
+
     bs::SetKeyCurve(model, 1, kEase);
     Check(bs::KeyCurve(model, 1) == kEase, "a written curve reads back");
     Check(bs::Linear(bs::KeyCurve(model, 0)),
@@ -170,6 +191,10 @@ void CurveStorage() {
     bs::CopyClipboard(app.get(), 0, {}, false);
     Check(bs::Linear(bs::ClipboardCurve(app.get(), 0, false)),
           "a new ordinary copy clears the stale clipboard curve");
+    bs::CopyClipboard(app.get(), 0, {}, false, diagonal);
+    Check(bs::ClipboardCurve(app.get(), 0, false) == diagonal,
+          "the scale clipboard preserves diagonal handle positions");
+    bs::CopyClipboard(app.get(), 0, {}, false);
 
     // Payload semantics: an ordinary registration keeps the curve it rewrites,
     // an explicit (clipboard / import) payload writes its curve even when that

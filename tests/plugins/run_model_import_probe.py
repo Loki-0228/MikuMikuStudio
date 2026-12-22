@@ -22,12 +22,37 @@ class ModelImportEditor(DependencyEditor):
     probe = AccessoryEditor.probe
 
 
+def expand_driver_mesh(path, history_mib):
+    """Keep write_rig's skeleton, physics and triangle while exceeding the undo limit in vertices alone."""
+    data = bytearray(path.read_bytes())
+    if data[:4] != b'PMX ' or data[8:17] != bytes((8, 0, 0, 1, 1, 1, 1, 1, 1)):
+        raise ValueError('Unexpected driver PMX header')
+    offset = 17
+    for _ in range(4):  # model names and comments
+        offset += 4 + struct.unpack_from('<I', data, offset)[0]
+    start = offset + 4
+    end = start + 3 * struct.calcsize('<8fBBf')  # three BDEF1 vertices
+    if struct.unpack_from('<I', data, offset)[0] != 3 or struct.unpack_from('<I3B', data, end) != (3, 0, 1, 2):
+        raise ValueError('Unexpected driver PMX geometry')
+    copies = 32768
+    count = 3 * copies
+    working_bytes = count * 188  # sizeof(mdl::PmxVertex) in subrecord_layout.hpp
+    if working_bytes <= history_mib * 1024 * 1024:
+        raise ValueError('Driver working mesh must exceed the history limit')
+    data[11] = 4  # use 32-bit vertex indices and reference the last vertex
+    data[offset:end + 7] = struct.pack('<I', count) + data[start:end] * copies + struct.pack('<4I', 3, 0, 1, count - 1)
+    path.write_bytes(data)
+    return {'vertexCount': count, 'workingVertexBytes': working_bytes, 'sourceSha256': digest(path)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('install', 'probe', 'out'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--entry', choices=('plugin', 'window', 'drop'), default='plugin')
     parser.add_argument('--dx12', action='store_true')
+    parser.add_argument('--path-budget', action='store_true',
+                        help='Exercise offline model replay with a PMX vertex table larger than a 16 MiB undo budget')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     case = Path(tempfile.mkdtemp(prefix='model-import-', dir=args.out.resolve()))
@@ -35,9 +60,9 @@ def main():
     for name in ('MikuMikuStudio.exe', 'MMDFacade.dll'):
         shutil.copy2(args.install / name, case)
     (case / 'data').mkdir()
-    # Both whole-model resources remain in history during the slot-reuse test.
+    history_mib = 16 if args.path_budget else 256
     (case / 'data/settings.json').write_text(json.dumps({'schemaVersion': 1, 'sections': {
-        'history': {'steps': 32, 'memoryMiB': 256}}}), encoding='utf-8')
+        'history': {'steps': 32, 'memoryMiB': history_mib}}}), encoding='utf-8')
     package = case / 'PLUGINS/ModelImportProbe'
     package.mkdir(parents=True)
     plugin = Path(shutil.copy2(args.probe, package))
@@ -47,6 +72,7 @@ def main():
         path.parent.mkdir(parents=True)
     decoy.write_bytes(b'invalid model at an alternate UserFile root')
     write_rig(model, follower=False, with_physics=True)
+    large_mesh = expand_driver_mesh(model, history_mib) if args.path_budget else None
     replacement = case / 'Replacement.pmd'
     replacement.write_bytes(pmd())
     (case / 'color.bmp').write_bytes(struct.pack('<2sIHHI', b'BM', 58, 0, 0, 54) +
@@ -58,7 +84,9 @@ def main():
     env = dict(isolated_env(case), MMS_TEST_MODEL_A=str(model), MMS_TEST_MODEL_B=str(replacement),
                MMS_TEST_DISABLE_IME='1', MIKUMIKUSTUDIO_TRACE_FILE=str(trace))
     report = {'passed': False, 'hostSha256': digest(host), 'probeSha256': digest(plugin), 'entry': args.entry,
-              'renderer': 'dx12' if args.dx12 else 'dx9', 'historyMiB': 256, 'steps': []}
+              'renderer': 'dx12' if args.dx12 else 'dx9', 'historyMiB': history_mib, 'steps': []}
+    if large_mesh:
+        report['pathBudgetMesh'] = large_mesh
     try:
         with private_desktop() as desktop:
             command = [str(host), '--test-ui=isolated', '--test-desktop=' + desktop,

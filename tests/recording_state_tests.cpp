@@ -3,6 +3,7 @@
 #include "mikumikustudio/recording_state.hpp"
 #include "recording_output_path_checks.hpp"
 #include "../src/app/recording_ack_wait.hpp"
+#include "../src/render/video_readback_queue.hpp"
 #include <cstdio>
 #include <limits>
 #include <initializer_list>
@@ -32,6 +33,36 @@ int main() {
     const auto check = [&](bool value, const char* message) { ++checks; if (!value) { ++failures; std::printf("FAIL %s\n", message); } };
     CheckRecordingOutputPath(check);
     using namespace recording_state;
+    {
+        VideoReadbackQueue<unsigned> queue;
+        unsigned read = 0;
+        const auto consume = [&](unsigned value, std::uint64_t fence, unsigned index) {
+            check(index == read++ && value == 100 + index && fence == 3 * index + 2,
+                  "readback retains the right output and fence across multiple samples");
+            return true;
+        };
+        for (unsigned i = 0; i < 17; ++i) {
+            auto* slot = queue.Writable();
+            check(slot != nullptr, "backpressure always leaves room for the next output");
+            if (!slot) break;
+            *slot = 100 + i;
+            queue.Submitted(3 * i + 2, i);
+            if (i == 2) {
+                check(!queue.Writable(), "an in-flight buffer cannot be overwritten");
+                check(!queue.Consume(false, 0, [](auto...) { return false; }) && !queue.Writable(),
+                      "failed readback keeps the oldest frame until teardown");
+            }
+            const bool fast = i >= 8;
+            check(queue.Consume(false, fast ? UINT64_MAX : 0, consume), "consume in FIFO order");
+            check(read == (fast ? i : i ? i - 1 : 0), "wait only at capacity, keep newest frame in flight");
+        }
+        check(queue.Consume(true, 0, consume) && read == 17, "flush outstanding frames at requested end");
+        *queue.Writable() = 117;
+        queue.Submitted(53, 17);
+        check(queue.Consume(true, 0, consume) && read == 18, "single-frame export drains immediately");
+        Guard writing(&queue, Operation::FrameWrite);
+        check(Guard::DeferFinish(&queue) && writing.DeferredFinish(), "finish waits until a borrowed frame is unmapped");
+    }
     for (float invalid : {0.f, -.5f, .0001f, 241.f, std::numeric_limits<float>::infinity(),
                          -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
         check(!ValidFps(invalid) && FrameDuration(invalid) == 0, "invalid rate rejected");

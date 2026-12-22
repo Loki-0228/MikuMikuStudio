@@ -27,7 +27,7 @@ struct Fixture {
     UiRegistry registry;
     UiRefreshQueue& queue = registry.Refresh();
     UiClient owner{&registry, "example.refresh"}, foreign{&registry, "example.foreign"};
-    RefreshClient client{&queue, "example.refresh"}, other{&queue, "example.foreign"};
+    RefreshClient client{&queue, owner.id, &owner}, other{&queue, foreign.id, &foreign};
     MmsUiApiV1 ui = registry.Api(owner);
     MmsUiRefreshApiV1 api = queue.Api(client), otherApi = queue.Api(other);
     HWND parent = nullptr, button = nullptr, sibling = nullptr, panel = nullptr;
@@ -397,7 +397,7 @@ static void GlobalQuota() {
         MmsHandle element = 0;
         std::vector<MmsHandle> tickets;
         Extra(Fixture& f, unsigned index) : fixture(f), uiClient{&f.registry, "example.refreshquota" + std::to_string(index)},
-            client{&f.queue, uiClient.id}, api(f.queue.Api(client)) {
+            client{&f.queue, uiClient.id, &uiClient}, api(f.queue.Api(client)) {
             auto ui = fixture.registry.Api(uiClient);
             const auto id = uiClient.id + ".button"; auto d = fixture.Button(id.c_str()); d.ownerPlugin = Text(uiClient.id);
             CHECK(ui.registerElement(ui.context, &d, &element) == MMS_OK);

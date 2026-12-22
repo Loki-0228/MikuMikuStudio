@@ -1,5 +1,6 @@
 // Frozen evaluation ABI: ownership, quotas, immutable reads and admitted calls.
 #include "evaluation_store.hpp"
+#include <mms/bone_motion_curve.h>
 #include "mikumikustudio/frame_limits.hpp"
 #include <array>
 #include <atomic>
@@ -470,6 +471,158 @@ static void ExceptionsAndAllocationAtomicity() {
     CHECK(success && api.release(api.context, source) == MMS_OK && !store.HasLeases(client));
 }
 
+static void PositiveBoneCurveAdmission() {
+    namespace ac = mikumikustudio::animation_curve;
+    using Tracks = std::array<ac::Track, MMS_BONE_CURVE_AXIS_COUNT>;
+    auto tracks = std::make_shared<Tracks>();
+    for (auto& lane : *tracks) lane.keys.emplace_back();
+    auto& lane = (*tracks)[4];
+    lane.keys.clear();
+    for (int i = 0; i < 35; ++i) {
+        constexpr ac::Interpolation modes[]{ac::Interpolation::Linear, ac::Interpolation::Step, ac::Interpolation::Bezier};
+        lane.keys.push_back({3*i, 720.03125 + i, -.25, .125, .375, .5, modes[i%3], ac::Tangent(i%5)});
+    }
+    (*tracks)[8].discrete = true;
+    std::function<void()> during;
+    EvaluationStore store([&](const auto& query, uint64_t, auto& output) {
+        auto data = std::make_shared<EvaluationData>(*Data(query));
+        data->boneCurves = [&, captured = tracks](uint32_t index, bool& quaternion) -> const Tracks* {
+            if (during) during();
+            quaternion = index == 1;
+            return index == 1 ? captured.get() : nullptr;
+        };
+        output = std::move(data);
+        return MMS_OK;
+    });
+    EvaluationStore::Client client, other;
+    const auto api = Bind(store, client), foreign = Bind(store, other);
+    const auto source = Create(api);
+    constexpr MmsString describe{MMS_EVALUATION_DATA_BONE_CURVES, sizeof(MMS_EVALUATION_DATA_BONE_CURVES)-1};
+    constexpr MmsString read{MMS_EVALUATION_DATA_BONE_CURVE_KEYS, sizeof(MMS_EVALUATION_DATA_BONE_CURVE_KEYS)-1};
+    MmsBoneCurveInfoV1 info{Header<MmsBoneCurveInfoV1>()};
+    CHECK(api.queryData(api.context, source, 0, describe, nullptr, 0) == MMS_OK);
+    CHECK(api.queryData(api.context, source, 0, describe, &info, sizeof(info)) == MMS_OK &&
+        Same(info.bone, firstBone) && !info.flags && !info.keyCounts[0]);
+    CHECK(api.queryData(api.context, source, 0, read, nullptr, 0) == MMS_E_UNSUPPORTED);
+    CHECK(api.queryData(api.context, source, 1, read, nullptr, 0) == MMS_OK);
+    CHECK(api.queryData(api.context, source, 1, describe, &info, sizeof(info)) == MMS_OK &&
+        Same(info.bone, secondBone) && info.keyCounts[4] == 35 && info.keyCounts[8] == 1 &&
+        info.flags == (MMS_BONE_CURVE_AUTHORED | MMS_BONE_CURVE_QUATERNION |
+            (1u << (MMS_BONE_CURVE_DISCRETE_SHIFT+8))));
+    MmsBoneCurvePageV1 page{Header<MmsBoneCurvePageV1>(), secondBone, 4};
+    const auto query = [&] { return api.queryData(api.context, source, 1, read, &page, sizeof(page)); };
+    failAfter = 0;
+    const auto rc = query();
+    failAfter = -1;
+    CHECK(rc == MMS_OK && page.keyCount == 32 && page.totalKeys == 35);
+    for (unsigned i = 0; i < 32; ++i) {
+        const auto& k = page.keys[i];
+        CHECK(k.frame == int(3*i) && k.tangent == i%5 && k.interpolation == i%3 && !k.reserved &&
+              k.value == 720.03125+i && k.inSlope == -.25 && k.outSlope == .125 &&
+              k.inWeight == .375 && k.outWeight == .5);
+    }
+    page.firstKey = 32;
+    const MmsBoneCurveKeyV1 zero{};
+    CHECK(query() == MMS_OK && page.keyCount == 3 && page.keys[2].frame == 102 &&
+          !std::memcmp(&page.keys[3], &zero, sizeof(zero)));
+    page.firstKey = 35;
+    CHECK(query() == MMS_OK && !page.keyCount && page.totalKeys == 35);
+    const auto refuse = [&](MmsResult expected) {
+        const auto saved = page;
+        CHECK(query() == expected && !std::memcmp(&page, &saved, sizeof(page)));
+    };
+    page.firstKey = UINT32_MAX;
+    refuse(MMS_E_ARGUMENT);
+    page.firstKey = 32;
+    page.axis = 9;
+    refuse(MMS_E_ARGUMENT);
+    page.axis = 4;
+    page.bone = firstBone;
+    refuse(MMS_E_STALE);
+    page.bone = secondBone;
+    page.h.minor = 1;
+    refuse(MMS_E_VERSION);
+    page.h = Header<MmsBoneCurvePageV1>();
+    const auto saved = page;
+    CHECK(api.queryData(api.context, source, 2, read, &page, sizeof(page)) == MMS_E_NOT_FOUND);
+    CHECK(foreign.queryData(foreign.context, source, 1, read, &page, sizeof(page)) == MMS_E_NOT_FOUND);
+    CHECK(api.queryData(api.context, source, 1, describe, &page, sizeof(page)) == MMS_E_ARGUMENT);
+    CHECK(!std::memcmp(&saved, &page, sizeof(page)));
+    // Invalid data at the page boundary or the final row cannot publish a prefix.
+    lane.keys[31].outWeight = .75;
+    refuse(MMS_E_FAILED);
+    lane.keys[31].outWeight = .5;
+    lane.keys[34].tangent = ac::Tangent(9);
+    refuse(MMS_E_FAILED);
+    lane.keys[34].tangent = ac::Tangent::Automatic;
+    during = [] { throw std::bad_alloc(); };
+    refuse(MMS_E_MEMORY);
+    std::weak_ptr<Tracks> alive = tracks;
+    tracks.reset();
+    during = [&] {
+        CHECK(api.release(api.context, source) == MMS_OK);
+        CHECK(store.HasLeases(client) && !alive.expired());
+    };
+    CHECK(query() == MMS_OK && page.keyCount == 3 && page.keys[2].frame == 102);
+    CHECK(!store.HasLeases(client) && alive.expired());
+    refuse(MMS_E_NOT_FOUND);
+}
+
+static void SignedBoneValueAdmission() {
+    EvaluationStore store([](const auto& query, uint32_t channel, uint64_t, auto& output) {
+        if (channel != kEvaluationBoneMotion) { output = Data(query); return MMS_OK; }
+        auto motion = std::make_shared<BoneMotionData>();
+        motion->tracks = {{Header<MmsBoneMotionTrackV1>(), firstBone, 0, 1},
+                          {Header<MmsBoneMotionTrackV1>(), secondBone, 1, 2}};
+        for (int frame : {0, -12, 0}) motion->keys.push_back({Header<MmsBoneMotionKeyV1>(), frame});
+        motion->info.trackCount = 2;
+        motion->info.keyCount = 3;
+        auto data = std::make_shared<EvaluationData>();
+        data->channels = channel;
+        data->object = query.object;
+        data->motion = std::move(motion);
+        output = std::move(data);
+        return MMS_OK;
+    }, MMS_EVALUATION_CAP_BONE_CHANNELS | kEvaluationBoneMotion);
+    EvaluationStore::Client client, foreign;
+    const auto api = Bind(store, client), other = Bind(store, foreign);
+    const auto query = Query();
+    MmsHandle source = 0;
+    CHECK(api.createBoneMotionSource(api.context, &query, &source) == MMS_OK);
+    const auto model = Create(api);
+    constexpr MmsString id{MMS_EVALUATION_DATA_SIGNED_BONE_VALUES, sizeof(MMS_EVALUATION_DATA_SIGNED_BONE_VALUES)-1};
+    auto value = Poison<MmsSignedBoneValuesV1>();
+    value.h = Header<MmsSignedBoneValuesV1>();
+    const auto saved = value;
+    CHECK(api.queryData(api.context, source, 1, id, nullptr, 0) == MMS_OK);
+    CHECK(api.queryData(api.context, source, 1, id, nullptr, sizeof(value)) == MMS_E_ARGUMENT);
+    CHECK(api.queryData(api.context, source, 1, id, &value, sizeof(value)-1) == MMS_E_ARGUMENT);
+    CHECK(api.queryData(api.context, source, 1, {id.data, id.bytes+1}, &value, sizeof(value)) == MMS_E_UNSUPPORTED);
+    CHECK(api.queryData(api.context, source, 0, id, &value, sizeof(value)) == MMS_E_UNSUPPORTED);
+    CHECK(api.queryData(api.context, source, 2, id, nullptr, 0) == MMS_E_UNSUPPORTED);
+    CHECK(api.queryData(api.context, source, UINT32_MAX, id, &value, sizeof(value)) == MMS_E_NOT_FOUND);
+    CHECK(api.queryData(api.context, model, 1, id, &value, sizeof(value)) == MMS_E_UNSUPPORTED);
+    CHECK(other.queryData(other.context, source, 1, id, &value, sizeof(value)) == MMS_E_NOT_FOUND);
+    CHECK(!std::memcmp(&saved, &value, sizeof(value)));
+    value.h.minor = 1;
+    CHECK(api.queryData(api.context, source, 1, id, &value, sizeof(value)) == MMS_E_VERSION);
+    value.h = Header<MmsHeader>();
+    CHECK(api.queryData(api.context, source, 1, id, &value, sizeof(MmsHeader)) == MMS_E_ARGUMENT);
+    value.h = saved.h;
+    CHECK(!std::memcmp(&saved, &value, sizeof(value)));
+    failAfter = 0;
+    const auto result = api.queryData(api.context, source, 1, id, &value, sizeof(value));
+    failAfter = -1;
+    const MmsSignedBoneValuesV1 expected{Header<MmsSignedBoneValuesV1>(), secondBone, 1, -12};
+    CHECK(result == MMS_OK && !std::memcmp(&expected, &value, sizeof(value)));
+    CHECK(api.release(api.context, source) == MMS_OK);
+    CHECK(api.queryData(api.context, source, 1, id, &value, sizeof(value)) == MMS_E_NOT_FOUND);
+    CHECK(api.release(api.context, model) == MMS_OK);
+    store.Retire(client);
+    CHECK(api.queryData(api.context, source, 1, id, &value, sizeof(value)) == MMS_E_NOT_READY);
+    CHECK(!std::memcmp(&expected, &value, sizeof(value)));
+}
+
 static void CameraMotionWriteAdmission() {
     unsigned writes = 0;
     std::function<void()> nested;
@@ -555,9 +708,12 @@ static void CameraMotionSampleAdmission() {
         motion->keys[3].parentModel = {{17, 18}, 7};
         motion->keys[3].parentBone = {51, 52};
         if (query.flags == kCaptureCameraSampling && useOverride) {
-            motion->sampleAuthors = [](int32_t left, int32_t right, double frame,
-                int32_t floor, MmsCameraMotionSampleV1& out) {
-                CHECK(left == -2 && right == -1 && floor == -2 && frame == -1.5);
+            motion->sampleAuthors = [](const CameraSamplePoint& point, MmsCameraMotionSampleV1& out) -> MmsResult {
+                if (point.left.frame == point.right.frame || point.right.frame == 0) return MMS_E_NOT_FOUND;
+                CHECK(point.left.frame == -2 && point.right.frame == -1 && point.floor == -2);
+                CHECK(point.SampleRegistered(out) == MMS_OK);
+                if (point.Frame() == -1.25) return MMS_E_FAILED;
+                CHECK(point.Frame() == -1.5 && out.position[0] == 5);
                 out.position[0] = 135;
                 return MMS_OK;
             };
@@ -625,7 +781,13 @@ static void CameraMotionSampleAdmission() {
     CHECK(extended.createCameraSamplingSource(prefix.context, &invalidQuery, &curves) == MMS_E_ARGUMENT && curves == 9182);
     CHECK(extended.createCameraSamplingSource(prefix.context, &query, &curves) == MMS_OK && curves != 9182);
     CHECK(api.sampleCameraMotion(prefix.context, curves, {-1,20}, &result) == MMS_OK &&
-        result.h.size == sizeof(result) && result.position[0] == 135);
+        result.h.size == sizeof(result) && result.position[0] == 135 && result.fovDegrees == 45);
+    CHECK(api.sampleCameraMotion(prefix.context, curves, {-5,120}, &result) == MMS_E_FAILED &&
+        result.position[0] == 135);
+    CHECK(api.sampleCameraMotion(prefix.context, curves, {-1,30}, &result) == MMS_OK &&
+        result.position[0] == 10 && result.orthographic == 1);
+    CHECK(api.sampleCameraMotion(prefix.context, curves, {-1,60}, &result) == MMS_OK &&
+        result.position[0] == 15 && result.orthographic == 1);
     CHECK(store.SupportsCameraCurveWrite());
     const auto editApi = store.Api(client), foreignEdit = store.Api(foreign);
     MmsCameraCurveEditV1 row{};
@@ -1128,6 +1290,6 @@ int main() {
     NoAllocationReadsAndRetainedRetirement(); ExactRationalTime(); ConcurrentLastReferenceSettlement();
     ExceptionsAndAllocationAtomicity(); CameraMotionWriteAdmission(); CameraMotionSampleAdmission();
     CameraTransformAdmission();
-    SignedSceneAdmission(); EnvironmentMotionAdmission();
+    PositiveBoneCurveAdmission(); SignedBoneValueAdmission(); SignedSceneAdmission(); EnvironmentMotionAdmission();
     std::printf("PASS %u evaluation store checks\n", checks); return 0;
 }

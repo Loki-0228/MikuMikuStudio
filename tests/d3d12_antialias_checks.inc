@@ -2,7 +2,7 @@
 // Only callback registration is intercepted; all render/copy commands use D3D12.
 struct DepthProbe {
     inline static DepthProbe* active=nullptr;
-    Microsoft::WRL::ComPtr<ID3D12Resource> readback;
+    Microsoft::WRL::ComPtr<ID3D12Resource> readback, zplot;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
     UINT width=0,height=0,calls=0;
     std::string error;
@@ -22,8 +22,15 @@ struct DepthProbe {
     static std::int32_t Record(const MmsDx12ViewportFrameV1& frame) noexcept {
         auto& self=*active;
         try {
-            const auto desc=frame.depth->GetDesc();
-            Check(desc.SampleDesc.Count==1&&desc.Format==DXGI_FORMAT_R32_TYPELESS,"viewport plugins always receive single-sample typeless depth");
+            // The projection fixture can also read the selected ZPlot target
+            // after all material scripts and stock draws have completed.
+            auto* source = self.zplot ? self.zplot.Get() : frame.depth;
+            const auto desc = source->GetDesc();
+            const auto format = self.zplot ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32_TYPELESS;
+            Check(desc.SampleDesc.Count == 1 && desc.Format == format, "single-sample depth readback format");
+            const auto state = self.zplot ?
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE :
+                D3D12_RESOURCE_STATE_DEPTH_WRITE;
             UINT64 bytes;frame.device->GetCopyableFootprints(&desc,0,1,0,&self.footprint,nullptr,nullptr,&bytes);
             D3D12_RESOURCE_DESC buffer{};buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;buffer.Width=bytes;
             buffer.Height=1;buffer.DepthOrArraySize=1;buffer.MipLevels=1;buffer.SampleDesc.Count=1;buffer.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -31,23 +38,137 @@ struct DepthProbe {
             Hr(frame.device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&buffer,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&self.readback)),"allocate plugin depth readback");
             Check(frame.retain(frame.lifetime,self.readback.Get())==MMS_OK,"retain plugin depth readback through submission");
             D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            barrier.Transition={frame.depth,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_COPY_SOURCE};
+            barrier.Transition={source,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,state,D3D12_RESOURCE_STATE_COPY_SOURCE};
             frame.commands->ResourceBarrier(1,&barrier);
-            D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=frame.depth;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=source;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=self.readback.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=self.footprint;
             frame.commands->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
             std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);frame.commands->ResourceBarrier(1,&barrier);
-            self.width=frame.width;self.height=frame.height;++self.calls;return MMS_OK;
+            self.width=static_cast<UINT>(desc.Width);self.height=desc.Height;++self.calls;return MMS_OK;
         }catch(const std::exception& e){self.error=e.what();return MMS_E_NOT_READY;}
     }
-    void Verify() {
+    std::vector<float> ReadPixels() {
+        Check(error.empty() && calls && readback && width && height, "viewport depth is available");
+        std::vector<float> pixels(size_t(width) * height);
+        void* data;
+        Hr(readback->Map(0, nullptr, &data), "map the complete viewport depth");
+        const auto* start = static_cast<const char*>(data) + footprint.Offset;
+        for (UINT y = 0; y < height; ++y)
+            std::memcpy(pixels.data() + size_t(y) * width, start + size_t(y) * footprint.Footprint.RowPitch,
+                        size_t(width) * sizeof(float));
+        D3D12_RANGE empty{0, 0};
+        readback->Unmap(0, &empty);
+        Check(std::all_of(pixels.begin(), pixels.end(), [](float z) { return z >= 0 && z <= 1; }),
+              "depth values stay in normalized range");
+        return pixels;
+    }
+    void WriteDepth(const fs::path& file, float expectedCenter = .2f) {
+        const auto pixels = ReadPixels();
+        Check(pixels.front() == 1.f && std::abs(pixels[size_t(height/2) * width + width/2] - expectedCenter) < .0001f,
+              "full viewport depth preserves background and nearest surface");
+        std::ofstream out(file, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(pixels.data()), pixels.size() * sizeof(float));
+        out.close();
+        Check(bool(out), "write lossless viewport depth for cross-build comparison");
+    }
+    void Verify(float expectedCenter = .2f) {
         Check(error.empty()&&calls&&readback,"viewport callback recorded successfully");
         void* data;Hr(readback->Map(0,nullptr,&data),"read actual plugin depth");
         const auto* row=reinterpret_cast<const float*>(static_cast<const char*>(data)+footprint.Offset+(height/2)*footprint.Footprint.RowPitch);
         const float center=row[width/2];D3D12_RANGE empty{0,0};readback->Unmap(0,&empty);
-        Check(std::abs(center-.2f)<.0001f,"plugin depth resolve preserves nearest model depth");
+        Check(std::abs(center-expectedCenter)<.0001f,"plugin depth resolve preserves nearest surface");
     }
 };
+
+// Odd dimensions move texel centers at each reduction. Use the original D3D9
+// auto-generated chain at the same pixel centers and UV derivatives as DX12.
+DWORD ReferenceMipCenter(IDirect3DDevice9* device, IDirect3DTexture9* texture, const fs::path& capture) {
+    using Microsoft::WRL::ComPtr;
+    std::ifstream stream(capture, std::ios::binary);
+    BITMAPINFOHEADER info{};
+    stream.seekg(sizeof(BITMAPFILEHEADER));
+    stream.read(reinterpret_cast<char*>(&info), sizeof info);
+    Check(bool(stream) && info.biWidth > 0 && info.biHeight < 0, "read mip capture dimensions");
+    const UINT w = info.biWidth, h = -info.biHeight;
+    ComPtr<IDirect3DStateBlock9> state;
+    ComPtr<IDirect3DSurface9> oldTarget, oldDepth, target, readback;
+    Hr(device->CreateStateBlock(D3DSBT_ALL, &state), "save DX9 sampler and render state");
+    Hr(device->GetRenderTarget(0, &oldTarget), "save DX9 color target");
+    const auto depthResult = device->GetDepthStencilSurface(&oldDepth);
+    if (depthResult != D3DERR_NOTFOUND) Hr(depthResult, "save DX9 depth");
+    Hr(device->CreateRenderTarget(w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &target, nullptr),
+       "create DX9 mip reference");
+    Hr(device->CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &readback, nullptr),
+       "create DX9 mip readback");
+    Hr(device->SetDepthStencilSurface(nullptr), "unbind DX9 depth");
+    Hr(device->SetRenderTarget(0, target.Get()), "bind DX9 mip target");
+    Hr(device->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1), "set DX9 screen vertex format");
+    Hr(device->SetRenderState(D3DRS_ZENABLE, FALSE), "disable depth for mip sample");
+    Hr(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE), "disable culling for mip sample");
+    Hr(device->SetTexture(0, texture), "bind original automatic mip chain");
+    Hr(device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1), "sample texture color");
+    Hr(device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE), "select texture");
+    for (auto filter : {D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER})
+        Hr(device->SetSamplerState(0, filter, D3DTEXF_LINEAR), "match trilinear sampling");
+    struct Vertex { float x, y, z, rhw, u, v; };
+    // Stock DX12 uses a +0.5 viewport origin to match integer DX9 centers.
+    const float right = float(w), bottom = float(h);
+    const Vertex quad[] = {{0, 0, 0, 1, 0, 64}, {right, 0, 0, 1, 64, 64},
+                           {0, bottom, 0, 1, 0, 0}, {right, bottom, 0, 1, 64, 0}};
+    Hr(device->BeginScene(), "begin DX9 mip reference");
+    Hr(device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(Vertex)), "draw DX9 mip reference");
+    Hr(device->EndScene(), "end DX9 mip reference");
+    Hr(device->SetRenderTarget(0, oldTarget.Get()), "restore DX9 color target");
+    Hr(device->SetDepthStencilSurface(oldDepth.Get()), "restore DX9 depth");
+    Hr(state->Apply(), "restore DX9 render state");
+    Hr(device->GetRenderTargetData(target.Get(), readback.Get()), "read DX9 mip reference");
+    D3DLOCKED_RECT lock{};
+    Hr(readback->LockRect(&lock, nullptr, D3DLOCK_READONLY), "lock DX9 mip reference");
+    const auto* row = static_cast<const char*>(lock.pBits) + (h / 2) * lock.Pitch;
+    const DWORD pixel = reinterpret_cast<const DWORD*>(row)[w / 2];
+    Hr(readback->UnlockRect(), "unlock DX9 mip reference");
+    return pixel;
+}
+
+void CheckMipProbeState(IDirect3DDevice9* device, IDirect3DTexture9* texture) {
+    using Microsoft::WRL::ComPtr;
+    Check(!classic_mips::NeedsProbe(128, 128) && !classic_mips::NeedsProbe(9, 1) &&
+          !classic_mips::NeedsProbe(6, 2), "skip ordinary linear mip chains");
+    Check(classic_mips::NeedsProbe(62, 30) && classic_mips::NeedsProbe(1, 9) &&
+          classic_mips::NeedsProbe(64, 31), "detect odd axes including later levels");
+    ComPtr<IDirect3DStateBlock9> state;
+    ComPtr<IDirect3DSurface9> target, restored;
+    ComPtr<IDirect3DVertexDeclaration9> declaration, original;
+    DWORD originalFvf{};
+    Hr(device->CreateStateBlock(D3DSBT_ALL, &state), "save mip test state");
+    Hr(device->GetRenderTarget(0, &target), "save mip test color target");
+    Hr(device->GetVertexDeclaration(&original), "save mip test declaration");
+    Hr(device->GetFVF(&originalFvf), "save mip test vertex format");
+    Hr(device->SetVertexDeclaration(nullptr), "start mip measurement without vertex declaration");
+    Hr(device->SetTexture(0, texture), "set caller texture");
+    Hr(device->SetSamplerState(0, D3DSAMP_MAXMIPLEVEL, 2), "set caller sampler");
+    const D3DVIEWPORT9 viewport{1, 2, 16, 32, .25f, .75f};
+    Hr(device->SetViewport(&viewport), "set caller viewport");
+    const auto ordinal = processor::ActualRenderer().adapterOrdinal;
+    (void)classic_mips::MeasureWideFilter(device, ordinal);
+    DWORD fvf{}, level{};
+    ComPtr<IDirect3DBaseTexture9> bound;
+    D3DVIEWPORT9 after{};
+    Hr(device->GetRenderTarget(0, &restored), "read restored target");
+    Hr(device->GetViewport(&after), "read restored viewport");
+    Hr(device->GetVertexDeclaration(&declaration), "read restored declaration");
+    Hr(device->GetFVF(&fvf), "read restored vertex format");
+    Hr(device->GetTexture(0, &bound), "read restored texture");
+    Hr(device->GetSamplerState(0, D3DSAMP_MAXMIPLEVEL, &level), "read restored sampler");
+    Check(restored.Get() == target.Get() && !std::memcmp(&viewport, &after, sizeof(after)) &&
+          !declaration && !fvf && bound.Get() == texture && level == 2, "mip measurement preserves the DX9 caller");
+    Hr(device->BeginScene(), "begin caller scene");
+    Check(!classic_mips::MeasureWideFilter(device, ordinal).has_value(), "mip probe declines an active scene");
+    Hr(device->EndScene(), "caller still owns its scene");
+    Hr(state->Apply(), "restore mip test state");
+    Hr(originalFvf ? device->SetFVF(originalFvf) : device->SetVertexDeclaration(original.Get()),
+       "restore mip test vertex format");
+}
 
 void MipChecks(Host& host,Geometry& geometry,const fs::path& output) {
     ShutdownD3D12Native();host.app->antialiasing.enabled=false;
@@ -67,15 +188,41 @@ void MipChecks(Host& host,Geometry& geometry,const fs::path& output) {
     const DWORD center=Capture(host,output/L"mip-chain.bmp");
     Check(((center>>8)&255)>240&&((center>>16)&255)<8,"minification samples uploaded green mips instead of red mip zero");
     ShutdownD3D12Native();entry.comObject->Release();entry.comObject=nullptr;
-    Hr(host.device->CreateTexture(63,31,0,D3DUSAGE_AUTOGENMIPMAP,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&texture,nullptr),"create source with hidden automatic mips");
-    Check(texture->GetLevelCount()==1,"D3D9 exposes only mip zero for automatic chain");
-    D3DLOCKED_RECT rect{};Hr(texture->LockRect(0,&rect,nullptr,0),"fill automatic mip source");
-    for(unsigned y=0;y<31;++y)for(unsigned x=0;x<63;++x)
-        reinterpret_cast<DWORD*>(static_cast<char*>(rect.pBits)+y*rect.Pitch)[x]=(x+y)%2?0xffffffffu:0xff000000u;
-    texture->UnlockRect(0);entry.comObject=texture.Detach();
-    const DWORD reduced=Capture(host,output/L"autogen-mip-chain.bmp");
-    for(unsigned shift:{0u,8u,16u})Check(std::abs(int((reduced>>shift)&255)-128)<5,"automatic odd-sized checker mips converge to grey without aliasing");
-    ShutdownD3D12Native();entry.comObject->Release();free(entry.heapBuffer);entry={};geometry.materials[0].texturePath[0]=0;
+    const auto automatic = [&](UINT width, UINT height, UINT stripe, const wchar_t* name) {
+        Hr(host.device->CreateTexture(width, height, 0, D3DUSAGE_AUTOGENMIPMAP, D3DFMT_A8R8G8B8,
+            D3DPOOL_MANAGED, &texture, nullptr), "create source with hidden automatic mips");
+        Check(texture->GetLevelCount() == 1, "D3D9 exposes only mip zero for automatic chain");
+        D3DLOCKED_RECT rect{};
+        Hr(texture->LockRect(0, &rect, nullptr, 0), "fill automatic mip source");
+        for (UINT y = 0; y < height; ++y) {
+            auto* row = reinterpret_cast<DWORD*>(static_cast<char*>(rect.pBits) + y * rect.Pitch);
+            for (UINT x = 0; x < width; ++x) {
+                if (!stripe) row[x] = (x+y)%2 ? 0xffffffffu : 0xff000000u;
+                else row[x] = D3DCOLOR_XRGB(((x / stripe) & 1) * 255, ((y / stripe) & 1) * 255,
+                                            x * 255 / (width - 1));
+            }
+        }
+        Hr(texture->UnlockRect(0), "publish automatic mip source");
+        if (!stripe) CheckMipProbeState(host.device, texture.Get());
+        entry.comObject = texture.Get();
+        const auto image = output / name;
+        const DWORD reduced = Capture(host, image);
+        const DWORD reference = ReferenceMipCenter(host.device, texture.Get(), image);
+        std::printf("automatic mips %ux%u DX9=%06x DX12=%06x\n", width, height,
+                    unsigned(reference & 0xffffff), unsigned(reduced & 0xffffff));
+        for (unsigned shift : {0u, 8u, 16u}) {
+            const int expected = (reference >> shift) & 255;
+            if (!stripe) Check(expected > 64 && expected < 192, "DX9 checker minification samples a filtered mip");
+            Check(std::abs(int((reduced >> shift) & 255) - expected) < 5, "odd-sized automatic mips match DX9");
+        }
+        entry.comObject = nullptr;
+        texture.Reset();
+    };
+    automatic(63, 31, 0, L"autogen-mip-chain.bmp");
+    automatic(64, 31, 1, L"autogen-mip-mixed.bmp");
+    // The first even reduction leaves 31x15 with single-texel stripes.
+    automatic(62, 30, 2, L"autogen-mip-late-odd.bmp");
+    ShutdownD3D12Native();free(entry.heapBuffer);entry={};geometry.materials[0].texturePath[0]=0;
 }
 
 template<class ReadPixels>
@@ -85,9 +232,14 @@ void SilhouetteChecks(Host& host,Geometry& geometry,const fs::path& output,const
     settings.enabled=false;
     app.EditMode()=ViewportEditMode::None;
     app.state.blackBackgroundEnabled=0;
+    // The identity projection below is orthographic. Select the matching
+    // distance law on the CPU skinner as well as on the packed DX12 scene.
+    app.CameraPerspective()=1;
     geometry.Set(true,false);
     std::swap(geometry.indices[8],geometry.indices[10]); // opposite winding for the shell
-    geometry.record->edgeScale=40.f;
+    // Keep the fitted shell within the identity projection's far plane.
+    // Its back face moves from .30 to roughly .85 at this edge scale.
+    geometry.record->edgeScale=14.f;
     geometry.materials[0].doubleSided=1; // PMD material outline flag
     geometry.materials[0].diffuse[3]=1;
     using Microsoft::WRL::ComPtr;
@@ -102,10 +254,10 @@ void SilhouetteChecks(Host& host,Geometry& geometry,const fs::path& output,const
     Hr(edge->Lock(0,0,reinterpret_cast<void**>(&edgeData),0),"initialize PMD outline color");
     for(unsigned i=0;i<geometry.record->vertexCount;++i)edgeData[i].diffuse=0xff000000;
     Hr(edge->Unlock(),"publish PMD outline color");
-    Hr(device->CreateIndexBuffer(6*sizeof(WORD),0,D3DFMT_INDEX16,D3DPOOL_MANAGED,&indices,nullptr),"create shared topology on DX9");
+    Hr(device->CreateIndexBuffer(geometry.record->indexCount*sizeof(WORD),0,D3DFMT_INDEX16,D3DPOOL_MANAGED,&indices,nullptr),"create shared topology on DX9");
     WORD* indexData=nullptr;
     Hr(indices->Lock(0,0,reinterpret_cast<void**>(&indexData),0),"upload DX9 topology");
-    for(unsigned i=0;i<6;++i)indexData[i]=geometry.indices[i*2];
+    for(unsigned i=0;i<geometry.record->indexCount;++i)indexData[i]=geometry.indices[i*2];
     Hr(indices->Unlock(),"publish DX9 topology");
     geometry.record->vertexBuffer=body.Get();geometry.record->vertexBuffer2=edge.Get();geometry.record->indexBuffer=indices.Get();
     Hr(device->GetRenderTarget(0,&target),"get DX9 render target");
@@ -124,8 +276,9 @@ void SilhouetteChecks(Host& host,Geometry& geometry,const fs::path& output,const
             v.normal[0]=.8f;v.normal[1]=0;v.normal[2]=normalZ;v.edgeDisabled=disabled;
         }
     };
-    const auto frame=[&](const wchar_t* name,antialias::OutlineHull hull,float push) {
-        settings.outlineHull=hull;settings.outlinePushBack=push;
+    unsigned ink=0;
+    const auto frame=[&](const wchar_t* name,bool fitted) {
+        settings.silhouetteHullEnabled=fitted;
         const auto file=output/name;
         const auto center=Capture(host,file)&0xffffff;
         auto native=pixels(file);
@@ -167,32 +320,38 @@ void SilhouetteChecks(Host& host,Geometry& geometry,const fs::path& output,const
         Hr(saved->Apply(),"restore DX9 state");
         std::printf("HULL_PARITY frame=%ls compared=%u differing=%u black=%u/%u center=%06lx/%06lx\n",
             name,width*(3*height/4-height/4),differences,dx9Ink,dx12Ink,center9,center);
-        Check(differences<=2,"DX9 and DX12 cover the same pixels across the overlapping shells");
+        Check(center9==center && differences<=2,"DX9 and DX12 agree on depth visibility and shell coverage");
+        ink=dx12Ink;
         return std::make_pair(center,std::move(native));
     };
-    using Hull=antialias::OutlineHull;
-    place(.29f,-.6f,false);
-    const auto classic=frame(L"hull-front-classic.bmp",Hull::Classic,0);
-    const auto front=frame(L"hull-front-silhouette.bmp",Hull::Silhouette,.25f);
-    Check(classic.first==0 && front.first==0xffffff,"DX12 front normals retract behind an adjacent body surface");
-    Check(frame(L"hull-front-restored.bmp",Hull::Classic,1)==classic,"restoring classic DX12 yields identical pixels");
-    place(.30f,-.6f,false);
-    Check(frame(L"hull-coplanar-front.bmp",Hull::Silhouette,0).first==0xffffff,
-        "a collapsed coplanar shell cannot cover the body at zero push-back");
-    place(.29f,-.2f,false);
-    const auto grazing=frame(L"hull-grazing-front.bmp",Hull::Silhouette,0);
-    Check(grazing.first==0xffffff,"grazing front normals clamp forward protrusion behind an adjacent body surface");
-    Check(std::count_if(grazing.second.begin(),grazing.second.end(),[](DWORD p){return (p&0xffffff)==0;})>100,
-        "grazing front normals retain visible outer silhouette pixels at zero push-back");
+
+    // The body lies between the two possible positions of the same rear shell.
+    // Require a visible outer rim too, so a clipped or missing shell cannot pass.
     place(.36f,.6f,false);
-    const auto shallow=frame(L"hull-back-shallow.bmp",Hull::Silhouette,.1f);
-    const auto deep=frame(L"hull-back-deep.bmp",Hull::Silhouette,.75f);
-    Check(shallow.first==0 && deep.first==0xffffff,"DX12 back-facing shell crosses the occluder as push-back increases");
-    Check(std::count_if(deep.second.begin(),deep.second.end(),[](DWORD p){return (p&0xffffff)==0;})>100,
-        "visible part of the rear-facing DX12 outline stays outside the occluder");
-    place(.36f,.6f,true);
-    const auto inset=frame(L"hull-inset-classic.bmp",Hull::Classic,0);
-    Check(frame(L"hull-inset-silhouette.bmp",Hull::Silhouette,1)==inset,"DX12 preserves the packed disabled inset exactly");
+    const auto classic=frame(L"hull-classic.bmp",false);
+    Check(classic.first==0 && ink>100,"the original MMD shell is visible in front of the body");
+    const auto fitted=frame(L"hull-fit.bmp",true);
+    Check(fitted.first==0xffffff && ink>100,"the fitted shell retreats behind the body but keeps its outer rim");
+    Check(frame(L"hull-restored.bmp",false)==classic,"clearing the checkbox restores original pixels");
+    Check(frame(L"hull-fit-restored.bmp",true)==fitted,"restoring fitted outlines reproduces the same pixels");
+
+    // With the body beyond the fitted shell, both modes can draw at the center.
+    place(.94f,.6f,false);
+    for(bool fit:{false,true}) {
+        geometry.materials[0].doubleSided=1;
+        const auto visible=frame(fit?L"hull-fit-exposed.bmp":L"hull-classic-exposed.bmp",fit);
+        Check(visible.first==0 && ink>100,"the enabled PMD outline is visible over a distant body");
+        geometry.materials[0].doubleSided=0;
+        const auto hidden=frame(fit?L"hull-fit-off.bmp":L"hull-classic-off.bmp",fit);
+        Check(hidden.first==0xffffff && ink==0,"disabling the material outline removes all shell pixels");
+    }
+    geometry.materials[0].doubleSided=1;
+    place(.94f,.6f,true);
+    Check(frame(L"hull-fit-disabled-vertices.bmp",true).first==0xffffff && ink==0,
+          "fitted outlines do not turn inset vertices into visible ink");
+    ShutdownD3D12Native();
+    model_vertex_cache::Forget(reinterpret_cast<unsigned char*>(geometry.record.get()));
+    geometry.Set(true,false);
     geometry.record->vertexBuffer=nullptr;geometry.record->vertexBuffer2=nullptr;geometry.record->indexBuffer=nullptr;
     antialias::Release(&app);
 }

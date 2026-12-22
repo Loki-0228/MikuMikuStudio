@@ -55,13 +55,18 @@ void CurveWriteRoundTrip(){
         Check(!f.Plan(kind,unchanged)&&f.Digest()==source,"unchanged curve write is a private no-op");
         const auto input=f.Channels(kind);auto change=f.Plan(kind,input);Check(change&&f.Digest()==source,"curve replacement does not publish while planning");
         std::wstring error;Check(curve_host::Write(*oracle.app,curve_host::Kind(kind),0,input,error),"run original unbound mirror as a native-byte oracle");
+        const auto hasAuthor=[&](const CurveWriteFixture& fixture){return curve_host::Has(fixture.app.get(),curve_host::Kind(kind));};
+        const bool authored=hasAuthor(oracle);
         f.Commit(change);Check(f.Native(kind)==oracle.Native(kind)&&f.history.UndoCount()==1,"first explicit curve publication matches original mirror bytes in both modes");
+        Check(hasAuthor(f)==authored,"first publication matches unbound authoring including native-only camera timing");
         Check(f.app->CurrentFrame()==7&&f.app->CameraPositionY()==99,"curve publication retains playhead and unrelated unregistered camera components");
         const auto after=f.Native(kind);f.app->CurrentFrame()=20;
         Check(f.history.History(false)==MMS_OK&&f.Native(kind)==before&&!curve_host::Has(f.app.get(),curve_host::Kind(kind)),
             "undo restores original native bytes and absence of authored state at another playhead");
         Check(f.app->CurrentFrame()==20&&f.app->CameraPositionY()==99,"curve undo evaluates only owned pose components without seeking");
-        Check(f.history.History(true)==MMS_OK&&f.Native(kind)==after&&curve_host::Has(f.app.get(),curve_host::Kind(kind)),"redo restores exact mirrored native data and authored state");
+        Check(f.history.History(true)==MMS_OK,"curve replacement redoes successfully");
+        Check(f.Native(kind)==after,"redo restores exact mirrored native data");
+        Check(hasAuthor(f)==authored,"redo restores the same authoring state as the unbound writer");
         auto second=f.Channels(kind);f.Commit(f.Plan(kind,second));
         Check(f.history.UndoCount()==2&&f.history.History(false)==MMS_OK&&f.Native(kind)==after,"later curve write undoes to earlier author lineage");
         Check(f.history.History(false)==MMS_OK&&f.Native(kind)==before,"earlier curve history remains traversable after later write undo");
@@ -109,7 +114,9 @@ void CurveWriteFailures(){
 }
 void CurveWriteStaleAuthoring(){
     CurveWriteFixture f;std::wstring error;auto seed=f.Channels(0);
-    Check(curve_host::Write(*f.app,curve_host::Kind::Camera,0,seed,error),"seed an existing author before a legacy native edit");
+    seed[1].collections.push_back({"fixture",L"fixture"});
+    Check(curve_host::Write(*f.app,curve_host::Kind::Camera,0,seed,error)&&curve_host::Has(f.app.get(),curve_host::Kind::Camera),
+        "seed an existing author before a legacy native edit");
     curve_host::AuthoringTable raw;Check(curve_host::CaptureAuthoring(*f.app,raw,error),"capture raw authored channels and baseline");
     f.app->CameraKeys()[1].eye[0]+=1.25f;
     const auto nativeBefore=f.Native(0);const auto source=f.Digest();
@@ -219,7 +226,9 @@ void CurveWriteProjectionRefresh(){
 void CurveWriteMetadataSourceGuards(){
     for(unsigned variant=0;variant<4;++variant){
         CurveWriteFixture f;std::wstring error;auto seed=f.Channels(0,false);
-        Check(curve_host::Write(*f.app,curve_host::Kind::Camera,0,seed,error),"seed canonical authoring for metadata source guards");
+        seed[1].collections.push_back({"fixture",L"fixture"});
+        Check(curve_host::Write(*f.app,curve_host::Kind::Camera,0,seed,error)&&curve_host::Has(f.app.get(),curve_host::Kind::Camera),
+            "seed canonical authoring for metadata source guards");
         plugins::NativePoseTestBinding binding(*f.app,f.history);
         auto pending=f.Plan(0,f.Channels(0));std::unique_ptr<plugins::PreparedHistoryChange> prepared;
         Check(pending->Prepare(true,prepared)==MMS_OK,"prepare replacement before an independent metadata edit");

@@ -186,6 +186,13 @@ int wmain(int argc, wchar_t** argv) {
         settings::Store portable(live);
         Check(portable.Transfer(archive, false) == Result::Ok, "export default settings before first edit");
         Check(portable.WriteSection("ui", "{\"v\":2}") == Result::Ok, "seed complete-settings transfer");
+        std::string policy = "unchanged";
+        Check(portable.TryReadSection("workspace", policy) == Result::Missing && policy == "unchanged",
+            "missing startup policy preserves the caller's output");
+        constexpr auto disabled = R"({"allowNativeReplacement":false})";
+        Check(portable.WriteSection("workspace", disabled) == Result::Ok &&
+            portable.TryReadSection("workspace", policy) == Result::Ok && policy == disabled,
+            "nonblocking startup read observes the saved replacement policy");
         Check(portable.CompareMergePlugin("demo.fixture", "", "{\"p\":3}") == PluginResult::Ok, "seed plugin preferences");
         Check(portable.Transfer(archive, false) == Result::Ok, "export all sections including plugin preferences");
         const auto snapshot = Bytes(live);
@@ -193,6 +200,8 @@ int wmain(int argc, wchar_t** argv) {
               portable.Transfer(archive, true) == Result::Ok && Bytes(live) == snapshot,
               "restore exact document and remove preferences absent from export");
         Put(archive, "{\"schemaVersion\":2,\"sections\":{}}");
+        Check(settings::Store(archive).TryReadSection("workspace", policy) == Result::Invalid && policy == disabled,
+            "an invalid settings file is not a missing startup policy");
         Check(portable.Transfer(archive, true) == Result::Invalid && Bytes(live) == snapshot, "invalid import is atomic");
         Check(portable.Transfer(live, false) == Result::Invalid, "reject self export");
     }
@@ -329,6 +338,9 @@ int wmain(int argc, wchar_t** argv) {
     OVERLAPPED overlap{};
     Check(file != INVALID_HANDLE_VALUE && LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &overlap), "hold store lock");
     output = "unchanged";
+    const auto started = GetTickCount64();
+    Check(store.TryReadSection("workspace", output) == Result::Busy && GetTickCount64() - started < 1500 &&
+        output == "unchanged", "startup setting skips lock retries and preserves output on contention");
     Check(store.ReadSection("ui", output) == Result::Busy && output == "unchanged", "bounded lock wait reports busy");
     UnlockFileEx(file, 0, 1, 0, &overlap); CloseHandle(file);
     Put(path, "{\"schemaVersion\":1,\"sections\":{}}");

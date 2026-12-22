@@ -12,11 +12,13 @@
 
 namespace bone_multiselect_hud_tests {
 using namespace mikumikustudio;
+constexpr DWORD kAxisRgb[] = {0xFF0000u, 0x00FF00u, 0x0000FFu};
 struct ScreenVertex { float x, y, z, rhw; DWORD color; };
 struct Triangle { ScreenVertex v[3]; };
 static_assert(sizeof(ScreenVertex) == 20 && sizeof(Triangle) == 60);
 struct Observation {
     unsigned calls = 0;
+    int dragAxis = -1;
     std::vector<Triangle> triangles;
     std::vector<DWORD> pixels;
 };
@@ -173,6 +175,7 @@ struct Fixture {
             device->DrawPrimitiveUP(D3DPT_LINELIST, 2, lines, sizeof(ScreenVertex));
         }
         Observation result;
+        result.dragAxis = static_cast<int>(app->InteractionDragMode()) - 4;
         observing = &result;
         DrawBoneOperationAxis(app.get(), reinterpret_cast<const float*>(&frame));
         observing = nullptr;
@@ -195,22 +198,28 @@ bool Near(float a, float b) { return std::fabs(a - b) < .02f; }
 bool SamePoint(const ScreenVertex& a, const ScreenVertex& b) { return Near(a.x, b.x) && Near(a.y, b.y); }
 bool OriginTriangle(const Triangle& triangle, const std::array<float, 2>& p) {
     for (const auto& v : triangle.v)
-        if (v.color != 0xFFFFE000u || !Near(std::fabs(v.x - p[0]), 2) || !Near(std::fabs(v.y - p[1]), 2)) return false;
+        if (!Near(std::fabs(v.x - p[0]), 2) || !Near(std::fabs(v.y - p[1]), 2)) return false;
     return true;
 }
-unsigned Origins(const Observation& o, const std::array<float, 2>& p) {
-    return static_cast<unsigned>(std::count_if(o.triangles.begin(), o.triangles.end(),
-        [&](const Triangle& t) { return OriginTriangle(t, p); })) / 2;
-}
-void CheckOrigins(Fixture& f, const Observation& o, const std::array<bool, Fixture::count>& expected) {
+void CheckOrigins(Fixture& f, const Observation& o, int axis, const std::array<bool, Fixture::count>& expected) {
     unsigned n = 0;
     for (int i = 0; i < Fixture::count; ++i) {
-        Require(Origins(o, f.origins[i]) == (expected[i] ? 1u : 0u), "only intended bone pivots submit yellow origin squares");
+        const auto& p = f.origins[i];
+        const bool active = i == f.model->selectedBone;
+        const DWORD color = (active ? 0xFF000000u : 0xC0000000u) | kAxisRgb[axis];
+        unsigned triangles = 0;
+        for (const auto& t : o.triangles) {
+            if (!OriginTriangle(t, p)) continue;
+            for (const auto& v : t.v) Require(v.color == color, "pivot uses the requested axis and selection opacity");
+            ++triangles;
+        }
+        Require(triangles == (expected[i] ? 2u : 0u), "only intended bone pivots submit origin squares");
         if (expected[i]) {
             ++n;
-            const auto& p = f.origins[i];
-            Require((o.pixels[int(p[1]) * Fixture::width + int(p[0])] & 0xFFFFFFu) == 0xFFE000u,
-                "every displayed pivot has its yellow origin in actual GPU pixels");
+            // Each square blends over its opaque black outline.
+            const DWORD rgb = kAxisRgb[axis] & (active ? 0xFFFFFFu : 0xC0C0C0u);
+            Require((o.pixels[int(p[1]) * Fixture::width + int(p[0])] & 0xFFFFFFu) == rgb,
+                "each displayed pivot has the exact axis color in GPU pixels");
         }
     }
     Require(o.calls >= n * 3 && o.calls <= n * 4 + 1, "rotation previews batch geometry in about three submissions per joint");
@@ -238,11 +247,17 @@ std::array<double, 3> RingShape(const Observation& o, const std::array<float, 2>
     Require(n >= 48 && xx + yy > 1, "observe a complete projected rotation ring");
     return {xx / (xx + yy), xy / (xx + yy), yy / (xx + yy)};
 }
+bool SectorTriangle(const Observation& o, const Triangle& t, const std::array<float, 2>& origin) {
+    if ((t.v[0].color >> 24) != 0x70 || !Near(t.v[0].x, origin[0]) || !Near(t.v[0].y, origin[1])) return false;
+    Require(o.dragAxis >= 0 && o.dragAxis < 3, "a sector requires an active rotation drag");
+    for (const auto& v : t.v)
+        Require(v.color == (0x70000000u | kAxisRgb[o.dragAxis]), "sector uses the drag axis color");
+    return true;
+}
 unsigned SectorTriangles(const Observation& o, const std::array<float, 2>& origin) {
     unsigned count = 0;
     for (const auto& t : o.triangles) {
-        if ((t.v[0].color & 0xFFFFFFu) != 0xFFE000u || (t.v[0].color >> 24) >= 255 ||
-            !Near(t.v[0].x, origin[0]) || !Near(t.v[0].y, origin[1])) continue;
+        if (!SectorTriangle(o, t, origin)) continue;
         if (std::hypot(t.v[1].x - origin[0], t.v[1].y - origin[1]) > 5 &&
             std::hypot(t.v[2].x - origin[0], t.v[2].y - origin[1]) > 5) ++count;
     }
@@ -251,8 +266,7 @@ unsigned SectorTriangles(const Observation& o, const std::array<float, 2>& origi
 double SectorArea(const Observation& o, const std::array<float, 2>& origin) {
     double area = 0;
     for (const auto& t : o.triangles) {
-        if ((t.v[0].color & 0xFFFFFFu) != 0xFFE000u || (t.v[0].color >> 24) >= 255 ||
-            !Near(t.v[0].x, origin[0]) || !Near(t.v[0].y, origin[1])) continue;
+        if (!SectorTriangle(o, t, origin)) continue;
         area += (t.v[1].x - origin[0]) * (t.v[2].y - origin[1]) -
                 (t.v[1].y - origin[1]) * (t.v[2].x - origin[0]);
     }
@@ -293,7 +307,7 @@ void Run() {
         const unsigned char selection[] = {1, 1, 1, 0, 1};
         std::memcpy(f.selected, selection, sizeof(selection));
         const auto group = f.Draw();
-        CheckOrigins(f, group, {true, true, true, false, false});
+        CheckOrigins(f, group, axis, {true, true, true, false, false});
         for (int bone = 0; bone < 3; ++bone) {
             const auto shape = RingShape(group, f.origins[bone]);
             std::fill_n(f.selected, Fixture::count, 0); f.selected[bone] = 1; f.model->selectedBone = bone;
@@ -302,7 +316,7 @@ void Run() {
             for (int i = 0; i < 3; ++i) Require(std::fabs(shape[i] - reference[i]) < .025,
                 "each secondary ring has the same projected axis plane as that joint selected alone");
             std::array<bool, Fixture::count> expected{}; expected[bone] = true;
-            CheckOrigins(f, single, expected);
+            CheckOrigins(f, single, axis, expected);
         }
         ++cases;
     }
@@ -310,7 +324,7 @@ void Run() {
     f.model->selectedBone = 2;
     for (int kind = 1; kind < (build_profile::original ? 2 : 3); ++kind) {
         f.Hover(kind, 0);
-        CheckOrigins(f, f.Draw(), {false, false, true, false, false});
+        CheckOrigins(f, f.Draw(), 0, {false, false, true, false, false});
     }
     f.app->state.coordinateSystem = 1;
     // Input can apply its first sample before any paint. Compare that ordering

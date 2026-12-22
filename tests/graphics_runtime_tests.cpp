@@ -103,8 +103,19 @@ void VerifyD3D9(bool fallback) {
             // A saved explicit GPU choice must also recover when its runtime disappears.
             for (auto preference : {skinning::Preference{}, skinning::Preference{skinning::Mode::Adapter, UINT64_MAX}}) {
                 skinning::SetPreference(preference);
+                // The reference was written into the same buffers. Force the
+                // fallback to regenerate both positions before comparing.
+                for (auto* vb : {body.Get(), edge.Get()}) {
+                    void* position = nullptr;
+                    Check(SUCCEEDED(vb->Lock(0, sizeof(float), &position, 0)), "invalidate a reference position");
+                    const float sentinel = -99.f;
+                    std::memcpy(position, &sentinel, sizeof(sentinel));
+                    Check(SUCCEEDED(vb->Unlock()), "unlock the modified position");
+                }
                 UpdateModelVertexBuffers(app.get(), bytes, world);
-                Check(skinning::GetStatus().gpuUpdates == 0 && skinning::GetStatus().cpuUpdates > 0, "CPU handles unavailable GPU");
+                const auto& status = skinning::GetStatus();
+                Check(status.result == skinning::Result::Unavailable && status.cpuFallbacks == 1 &&
+                      !status.gpuUpdates && !status.cpuUpdates, "CPU handles unavailable GPU");
                 Check(cpu == Read(body.Get(), count * stride), "fallback body equals CPU");
                 Check(cpuEdge == Read(edge.Get(), count * sizeof(mdl::EdgeVertex)), "fallback edge equals CPU");
             }

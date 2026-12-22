@@ -5,6 +5,7 @@
 #include <mms/refresh_state.h>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -17,7 +18,7 @@ struct Plugin;
 struct Context { Plugin* owner = nullptr; unsigned index = 0; };
 struct Plugin {
     MmsHostV1 host{}; MmsUiApiV1 ui{}; MmsUiRefreshDependencyApiV1 graph{};
-    MmsUiPropertyRefreshApiV1 legacy{}; MmsUiPropertyRefreshApiV1 properties{};
+    MmsUiPropertyRefreshApiV1 basic{}; MmsUiPropertyRefreshApiV1 properties{};
     MmsUiRefreshStateContentApiV1 content{};
     RefreshServices refresh; DataServices data; DataSource source; std::array<DataBinding, 3> bindings;
     std::array<std::atomic<int64_t>, 3> values{};
@@ -139,14 +140,20 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1* info, vo
         if ((result = DataServices::Query(*host, p->data))) return result;
         if ((result = host->queryService(host->context, Text("mms.ui.refresh.dependencies"), 1, 0, sizeof(p->graph), &p->graph))) return result;
         if ((result = host->queryService(host->context, Text("mms.ui.refresh.state"), 1, 0, sizeof(p->content), &p->content))) return result;
-        if ((result = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 0, sizeof(p->legacy), &p->legacy))) return result;
+        // Both callers query the same 1.0 table and share the subscription.
+        if ((result = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 0, sizeof(p->basic), &p->basic))) return result;
         if ((result = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 0, sizeof(p->properties), &p->properties))) return result;
-        s.oldSize = p->legacy.h.size; s.oldMinor = p->legacy.h.minor; s.newSize = p->properties.h.size; s.newMinor = p->properties.h.minor;
-        s.oldCaps.h = Header<MmsUiPropertyRefreshCapabilitiesV1>(); if ((result = p->legacy.getCapabilities(p->legacy.context, &s.oldCaps))) return result;
+        if (p->basic.h.major != 1 || p->properties.h.major != 1) return MMS_E_VERSION;
+        s.oldSize = p->basic.h.size; s.oldMinor = p->basic.h.minor; s.newSize = p->properties.h.size; s.newMinor = p->properties.h.minor;
+        s.oldCaps.h = Header<MmsUiPropertyRefreshCapabilitiesV1>(); if ((result = p->basic.getCapabilities(p->basic.context, &s.oldCaps))) return result;
         s.capabilities.h = Header<MmsUiPropertyRefreshScopedCapabilitiesV1>(); if ((result = p->properties.getScopedCapabilities(p->properties.context, &s.capabilities))) return result;
         MmsUiPropertyRefreshApiV1 unchanged{}; std::memset(&unchanged, 0x5a, sizeof(unchanged)); const auto before = unchanged;
-        s.shortQuery = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 0, sizeof(p->legacy), &unchanged);
-        s.negotiationPreserved = !std::memcmp(&unchanged, &before, sizeof(unchanged)); MmsEditApiV1 edit{};
+        s.shortQuery = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 0,
+            offsetof(MmsUiPropertyRefreshApiV1, getScopedCapabilities), &unchanged);
+        const bool shortPreserved = !std::memcmp(&unchanged, &before, sizeof(unchanged));
+        const auto unsupported = host->queryService(host->context, Text("mms.ui.refresh.property"), 1, 1, sizeof(unchanged), &unchanged);
+        s.negotiationPreserved = shortPreserved && unsupported == MMS_E_VERSION && !std::memcmp(&unchanged, &before, sizeof(unchanged));
+        MmsEditApiV1 edit{};
         s.editQuery = host->queryService(host->context, Text("mms.edit"), 1, 0, sizeof(edit), &edit);
         current = p.get(); *out = p.release(); return MMS_OK;
     });
@@ -194,6 +201,9 @@ extern "C" MmsResult MMS_CALL MMSPluginGetApi(uint32_t major, uint32_t minor, ui
 extern "C" MmsResult MMS_CALL ScopedPropertyBegin(uint32_t scope, uint32_t mask, uint32_t flags) {
     return detail::Call([&]() -> MmsResult {
         auto* p = current; if (!p) return MMS_E_NOT_READY; if (!Ui(*p)) return MMS_E_THREAD; if (p->begun) return MMS_E_BUSY;
+        // A zero scope selects the probe's basic subscribe call. Only a real scope reaches the host.
+        const bool basicSelf = !scope;
+        if (basicSelf) scope = MMS_UI_REFRESH_SELF;
         if (scope != MMS_UI_REFRESH_SELF && scope != MMS_UI_REFRESH_SUBTREE && scope != MMS_UI_REFRESH_DEPENDENTS) return MMS_E_ARGUMENT;
         auto& s = p->state; s.scope = scope; p->flags = flags;
         for (unsigned i = 0; i < 3; ++i) { s.refs[i].h = Header<MmsUiPropertyRefV1>(); const auto r = p->properties.getPropertyRef(p->properties.context, s.properties[i], &s.refs[i]); if (r) return r;
@@ -207,9 +217,9 @@ extern "C" MmsResult MMS_CALL ScopedPropertyBegin(uint32_t scope, uint32_t mask,
         if ((result = p->source.Publish({&value, sizeof(value)}, 0, published))) return result; s.sourceRevision = published.revision; s.sourceValue = value;
         if ((result = p->data.Bind(s.targetRefs[2], p->source, sizeof(value), p->bindings[2], Prepare, &p->contexts[2]))) return result; s.bindings[2] = p->bindings[2].get();
         if ((result = Graph(*p, mask))) return result; const auto d = Desc(*p);
-        s.legacySelf = scope == MMS_UI_REFRESH_SELF && p->id.find("legacy") != std::string::npos;
-        if (s.legacySelf) { const MmsUiPropertyRefreshSubscriptionDescV1 old{Header<MmsUiPropertyRefreshSubscriptionDescV1>(), d.seed, d.property, d.kinds, d.flags, 0};
-            result = p->legacy.subscribe(p->legacy.context, &old, &s.subscription); }
+        s.legacySelf = basicSelf;
+        if (basicSelf) { const MmsUiPropertyRefreshSubscriptionDescV1 basic{Header<MmsUiPropertyRefreshSubscriptionDescV1>(), d.seed, d.property, d.kinds, d.flags, 0};
+            result = p->basic.subscribe(p->basic.context, &basic, &s.subscription); }
         else result = p->properties.subscribeScoped(p->properties.context, &d, &s.subscription);
         if (result) return result;
         s.events = s.overflow = s.readDepth = s.maxReadDepth = 0;
@@ -280,7 +290,7 @@ extern "C" MmsResult MMS_CALL ScopedPropertyQuery(ScopedPropertyProbeState* out)
         auto s = p->state; for (unsigned i = 0; i < 3; ++i) s.values[i] = p->values[i].load();
         s.subscriptionState = {}; s.subscriptionState.h = Header<MmsUiPropertyRefreshScopedSubscriptionStateV1>(); s.subscriptionState.workGeneration = sentinel; const auto before = s.subscriptionState;
         s.query = p->properties.queryScoped(p->properties.context, s.subscription, &s.subscriptionState); s.queryOutputPreserved = !std::memcmp(&before, &s.subscriptionState, sizeof(before));
-        s.oldState = {}; s.oldState.h = Header<MmsUiPropertyRefreshSubscriptionStateV1>(); s.oldQuery = p->legacy.query(p->legacy.context, s.subscription, &s.oldState);
+        s.oldState = {}; s.oldState.h = Header<MmsUiPropertyRefreshSubscriptionStateV1>(); s.oldQuery = p->basic.query(p->basic.context, s.subscription, &s.oldState);
         for (unsigned i = 0; i < 3; ++i) s.display[i] = Display(*p, i, s.displayRevisions[i]); *out = s; return MMS_OK;
     });
 }

@@ -12,5 +12,6 @@ struct WorkerSceneSample {
     int frame{};
     float camera{}, bone{}, key{};
     int keyFrame{}, spareKeyFrame{};
+    unsigned globalRows{};
 };
 using ReadWorkerScene = void(__cdecl*)(WorkerSceneSample*, bool);

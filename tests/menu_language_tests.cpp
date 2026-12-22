@@ -16,10 +16,12 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/d3d_wrapper.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/system_settings_ui.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ui_language.hpp"
+#include "../src/plugins/localization_service.hpp"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -134,7 +136,7 @@ int RunResource(const wchar_t* resourceName) {
         {filePopup, 204, L"新建(&N)", L"New(&N)", L"新規(&N)"},
         {filePopup, 200, L"退出(&X)", L"Exit(&X)", L"終了(&X)"},
         // Help - holds the two migrated items
-        {helpPopup, 260, L"日语(&J)", L"Chinese Mode(&C)", L"English Mode(&E)"},
+        {helpPopup, 260, L"English", L"日本語", L"简体中文"},
         {helpPopup, 278, L"重新载入纹理(&R)", L"Restore texture(&R)", L"ﾃｸｽﾁｬ読直し(&R)"},
         {helpPopup, 201, L"关于(&A)", L"About(&A)", L"ﾊﾞｰｼﾞｮﾝ情報(&I)"},
         {helpPopup, 281, L"独立窗口置顶(&F)", L"Keep separate window on top(&F)", L"別窓最前列表示(&F)"},
@@ -144,8 +146,10 @@ int RunResource(const wchar_t* resourceName) {
     const int itemCount = int(sizeof(items) / sizeof(items[0]));
 
     rotation_edit::SetInputForTest(false);
+    auto& languages = plugins::GlobalLocalizationService();
     const auto sweep = [&](unsigned language, const wchar_t* name) {
         app.EnglishUI() = static_cast<unsigned char>(language);
+        languages.SetCurrentLanguage(plugins::LocalizationService::CodeForLegacyUiByte(app.EnglishUI()), false);
         RefreshMenuLanguage(&app);
         Check(CaptionIn(helpPopup, rotation_edit::kInputCommand)==(language==2?L"骨骼四元数旋转输入":language==1?L"Quaternion bone rotation input":L"ボーン回転をクォータニオン入力"),"quaternion input menu follows language");
         Check((GetMenuState(helpPopup,rotation_edit::kInputCommand,MF_BYCOMMAND)&MF_CHECKED)==0,"quaternion input defaults off");
@@ -317,6 +321,9 @@ int RunResource(const wchar_t* resourceName) {
     // submenu appeared.
     MainWndProc(window, WM_INITMENUPOPUP, reinterpret_cast<WPARAM>(helpPopup), 0);
     const int parkedCount = GetMenuItemCount(helpPopup);
+    Check(GetMenuItemID(helpPopup, 0) == 260 &&
+          !(GetMenuState(helpPopup, 260, MF_BYCOMMAND) & (MF_GRAYED | MF_DISABLED)),
+          "one-click language cycling stays enabled at the top of the displayed Help menu");
     Check(parkedCount > 0 && GetMenuState(helpPopup, 301, MF_BYCOMMAND) == UINT(-1) &&
           GetMenuState(helpPopup, system_settings_ui::kCommand, MF_BYCOMMAND) == UINT(-1),
           "opening Help parks the settings rows before the popup is drawn");
@@ -342,6 +349,52 @@ int RunResource(const wchar_t* resourceName) {
     Check(GetMenuState(helpPopup, 301, MF_BYCOMMAND) != UINT(-1) &&
           GetMenuState(helpPopup, system_settings_ui::kCommand, MF_BYCOMMAND) != UINT(-1),
           "closing Help restores the parked settings rows");
+    // The language sweep reads timeline layout from the renderer even without a device.
+    renderer->viewScale = 1.f;
+    app.Renderer() = renderer.get();
+    languages.SetCurrentLanguage("en", false);
+    app.EnglishUI() = 1;
+    app.CameraMode() = 1;
+    const auto checkNext = [&](const wchar_t* name) {
+        const auto current = languages.CurrentLanguage();
+        MainWndProc(window, WM_INITMENUPOPUP, reinterpret_cast<WPARAM>(helpPopup), 0);
+        Check(GetMenuItemID(helpPopup, 0) == 260 && GetMenuItemCount(helpPopup) == parkedCount,
+              "switching language keeps one shortcut and leaves Help compact");
+        Check(CaptionIn(helpPopup, 260) == name && languages.CurrentLanguage() == current,
+              "opening Help shows the next language in its own script without switching");
+        closeHelpPopup();
+    };
+    const auto click = [&](const char* code) {
+        MainWndProc(window, WM_COMMAND, 260, 0);
+        Check(languages.CurrentLanguage() == code &&
+              app.EnglishUI() == plugins::LocalizationService::LegacyUiByteForCode(code),
+              "a click advances the registered language and the legacy UI together");
+    };
+    checkNext(L"日本語");
+    click("ja");
+    checkNext(L"简体中文");
+    click("zh-CN");
+    checkNext(L"English");
+    plugins::LocalizationService::Client client{&languages, "test.help.languages"};
+    auto api = languages.Api(client);
+    MmsLanguageDescV1 french{};
+    french.h = plugins::Header<MmsLanguageDescV1>();
+    french.code = {"fr", 2};
+    french.displayName = {u8"Français", sizeof(u8"Français") - 1};
+    MmsHandle handle{};
+    Check(api.registerLanguage(api.context, &french, &handle) == MMS_OK, "register French while Help is closed");
+    checkNext(L"Français");
+    click("fr");
+    checkNext(L"English");
+    click("en");
+    click("ja");
+    click("zh-CN");
+    checkNext(L"Français");
+    Check(api.unregisterLanguage(api.context, handle) == MMS_OK, "unregister French while Help is closed");
+    checkNext(L"English");
+    click("en");
+    checkNext(L"日本語");
+    app.Renderer() = nullptr;
     g_Block=previousApp;
 
     if (failures == 0)

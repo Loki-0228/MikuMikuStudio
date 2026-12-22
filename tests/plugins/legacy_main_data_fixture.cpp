@@ -49,6 +49,55 @@ extern "C" __declspec(dllexport) __declspec(noinline) decltype(&GetModuleHandleW
 extern "C" __declspec(dllexport) __declspec(noinline) UINT_PTR UnrelatedOffset() {
     return reinterpret_cast<UINT_PTR>(GetModuleHandleW(nullptr)) + 0x123456;
 }
+extern "C" __declspec(dllexport) __declspec(noinline) HMODULE UnrelatedWordCheck() {
+    const auto module = GetModuleHandleW(nullptr);
+    const auto* header = reinterpret_cast<const volatile IMAGE_DOS_HEADER*>(module);
+    if (!module || header->e_magic == 0x1234) return nullptr;
+    return module;
+}
+static __declspec(noinline) HMODULE ModuleForResources(HMODULE module) {
+    wchar_t path[MAX_PATH]{};
+    return module && GetModuleFileNameW(module, path, MAX_PATH) ? module : nullptr;
+}
+extern "C" __declspec(dllexport) __declspec(noinline) HMODULE UnrelatedHelper() {
+    return ModuleForResources(GetModuleHandleA(nullptr));
+}
+extern "C" __declspec(dllexport) __declspec(noinline) double ReferenceVersionW() {
+    return *reinterpret_cast<const double*>(reinterpret_cast<const char*>(GetModuleHandleW(nullptr)) + 0x132EA8);
+}
+extern "C" __declspec(dllexport) __declspec(noinline) double ReferenceVersionA() {
+    return *reinterpret_cast<const double*>(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + 0x132EA8);
+}
+extern "C" __declspec(dllexport) __declspec(noinline) double ReferenceVersionNamedW() {
+    return *reinterpret_cast<const double*>(reinterpret_cast<const char*>(GetModuleHandleW(L"MikuMikuDance.exe")) + 0x132EA8);
+}
+extern "C" __declspec(dllexport) __declspec(noinline) double ReferenceVersionNamedA() {
+    return *reinterpret_cast<const double*>(reinterpret_cast<const char*>(GetModuleHandleA("MikuMikuDance.exe")) + 0x132EA8);
+}
+extern "C" __declspec(dllexport) __declspec(noinline) void* ReferenceRootA() {
+    return *reinterpret_cast<void* const*>(reinterpret_cast<const char*>(GetModuleHandleA(nullptr)) + 0x1445F8);
+}
+extern "C" __declspec(dllexport) __declspec(noinline) void* CheckedRootA(double* version) {
+    const auto* base = reinterpret_cast<const char*>(GetModuleHandleA(nullptr));
+    if (!base) return nullptr;
+    *version = *reinterpret_cast<const volatile double*>(base + 0x132EA8);
+    return *reinterpret_cast<void* const volatile*>(base + 0x1445F8);
+}
+extern "C" __declspec(dllexport) __declspec(noinline) void* CheckedRootW(double* version) {
+    const auto* base = reinterpret_cast<const char*>(GetModuleHandleW(nullptr));
+    if (!base) return nullptr;
+    *version = *reinterpret_cast<const volatile double*>(base + 0x132EA8);
+    return *reinterpret_cast<void* const volatile*>(base + 0x1445F8);
+}
+extern "C" __declspec(dllexport) __declspec(noinline) bool HasRoot() {
+    return *reinterpret_cast<void* const*>(reinterpret_cast<const char*>(GetModuleHandleW(nullptr)) + 0x1445F8) != nullptr;
+}
+extern "C" __declspec(dllexport) __declspec(noinline) double ShortVersionW() {
+    return *reinterpret_cast<const double*>(reinterpret_cast<const char*>(GetModuleHandleW(L"MikuMikuDance")) + 0x132EA8);
+}
+extern "C" __declspec(dllexport) __declspec(noinline) double ShortVersionA() {
+    return *reinterpret_cast<const double*>(reinterpret_cast<const char*>(GetModuleHandleA("MikuMikuDance")) + 0x132EA8);
+}
 
 extern "C" __declspec(dllexport) __declspec(noinline) bool ReferenceWriteBone(unsigned slot, unsigned index, const float* values, int dirty) {
     auto* root = mmp::getMMDMainData();

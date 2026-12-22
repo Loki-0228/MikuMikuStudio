@@ -100,6 +100,20 @@ void Write(Model& model, const bc::Tracks& tracks) {
     std::string error;
     Check(bc::Write(model.raw(), 0, tracks, error), "write free-curve fixture");
 }
+void CheckTracks(const bc::Tracks& actual, const bc::Tracks& expected) {
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        const auto& lane = actual[i];
+        Check(lane.discrete == expected[i].discrete && lane.keys.size() == expected[i].keys.size(),
+            "preserve each lane's independent key count");
+        for (std::size_t j = 0; j < lane.keys.size(); ++j) {
+            const auto& a = lane.keys[j];
+            const auto& b = expected[i].keys[j];
+            Check(a.frame == b.frame && a.value == b.value && a.inSlope == b.inSlope && a.outSlope == b.outSlope &&
+                a.inWeight == b.inWeight && a.outWeight == b.outWeight && a.interpolation == b.interpolation &&
+                a.tangent == b.tangent, "expose the exact reconciled controls and tangent policy");
+        }
+    }
+}
 struct SourceState {
     std::unique_ptr<Author> author;
     std::unique_ptr<mdl::ModelRecord> record;
@@ -224,6 +238,11 @@ void PendingNativeAndBudget() {
     before.Same(source);
     Model reference; Write(reference, reconciled);
     const auto frozen = Frozen::Capture(source.raw()); before.Same(source);
+    bool quaternion = true;
+    const auto* curves = frozen->FindCurves(0, quaternion);
+    Check(curves && !quaternion && (*curves)[0].keys.front().value == 123 &&
+        (*curves)[6].keys.back().value == 1.75, "return pending translations and scales after private reconciliation");
+    CheckTracks(*curves, reconciled);
     for (double frame : {0., 1.25, 9., 12.75, 20.}) {
         Sample out; const auto expected = Reference(reference, reconciled, frame);
         Check(Read(*frozen, frame, out) && Near(out, expected), "capture includes unsynchronized native edits only in its owned tracks");
@@ -271,6 +290,8 @@ void MissingStaleAndDeferred() {
     const SourceState stale(source);
     const auto staleSample = Frozen::Capture(source.raw());
     Check(!staleSample->Contains(0), "stale source identity produces empty snapshot"); stale.Same(source);
+    bool quaternion = true;
+    Check(!staleSample->FindCurves(0, quaternion) && !quaternion, "stale owner cannot expose stored curves or mode");
     source.record->boneTable = identity;
     Check(original->Equals(*Author::Capture(source.raw())), "stale capture does not prune old author storage");
     Check(Frozen::Capture(source.raw())->Contains(0), "restored source identity retains authored curves");
@@ -290,6 +311,28 @@ void MissingStaleAndDeferred() {
     Check(Throws<std::invalid_argument>([&] { Frozen::Capture(source.raw()); }), "malformed native chain refuses the whole snapshot");
     invalid.Same(source);
     source.record->boneKeys[last].next = oldNext; intact.Same(source);
+}
+void PendingRegistration() {
+    Model source;
+    const auto authored = Tracks();
+    Write(source, authored);
+    Check(bc::SetQuaternionInterpolation(source.raw(), 0, true), "select quaternion sampling before registration");
+    const auto before = Frozen::Capture(source.raw());
+    // Frame 9 already exists in the native mirror, but only X has a free key
+    // there. Re-registering it must split the other lanes even at an equal hash.
+    bc::ReconcileRegisteredFrame(source.raw(), 0, 9);
+    const SourceState pending(source);
+    const auto after = Frozen::Capture(source.raw());
+    bool quaternion = false;
+    const auto* original = before->FindCurves(0, quaternion);
+    Check(original && quaternion, "the original snapshot keeps the rotation mode");
+    CheckTracks(*original, authored);
+    quaternion = false;
+    const auto* split = after->FindCurves(0, quaternion);
+    Check(split && quaternion, "the reconciled snapshot keeps the rotation mode");
+    for (const auto& lane : *split)
+        Check(lane.keys.size() == 3 && lane.keys[1].frame == 9, "registration supplies each missing lane key");
+    pending.Same(source);
 }
 void ReconcileKeepsOutsideAuthoring() {
     Model source;
@@ -333,7 +376,7 @@ void ReconcileKeepsOutsideAuthoring() {
 }
 }
 int main() {
-    LifetimeAndConcurrency(); PendingNativeAndBudget(); MissingStaleAndDeferred(); ReconcileKeepsOutsideAuthoring();
+    LifetimeAndConcurrency(); PendingNativeAndBudget(); MissingStaleAndDeferred(); PendingRegistration(); ReconcileKeepsOutsideAuthoring();
     std::printf("PASS %u frozen bone curve sampling checks\n", checks);
     return 0;
 }

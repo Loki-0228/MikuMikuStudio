@@ -5,6 +5,7 @@
 #include "mikumikustudio/native_frame_retime.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/timeline_scroll.hpp"
 #include <Windows.h>
 #include <cstdio>
 #include <memory>
@@ -24,18 +25,6 @@ void CmdSaveScene(MMDApp*) { ++saves; }
 void RefreshAfterFrameApply(MMDApp*) {}
 namespace curve_editor { void CloseOwned(void*) {} }
 namespace alembic_export { bool IsExporting() { return busy; } }
-namespace text_encoding {
-bool Decode(const char* source, unsigned page, std::wstring& result) {
-    int size = MultiByteToWideChar(page, 0, source, -1, nullptr, 0);
-    if (!size) return false;
-    result.resize(size); MultiByteToWideChar(page, 0, source, -1, result.data(), size); result.pop_back(); return true;
-}
-bool EncodeExact(const wchar_t* source, unsigned page, std::string& result) {
-    int size = WideCharToMultiByte(page, 0, source, -1, nullptr, 0, nullptr, nullptr);
-    if (!size) return false;
-    result.resize(size); WideCharToMultiByte(page, 0, source, -1, result.data(), size, nullptr, nullptr); result.pop_back(); return true;
-}
-}
 namespace native_frame_retime {
 class Plan {};
 bool Prepare(MMDApp&, const frame_rate_correction::Rates&, PlanPtr& plan,
@@ -66,7 +55,8 @@ bool CommitTimeScale(const TimeScalePlanPtr&, std::string& error, const std::fun
 }
 int main() {
     auto app = std::make_unique<MMDApp>(); app->state = MMDAppState{};
-    app->EnglishUI() = 2; app->CurrentFrame() = 12; app->TimelineStartFrame() = 3;
+    app->EnglishUI() = 2; app->CurrentFrame() = 12; timeline_scroll::Set(*app, 3);
+    const auto revision = timeline_scroll::Revision(*app);
     app->PlaybackStartSeconds() = 1; app->PlaybackEndSeconds() = 5;
     namespace frc = frame_rate_correction;
     frc::PlanPtr plan; frc::Report report; std::wstring error;
@@ -90,7 +80,9 @@ int main() {
         *veto = false;
     }
     app->CurrentFrame() = 13; Check(!frc::Apply(*app, plan, error), "changed playhead invalidates preview"); app->CurrentFrame() = 12;
+    Check(timeline_scroll::Revision(*app) == revision, "vetoed conversions preserve the timeline mapping");
     Check(frc::Apply(*app, plan, error), "retry applies complete transaction");
+    Check(timeline_scroll::Revision(*app) == revision + 1, "retiming the first frame invalidates the mapping once");
     Check(nativeValue == 1 && cacheValue == 1 && app->SceneModified(), "all components committed together");
     Check(app->CurrentFrame() == 6 && app->TimelineStartFrame() == 2 && app->PlaybackStartSeconds() == .5f && app->PlaybackEndSeconds() == 2.5f, "playhead and playback range follow the corrected timeline");
     Check(!frc::Apply(*app, plan, error) && nativeValue == 1, "one plan cannot apply twice");

@@ -27,6 +27,7 @@
 #include <string>
 
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/morph_display_rows.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 
 namespace mikumikustudio {
@@ -67,6 +68,8 @@ namespace enc = mikumikustudio::text_encoding;
 void BoneListRowMapping() {
     mdl::ModelRecord record{};
     record.boneCount = 8;
+    record.morphCount = 42;
+    record.boneListRows = 8;
     for (int i = 0; i < 200; ++i)
         record.boneListRowRecord[i] = -999;
 
@@ -78,6 +81,7 @@ void BoneListRowMapping() {
     record.boneListRowRecord[5] = -1;    // morph 0
     record.boneListRowRecord[6] = -42;   // morph 41
     record.boneListRowRecord[7] = -999;  // a frame row: no bone, no morph
+    record.boneListRowType[7] = 1;
     // A stale record (painter wrote it for another model) must not be used.
     record.boneListRowRecord[8] = 99;
 
@@ -113,6 +117,26 @@ void BoneListRowMapping() {
           "bone rows, -999 rows and stale rows are not morph rows");
     Check(BoneListRowMorphIndex(&record, 200) == -1,
           "out-of-range rows are not morph rows");
+    mdl::DisplayGroup groups[2]{};
+    record.groupNames = groups;
+    record.groupCount = 2;
+    record.morphCount = 999;
+    record.boneListRows = 13;
+    record.boneListPos = 3;
+    record.boneListRowRecord[1] = 2;
+    record.boneListRowRecord[2] = 4;
+    record.boneListRowRecord[3] = 5;
+    record.boneListRowRecord[8] = -1000; // outside morphCount
+    record.boneListRowRecord[9] = -999;  // last populated child
+    Check(BoneListRowMorphIndex(&record, 7) == -1 && BoneListRowMorphIndex(&record, 8) == -1 &&
+          BoneListRowMorphIndex(&record, 9) == 998 && BoneListRowMorphIndex(&record, 10) == -1,
+          "scroll, header and population distinguish the overlapping empty marker");
+    unsigned occurrences = 0;
+    mikumikustudio::morph_display::Rows(&record).ForEach(998, [&](int link) {
+        Check(link == 9, "key projection resolves the same expression as row clicking");
+        ++occurrences;
+    });
+    Check(occurrences == 1, "unused records do not project phantom occurrences of expression 998");
     std::puts("PASS bone list row -> morph index mapping");
 }
 

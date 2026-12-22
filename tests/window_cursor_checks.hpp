@@ -2,6 +2,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include "mikumikustudio/viewport_corner_settings.hpp"
+#include "mikumikustudio/viewport_tool_layout.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/background_identity.hpp"
 #endif
@@ -67,8 +69,9 @@ inline void Run(MMDApp* app) {
     const RECT view = app->ViewportRect();
     const RECT frame = FrameOverlayRect(app);
     const float scale = FrameOverlayScale(app);
-    app->MouseX() = app->PreviousMouseX() = frame.right - int(70 * scale);
-    app->MouseY() = app->PreviousMouseY() = frame.bottom - int(65 * scale);
+    const auto hud = viewport_tool_layout::Make(frame, scale, viewport_corner_settings::Current());
+    app->MouseX() = app->PreviousMouseX() = int(hud.X(70));
+    app->MouseY() = app->PreviousMouseY() = int(hud.Y(65));
     app->LeftMouseButtonState() = 0;
     held = true;
     MouseInteractionBegin(app);
@@ -95,8 +98,8 @@ inline void Run(MMDApp* app) {
     if (!build_profile::original && scale > 1) {
         capture = main;
         app->LeftMouseButtonState() = 0;
-        app->MouseX() = frame.right - int(70 * scale);
-        app->MouseY() = frame.bottom - int(65 * scale);
+        app->MouseX() = int(hud.X(70));
+        app->MouseY() = int(hud.Y(65));
         const auto position = [&] {
             return std::array<float, 3>{app->CameraPositionX(), app->CameraPositionY(), app->CameraPositionZ()};
         };
@@ -125,6 +128,8 @@ inline void Run(MMDApp* app) {
         const int before=warps;
         Check(HandleViewportToolPress(app),"header zoom/pan starts a captured drag");
         Check(OwnsCenteredViewportDrag(app) && warps==before+1,"header buttons enter unlimited centered dragging");
+        Check(app->backgroundGesture.target == MMDApp::BackgroundGesture::Target::Camera,
+              "an unmodified header press selects the camera even when a history journal is available");
         float expected=app->CameraDistance();
         const float panX=app->CameraPositionX(),panY=app->CameraPositionY(),panZ=app->CameraPositionZ();
         for(int repeat=0;repeat<12;++repeat) {
@@ -133,7 +138,10 @@ inline void Run(MMDApp* app) {
             const int dy=y-app->PreviousMouseY();
             if(operation==1)expected-=dy*.1f;
             pointer={x,y};ClientToScreen(main,&pointer);
+            control = repeat == 5;
             MouseInteractionBegin(app);
+            Check(app->backgroundGesture.target == MMDApp::BackgroundGesture::Target::Camera,
+                  "changing Ctrl midway cannot retarget a camera drag");
             Check(app->MouseY()==(view.top+view.bottom)/2 && app->PreviousMouseY()==app->MouseY(),
                   "crossing top edge recenters without introducing a jump");
             if(operation==1)Check(std::abs(app->CameraDistance()-expected)<.01f,"zoom continues accumulating after each boundary crossing");
@@ -393,7 +401,13 @@ inline void Run(MMDApp* app) {
     }
 #endif
     app->PictureBackgroundEnabled() = app->AviBackgroundEnabled() = 0;
-    press(2); move(20, 20); held = false; HandleViewportToolRelease(app);
+    const int emptyWarps = warps;
+    press(2);
+    if (!build_profile::original) {
+        Check(!OwnsCenteredViewportDrag(app) && warps == emptyWarps && visibility == 0,
+              "Ctrl without visible media cannot capture a centered camera drag or hide the pointer");
+    }
+    move(20, 20); held = false; HandleViewportToolRelease(app);
     Check(camera() == cameraBefore, "Ctrl drag without visible media does not move camera");
     app->Renderer()->viewScale = savedScale;
     control = false;

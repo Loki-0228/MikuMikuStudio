@@ -137,6 +137,11 @@ int main(int argc, char** argv) {
     g_Block = app;
     app->state = MMDAppState{};
     app->InitDefaults();
+#if !MMD_ORIGINAL_PROFILE
+    std::string savedShadow;
+    const bool freshShadow = system_settings::ReadSection("shadow", savedShadow) == system_settings::Result::Missing &&
+        !std::filesystem::exists(system_settings::Path().parent_path() / L"adaptive_shadow.ini");
+#endif
     Require(InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE), "initialize production host");
     HandleWindowSize(app); // Hidden ShowWindow does not send the visible startup resize.
     Check(!IsWindowVisible(app->MainWindow()), "startup window stays hidden");
@@ -158,13 +163,21 @@ int main(int argc, char** argv) {
               "mode switch preserves the precision value and slider position");
     };
 #if !MMD_ORIGINAL_PROFILE
-    Require(dynamic != nullptr, "full build offers the dynamic precision control");
+    const HWND fine = GetDlgItem(app->MainWindow(), panel::kSelfShadowCheckbox);
+    Require(dynamic && filterBox && fine, "full build offers all shadow quality controls");
+    const auto checked = [](HWND control) { return SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED; };
+    const bool initialFilter = app->ShadowFilterEnhanced(), initialDynamic = app->AdaptiveShadowResolution();
+    if (freshShadow)
+        Check(initialFilter && !initialDynamic, "fresh startup enables enhanced filtering with fixed precision");
+    Check(checked(filterBox) == initialFilter && checked(dynamic) == initialDynamic,
+          "shadow checkboxes reflect the startup preferences");
+    Check(checked(fine) && app->ShadowResolutionLimit() == 4096, "fine shadow starts at the 4096 reference size");
     Check(IsWindowEnabled(dynamic), "dynamic precision control starts enabled");
     CheckShadowCheckboxPainting(app, dynamic, "dynamic precision checkbox matches its shadow panel");
     CheckShadowCheckboxPainting(app, filterBox, "shadow filter checkbox matches its shadow panel");
 #else
-    Check(!dynamic && !app->AdaptiveShadowResolution(),
-          "original profile keeps the uniform precision without a dynamic control");
+    Check(!dynamic && !filterBox && !app->AdaptiveShadowResolution() && !app->ShadowFilterEnhanced(),
+          "original profile keeps uniform precision and omits both enhanced controls");
 #endif
     for (int precision : {0, 6560, 9999, 5000}) {
         SendMessageW(shadowSlider, TBM_SETPOS, TRUE, precision);
@@ -173,6 +186,10 @@ int main(int argc, char** argv) {
         checkPrecision(precision);
         Check(std::memcmp(&light, &app->SceneLight(), sizeof(light)) == 0,
               "precision leaves the light unchanged");
+#if !MMD_ORIGINAL_PROFILE
+        Check(app->ShadowFilterEnhanced() == initialFilter && app->AdaptiveShadowResolution() == initialDynamic &&
+              app->ShadowResolutionLimit() == 4096, "slider leaves all shadow quality switches unchanged");
+#endif
     }
     app->ShadowDistance() = .01234567f; // A keyframe's unrounded value.
     SyncSelfShadowControls(app);
@@ -180,24 +197,37 @@ int main(int argc, char** argv) {
     const float keyedRange = app->ShadowDistance();
     const int keyedModified = app->SceneModified();
 #if !MMD_ORIGINAL_PROFILE
+    const auto keyedRevision = app->SceneRevision();
     const auto preference = std::filesystem::path(app->ExeDir()) / L"Data/adaptive_shadow.ini";
     const bool preferenceExisted = std::filesystem::exists(preference);
     std::string previousPreference;
     { std::ifstream input(preference, std::ios::binary);
       previousPreference.assign((std::istreambuf_iterator<char>(input)), {}); }
-    const auto toggleDynamic = [&](bool enabled) {
-        SendMessageW(dynamic, BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    const auto setChecked = [&](HWND control, bool enabled) {
+        SendMessageW(control, BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(app->MainWindow(), WM_COMMAND,
-            MAKEWPARAM(panel::kAdaptiveShadowCheckbox, BN_CLICKED),
-            reinterpret_cast<LPARAM>(dynamic));
+            MAKEWPARAM(GetDlgCtrlID(control), BN_CLICKED), reinterpret_cast<LPARAM>(control));
     };
-    toggleDynamic(true);
-    Check(app->AdaptiveShadowResolution(), "dynamic checkbox enables distance-based precision");
-    Check(app->ShadowDistance() == keyedRange && app->SceneModified() == keyedModified,
-          "enabling dynamic precision keeps the keyed precision and scene state");
-    toggleDynamic(false);
-    Check(!app->AdaptiveShadowResolution() && app->ShadowDistance() == keyedRange,
-          "disabling dynamic precision returns to the uniform precision");
+    for (bool enhanced : {false, true}) {
+        setChecked(filterBox, enhanced);
+        for (bool adaptive : {true, false}) {
+            setChecked(dynamic, adaptive);
+            for (bool high : {false, true}) {
+                setChecked(fine, high);
+                Check(app->ShadowResolutionLimit() == (high ? 4096u : 2048u) &&
+                      app->AdaptiveShadowResolution() == adaptive && app->ShadowFilterEnhanced() == enhanced &&
+                      checked(filterBox) == enhanced && checked(dynamic) == adaptive && checked(fine) == high,
+                      "fine shadow, dynamic precision and filtering change independently");
+                Check(app->ShadowDistance() == keyedRange && app->SceneModified() == keyedModified &&
+                      app->SceneRevision() == keyedRevision,
+                      "shadow switches preserve fractional keyframe precision and scene state");
+                checkPrecision(8765);
+            }
+            LoadShadowResolutionPreference(app);
+            Check(app->AdaptiveShadowResolution() == adaptive && app->ShadowFilterEnhanced() == enhanced,
+                  "dynamic and filter choices survive a settings reload");
+        }
+    }
     // The ABI branch keeps shadow preferences in data/settings.json. The
     // central section is authoritative for both switches.
     Check(system_settings::WriteSection("shadow", "{\"adaptive\":true,\"filterEnhanced\":false}") ==
@@ -211,6 +241,11 @@ int main(int argc, char** argv) {
     LoadShadowResolutionPreference(app);
     Check(!app->AdaptiveShadowResolution() && app->ShadowFilterEnhanced(),
           "dynamic and filter preferences round trip independently");
+    Check(system_settings::WriteSection("shadow", R"({"adaptive":1,"filterEnhanced":false})") ==
+          system_settings::Result::Ok, "seed an invalid dynamic switch with filtering explicitly off");
+    LoadShadowResolutionPreference(app);
+    Check(!app->AdaptiveShadowResolution() && !app->ShadowFilterEnhanced(),
+          "invalid dynamic precision does not override an explicit filter opt-out");
     // Legacy Data/adaptive_shadow.ini is only a migration source while the
     // central section is absent. Move the central file aside for each case.
     const auto settingsPath = system_settings::Path();
@@ -229,10 +264,19 @@ int main(int argc, char** argv) {
     };
     {
         const bool hadSettings = hideCentralSettings();
+        Check(system_settings::WriteSection("shadow", R"({"adaptive":true})") ==
+              system_settings::Result::Ok, "seed a shadow section without a filter choice");
+        LoadShadowResolutionPreference(app);
+        Check(app->AdaptiveShadowResolution() && app->ShadowFilterEnhanced(),
+              "missing filter key enables enhanced filtering independently of dynamic precision");
+        restoreCentralSettings(hadSettings);
+    }
+    {
+        const bool hadSettings = hideCentralSettings();
         { std::ofstream migrated(preference); migrated << "1 9999\n"; }
         LoadShadowResolutionPreference(app);
-        Check(app->AdaptiveShadowResolution() && app->ShadowDistance() == keyedRange,
-              "legacy ini migrates the dynamic switch and ignores the numeric field");
+        Check(app->AdaptiveShadowResolution() && app->ShadowFilterEnhanced() && app->ShadowDistance() == keyedRange,
+              "legacy numeric precision preserves the default filter and the keyed range");
         restoreCentralSettings(hadSettings);
     }
     {
@@ -244,9 +288,16 @@ int main(int argc, char** argv) {
               "legacy ini migrates the filter switch independently");
         restoreCentralSettings(hadSettings);
     }
-    app->ShadowFilterEnhanced() = false;
-    Check(system_settings::WriteSection("shadow", "{\"adaptive\":false,\"filterEnhanced\":false}") ==
-          system_settings::Result::Ok, "reset central shadow preferences after the checks");
+    {
+        const bool hadSettings = hideCentralSettings();
+        { std::ofstream migrated(preference); migrated << "1\nfilter_enhanced=0\n"; }
+        LoadShadowResolutionPreference(app);
+        Check(app->AdaptiveShadowResolution() && !app->ShadowFilterEnhanced() && app->ShadowDistance() == keyedRange,
+              "legacy filter opt-out survives migration with dynamic precision enabled");
+        restoreCentralSettings(hadSettings);
+    }
+    setChecked(filterBox, initialFilter);
+    setChecked(dynamic, initialDynamic);
     if (preferenceExisted) { std::ofstream saved(preference, std::ios::binary); saved << previousPreference; }
     else std::filesystem::remove(preference);
 #endif

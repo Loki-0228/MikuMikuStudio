@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from legacy_mmd_cache import MME_CACHE, cached_modules
 from host_smoke import windows, send, u
 
 
@@ -90,10 +91,10 @@ def main():
                     raise RuntimeError(f'upstream menu absent: {titles}')
                 case['menuPresent'] = True
                 if args.mme:
-                    startup_log = directory / 'cache/plugins/legacy_mme/startup.log'
+                    startup_log = directory / MME_CACHE / 'startup.log'
                     mme_trace = startup_log.read_text(encoding='utf-8', errors='replace') if startup_log.exists() else ''
                     if args.facade_state == 'present':
-                        if 'test.mme loaded from' not in mme_trace:
+                        if 'test.mme loaded from' not in mme_trace or len(cached_modules(directory, 'MMEffect.dll', MME_CACHE)) != 1:
                             raise RuntimeError('MME package did not load: ' + mme_trace)
                         case['mmeLoaded'] = True
                     else:

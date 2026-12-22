@@ -249,6 +249,139 @@ void InterpolationNoopsAndRejections() {
     Check(plugins::PlanBoneInterpolationEdit(*f.app, 0, f.Options(0), change) == MMS_E_ARGUMENT && !change &&
           f.first.Digest() == orphan, "interpolation refuses a marked orphan slot");
 }
+void InterpolationHandleDrags() {
+    for (bool start : {false, true}) for (bool link : {false, true}) {
+        BoneInterpolationFixture f;
+        const unsigned selected = start ? 3 : 2, adjacent = start ? 2 : 3;
+        auto* keys = f.first.m->boneKeys;
+        keys[0].allocated = keys[adjacent].allocated = 0; keys[selected].allocated = 7;
+        const auto before = RegistrationKeys(f.first);
+        const auto scale = bone_scale::AuthoringState::Capture(f.first.raw());
+        const InterpolationPoseState pose(f.first);
+        auto expected = before;
+        auto options = f.Options(5); options.handle = start ? 1 : 2; options.link = link;
+        const unsigned point = start ? 0 : 2;
+        for (unsigned lane = 0; lane < 5; ++lane) {
+            auto& value = options.values[lane];
+            value.fill(255); // Unused handle bytes must not be read or validated.
+            value[point] = std::uint8_t(start ? 24 + lane : 103 - lane);
+            value[point + 1] = std::uint8_t(start ? 48 + lane : 79 - lane);
+            if (lane == 4) continue;
+            for (unsigned xy = 0; xy < 2; ++xy) {
+                const auto v = value[point + xy];
+                expected[selected].interpolation[4 * (point + xy) + lane] = v;
+                if (link) expected[adjacent].interpolation[4 * (2 - point + xy) + lane] = std::uint8_t(127 - v);
+            }
+        }
+        auto change = InterpolationPlan(f, options);
+        Check(SameRegistrationKeys(f.first, before) && bone_scale::AuthoringState::Capture(f.first.raw()).Equals(scale),
+              "drag planning keeps selected and linked channels private");
+        InterpolationCommit(f, change);
+        const bone_scale::Curve first{28, 52, 101, 119}, second{9, 31, 99, 75};
+        const auto after = bone_scale::AuthoringState::Capture(f.first.raw());
+        Check(SameRegistrationKeys(f.first, expected) && after.KeyCurve(int(selected)) == (start ? first : second) &&
+              after.KeyCurve(int(adjacent)) == (link ? (start ? second : first) : scale.KeyCurve(int(adjacent))) &&
+              after.KeyCurve(0) == scale.KeyCurve(0) && pose.Matches(f.first) && f.history.UndoCount() == 1,
+              "one handle on every lane preserves opposite controls and optionally mirrors the adjacent interval");
+        Check(!InterpolationPlan(f, options) && f.history.History(false) == MMS_OK && SameRegistrationKeys(f.first, before) &&
+              bone_scale::AuthoringState::Capture(f.first.raw()).Equals(scale) && f.history.History(true) == MMS_OK &&
+              SameRegistrationKeys(f.first, expected) && bone_scale::AuthoringState::Capture(f.first.raw()).Equals(after),
+              "one undo and redo restores both intervals including scale and repeating a drag is a no-op");
+    }
+    for (bool start : {false, true}) {
+        BoneInterpolationFixture f;
+        auto* keys = f.first.m->boneKeys;
+        keys[0].allocated = 0; keys[2].allocated = keys[3].allocated = 1;
+        auto options = f.Options(3); options.channels |= 16; options.handle = start ? 1 : 2; options.link = true;
+        options.values[3] = options.values[4] = {80, 40, 47, 87};
+        const auto before = RegistrationKeys(f.first);
+        InterpolationCommit(f, InterpolationPlan(f, options));
+        const auto middle = start ? 2 : 3;
+        const auto& c = keys[middle].interpolation;
+        const auto joined = start ? bone_scale::Curve{80, 40, 81, 104} : bone_scale::Curve{46, 23, 47, 87};
+        Check(bone_scale::Curve{c[3], c[7], c[11], c[15]} == joined &&
+              bone_scale::KeyCurve(f.first.raw(), middle) == joined &&
+              !std::memcmp(&keys[0], &before[0], sizeof(mdl::BoneKey)) &&
+              bone_scale::KeyCurve(f.first.raw(), 0) == bone_scale::Curve{9, 31, 101, 119} &&
+              keys[2].interpolation[0] == before[2].interpolation[0] && keys[3].interpolation[8] == before[3].interpolation[8],
+              "neighboring selections clamp both linked arms against new controls and never mirror onto frame zero");
+    }
+    {
+        BoneInterpolationFixture f; auto* keys = f.first.m->boneKeys;
+        for (unsigned index = 0; index < 4; ++index) keys[index].allocated = 2;
+        keys[0].previous = 3; // Legacy root sentinel, never a link across the end of a chain.
+        const auto before = RegistrationKeys(f.first);
+        auto options = f.Options(4); options.handle = 2; options.link = true; options.values[4] = {0, 0, 103, 79};
+        InterpolationCommit(f, InterpolationPlan(f, options));
+        const auto scale = bone_scale::AuthoringState::Capture(f.first.raw());
+        Check(SameRegistrationKeys(f.first, before) && scale.KeyCurve(0) == bone_scale::Curve{9, 31, 103, 79} &&
+              scale.KeyCurve(1) == scale.KeyCurve(0) && scale.KeyCurve(2) == bone_scale::Curve{24, 48, 103, 79} &&
+              scale.KeyCurve(3) == scale.KeyCurve(2) && f.history.UndoCount() == 1,
+              "select-all scale drag uses slot zero as a source but never as a mirror destination");
+    }
+    {
+        BoneInterpolationFixture f; f.first.m->boneKeys[0].allocated = 0;
+        auto options = f.Options(0); options.channels |= 16; options.handle = 2; options.link = true;
+        options.values[0] = {255, 255, 95, 118}; options.values[4] = {255, 255, 101, 119};
+        const auto before = RegistrationKeys(f.first); const auto scale = bone_scale::AuthoringState::Capture(f.first.raw());
+        Check(!InterpolationPlan(f, options), "unchanged handles do not impose linkage on an asymmetric neighbor");
+        std::shared_ptr<plugins::HistoryChange> change;
+        for (int bad : {0, 1, 2}) {
+            auto invalid = options;
+            if (bad == 0) invalid.handle = 3;
+            if (bad == 1) { invalid.handle = 0; invalid.values = f.Options(5).values; }
+            if (bad == 2) { invalid.values[0][2] = 75; invalid.values[4][3] = 128; }
+            Check(plugins::PlanBoneInterpolationEdit(*f.app, 0, invalid, change) == MMS_E_ARGUMENT && !change,
+                  "unknown handle, linked whole curve and invalid selected scale control reject atomically");
+        }
+        Check(SameRegistrationKeys(f.first, before) && bone_scale::AuthoringState::Capture(f.first.raw()).Equals(scale) &&
+              !f.history.UndoCount(), "rejected and unchanged drags preserve native and scale channels without history");
+        options.values[0][2] = 75;
+        InterpolationCommit(f, InterpolationPlan(f, options));
+        Check(f.first.m->boneKeys[3].interpolation[0] == 52 && bone_scale::AuthoringState::Capture(f.first.raw()).Equals(scale),
+              "only lanes with a changed handle mirror their neighbor");
+    }
+    {
+        BoneInterpolationFixture f; auto tracks = RegistrationFreeTracks(); std::string error;
+        for (auto& track : tracks) {
+            auto middle = track.keys.front(); middle.frame = 10;
+            middle.value = (middle.value + track.keys.back().value) / 2;
+            track.keys.insert(track.keys.begin() + 1, middle);
+        }
+        Check(bone_curve::Write(f.first.raw(), 0, tracks, error), "seed two adjacent authored bone intervals");
+        auto* keys = f.first.m->boneKeys;
+        const auto middle = keys[0].next, last = keys[middle].next;
+        keys[0].allocated = keys[last].allocated = 0; keys[middle].allocated = 1;
+        const auto before = RegistrationKeys(f.first);
+        const auto oldScale = bone_scale::AuthoringState::Capture(f.first.raw());
+        const auto oldCurves = bone_curve::AuthoringState::Capture(f.first.raw());
+        auto options = f.Options(0); options.handle = 2; options.link = true; options.channels |= 16;
+        options.values[0] = options.values[4] = {0, 0, 103, 79};
+        auto change = InterpolationPlan(f, options);
+        std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
+        Check(f.history.PrepareNative("linked interpolation", change, transaction) == MMS_OK, "prepare linked drag privately");
+        keys[last].interpolation[0] ^= 1;
+        Check(CommitRegistrationNoAllocation(f.history, std::move(transaction)) == MMS_E_STALE && !f.history.UndoCount() &&
+              keys[middle].interpolation[8] == before[middle].interpolation[8] &&
+              bone_scale::AuthoringState::Capture(f.first.raw()).Equals(oldScale) &&
+              bone_curve::AuthoringState::Capture(f.first.raw())->Equals(*oldCurves),
+              "a stale unselected neighbor prevents publication of every drag participant");
+        keys[last].interpolation[0] ^= 1;
+        InterpolationCommit(f, InterpolationPlan(f, options));
+        bone_curve::Tracks read;
+        Check(bone_curve::Read(f.first.raw(), 0, read), "linked authoring has a valid native and scale hash");
+        for (int lane : {0, 6, 7, 8})
+            Check(read[lane].keys.size() == 3 && std::abs(read[lane].keys[1].inWeight - 24.0 / 127) < 1e-12 &&
+                  std::abs(read[lane].keys[1].outWeight - 24.0 / 127) < 1e-12,
+                  "linked position and scale handles reconcile at both sides of the authored join");
+        const auto newCurves = bone_curve::AuthoringState::Capture(f.first.raw());
+        Check(f.history.History(false) == MMS_OK && SameRegistrationKeys(f.first, before) &&
+              bone_scale::AuthoringState::Capture(f.first.raw()).Equals(oldScale) &&
+              bone_curve::AuthoringState::Capture(f.first.raw())->Equals(*oldCurves) &&
+              f.history.History(true) == MMS_OK && bone_curve::AuthoringState::Capture(f.first.raw())->Equals(*newCurves) &&
+              bone_curve::Has(f.first.raw(), 0), "drag undo and redo restore all native and authored controls atomically");
+    }
+}
 void InterpolationFailureAndStale() {
     {
         BoneInterpolationFixture f; const auto options = f.Options(5); const auto before = f.first.Digest();
@@ -331,6 +464,7 @@ void InterpolationFailureAndStale() {
     }
 }
 void NativeBoneInterpolationChecks() {
+    std::puts("RUN bone interpolation handle drags"); InterpolationHandleDrags();
     std::puts("RUN bone interpolation legacy and real routes"); InterpolationLegacyAndRoutes();
     std::puts("RUN bone interpolation free curves pool growth and models"); InterpolationFreeCurvesAndGrowth();
     std::puts("RUN bone interpolation no-op and rejection"); InterpolationNoopsAndRejections();

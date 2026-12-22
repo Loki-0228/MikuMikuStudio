@@ -230,6 +230,12 @@ void ImportTexturePrivateChecks() {
     std::shared_ptr<Retained> retained; std::unique_ptr<Publication> publication;
     Check(preparation->Finish(retained, publication) == MMS_OK && publication->IsCurrent() && retained->IsCurrent() &&
         !preparation->IsFor(*f.renderer), "freeze private texture batch without publishing");
+    plugins::resource_budget::Collector paths;
+    retained->MeasureBookkeeping(paths);
+    Check(paths.Result().Complete() && !paths.Result().d3d9Bytes &&
+          paths.Result().cpuBytes >= sizeof(L"D:\\private\\one.png") &&
+          paths.Covers([&](auto& out) { retained->MeasureBookkeeping(out); }),
+          "model history validates texture paths without charging pixel storage");
     plugins::resource_budget::Collector measured; retained->MeasureResources(measured);
     Check(measured.Result().Complete() && measured.Result().d3d9Bytes == (4 * 4 + 2 * 2) * 4 * 2 &&
         measured.Result().cpuBytes >= 2 * sizeof(L"D:\\private\\one.png"),

@@ -16,14 +16,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('host', type=Path, help='scene_lifecycle_tests.exe')
     parser.add_argument('output', type=Path)
-    parser.add_argument('--backend', choices=('dx9', 'dx12'), default='dx9')
+    parser.add_argument('--backend', choices=('dx9', 'dx12', 'dx9-readback'), default='dx9',
+                        help='dx9-readback also checks occluded backbuffers on a private desktop')
     parser.add_argument('--warp', action='store_true', help='use the DX12 software adapter')
     args = parser.parse_args()
     if args.warp and args.backend != 'dx12':
         parser.error('--warp requires --backend dx12')
     args.output.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='delete-confirm-', dir=args.output)).resolve()
-    mode = '--dx12-delete-prompt-view' if args.backend == 'dx12' else '--delete-prompt-view'
+    mode = {'dx9': '--delete-prompt-view', 'dx12': '--dx12-delete-prompt-view',
+            'dx9-readback': '--dx9-delete-prompt-readback'}[args.backend]
     for kind in ('model', 'accessory'):
         directory = root / kind
         directory.mkdir()
@@ -44,7 +46,8 @@ def main():
             command = [str(exe), str(source), '1', mode, '--test-desktop=' + desktop]
             with gui_test_host(command, directory, desktop, env, log, allow_windowless_exit=True) as child:
                 status = child.wait(120)
-        if status or f'PASS {kind} delete prompt viewport and undo' not in log.read_text(errors='replace'):
+        check = 'delete prompt readback and undo' if args.backend == 'dx9-readback' else 'delete prompt viewport and undo'
+        if status or f'PASS {kind} {check}' not in log.read_text(errors='replace'):
             return 1
     return 0
 

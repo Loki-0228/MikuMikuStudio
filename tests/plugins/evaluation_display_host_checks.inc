@@ -5,9 +5,9 @@ void Run(MMDApp* app, bool requireIk = false) {
     using namespace mikumikustudio::plugins;
     const auto module = GetModuleHandleW(L"mms_evaluation_host_probe.dll");
     using Getter = MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
-    const auto getter = reinterpret_cast<Getter>(GetProcAddress(module, "MmsEvaluationHostGetApi12"));
+    const auto getter = reinterpret_cast<Getter>(GetProcAddress(module, "MmsEvaluationHostGetApi"));
     MmsEvaluationApiV1 api{};
-    Check(getter && getter(&api) == MMS_OK, "production plugin negotiates evaluation1.2");
+    Check(getter && getter(&api) == MMS_OK, "production plugin negotiates evaluation 1.0");
     MmsEvaluationCapsV1 caps{};
     Check(api.getCapabilities(api.context, &caps) == MMS_OK && caps.flags == 7, "production host supports all registered channels");
     wchar_t path[32768]{}; const auto length = GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL", path, 32768);
@@ -181,8 +181,8 @@ void Run(MMDApp* app, bool requireIk = false) {
     Check(app->ModelSlot(0) && app->ModelSlot(1), "reload actual saved project"); workerRead();
     Check(api.release(api.context, display) == MMS_OK && api.release(api.context, combined) == MMS_OK, "release original display sources");
     bindApi.release(bindApi.context, bind.handle); ResetAppState(app);
-    std::puts(requireIk ? "Production evaluation1.2: real IK, local parent identities, exact key boundaries and snapshot lifetime passed" :
-        "Production evaluation1.2: stable parent identities, channel isolation and replacement lifetime passed");
+    std::puts(requireIk ? "Production evaluation 1.0: real IK, local parent identities, exact key boundaries and snapshot lifetime passed" :
+        "Production evaluation 1.0: stable parent identities, channel isolation and replacement lifetime passed");
 }
 }
 #endif

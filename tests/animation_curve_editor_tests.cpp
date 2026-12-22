@@ -2843,6 +2843,71 @@ void RangeBarKeyboard() {
     Note("range-bar segments pan and zoom with the arrow keys");
 }
 
+void RangeBarWheel() {
+    KeyboardModifiers modifiers;
+    modifiers.Set();
+    HostSource host;
+    host.data.push_back(MakeChannel("pos.x", L"Position X", {MakeKey(0, 0), MakeKey(20, 5), MakeKey(40, 10)}));
+    HWND window = static_cast<HWND>(ce::Open(nullptr, MakeSession(host), false));
+    HWND canvas = GetDlgItem(window, kIdCanvas);
+    const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
+    SetWindowLongPtrW(window, GWL_STYLE, style | WS_VISIBLE);
+    ClickKey(window, 1);
+    const POINT paper = AskPoint(window, kHookPointForKey, 1);
+    const auto view = [&] {
+        std::array<double, 4> values{};
+        ReadView(window, values.data());
+        return values;
+    };
+    const auto wheel = [&](HWND target, POINT point, int delta) {
+        Check(ClientToScreen(canvas, &point) != FALSE, "wheel position uses screen coordinates");
+        SendMessageW(target, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(delta)), MAKELPARAM(point.x, point.y));
+    };
+    const auto checkSelectors = [&](POINT point, bool captured) {
+        for (int id : {kIdInterpolationCombo, kIdTangentCombo}) {
+            HWND selector = GetDlgItem(window, id);
+            const auto selected = SendMessageW(selector, CB_GETCURSEL, 0, 0);
+            Check(IsWindowEnabled(selector) && selected > 0, "the selected key has an editable mode");
+            if (!captured) {
+                SetFocus(selector);
+                Check(GetFocus() == selector, "the curve mode selector holds keyboard focus");
+            }
+            wheel(selector, point, WHEEL_DELTA);
+            Check(SendMessageW(selector, CB_GETCURSEL, 0, 0) == selected && host.applyCalls == 0,
+                  "wheel over a range bar or during its drag cannot edit the selected key");
+        }
+    };
+    for (int axis : {1, 2}) {
+        const POINT bar = AskBarPoint(window, axis, 0);
+        const auto before = view();
+        SetFocus(canvas);
+        Check(GetFocus() == canvas, "the canvas holds keyboard focus");
+        wheel(canvas, bar, WHEEL_DELTA);
+        Check(view() == before, "hovering a range bar does not pan the canvas");
+        checkSelectors(bar, false);
+
+        const LPARAM origin = MAKELPARAM(bar.x, bar.y);
+        SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, origin);
+        Check(GetCapture() == canvas && GetFocus() == canvas, "a range bar holds capture and focus");
+        // The pointer can leave the bar and enter the plot before release.
+        wheel(canvas, paper, -WHEEL_DELTA);
+        checkSelectors(paper, true);
+        Check(view() == before && GetCapture() == canvas, "wheel leaves the held range and capture intact");
+        SendMessageW(canvas, WM_LBUTTONUP, 0, origin);
+        Check(GetCapture() != canvas && view() == before, "release keeps the range unchanged");
+    }
+    const auto before = view();
+    wheel(canvas, POINT{-1, paper.y}, WHEEL_DELTA);
+    Check(view() == before, "a focused canvas ignores wheel input outside its bounds");
+    wheel(canvas, paper, WHEEL_DELTA);
+    const auto after = view();
+    Check(before[0] == after[0] && before[1] == after[1] && after[2] > before[2] && after[3] > before[3] &&
+          host.applyCalls == 0, "after release a wheel over the plot pans the value axis without writing keys");
+    SetWindowLongPtrW(window, GWL_STYLE, style);
+    ce::CloseOwned(nullptr);
+    Note("range bars isolate wheel input from the plot and editable curve modes");
+}
+
 // ---------------------------------------------------------------------------
 // 16. Tab navigation between the native controls.
 // ---------------------------------------------------------------------------
@@ -2884,7 +2949,9 @@ void TabNavigation() {
     HWND canvas = GetDlgItem(window, kIdCanvas);
     SetFocus(canvas);
     SendMessageW(canvas, WM_KEYDOWN, VK_TAB, 0);
-    Check(FocusId(window) == kIdFrameEdit, "Tab leaves the canvas towards the key fields");
+    Check(FocusId(window) == kIdMmdLabel, "Tab reaches the miniature mode selector after the canvas");
+    SendMessageW(GetDlgItem(window,kIdMmdLabel),WM_KEYDOWN,VK_TAB,0);
+    Check(FocusId(window) == kIdFrameEdit, "Tab skips disabled control points and reaches the key fields");
 
     HWND run = GetDlgItem(window, kIdBakeRun);
     SetFocus(run);
@@ -4038,6 +4105,44 @@ void CurveModeButtons() {
     Note("endpoint keys, multi-selection, neighbour updates and keyboard presets in all three languages");
 
     host=HostSource{};
+    host.data.push_back(MakeChannel("position",L"Position",{MakeKey(0,0),MakeKey(10,10),MakeKey(40,-20)}));
+    window=static_cast<HWND>(ce::Open(nullptr,MakeSession(host),false));
+    ClickKey(window,0);
+    choose(kIdTangentCombo,5);
+    Check(std::abs(ac::Evaluate(host.data[0].track,5).value-6.25)<1e-8,
+          "ease in on the first key eases into the end of the only adjacent interval");
+    ClickKey(window,1);ClickKeyAdditive(window,2);
+    choose(kIdTangentCombo,6);
+    const auto& outgoing=host.data[0].track;
+    Check(std::abs(ac::Evaluate(outgoing,5).value-5)<1e-8 &&
+          std::abs(ac::Evaluate(outgoing,25).value+1.25)<1e-8,
+          "adjacent selected keys apply ease out once per interval without overwriting the shared segment");
+    const auto countBefore=host.applyCalls;
+    choose(kIdTangentCombo,6);
+    Check(host.applyCalls==countBefore,"repeating a multi-selection preset does not add history");
+    ce::CloseOwned(nullptr);
+
+    host=HostSource{};
+    for(int axis=0;axis<2;++axis){
+        auto channel=MakeChannel(axis?"rot.y":"rot.x",axis?L"Y":L"X",{MakeKey(0,0),MakeKey(20,axis?30:0)});
+        channel.interpolationGroup="rotation";
+        channel.nativeControls.resize(2);
+        std::string detail;
+        Check(ce::SetChannelControls(channel,1,{42,17,85,109},detail),"seed non-linear shared rate controls");
+        host.data.push_back(std::move(channel));
+    }
+    window=static_cast<HWND>(ce::Open(nullptr,MakeSession(host),false));
+    ClickKey(window,1);
+    choose(kIdTangentCombo,5);
+    Check(host.applyCalls==1 && host.data[0].nativeControls[1]==std::array<double,4>{42,42,85,127} &&
+          host.data[1].nativeControls[1]==host.data[0].nativeControls[1],
+          "a preset on a constant rotation axis writes the shared native timing curve");
+    choose(kIdInterpolationCombo,1);
+    Check(host.data[1].nativeControls[1]==std::array<double,4>{42,42,85,85},
+          "linear interpolation clears the previous ease on all linked rotation axes");
+    ce::CloseOwned(nullptr);
+
+    host=HostSource{};
     host.data.push_back(MakeChannel("pos.x",L"Position X",{
         MakeKey(0,0,ac::Interpolation::Linear,ac::Tangent::Free),
         MakeKey(20,5,ac::Interpolation::Linear,ac::Tangent::Free),
@@ -4272,6 +4377,188 @@ std::array<std::uint64_t,2> LocalWriteHistory(HWND window){
     Check(SendMessageW(window,WM_APP+397,0,reinterpret_cast<LPARAM>(state))!=0,
         "local write exposes its retained history counts");
     return {state[0],state[1]};
+}
+
+void MultiSelectGestures() {
+    HostSource host;
+    for(int i=0;i<4;++i){
+        auto c=MakeChannel("axis"+std::to_string(i),L"Track "+std::to_wstring(i),
+            {MakeKey(0,0),MakeKey(10,1),MakeKey(20,2),MakeKey(30,3),MakeKey(40,4)});
+        c.selected=i==0;
+        host.data.push_back(std::move(c));
+    }
+    host.data.push_back(MakeChannel("empty",L"Empty",{}));
+    auto session=MakeSession(host);
+    int seeks=0;session.seek=[&](int){++seeks;};
+    auto window=static_cast<HWND>(ce::Open(nullptr,std::move(session),false));
+    auto tree=GetDlgItem(window,kIdChannelList),canvas=GetDlgItem(window,kIdCanvas);
+    KeyboardModifiers modifiers;
+    modifiers.Set();
+    auto click=[&](HWND h,POINT p,WPARAM extra){
+        SendMessageW(h,WM_LBUTTONDOWN,MK_LBUTTON|extra,MAKELPARAM(p.x,p.y));
+        SendMessageW(h,WM_LBUTTONUP,extra,MAKELPARAM(p.x,p.y));
+    };
+    click(tree,ChannelRowPoint(window,1,false),MK_CONTROL);
+    click(tree,ChannelRowPoint(window,3,false),MK_SHIFT);
+    Check(ActiveChannelIndex(window)==0 && ChannelVisible(window,0) && ChannelVisible(window,1) &&
+        ChannelVisible(window,2) && ChannelVisible(window,3),"Ctrl and Shift add a tree range without changing the active lane");
+    click(tree,ChannelRowPoint(window,2,false),MK_CONTROL);
+    Check(!ChannelVisible(window,2) && ChannelVisible(window,3),"Ctrl toggles only the clicked track");
+    modifiers.Set(true);
+    Check((GetKeyState(VK_CONTROL)&0x8000)!=0,"the test keyboard reports Ctrl down");
+    SendMessageW(tree,WM_KEYDOWN,'A',1);
+    modifiers.Set();
+    Check(ChannelVisible(window,2) && !ChannelVisible(window,4) && !seeks && !host.applyCalls &&
+        ActiveChannelIndex(window)==0 && !IsWindowEnabled(GetDlgItem(window,kIdDeleteKey)),
+        "tree Ctrl+A selects populated tracks without seeking or selecting keys");
+    ClickKey(window,1);
+    click(tree,ChannelRowPoint(window,0,false),MK_CONTROL);
+    modifiers.Set(true);
+    SendMessageW(canvas,WM_KEYDOWN,'A',1);
+    modifiers.Set();
+    const auto hidden=AskPoint(window,kHookPointForFrame,15);
+    SendMessageW(canvas,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(hidden.x,hidden.y));
+    SendMessageW(canvas,WM_RBUTTONUP,0,MAKELPARAM(hidden.x,hidden.y));
+    Click(window,kIdDeleteKey);
+    Check(!IsWindowEnabled(GetDlgItem(window,kIdDeleteKey)) && GetText(window,kIdFrameEdit)==L"10" && !host.applyCalls &&
+        host.data[0].track.keys.size()==5,"hidden active track rejects canvas select-all, insertion and stale deletion");
+    click(tree,ChannelRowPoint(window,0,false),MK_CONTROL);
+    Check(IsWindowEnabled(GetDlgItem(window,kIdDeleteKey)),"restoring visibility restores the same key selection");
+    click(canvas,AskPoint(window,kHookPointForKey,3),MK_SHIFT);
+    ClickKeyAdditive(window,2);
+    Click(window,kIdDeleteKey);
+    Check(host.data[0].track.keys.size()==3 && FindKey(host.data,0,20) &&
+        !FindKey(host.data,0,10) && !FindKey(host.data,0,30),"Shift adds a run of keys and Ctrl removes its middle");
+    Click(window,kIdUndo);
+    const int before=seeks;
+    modifiers.Set(true);
+    SendMessageW(canvas,WM_KEYDOWN,'A',1);
+    modifiers.Set();
+    Check(seeks==before && !IsWindowEnabled(GetDlgItem(window,kIdApplyKey)),
+        "canvas Ctrl+A leaves the timeline in place and disables single-key apply");
+    Click(window,kIdDeleteKey);
+    Check(host.data[0].track.keys.empty() && host.data[1].track.keys.size()==5 &&
+        host.data[2].track.keys.size()==5 && host.data[3].track.keys.size()==5,
+        "canvas Ctrl+A targets every key of only the active track");
+    ce::CloseOwned(nullptr);
+    Note("focus-based Ctrl+A and additive tree and key selection");
+}
+
+void ValueMiniPanel() {
+    KeyboardModifiers modifiers;
+    modifiers.Set();
+    HostSource host;
+    auto channel = MakeChannel("x", L"X", {MakeKey(0, -2), MakeKey(10, 2), MakeKey(20, 2), MakeKey(30, 6)});
+    auto& a = channel.track.keys[1];
+    auto& b = channel.track.keys[2];
+    a.tangent = b.tangent = ac::Tangent::Free;
+    a.outWeight = b.inWeight = .25;
+    a.outSlope = 1;
+    b.inSlope = -.6;
+    host.data.push_back(channel);
+    int seeks = 0;
+    auto session = MakeSession(host);
+    int frame = 0;
+    session.currentFrame = [&] { return double(frame); };
+    session.seek = [&](int at) { frame=at; ++seeks; };
+    HWND window = static_cast<HWND>(ce::Open(nullptr, std::move(session), false));
+    ClickKey(window, 2);
+    const int initialSeeks = seeks;
+    const auto select = [&](int id, int row) {
+        HWND combo = GetDlgItem(window, id);
+        Check(SendMessageW(combo, CB_SETCURSEL, row, 0) == row, "select a mini panel or canvas mode");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+    };
+    const auto checkContext = [&] {
+        CurveEditorAxisState axis{};
+        Check(SendMessageW(window, WM_APP+394, 0, reinterpret_cast<LPARAM>(&axis)) && axis.viewMode == 1 &&
+              GetText(window, kIdFrameEdit) == L"20" && seeks == initialSeeks,
+              "the miniature keeps the speed canvas, selected key and playhead independent");
+    };
+    const auto fields = [&] {
+        std::array<double,4> values{};
+        for (int i = 0; i < 4; ++i) {
+            auto text = GetText(window, 1096+i);
+            wchar_t* end = nullptr;
+            values[i] = std::wcstod(text.c_str(), &end);
+            Check(!text.empty() && end && !*end && IsWindowEnabled(GetDlgItem(window, 1096+i)),
+                  "each value handle coordinate is numeric and editable");
+        }
+        return values;
+    };
+    HWND mode = GetDlgItem(window, kIdMmdLabel);
+    HWND panel = GetDlgItem(window, kIdMmdPanel);
+    Check(IsWindowEnabled(mode) && SendMessageW(mode, CB_GETCOUNT, 0, 0) == 2 &&
+          SendMessageW(mode, CB_GETCURSEL, 0, 0) == 0 && !IsWindowEnabled(panel),
+          "an unrepresentable MMD interval still offers both miniature modes");
+    select(kIdViewCombo, 1);
+    select(kIdMmdLabel, 1);
+    const std::array<double,4> original{12.5, 4.5, 17.5, 3.5};
+    Check(IsWindowEnabled(panel) && fields() == original && !host.applyCalls &&
+          LocalWriteHistory(window) == std::array<std::uint64_t,2>{0,0},
+          "equal endpoint values show absolute frames and overshooting controls without writing");
+    checkContext();
+
+    SetText(window, 1096, L"12.125");
+    SetText(window, 1097, L"5.625");
+    SetText(window, 1098, L"17.875");
+    SetText(window, 1099, L"-0.875");
+    SendMessageW(GetDlgItem(window, 1099), WM_KEYDOWN, VK_RETURN, 1);
+    const std::array<double,4> edited{12.125, 5.625, 17.875, -.875};
+    Check(host.applyCalls == 1 && fields() == edited && LocalWriteHistory(window) == std::array<std::uint64_t,2>{1,0},
+          "Enter publishes both fractional and signed handles in one undo step");
+    const auto& keys = host.data[0].track.keys;
+    Check(keys[1].value == 2 && keys[2].value == 2 && std::abs(keys[1].outWeight - .2125) < 1e-12 &&
+          std::abs(keys[2].inWeight - .2125) < 1e-12 && keys[2].interpolation == ac::Interpolation::Bezier &&
+          std::abs(ac::Evaluate(host.data[0].track,15).value - 2.28125) < 1e-8,
+          "the host evaluates the edited cubic without quantizing to MMD coordinates");
+    Click(window, kIdUndo);
+    Check(fields() == original && std::abs(ac::Evaluate(host.data[0].track,15).value - 3.5) < 1e-8,
+          "undo restores the original controls and sampled value");
+    const int writes = host.applyCalls;
+    const auto history = LocalWriteHistory(window);
+    SetText(window, 1096, L"9.75");
+    SendMessageW(GetDlgItem(window, 1096), WM_KEYDOWN, VK_RETURN, 1);
+    Check(host.applyCalls == writes && LocalWriteHistory(window) == history,
+          "a handle before the interval cannot write or discard redo");
+    select(kIdMmdLabel, 0);
+    Check(!IsWindowEnabled(panel) && !IsWindowEnabled(GetDlgItem(window, 1096)) &&
+          !IsWindowEnabled(GetDlgItem(window, 1099)) && host.applyCalls == writes && LocalWriteHistory(window) == history,
+          "returning to MMD rate disables unavailable coordinates and preserves history");
+    checkContext();
+    select(kIdMmdLabel, 1);
+    Click(window, kIdRedo);
+    Check(fields() == edited && std::abs(ac::Evaluate(host.data[0].track,15).value - 2.28125) < 1e-8,
+          "redo remains available across panel changes and restores the edited segment");
+    checkContext();
+
+    RECT client{};
+    GetClientRect(panel,&client);
+    const auto getDpi=reinterpret_cast<UINT(WINAPI*)(HWND)>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));
+    const int margin=MulDiv(6,getDpi?getDpi(panel):96,96);
+    const int side=int(std::min(client.right,client.bottom))-2*margin;
+    // The edited first handle is the highest point, with 14% headroom on either side.
+    const auto start=MAKELPARAM(margin+int(std::lround(.2125*side)),margin+int(std::lround(.14/1.28*side)));
+    const auto dest=MAKELPARAM(margin+side/3,margin+side/2);
+    const auto dragWrites=host.applyCalls;
+    SendMessageW(panel,WM_LBUTTONDOWN,MK_LBUTTON,start);
+    SendMessageW(panel,WM_MOUSEMOVE,MK_LBUTTON,dest);
+    double preview[4]{};
+    Check(SendMessageW(window,kHookMmdControls,0,reinterpret_cast<LPARAM>(preview)) &&
+          preview[0]>13 && preview[0]<14 && preview[1]>2 && preview[1]<3 && host.applyCalls==dragWrites,
+          "value handle drag previews absolute frame and value without writing");
+    SendMessageW(panel,WM_LBUTTONUP,0,dest);
+    double committed[4]{};
+    Check(SendMessageW(window,kHookMmdControls,0,reinterpret_cast<LPARAM>(committed)) &&
+          host.applyCalls==dragWrites+1 && std::abs(committed[0]-preview[0])<1e-8 &&
+          std::abs(committed[1]-preview[1])<1e-8 && std::abs(committed[2]-edited[2])<1e-8 &&
+          std::abs(committed[3]-edited[3])<1e-8,
+          "release commits the preview once and retains the opposite handle");
+    Click(window,kIdUndo);
+    Check(fields()==edited,"undo restores value controls after a drag");
+    checkContext();
+    ce::CloseOwned(nullptr);
+    Note("value miniature, equal endpoints, signed controls, history and independent canvas view");
 }
 
 struct WriteFailureState {
@@ -6201,9 +6488,9 @@ void SubdivisionCanonicalIdentitySelection(){
         const POINT point=AskPoint(window,kHookPointForFrame,10);normalize=true;TriggerSubdivision(window,point);
         Check(subdivisions==1&&host.applyCalls==1&&ActiveChannelIndex(window)==((mode&1)?1:0)&&
             KeyCount(window)==((mode&2)?4:3)&&GetText(window,kIdFrameEdit)==L"10"&&GetText(window,kIdValueEdit)==L"5"&&
-            selectedId=="native"&&selectedFrames==std::vector<int>{10}&&seeks==1&&lastFrame==10&&
+            selectedId=="native"&&selectedFrames==std::vector<int>{10}&&seeks==0&&lastFrame==-1&&
             LocalWriteHistory(window)==std::array<std::uint64_t,2>{1,0},
-            "canonical channel reordering and earlier keys restore the intended selection by stable channel id and frame");
+            "canonical channel reordering and earlier keys preserve selection by id and frame without seeking");
         Click(window,kIdDeleteKey);
         const auto native=std::find_if(host.data.begin(),host.data.end(),[](const auto& channel){return channel.id=="native";});
         Check(host.applyCalls==2&&native!=host.data.end()&&std::none_of(native->track.keys.begin(),native->track.keys.end(),
@@ -9226,6 +9513,61 @@ void SelectionFitRegressions() {
     ce::CloseOwned(nullptr);
 }
 
+void CanvasBounds() {
+    HostSource host;
+    auto lane=MakeChannel("x",L"Weight",{MakeKey(0,0),MakeKey(20,1),MakeKey(40,0)});
+    lane.track.keys[0].outSlope=1;
+    lane.track.keys[0].tangent=ac::Tangent::Free;
+    lane.track.keys[1].interpolation=ac::Interpolation::Bezier;
+    host.data.push_back(lane);
+    ce::Session session;
+    session.id="morph-bounds";
+    session.language=2;
+    session.sources.push_back(host.Make("morph",L"Morph"));
+    HWND window=static_cast<HWND>(ce::Open(nullptr,std::move(session),false));
+    HWND canvas=GetDlgItem(window,kIdCanvas);
+    const auto axis=ReadEditorAxis(window);
+    const RECT paper{axis.timeBar.left,axis.valueBar.top,axis.valueBar.left,axis.timeBar.top};
+    const auto first=AskPoint(window,kHookPointForKey,0);
+    const auto last=AskPoint(window,kHookPointForKey,2);
+    Check(axis.viewLow==0 && axis.viewHigh==1 && first.x>paper.left && last.x<paper.right-1 &&
+          last.y<paper.bottom-1 && first.y==last.y && first.y==axis.plot.bottom,
+          "morph endpoint keys stay inside the paper and clear of range controls");
+    RECT client{};
+    GetClientRect(canvas,&client);
+    const auto original=RenderPixels(canvas);
+    const auto paintedInside=[&] {
+        const auto image=RenderPixels(canvas);
+        if(image.empty() || image.size()!=original.size())return false;
+        int changed=0;
+        for(int y=0;y<client.bottom;++y)for(int x=0;x<client.right;++x){
+            const auto i=std::size_t(y)*client.right+x;
+            if(original[i]==image[i])continue;
+            if(!PtInRect(&paper,POINT{x,y}))return false;
+            ++changed;
+        }
+        return changed>0;
+    };
+    ClickKey(window,0);
+    Check(SelectionCount(window)==1 && paintedInside(),"offscreen tangent strokes never cover the rulers");
+    const auto start=MAKELPARAM((axis.plot.left+axis.plot.right)/2,(axis.plot.top+axis.plot.bottom)/2);
+    const auto outside=MAKELPARAM(-10,-10);
+    SendMessageW(canvas,WM_LBUTTONDOWN,MK_LBUTTON,start);
+    SendMessageW(canvas,WM_MOUSEMOVE,MK_LBUTTON,outside);
+    Check(GetCapture()==canvas && paintedInside(),"a marquee dragged past the top left stays on the paper");
+    SendMessageW(canvas,WM_LBUTTONUP,0,outside);
+    ClickKey(window,2);
+    Check(GetText(window,kIdFrameEdit)==L"40" && SelectionCount(window)==1,
+          "the lowest rightmost key wins the click over both range bars");
+    const auto target=MAKELPARAM((first.x+last.x*3)/4,first.y);
+    SendMessageW(canvas,WM_RBUTTONDOWN,MK_RBUTTON,target);
+    SendMessageW(canvas,WM_RBUTTONUP,0,target);
+    Check(FindKey(host.data,0,30)!=nullptr && host.applyCalls==1,
+          "right-click on the morph zero line reaches the curve");
+    ce::CloseOwned(nullptr);
+    Note("canvas boundaries, overshooting handles, range bars and capture");
+}
+
 void MorphDefaultRange() {
     HostSource morph, plain;
     morph.data.push_back(MakeChannel("morph.weight", L"Weight", {MakeKey(0, -3.0), MakeKey(40, 7.0)}));
@@ -9602,10 +9944,17 @@ int main(int argc,char** argv) {
         std::printf("curve editor reopen paint and handle drag: %d parent-only checks (isolated paint child checks reported separately)\n",g_checks);return 0;
     }
     if(argc>1&&std::string(argv[1])=="--selection-fit-only"){
-        SelectionFitRegressions();MorphDefaultRange();
+        SelectionFitRegressions();MorphDefaultRange();CanvasBounds();
         std::printf("curve selection fit and morph default: %d checks\n",g_checks);return 0;
     }
 
+    if(argc>1&&std::string(argv[1])=="--multi-select"){
+        MultiSelectGestures();std::printf("curve multi-select: %d checks\n",g_checks);return 0;
+    }
+    if(argc>1&&std::string(argv[1])=="--value-mini-panel"){
+        MmdPanel();ValueMiniPanel();
+        std::printf("value mini panel regressions: %d checks\n",g_checks);return 0;
+    }
     if(argc>1&&std::string(argv[1])=="--native-subdivision"){
         NativeSubdivisionRoute();NativeSampleBake();
         std::printf("native editor subdivision/bake: %d checks\n",g_checks);return 0;
@@ -9614,10 +9963,13 @@ int main(int argc,char** argv) {
         TimelineRulerNavigation();AuthoringKeyboardShortcuts();
         std::printf("curve timeline/input regressions: %d checks\n",g_checks);return 0;
     }
+    if(argc>1&&std::string(argv[1])=="--range-bar-wheel"){
+        RangeBarWheel();std::printf("curve range bar wheel: %d checks\n",g_checks);return 0;
+    }
     if(argc>1&&std::string(argv[1])=="--key-operations"){
         HiddenLifecycle();AddDeleteUndoRedo();DragKey();RubberBandMultiMove();RefusedApply();
         IndependentValueHandles();AlignedValueHandles();AdjacentHandleLinking();
-        TimelineRulerNavigation();AuthoringKeyboardShortcuts();RangeBarKeyboard();
+        TimelineRulerNavigation();AuthoringKeyboardShortcuts();RangeBarKeyboard();RangeBarWheel();
         CurveModeButtons();TabNavigation();BakeSelectedChannels();
         std::printf("curve editing gestures: %d checks\n",g_checks);return 0;
     }
@@ -9652,6 +10004,8 @@ int main(int argc,char** argv) {
     TwoSources();
     RefusedApply();
     MmdPanel();
+    ValueMiniPanel();
+    MultiSelectGestures();
     MotionButtons();
     MotionCallbackLifetime();
     SourceCallbackLifetime();SourceCallbackFinalRelease();OriginalSessionFinalRelease();
@@ -9685,6 +10039,7 @@ int main(int argc,char** argv) {
     TimelineRulerNavigation();AuthoringKeyboardShortcuts();
     PlayheadTimer();
     RangeBarKeyboard();
+    RangeBarWheel();
     TabNavigation();
     LauncherIcon();
     CanvasPainting();

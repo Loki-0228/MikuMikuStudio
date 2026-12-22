@@ -194,7 +194,7 @@ void IdentityAndEpoch() {
     Fixture f; auto foreign = f.notifications.Api(f.other); auto desc = f.Desc(); MmsHandle output = 1234;
     CHECK(foreign.subscribe(foreign.context, &desc, &output) != MMS_OK && output == 1234);
     CHECK(foreign.notify(foreign.context, &f.refs[0]) != MMS_OK);
-    UiClient sameId{&f.registry, f.owner.id}; RefreshClient copied{&f.queue, f.owner.id};
+    UiClient sameId{&f.registry, f.owner.id}; RefreshClient copied{&f.queue, f.owner.id, &sameId};
     CHECK(f.notifications.BindClient(copied, sameId) == MMS_OK);
     auto copiedApi = f.notifications.Api(copied); MmsUiPropertyRefV1 out{}; out.h = Header<MmsUiPropertyRefV1>(); out.property = 999;
     CHECK(copiedApi.getPropertyRef(copiedApi.context, f.properties[0], &out) != MMS_OK && out.property == 999);

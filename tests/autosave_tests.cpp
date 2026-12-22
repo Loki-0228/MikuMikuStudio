@@ -12,6 +12,7 @@
 #include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/recent_projects.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
@@ -135,6 +136,36 @@ void SeedPluginData(MMDApp*, const fs::path&) {}
 void CheckManualPluginData() {}
 void CheckRestoredPluginData(MMDApp*) {}
 #endif
+thread_local bool inSimulatedCallback = false;
+decltype(&plugins::InCallback) originalInCallback = nullptr;
+bool CallbackProbe() { return inSimulatedCallback || originalInCallback(); }
+
+bool NoCrashBackup() {
+    return !fs::exists(crashDirectory) || as::Backups(crashDirectory).empty();
+}
+
+void CheckCrashRecovery() {
+    Check(GetWindowThreadProcessId(g_Block->MainWindow(), nullptr) == GetCurrentThreadId(),
+          "only the UI thread verifies and restores the crash pair");
+    const auto backups = as::Backups(crashDirectory);
+    Check(backups.size() == 1 && backups[0].filename().wstring().find(L"_crash.pmm") != std::wstring::npos,
+          "one owned crash backup is published");
+    Check(Bytes(root / L"工程原稿.pmm") == Bytes(root / L"original-before-crash.bin"), "crash preserved manual project bytes");
+    CheckPluginData(backups[0]);
+    CheckManualPluginData();
+    Check(fs::path(as::Current().directory) == crashDirectory || as::Backups(as::Current().directory).empty(),
+          "crash backup ignores the periodic autosave folder override");
+#if !MMD_ORIGINAL_PROFILE
+    // Restore the actual pair and serialize it again to prove adoption.
+    Check(LoadSceneFile(backups[0].c_str()) && g_Block->CurrentFrame() == 222 && g_Block->CameraDistance() == -77,
+          "crash recovery restores the last safe frame and camera");
+    Check(g_Block->ModelSlot(0) && mdl::Mdl(g_Block->ModelSlot(0))->boneKeys[0].position[0] == 2.25f &&
+          mdl::Mdl(g_Block->ModelSlot(0))->boneTable[0].trans[0] == 3.5f,
+          "crash recovery restores both the keyframe and unregistered pose");
+    CheckRestoredPluginData(g_Block);
+#endif
+}
+
 int WINAPI MessageW(HWND owner, LPCWSTR text, LPCWSTR title, UINT flags) {
     if (expectPermissionSaveError) {
         Check(owner == g_Block->MainWindow() && title && !wcscmp(title, L"PMM") &&
@@ -144,16 +175,10 @@ int WINAPI MessageW(HWND owner, LPCWSTR text, LPCWSTR title, UINT flags) {
         return IDOK;
     }
     if (crashChild && title && wcsstr(title, L"Fatal error")) {
-        const auto backups = as::Backups(crashDirectory);
-        Check(backups.size() == 1 && backups[0].filename().wstring().find(L"_crash.pmm") != std::wstring::npos,
-            "production unhandled exception filter saved a crash backup before reporting");
-        Check(Bytes(root / L"工程原稿.pmm") == Bytes(root / L"original-before-crash.bin"), "crash preserved manual project bytes");
-        CheckPluginData(backups[0]);
-        CheckManualPluginData();
-        Check(fs::path(as::Current().directory) == crashDirectory || as::Backups(as::Current().directory).empty(),
-            "crash backup ignores the periodic autosave folder override");
+        inSimulatedCallback = false;
         unsigned logs = 0;
-        for (const auto& entry : fs::directory_iterator(as::Current().directory)) {
+        const auto logsFolder = crashDirectory.parent_path().parent_path() / L"cache" / L"logs";
+        for (const auto& entry : fs::directory_iterator(logsFolder)) {
             if (entry.path().extension() != L".log") continue;
             const auto log = Bytes(entry.path());
             Check(entry.path().filename().wstring().find(L"error-") == 0 &&
@@ -162,16 +187,8 @@ int WINAPI MessageW(HWND owner, LPCWSTR text, LPCWSTR title, UINT flags) {
             Check(text && wcsstr(text, entry.path().c_str()), "fatal dialog identifies the saved error log");
             ++logs;
         }
-        Check(logs == 1, "one timestamped error log saved in the configured backup folder");
-#if !MMD_ORIGINAL_PROFILE
-        // This child raises a deliberate non-corrupting exception. Restore its
-        // actual crash pair, then serialize the live state to prove adoption.
-        wcscpy_s(g_Block->EnvFileName(), 256, backups[0].c_str());
-        LoadSceneFile();
-        Check(g_Block->CurrentFrame() == 222 && g_Block->CameraDistance() == -77,
-            "default and disabled crash backups restore the native project state");
-        CheckRestoredPluginData(g_Block);
-#endif
+        Check(logs == 1, "one timestamped error log saved in the installation log folder");
+        CheckCrashRecovery();
         std::puts("PASS actual unhandled-exception recovery");
         // Only the disposable test child terminates; bypass the OS crash UI.
         TerminateProcess(GetCurrentProcess(), 0);
@@ -206,6 +223,13 @@ int WINAPI MessageA(HWND, LPCSTR text, LPCSTR, UINT) {
 BOOL WINAPI NoBeep(UINT) { return TRUE; }
 decltype(&ShowWindow) originalShow;
 BOOL WINAPI Hide(HWND window, int) { return originalShow(window, SW_HIDE); }
+// Keep the editor hidden while exercising warnings that require a visible owner.
+decltype(&IsWindowVisible) originalVisible = nullptr;
+thread_local HWND visibleWarningOwner = nullptr;
+BOOL WINAPI VisibleForWarning(HWND window) {
+    if (visibleWarningOwner && window == visibleWarningOwner) return TRUE;
+    return originalVisible(window);
+}
 LRESULT CALLBACK HideCreated(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_CREATEWND) reinterpret_cast<CBT_CREATEWND*>(lp)->lpcs->style &= ~WS_VISIBLE;
     if (code == HCBT_ACTIVATE) return 1;
@@ -336,7 +360,8 @@ void DialogTests(MMDApp* app) {
         wchar_t caption[80]{};
         GetMenuStringW(help, as::kSettingsCommand, caption, 80, MF_BYCOMMAND);
         Check(std::wstring(caption) == (language == 2 ? L"自动备份设置…" : language == 0 ? L"自動バックアップ設定…" : L"Automatic backup settings…"), "single settings item translated");
-        Check(GetMenuState(help, 32812, MF_BYCOMMAND) == UINT(-1), "no separate toggle menu item");
+        Check(((GetMenuState(help, as::kSettingsCommand, MF_BYCOMMAND) & MF_CHECKED) != 0) == as::Current().enabled,
+            "settings menu item itself reflects the automatic backup state");
         const auto count = GetMenuItemCount(help);
         for (int n = 0; n < 3; ++n) as::RefreshMenu(app);
         Check(count == GetMenuItemCount(help), "refresh never duplicates menu item");
@@ -369,6 +394,18 @@ void DialogTests(MMDApp* app) {
                 }
                 ~MenuSwap() { Check(SetMenu(window, old) != FALSE, "restore original complete menu after MME status fixture"); DestroyMenu(temporary); }
             } menu(app->MainWindow());
+            if (effectProbe == 0) {
+                const HMENU popup = CreatePopupMenu();
+                Check(popup && AppendMenuW(popup, MF_STRING, 201, L"About") &&
+                    AppendMenuW(menu.temporary, MF_POPUP, reinterpret_cast<UINT_PTR>(popup), L"Help"),
+                    "create a Help menu without unrelated system commands");
+                as::RefreshMenu(app);
+                int commands = 0;
+                for (int i = 0; i < GetMenuItemCount(popup); ++i)
+                    if (!(GetMenuState(popup, i, MF_BYPOSITION) & MF_SEPARATOR)) ++commands;
+                Check(commands == 2 && GetMenuState(popup, as::kSettingsCommand, MF_BYCOMMAND) != UINT(-1),
+                    "automatic backup adds only settings and no separate toggle");
+            }
             if (effectProbe) Check(AppendMenuW(menu.temporary, MF_STRING | (effectProbe == 2 ? MF_CHECKED : MF_UNCHECKED), 40022, L"owned effect-save state"),
                 "create a checked or unchecked menu item without any MME DLL");
             Check((GetMenuState(menu.temporary,40022,MF_BYCOMMAND)==UINT(-1))==(effectProbe==0),"missing MME status case has no fake command");
@@ -575,6 +612,45 @@ void CheckPartialBackupRotation(MMDApp* app) {
     }
     std::puts("PASS partial backup rotation and reopen");
 }
+
+void ErrorLanguageChecks() {
+    auto app = std::make_unique<MMDApp>();
+    constexpr const wchar_t* intervals[] = {L"バックアップ間隔は 1～1440 分で指定してください。",
+        L"Set the backup interval to 1–1440 minutes.", L"备份间隔须为 1 至 1440 分钟。"};
+    constexpr const wchar_t* prefixes[] = {L"不明なプレースホルダー：", L"Unknown token: ", L"未知占位符："};
+    constexpr const wchar_t* reserved[] = {L"このファイル名はシステムで予約されています。",
+        L"This filename is reserved.", L"此文件名由系统保留。"};
+    constexpr const wchar_t* createFailed[] = {L"バックアップフォルダーを作成できません。",
+        L"Cannot create the backup folder.", L"无法创建备份文件夹"};
+    // An existing file cannot contain a subfolder. Fail before any settings I/O.
+    wchar_t executable[32768]{};
+    const auto length = GetModuleFileNameW(nullptr, executable, _countof(executable));
+    Check(length && length < _countof(executable), "locate test executable");
+    const auto directory = (fs::path(executable) / L"备份😀").wstring();
+    std::wstring error;
+    for (unsigned char language : {2, 1, 0, 2}) {
+        app->EnglishUI() = language;
+        as::Settings settings;
+        settings.directory = directory;
+        settings.enabled = true;
+        settings.intervalMinutes = 0;
+        Check(!as::Configure(app.get(), settings, error) && error == intervals[language],
+              "invalid interval follows the live UI language");
+        settings.intervalMinutes = 1;
+        settings.backupPattern = L"[/NAME]_[/未知😀]";
+        Check(!as::Configure(app.get(), settings, error) && error == std::wstring(prefixes[language]) + L"[/未知😀]",
+              "invalid backup pattern preserves the complete Unicode token");
+        settings.backupPattern = save_naming::BackupDefault;
+        settings.incrementPattern = L"CON";
+        Check(!as::Configure(app.get(), settings, error) && error == reserved[language],
+              "incremental save propagates the reserved-name error in the same language");
+        settings.incrementPattern = save_naming::IncrementDefault;
+        Check(as::Validate(settings, error, language) && error.empty(), "valid settings clear a previous diagnostic");
+        Check(!as::Configure(app.get(), settings, error) && error.find(createFailed[language]) == 0 &&
+              error.find(settings.directory) != std::wstring::npos, "folder error retains the full Unicode path");
+    }
+    std::printf("PASS autosave error languages checks=%u\n", checks);
+}
 }
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -585,6 +661,7 @@ int wmain(int argc, wchar_t** argv) {
             std::fprintf(stderr, "FAIL dialog-layout: %s\n", error.what()); return 1;
         }
     }
+    if (argc == 2 && std::wstring(argv[1]) == L"--error-language") { ErrorLanguageChecks(); return 0; }
     Check(argc >= 2, "disposable artifact folder required"); root = fs::absolute(argv[1]);
     wchar_t executable[32768]{};
     Check(GetModuleFileNameW(nullptr, executable, 32768) != 0, "find actual test EXE");
@@ -615,6 +692,8 @@ int wmain(int argc, wchar_t** argv) {
     MH_CreateHook(reinterpret_cast<void*>(&MessageBoxA), reinterpret_cast<void*>(&MessageA), nullptr);
     MH_CreateHook(reinterpret_cast<void*>(&MessageBeep), reinterpret_cast<void*>(&NoBeep), nullptr);
     Check(MH_CreateHook(reinterpret_cast<void*>(&ShowWindow), reinterpret_cast<void*>(&Hide), reinterpret_cast<void**>(&originalShow)) == MH_OK, "hide all test windows");
+    Check(MH_CreateHook(reinterpret_cast<void*>(&IsWindowVisible), reinterpret_cast<void*>(&VisibleForWarning),
+        reinterpret_cast<void**>(&originalVisible)) == MH_OK, "control the capacity warning owner's visibility check");
     Check(MH_EnableHook(MH_ALL_HOOKS) == MH_OK, "enable background guards");
     auto hook = SetWindowsHookExW(WH_CBT, HideCreated, nullptr, GetCurrentThreadId());
     Check(hook != nullptr, "prevent activation");
@@ -630,7 +709,9 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     if (mode == L"--directory-permissions") {
+        visibleWarningOwner = app->MainWindow();
         CheckDirectoryPermissions(app);
+        visibleWarningOwner = nullptr;
         as::Shutdown(); ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
         return 0;
     }
@@ -646,7 +727,9 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     if (fullWarningMode) {
+        visibleWarningOwner = app->MainWindow();
         CheckFullWarnings(app, config, mode);
+        visibleWarningOwner = nullptr;
         Check(!IsWindowVisible(app->MainWindow()), "warning test stays hidden");
         as::Shutdown(); ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
         std::printf("PASS backup full warning checks=%u\n", checks);
@@ -655,7 +738,8 @@ int wmain(int argc, wchar_t** argv) {
     Check(!as::Current().enabled && !as::Current().keepPrevious && !as::Current().numberedManualVersions && as::Current().intervalMinutes == 1,
         "periodic and previous-version saving both default off with one minute interval");
     SettingsCodecChecks();
-    BackupDirectoryChecks(app, config);
+    // Restoring defaults in the directory checks still writes autosave.ini.
+    if (!defaultCrash) BackupDirectoryChecks(app, config);
 #if !MMD_ORIGINAL_PROFILE
     // The original-compatibility profile keeps the original antialias surface;
     // central settings are a full-build behavior.
@@ -690,14 +774,79 @@ int wmain(int argc, wchar_t** argv) {
     app->PmmProjectSettings().sortingPrecisionEdited = true;
     const auto title = Title(app->MainWindow());
     const auto layout = app->WindowLayoutReady();
-    crashChild = mode == L"--crash" || mode == L"--crash-disabled" || defaultCrash;
-    if (crashChild) {
-        if (mode == L"--crash-disabled") {
+    const bool callbackCrash = mode == L"--crash-callback" || mode == L"--crash-window";
+    const bool workerCrash = mode == L"--crash-worker" || mode == L"--crash-stale";
+    crashChild = mode == L"--crash" || mode == L"--crash-disabled" || defaultCrash || callbackCrash;
+    if (crashChild || workerCrash) {
+        if (mode == L"--crash-disabled" || callbackCrash || workerCrash) {
             value.enabled = false; Configure(app, value);
             Check(!as::LoadSettings(config).enabled, "periodic saving is explicitly disabled in persisted settings");
         }
         std::ofstream(root / L"original-before-crash.bin", std::ios::binary) << original;
-        runtime_log::Initialize(); as::Initialize(app);
+        runtime_log::Initialize();
+        runtime_log::SetUiLanguage(1); // Match the title intercepted by MessageW on all Windows locales.
+        as::Initialize(app);
+        if (callbackCrash || workerCrash) {
+            const auto workerFault = [] {
+                std::thread worker([] { as::TryCrashBackup(EXCEPTION_ACCESS_VIOLATION); });
+                worker.join();
+            };
+            workerFault();
+            Check(NoCrashBackup(), "unarmed worker cannot serialize a live project");
+            app->CurrentFrame() = 111;
+            Check(as::RefreshCrashBackup(app, GetTickCount64()), "arm recovery on a safe UI tick");
+            Check(!as::RefreshCrashBackup(app, GetTickCount64() + 6000),
+                  "do not freeze an unchanged scene every five seconds");
+            app->CurrentFrame() = 222;
+            Check(as::RefreshCrashBackup(app, GetTickCount64() + 6000),
+                  "edits refresh without rendering when no participant defers capture");
+            Check(as::RefreshCrashBackup(app, GetTickCount64() + 61000),
+                  "refresh provider state even without further edits");
+            Check(NoCrashBackup() && as::Backups(value.directory).empty() &&
+                  app->SceneModified() && fs::path(app->EnvFileName()) == manual && Bytes(manual) == original,
+                  "arming recovery preserves the dirty scene and creates no periodic or crash file");
+            as::TryCrashBackup(EXCEPTION_STACK_OVERFLOW);
+            as::TryCrashBackup(0xC0000374);
+            Check(NoCrashBackup(), "stack and heap corruption skip disk publication");
+
+            // A fault after the snapshot must never serialize transient plugin state.
+            app->CurrentFrame() = 333;
+            app->CameraDistance() = -12;
+            mdl::Mdl(app->ModelSlot(0))->boneTable[0].trans[0] = 6.0f;
+            app->SceneModified() = 1;
+            Check(!as::RefreshCrashBackup(app, GetTickCount64()), "coalesce rapid edits");
+            if (workerCrash) {
+                if (mode == L"--crash-stale") {
+                    const auto generation = app->SceneGeneration();
+                    Check(LoadSceneFile(manual.c_str()) && app->SceneGeneration() != generation &&
+                          app->CurrentFrame() == 11, "reopen the manual original in a new scene generation");
+                    workerFault();
+                    Check(NoCrashBackup() && Bytes(manual) == original,
+                          "a worker cannot publish a previous scene's snapshot");
+                    CheckManualPluginData();
+                } else {
+                    workerFault();
+                    Check(app->CurrentFrame() == 333 && app->CameraDistance() == -12 && app->SceneModified(),
+                          "worker publication leaves current UI state untouched");
+                    CheckCrashRecovery();
+                }
+                as::Shutdown(); ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
+                std::printf("PASS worker recovery checks=%u\n", checks);
+                return 0;
+            }
+            if (mode == L"--crash-window") {
+                Check(!plugins::InCallback(), "a foreign window procedure bypasses callback accounting");
+                RaiseException(0xE1234567, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+                return 3;
+            }
+            auto* target = reinterpret_cast<void*>(&plugins::InCallback);
+            Check(MH_CreateHook(target, reinterpret_cast<void*>(&CallbackProbe),
+                                reinterpret_cast<void**>(&originalInCallback)) == MH_OK &&
+                  MH_EnableHook(target) == MH_OK, "simulate the plugin reentrancy guard");
+            inSimulatedCallback = true;
+            Check(plugins::InCallback() && !SaveSceneCopy(app, (root / L"blocked.pmm").c_str()),
+                  "normal capture is blocked inside the plugin callback");
+        }
         RaiseException(0xE1234567, EXCEPTION_NONCONTINUABLE, 0, nullptr);
         return 3;
     }
@@ -766,6 +915,11 @@ int wmain(int argc, wchar_t** argv) {
     Check(SceneSaveInProgress(), "timer schedules a background snapshot");
     background_save::Wait(app);
     as::Tick(app, now + 60002);
+    Check(as::FolderFull() && fullWarnings == 0 && !IsWindowVisible(app->MainWindow()),
+        "a hidden editor defers the capacity warning");
+    visibleWarningOwner = app->MainWindow();
+    as::Tick(app, now + 60003);
+    visibleWarningOwner = nullptr;
     expectedFullWarning = false;
     Check(as::Backups(value.directory).size() == 1, "one-minute timer writes a backup when due");
     CheckNoManualBackupVersions(value.directory);
@@ -774,7 +928,7 @@ int wmain(int argc, wchar_t** argv) {
     Check(fullWarnings == 1 && as::FolderFull(), "timer warns immediately when its new backup fills the folder");
     as::TryCrashBackup(EXCEPTION_STACK_OVERFLOW); as::TryCrashBackup(0xC0000374);
     std::thread worker([] { as::TryCrashBackup(EXCEPTION_ACCESS_VIOLATION); }); worker.join();
-    Check(as::Backups(value.directory).size() == 1 && as::Backups(crashDirectory).empty(), "unsafe heap/stack and foreign-thread faults skip crash serialization");
+    Check(as::Backups(value.directory).size() == 1 && NoCrashBackup(), "unsafe heap/stack and foreign-thread faults skip crash serialization");
     as::TryCrashBackup(EXCEPTION_ACCESS_VIOLATION);
     backups = as::Backups(crashDirectory);
     Check(backups.size() == 1 && backups.back().filename().wstring().find(L"_crash") != std::wstring::npos &&

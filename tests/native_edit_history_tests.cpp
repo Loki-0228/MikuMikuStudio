@@ -15,6 +15,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "../src/plugins/scene_history.hpp"
+#include "../src/animation/timeline_move_offset.hpp"
 #include "../src/plugins/scene_object_history.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/physics_scene.hpp"
@@ -372,6 +373,7 @@ void CrossModelJournal(){
 #include "native_bone_interpolation_checks.inc"
 #include "native_bone_evaluation_checks.inc"
 #include "native_display_key_checks.inc"
+#include "native_display_payload_checks.inc"
 #include "native_bone_delete_target_checks.inc"
 #include "native_display_delete_target_checks.inc"
 #include "native_display_key_move_checks.inc"
@@ -424,11 +426,13 @@ void CrossModelJournal(){
 #include "native_history_mode_checks.inc"
 #include "negative_global_delete_target_checks.inc"
 #include "negative_model_delete_target_checks.inc"
+#include "native_selection_checks.inc"
 #include "native_signed_delete_admission_checks.inc"
 #include "native_signed_delete_model_checks.inc"
 #include "native_signed_key_move_checks.inc"
 #include "native_key_move_source_checks.inc"
 #include "native_signed_gesture_checks.inc"
+#include "native_bulk_timeline_checks.inc"
 #include "native_signed_delete_command_checks.inc"
 #include "native_signed_delete_keyboard_checks.inc"
 #include "native_signed_delete_model_command_checks.inc"
@@ -796,6 +800,10 @@ int main(int argc,char** argv){
         run("NativeModelViewportHistoryChecks",NativeModelViewportHistoryChecks);
         std::printf("PASS native model viewport: %u checks\n",checks);return 0;
     }
+    if(argc==2&&!std::strcmp(argv[1],"--model-viewport-readout-only")) {
+        run("ModelViewportScaleMessageAndHistoryTails",ModelViewportScaleMessageAndHistoryTails);
+        std::printf("PASS model viewport readout: %u checks\n",checks);return 0;
+    }
     if(argc==2&&!std::strcmp(argv[1],"--retained-bookkeeping-only")) {
         run("RetainedBookkeepingChecks",RetainedBookkeepingChecks);
         std::printf("PASS retained owner bookkeeping: %u checks\n",checks);return 0;
@@ -860,9 +868,9 @@ int main(int argc,char** argv){
         run("NativeNumpadDispatchChecks",NativeNumpadDispatchChecks);
         std::printf("PASS native numpad views: %u checks\n",checks);return 0;
     }
-    if(argc==2&&!std::strcmp(argv[1],"--viewport-only")) {
+    if(argc==2&&(!std::strcmp(argv[1],"--viewport-only")||!std::strcmp(argv[1],"--camera-viewport-only"))) {
         run("NativeViewportHistoryChecks",NativeViewportHistoryChecks);
-        run("NativeModelViewportHistoryChecks",NativeModelViewportHistoryChecks);
+        if(!std::strcmp(argv[1],"--viewport-only"))run("NativeModelViewportHistoryChecks",NativeModelViewportHistoryChecks);
         std::printf("PASS viewport history: %u checks\n",checks);return 0;
     }
     if(argc==2&&!std::strcmp(argv[1],"--model-source-only")) {
@@ -1070,6 +1078,10 @@ int main(int argc,char** argv){
         run("NativeCameraResetChecks",NativeCameraResetChecks);
         std::printf("PASS native camera reset: %u checks\n",checks);return 0;
     }
+    if(argc==2&&!std::strcmp(argv[1],"--pose-scope-only")) {
+        run("NativePoseScopeChecks",NativePoseScopeChecks);
+        std::printf("PASS native pose scope: %u checks\n",checks);return 0;
+    }
     if(argc==2&&!std::strcmp(argv[1],"--pose-numeric-only")) {
         run("NativePoseNumericChecks",NativePoseNumericChecks);
         std::printf("PASS native numeric pose: %u checks\n",checks);return 0;
@@ -1081,6 +1093,10 @@ int main(int argc,char** argv){
     if(argc==2&&!std::strcmp(argv[1],"--camera-interpolation-only")) {
         run("NativeCameraInterpolationChecks",NativeCameraInterpolationChecks);
         std::printf("PASS native camera interpolation: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--bone-interpolation-only")) {
+        run("NativeBoneInterpolationChecks",NativeBoneInterpolationChecks);
+        std::printf("PASS native bone interpolation: %u checks\n",checks);return 0;
     }
     if(argc==2&&!std::strcmp(argv[1],"--bone-curve-sync-only")) {
         run("NativeBoneCurveSyncChecks",NativeBoneCurveSyncChecks);
@@ -1175,8 +1191,15 @@ int main(int argc,char** argv){
         run("NativeModelDeleteTargetChecks",NativeModelDeleteTargetChecks);
         std::printf("PASS native model directional deletion targets: %u checks\n",checks);return 0;
     }
+    if(argc==2&&!std::strcmp(argv[1],"--bulk-timeline-only")) {
+        bulk_timeline_checks::Run();
+        std::printf("PASS bulk timeline: %u checks\n",checks);return 0;
+    }
     if(argc==2&&!std::strcmp(argv[1],"--signed-gesture-only")) {
         signed_gesture_checks::Run();std::printf("PASS signed gesture: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--timeline-selection-only")) {
+        NativeTimelineSelectionChecks();std::printf("PASS native timeline selection: %u checks\n",checks);return 0;
     }
     if(argc==2&&!std::strcmp(argv[1],"--key-move-source-only")) {
         key_move_source_checks::Run();std::printf("PASS key move source: %u checks\n",checks);return 0;
@@ -1271,6 +1294,10 @@ int main(int argc,char** argv){
         run("NativeGlobalRegistrationChecks",NativeGlobalRegistrationChecks);
         run("NativeAccessoryRegistrationChecks",NativeAccessoryRegistrationChecks);
         std::printf("PASS native global registration: %u checks\n",checks);return 0;
+    }
+    if(argc==2&&!std::strcmp(argv[1],"--display-payload-only")) {
+        run("NativeDisplayPayloadChecks",NativeDisplayPayloadChecks);
+        std::printf("PASS native display payload: %u checks\n",checks);return 0;
     }
     if(argc==2&&!std::strcmp(argv[1],"--display-motion-only")) {
         run("NativeDisplayKeyChecks",NativeDisplayKeyChecks);
@@ -1377,6 +1404,7 @@ int main(int argc,char** argv){
     run("NativeBoneInterpolationChecks",NativeBoneInterpolationChecks);
     run("NativeBoneEvaluationChecks",NativeBoneEvaluationChecks);
     run("NativeDisplayKeyChecks",NativeDisplayKeyChecks);
+    run("NativeDisplayPayloadChecks",NativeDisplayPayloadChecks);
     run("NativeDisplayKeyMoveChecks",NativeDisplayKeyMoveChecks);
     run("NativeBoneDeleteTargetChecks",NativeBoneDeleteTargetChecks);
     run("NativeDisplayDeleteTargetChecks",NativeDisplayDeleteTargetChecks);
@@ -1416,6 +1444,7 @@ int main(int argc,char** argv){
     run("NativeSignedDeleteAdmissionChecks",NativeSignedDeleteAdmissionChecks);
     run("NativeModelDeleteRecordOwnerChecks",NativeModelDeleteRecordOwnerChecks);
     run("NativeSignedDeleteModelChecks",NativeSignedDeleteModelChecks);
+    run("NativeTimelineSelectionChecks",NativeTimelineSelectionChecks);
     run("NativeSignedKeyMoveChecks",NativeSignedKeyMoveChecks);
     key_move_source_checks::Run();
     signed_gesture_checks::Run();

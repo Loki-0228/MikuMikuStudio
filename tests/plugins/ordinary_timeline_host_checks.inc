@@ -42,9 +42,11 @@ bool HasSignedBone(const MMDApp& app, const unsigned char* model, int bone, int 
     return result.found;
 }
 
-void Reopen(MMDApp& app, plugins::SharedHistory& history, const wchar_t* filename) {
+void Reopen(MMDApp& app, plugins::SharedHistory& history, const wchar_t* filename,
+            const std::function<void()>& afterSave = {}) {
     const auto project = std::filesystem::absolute(filename);
     Check(SaveSceneCopy(&app, project.c_str()), "save ordinary timeline edits through PMM writer");
+    if (afterSave) afterSave();
     Check(LoadSceneFile(project.c_str()), "reopen ordinary timeline PMM through production loader");
     FlushObjectUi(&app);
     Check(plugins::NativeHistory(&app) == &history && !plugins::BoundNativePoseHistory(&app) &&
@@ -72,6 +74,327 @@ void RegisterGlobalValues(MMDApp& app, int frame, const GlobalValues& values) {
 
 GlobalValues ReadGlobalPose(MMDApp& app) { return {app.CameraPositionX(), app.LightColor()[0]}; }
 GlobalValues ReadGlobalRoots(MMDApp& app) { return {app.CameraKeys()[0].eye[0], app.LightKeys()[0].color[0]}; }
+
+MmsUiCurveParametersV1 SignedHandle(MMDApp& app, unsigned axis, int first, int last) {
+    const MmsUiCurveOptionsV1 options{MMS_UI_CURVE_VALUE, (std::min)(3u, axis), axis, 0};
+    Check(curve_host::ApplyEditorOptions(app, options) == MMS_OK, "switch to the signed scalar editor");
+    MmsUiCurveParametersV1 p{};
+    const auto rc = interpolation_ui::ReadCurveParameters(app, p, plugins::CurveRead::Selection);
+    if (rc || p.xMin != first || p.xMax != last || p.axis != axis || p.selectedCount != 1)
+        std::printf("signed Value rc=%d axis=%u marks=%u range=%g..%g\n", rc, p.axis, p.selectedCount, p.xMin, p.xMax);
+    Check(!rc && p.axis == axis && p.selectedCount == 1 && p.xMin == first && p.xMax == last,
+          "read the full-precision incoming signed interval in the real editor");
+    return p;
+}
+
+void SignedBoneRateRoundTrip(MMDApp& app, plugins::SharedHistory& history, unsigned bone) {
+    namespace nf = negative_frames;
+    ChooseTimeline(app, false);
+    MmsBoneMotionKeyV1 seed[2]{};
+    for (unsigned i = 0; i < 2; ++i) {
+        auto& row = seed[i];
+        row.h = {sizeof(row), 1, 0};
+        row.frame = i ? -16 : -24;
+        row.flags = MMS_MOTION_KEY_NATIVE_CONTROLS | MMS_MOTION_KEY_PHYSICS_KNOWN |
+                    (i ? MMS_MOTION_KEY_PHYSICS_DISABLED : 0u);
+        row.position[0] = i ? 5 : 1;
+        row.rotation[3] = 1;
+        row.scale[0] = row.scale[4] = row.scale[8] = 1;
+        const auto linear = bone_scale::LinearCurve();
+        for (unsigned p = 0; p < 4; ++p) {
+            row.scaleInterpolation[p] = linear[p];
+            std::fill_n(row.interpolation + 4 * p, 4, linear[p]);
+        }
+        row.interpolation[0] = 32;
+        row.interpolation[8] = 95;
+        row.interpolation[12] = 36;
+    }
+    std::shared_ptr<plugins::HistoryChange> change;
+    std::unique_ptr<plugins::SharedHistory::NativeTransaction> tx;
+    Check(plugins::PlanSignedBoneMotionRange(app, history, 0, -24, -16, {{bone, seed, 2}}, change) == MMS_OK &&
+          change && history.PrepareNative(plugins::kBoneMotionRangeHistoryLabel, std::move(change), tx) == MMS_OK &&
+          history.CommitNative(std::move(tx)) == MMS_OK, "prepare native signed bone intervals before PMM save");
+    auto* raw = app.ModelSlot(0);
+    for (unsigned group = 0; group < mdl::Mdl(raw)->groupCount; ++group) mdl::DisplayGroups(raw)[group].flags = 1;
+    PostLanguageSweep(&app);
+    Check(nf::SelectCell(&app, -16, int(mdl::Mdl(raw)->boneKeyIndices[bone]), false),
+          "select the native negative bone interval");
+    auto* pool = mdl::Mdl(app.ModelSlot(0))->boneKeys;
+    auto* positive = FindKey(pool, bone, 16);
+    Check(positive != nullptr, "the existing positive bone interval remains available");
+    positive->allocated = 1;
+    SelectionReeval(&app);
+    std::wstring error;
+    Check(plugins::CommitRateHandle(app, false, 0, 0, 1, true, 32, 84, error) &&
+          plugins::CommitRateHandle(app, false, 0, bone_scale::kInterpScaleChannel, 2, false, 96, 88, error) &&
+          history.UndoCount() == 3, "commit signed X with its mirror and mixed scale timing");
+    FlushObjectUi(&app);
+    seed[0].interpolation[12] = 43;
+    seed[1].interpolation[4] = 84;
+    seed[1].scaleInterpolation[2] = 96;
+    seed[1].scaleInterpolation[3] = 88;
+    const auto verify = [&] {
+        auto* model = app.ModelSlot(0);
+        auto* live = mdl::Mdl(model)->boneKeys;
+        const auto* key = FindKey(live, bone, 16);
+        Check(key && key->interpolation[0] == 32 && key->interpolation[4] == 84 &&
+              bone_scale::KeyCurve(model, int(key - live)) == bone_scale::Curve{20,20,96,88},
+              "positive X and scale controls survive the mixed edit");
+        std::vector<nf::RegisteredBoneKey> rows;
+        nf::VisitRegisteredBoneKeys(app, model, &rows, [](void* out, const nf::RegisteredBoneKey& row) {
+            static_cast<std::vector<nf::RegisteredBoneKey>*>(out)->push_back(row);
+        });
+        for (const auto& expected : seed) {
+            const auto it = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
+                return row.bone == int(bone) && row.frame == expected.frame;
+            });
+            Check(it != rows.end() && it->nativeControls && it->physicsKnown &&
+                  it->physicsDisabled == (expected.frame == -16) && it->selected == (expected.frame == -16) &&
+                  std::equal(it->interpolation.begin(), it->interpolation.end(), expected.interpolation) &&
+                  std::equal(it->scaleInterpolation.begin(), it->scaleInterpolation.end(), expected.scaleInterpolation),
+                  "signed PMM row keeps all control bytes, selection and physics flags");
+        }
+        BoneMotionSample sample{};
+        const auto motion = nf::ModelSamplingState::Capture(app, model, 64ull * 1024 * 1024);
+        const double midpoint = 1. + 4. * (3 * (84 + 36) + 127) / (8 * 127);
+        Check(motion && motion->SampleBone(int(bone), -20, sample) &&
+              std::abs(sample.position[0] - midpoint) < .002 && HasSignedBone(app, model, int(bone), -6),
+              "sample the edited negative Bezier and preserve the old linear neighbor");
+    };
+    verify();
+    Reopen(app, history, L"ordinary-signed-bone-rate.pmm");
+    verify();
+    std::puts("PASS signed bone Rate PMM reload, mixed scale, mirror, physics and midpoint");
+    const auto selectValue = [&] {
+        ChooseTimeline(app, false);
+        auto* model = mdl::Mdl(app.ModelSlot(0));
+        model->selectedBone = bone;
+        FindKey(model->boneKeys, bone, 16)->allocated = 0;
+        SelectionReeval(&app);
+        return SignedHandle(app, 0, -24, -16);
+    };
+    const auto base = selectValue();
+    const MmsUiGeometryPointV1 request{-21.8125, 6.125};
+    MmsUiGeometryPointV1 effective{};
+    Check(interpolation_ui::PreviewCurveParameter(base, 1, request, effective) == MMS_OK &&
+          interpolation_ui::CommitCurveParameter(app, base, 1, request, effective) == MMS_OK &&
+          history.UndoCount() == 1, "commit a signed absolute bone control above both endpoints");
+    FlushObjectUi(&app);
+    const auto store = plugins::CreateEvaluationStore(&app);
+    plugins::EvaluationStore::Client client;
+    client.owner = store.get();
+    const auto api = store->Api(client);
+    const auto readValue = [&](int previousFrame, uint32_t extraAxes = 0) {
+        const MmsEvaluationSourceQueryV1 query{plugins::Header<MmsEvaluationSourceQueryV1>()};
+        MmsHandle source = 0;
+        MmsBoneMotionTrackV1 track{};
+        Check(api.createBoneMotionSource(api.context, &query, &source) == MMS_OK &&
+              api.boneMotionTrackAt(api.context, source, bone, &track) == MMS_OK,
+              "capture the registered bone track through the evaluation API");
+        std::vector<MmsBoneMotionKeyV1> keys(track.keyCount);
+        Check(api.readBoneMotionKeys(api.context, source, track.firstKey, track.keyCount, keys.data()) == MMS_OK,
+              "enumerate bone motion keys without the curve editor selection");
+        const auto destination = std::find_if(keys.begin(), keys.end(), [](const auto& key) { return key.frame == -16; });
+        Check(destination != keys.end() && destination != keys.begin() && destination[-1].frame == previousFrame,
+              "resolve the current incoming interval from the frozen registration order");
+        const auto index = track.firstKey + uint32_t(destination - keys.begin());
+        constexpr MmsString id{MMS_EVALUATION_DATA_SIGNED_BONE_VALUES, sizeof(MMS_EVALUATION_DATA_SIGNED_BONE_VALUES) - 1};
+        MmsSignedBoneValuesV1 values{};
+        values.h = plugins::Header<MmsSignedBoneValuesV1>();
+        Check(api.queryData && api.queryData(api.context, source, index, id, nullptr, 0) == MMS_OK &&
+              api.queryData(api.context, source, index, id, &values, sizeof(values)) == MMS_OK &&
+              plugins::Same(values.bone, track.bone) && values.keyIndex == index && values.frame == -16 &&
+              values.storedAxes == (MMS_SIGNED_BONE_VALUE_X | extraAxes) &&
+              values.activeAxes == ((previousFrame == -24 ? MMS_SIGNED_BONE_VALUE_X : 0u) | extraAxes),
+              "query signed X by flat key index and distinguish stored handles from active overrides");
+        Check(api.release(api.context, source) == MMS_OK && !store->HasLeases(client), "release the bone motion lease");
+        return values;
+    };
+    const auto verifyValue = [&] {
+        const auto live = selectValue();
+        const auto values = readValue(-24);
+        const auto& x = values.axes[0];
+        const double span = x.lastFrame - x.firstFrame;
+        const MmsSignedBoneValueAxisV1 empty{};
+        Check(x.firstFrame == -24 && x.lastFrame == -16 && x.startValue == live.startValue && x.endValue == live.endValue &&
+              x.outWeight == live.weights[0] && x.inWeight == live.weights[1] &&
+              x.firstFrame + x.outWeight * span == live.controls[0].x &&
+              x.lastFrame - x.inWeight * span == live.controls[1].x &&
+              std::abs(x.startValue + x.outSlope * x.outWeight * span - live.controls[0].y) < 1e-12 &&
+              std::abs(x.endValue - x.inSlope * x.inWeight * span - live.controls[1].y) < 1e-12 &&
+              !std::memcmp(&values.axes[1], &empty, sizeof(empty)) && !std::memcmp(&values.axes[2], &empty, sizeof(empty)),
+              "both public X handles match the editor and absent Y and Z have no stored controls");
+        const auto motion = nf::ModelSamplingState::Capture(app, app.ModelSlot(0), 64ull * 1024 * 1024);
+        BoneMotionSample sample{};
+        const double at = (-40 + 3 * (effective.x + base.controls[1].x)) / 8;
+        const double expected = (6 + 3 * (effective.y + base.controls[1].y)) / 8;
+        Check(live.controls[0].x == effective.x && live.controls[0].y == effective.y &&
+              live.controls[1].y == base.controls[1].y && live.weights[1] == base.weights[1] &&
+              motion && motion->SampleBone(int(bone), at, sample) && std::abs(sample.position[0] - expected) < .0001,
+              "PMM keeps both bone handles, the facing weight and fractional overshoot sample");
+        return values;
+    };
+    const auto saved = verifyValue();
+    Reopen(app, history, L"ordinary-signed-bone-value.pmm", [&] {
+        Check(nf::RegisterBone(app.ModelSlot(0), int(bone), -20), "insert a temporary predecessor after the PMM save");
+        const auto dormant = readValue(-20);
+        Check(plugins::Same(dormant.bone, saved.bone) && !std::memcmp(dormant.axes, saved.axes, sizeof(saved.axes)),
+              "insertion deactivates X without rebinding or discarding the original segment");
+        Check(nf::SelectCell(&app, -16, int(mdl::Mdl(app.ModelSlot(0))->boneKeyIndices[bone]), false),
+              "reselect the stored destination after insertion");
+        SelectionReeval(&app);
+        const auto y = SignedHandle(app, 1, -20, -16);
+        const MmsUiGeometryPointV1 outgoing{-19., 2.125};
+        MmsUiGeometryPointV1 accepted{};
+        Check(interpolation_ui::PreviewCurveParameter(y, 1, outgoing, accepted) == MMS_OK &&
+              interpolation_ui::CommitCurveParameter(app, y, 1, outgoing, accepted) == MMS_OK,
+              "author another axis without reactivating the old X interval");
+        const auto mixed = readValue(-20, MMS_SIGNED_BONE_VALUE_Y);
+        const auto& axis = mixed.axes[1];
+        Check(!std::memcmp(&mixed.axes[0], &saved.axes[0], sizeof(saved.axes[0])) &&
+              axis.firstFrame == -20 && axis.lastFrame == -16 &&
+              std::abs(axis.startValue + axis.outSlope * axis.outWeight * 4 - accepted.y) < 1e-12,
+              "the same destination exposes a dormant X and active Y with independent predecessors");
+    });
+    const auto restored = verifyValue();
+    Check(plugins::Same(restored.bone, saved.bone) && !std::memcmp(restored.axes, saved.axes, sizeof(saved.axes)),
+          "signed bone Value ABI preserves exact axes across dormancy and PMM reload");
+    std::puts("PASS signed bone Value PMM reload, precision, overshoot and fractional sampling");
+}
+
+void CheckTargetHandleSource(MMDApp& app, unsigned bone) {
+    using namespace plugins;
+    const auto store = CreateEvaluationStore(&app);
+    EvaluationStore::Client client, foreign;
+    client.owner = foreign.owner = store.get();
+    const auto api = store->Api(client);
+    MmsEvaluationSourceQueryV1 query{Header<MmsEvaluationSourceQueryV1>()};
+    MmsBoneMotionInfoV1 model{};
+    MmsHandle rows{}, source{}, morphs{};
+    Check(api.createBoneMotionSource(api.context, &query, &rows) == MMS_OK &&
+          api.describeBoneMotion(api.context, rows, &model) == MMS_OK,
+          "read the active model reference through the registered snapshot");
+    query.object = model.object;
+    constexpr auto channels = MMS_EVALUATION_CAP_BONE_CHANNELS | MMS_EVALUATION_CAP_MORPH_WEIGHTS;
+    MmsEvaluationBoneV1 channel{};
+    Check(store->SupportsBoneCurveEdit() &&
+          api.createSourceChannels(api.context, &query, channels, &source) == MMS_OK &&
+          api.createSourceChannels(api.context, &query, MMS_EVALUATION_CAP_MORPH_WEIGHTS, &morphs) == MMS_OK &&
+          api.boneAt(api.context, source, bone, &channel) == MMS_OK,
+          "resolve a bone and its editable curves from a combined source");
+    const MmsBoneCurveHandleV1 input{Header<MmsBoneCurveHandleV1>(), model.object, channel.id,
+        2, MMS_BONE_CURVE_INCOMING, 0, 8, 7, 3.25};
+    MmsBoneCurvePreviewV1 result{Header<MmsBoneCurvePreviewV1>()};
+    Check(!store->PreviewBoneCurve(client, source, &input, &result) && !result.changed &&
+          result.first.outSlope == .5 && result.last.inSlope == -.25,
+          "submitting the exact visible handle preserves both slopes");
+    const auto saved = result;
+    const auto reject = [&](MmsBoneCurveHandleV1 r, MmsResult expected) {
+        Check(store->PreviewBoneCurve(client, source, &r, &result) == expected &&
+              !std::memcmp(&saved, &result, sizeof(result)), "a rejected preview preserves every output byte");
+    };
+    auto r = input; ++r.h.minor; reject(r, MMS_E_VERSION);
+    r = input; --r.h.size; reject(r, MMS_E_ARGUMENT);
+    r = input; ++r.model.generation; reject(r, MMS_E_STALE);
+    r = input; r.bone.hi ^= 1ull << 63; reject(r, MMS_E_NOT_FOUND);
+    r = input; r.firstFrame = 1; reject(r, MMS_E_STALE);
+    r = input; r.lastFrame = 10; reject(r, MMS_E_NOT_FOUND);
+    r = input; r.axis = 1; r.lastFrame = 6; r.frame = 5; reject(r, MMS_E_UNSUPPORTED);
+    r = input; r.axis = 6; r.lastFrame = 12; r.value = -1; reject(r, MMS_E_ARGUMENT);
+    r = input; r.value = (std::numeric_limits<double>::quiet_NaN)(); reject(r, MMS_E_ARGUMENT);
+    MmsResult threadStatus = MMS_OK;
+    std::thread worker([&] { threadStatus = store->PreviewBoneCurve(client, source, &input, &result); });
+    worker.join();
+    Check(threadStatus == MMS_E_THREAD &&
+          store->PreviewBoneCurve(foreign, source, &input, &result) == MMS_E_NOT_FOUND &&
+          store->PreviewBoneCurve(client, rows, &input, &result) == MMS_E_UNSUPPORTED &&
+          store->PreviewBoneCurve(client, morphs, &input, &result) == MMS_E_UNSUPPORTED &&
+          !std::memcmp(&saved, &result, sizeof(result)), "preview rejects foreign, non-bone and registration leases");
+    LARGE_INTEGER start{}, end{}, frequency{};
+    QueryPerformanceFrequency(&frequency);
+    constexpr int iterations = 10000;
+    r = input;
+    bool correct = true;
+    QueryPerformanceCounter(&start);
+    for (int i = 0; i < iterations; ++i) {
+        r.value = 2.0 + (i % 64) / 64.0;
+        correct &= store->PreviewBoneCurve(client, source, &r, &result) == MMS_OK &&
+                   result.changed == 1 && result.frame == 7 && result.value == r.value &&
+                   result.first.outWeight == .625 && result.first.outSlope == .5;
+    }
+    QueryPerformanceCounter(&end);
+    Check(correct, "continuous preview retains the opposite handle");
+    std::printf("PASS %d combined-source bone previews %.3f us/call including assertions\n",
+                iterations, 1.e6 * (end.QuadPart - start.QuadPart) / (frequency.QuadPart * iterations));
+    store->Retire(client);
+    result = saved;
+    reject(input, MMS_E_NOT_READY);
+    Check(!api.release(api.context, rows) && !api.release(api.context, source) &&
+          !api.release(api.context, morphs) && !store->HasLeases(client), "release all retired sources");
+}
+
+void PositiveBoneCurveRoundTrip(MMDApp& app, plugins::SharedHistory& history, unsigned bone) {
+    namespace ac = animation_curve;
+    ChooseTimeline(app, false);
+    // Each axis owns one different interior key. Only their union is visible
+    // in the registered rows, so no row can stand in for all nine tracks.
+    constexpr int middle[] = {9, 6, 8, 11, 22, 15, 12, 13, 14};
+    constexpr double values[][3] = {
+        {0, 9, 24}, {-2, 4, 6}, {1, 3, 2},
+        {0, 0, 45}, {170, -510, 735.125}, {0, 0, -30},
+        {1, 2.5, 4}, {1, 1.8125, 2.5}, {1, 1.4375, 1.75}
+    };
+    bone_curve::Tracks tracks;
+    for (unsigned lane = 0; lane < tracks.size(); ++lane) {
+        const auto interpolation = lane == 1 ? ac::Interpolation::Step :
+            lane == 2 ? ac::Interpolation::Bezier : ac::Interpolation::Linear;
+        const int frames[] = {0, middle[lane], 24};
+        for (unsigned k = 0; k < 3; ++k)
+            tracks[lane].keys.push_back({frames[k], values[lane][k], -.25, .5, .125, .625,
+                                         interpolation, ac::Tangent::Free});
+    }
+    const auto expected = bone_curve_sync_host_checks::Encode(tracks);
+    std::string error;
+    Check(bone_curve::Write(app.ModelSlot(0), int(bone), tracks, error),
+          "seed distinct positive translation, Euler rotation and scale keys");
+    const auto verifyTracks = [&](bool quaternion) {
+        bone_curve::Tracks saved;
+        bool mode = !quaternion;
+        Check(bone_curve::ReadDetached(app.ModelSlot(0), int(bone), saved, &mode) &&
+              mode == quaternion && bone_curve_sync_host_checks::Encode(saved) == expected,
+              "all nine sparse axes keep their exact controls, winding, tangents and rotation mode");
+    };
+    const auto verifyPose = [&](const BoneMotionSnapshot& source, bool quaternion) {
+        BoneMotionSample sample{};
+        Check(source.SampleChannels(int(bone), 5.5, sample) == BoneMotionStatus::Ok,
+              "sample fractional frame from the detached positive bone channels");
+        const auto close = [](double a, double b) { return std::abs(a - b) < 1e-5; };
+        // Z's cubic at u=1/2 has times (0,5,7,8) and values (1,3.5,3.25,3).
+        Check(close(sample.position[0], 5.5) && close(sample.position[1], -2) &&
+              close(sample.position[2], 3.03125) && close(sample.scale.v[0], 1.6875) &&
+              close(sample.scale.v[4], 1.34375) && close(sample.scale.v[8], 1.171875),
+              "read linear, step, weighted cubic and independently timed scale at frame 5.5");
+        // RX's frame 11 splits the RY interval even though only RY turns.
+        // Euler goes through zero. The short arc from 170 to -170 goes through 180.
+        const auto& q = sample.rotation;
+        Check(close(q[0], 0) && close(q[2], 0) && close(std::abs(q[1]), quaternion ? 1 : 0) &&
+              close(std::abs(q[3]), quaternion ? 0 : 1), "sample rotation using the union of rotation frames");
+    };
+    for (bool quaternion : {false, true}) {
+        Check(bone_curve::SetQuaternionInterpolation(app.ModelSlot(0), int(bone), quaternion),
+              "switch rotation sampling without rewriting the registration mirror");
+        verifyTracks(quaternion);
+        const auto before = BoneMotionSnapshot::Capture(app.ModelSlot(0));
+        verifyPose(*before, quaternion);
+        Reopen(app, history, quaternion ? L"ordinary-bone-quaternion.pmm" : L"ordinary-bone-euler.pmm");
+        verifyTracks(quaternion);
+        verifyPose(*before, quaternion);
+        verifyPose(*BoneMotionSnapshot::Capture(app.ModelSlot(0)), quaternion);
+        CheckTargetHandleSource(app, bone);
+        verifyTracks(quaternion);
+    }
+    std::puts("PASS positive bone PMM reload, exact sparse axes, Euler winding and quaternion union sampling");
+}
 
 void Drag(MMDApp& app, plugins::SharedHistory& history, bool global) {
     namespace nf = negative_frames;
@@ -138,9 +461,61 @@ void Drag(MMDApp& app, plugins::SharedHistory& history, bool global) {
         key->allocated = selected;
         return key - pool;
     };
+    const bool bulk = !global && _wgetenv(L"MMS_BULK_TIMELINE_HOST");
     app.CurrentFrame() = 12;
     setX(3.25f);
-    Command(app, global ? 452 : 500);
+    if (global) {
+        Command(app, 452);
+    } else {
+        // Prime the live timeline once. No paint, seek or mouse event may
+        // repair the cached marker between Enter and the assertions.
+        PanelPaint(&app);
+        const int column = app.CurrentFrame() - app.state.timelineStartFrame;
+        Check(column >= 0 && column < MainPanelLayout(&app, client.bottom).FrameColumns(app.SidebarWidth()),
+            "Enter registration is visible in the current timeline");
+        const auto marker = [&] {
+            std::array<COLORREF, 121> pixels{};
+            for (int i = 0; i < 121; ++i)
+                pixels[i] = GetPixel(app.PanelDC(), 95 + 13 * column + i % 11, 17 + 14 * row + i / 11);
+            return pixels;
+        };
+        const auto before = marker();
+        Check(!app.state.rowHitBone[200 * column + row], "Enter starts with an empty timeline cell");
+        app.state.enterKeyState = 1;
+        app.state.menuKeyState = 0;
+        PumpEnterRegisterFrame(&app, window, true);
+        app.state.enterKeyState = 0;
+        Check(app.CurrentFrame() == 12 && hasPositive(12), "Enter registers without moving the playhead");
+        auto* pool = mdl::Mdl(app.SelectedModel())->boneKeys;
+        Check(app.state.rowHitBone[200 * column + row] == FindKey(pool, bone, 12) - pool &&
+            marker() != before, "Enter immediately paints the registered bone marker and updates hit testing");
+        const auto button = GetDlgItem(window, 423);
+        Check(button && IsWindowEnabled(button), "timeline delete button is available");
+        SendMessageW(button, BM_CLICK, 0, 0);
+        Check(!hasPositive(12) && !app.state.rowHitBone[200 * column + row] && marker() == before,
+            "clicking Delete immediately clears the key and its marker");
+        Command(app, 400);
+        Check(hasPositive(12) && app.state.rowHitBone[200 * column + row] && marker() != before,
+            "Undo restores the key and marker at the same frame");
+        Command(app, 401);
+        Check(!hasPositive(12) && !app.state.rowHitBone[200 * column + row] && marker() == before,
+            "Redo clears the key and marker at the same frame");
+        Command(app, 400);
+        if (bulk) {
+            // Add a long off-screen run to the same native track. Keep it
+            // unmarked until the independent earlier deletion is complete.
+            for (int frame = 100; frame < 356; ++frame) {
+                app.CurrentFrame() = frame;
+                setX(3.25f);
+                SendMessageW(window, WM_COMMAND, 500, 0);
+            }
+            app.CurrentFrame() = 12;
+            auto* keys = mdl::Mdl(app.SelectedModel())->boneKeys;
+            for (auto i = keys[bone].next; i; i = keys[i].next) keys[i].allocated = 0;
+            Check(hasPositive(100) && hasPositive(355), "seed the off-screen native run for full timeline drag");
+        }
+        Check(history.Reset() == MMS_OK, "start the mixed drag after the registration round trip");
+    }
     Check(hasPositive(12), "register positive drag source through the real control");
     markPositive(false);
     app.CurrentFrame() = 0;
@@ -154,6 +529,15 @@ void Drag(MMDApp& app, plugins::SharedHistory& history, bool global) {
 
     Check(nf::SelectCell(&app, -10, row, false), "select signed half of mixed drag");
     const auto positiveIndex = markPositive(true);
+    if (bulk) {
+        auto* keys = mdl::Mdl(app.SelectedModel())->boneKeys;
+        int count = 0;
+        for (auto i = keys[bone].next; i; i = keys[i].next) {
+            keys[i].allocated = 1;
+            ++count;
+        }
+        Check(count == 257, "select every positive key in the model drag track");
+    }
     constexpr int scroll = -13;
     app.state.timelineStartFrame = scroll;
     app.SceneModified() = 0;
@@ -196,7 +580,8 @@ void Drag(MMDApp& app, plugins::SharedHistory& history, bool global) {
     preview();
     pointer(WM_LBUTTONUP, 0, 4);
     const auto moved = [&] {
-        return hasPositive(16) && !hasPositive(12) && hasSigned(-6) && !hasSigned(-10);
+        return hasPositive(16) && !hasPositive(12) && hasSigned(-6) && !hasSigned(-10) &&
+            (!bulk || (hasPositive(104) && hasPositive(359) && !hasPositive(100)));
     };
     Check(moved() && history.UndoCount() == 2 && !GetCapture() && !nf::BoundDragActive(&app) && app.SceneModified(),
         "release uses its own pointer and commits one native entry for both frame signs");
@@ -213,6 +598,12 @@ void Drag(MMDApp& app, plugins::SharedHistory& history, bool global) {
     Check(moved() && history.UndoCount() == 2 && !history.RedoCount(), "second Redo reapplies the mixed drag");
     Reopen(app, history, global ? L"ordinary-timeline-drag.pmm" : L"ordinary-model-timeline-drag.pmm");
     Check(moved() && !hasSigned(-30), "PMM round trip preserves both moved signed keys");
+    if (!global && !bulk) {
+        SignedBoneRateRoundTrip(app, history, bone);
+        // The movable test bone has a parent selector. Use the local root
+        // for the independent sampleBone cross-check on both model formats.
+        PositiveBoneCurveRoundTrip(app, history, 0);
+    }
     std::puts(global ? "PASS ordinary mixed-sign camera HWND drag, cancellation, history and PMM" :
         "PASS ordinary mixed-sign model bone HWND drag, cancellation, history and PMM");
 }
@@ -599,6 +990,16 @@ void CrossZeroEnvironment(MMDApp& app, plugins::SharedHistory& history) {
     for (int i = 0; i < 3; ++i) inspectPose(i, positive[i], moving[i]);
     inspectPose(1, -6, shadowBoundary);
     inspectPose(2, 8, gravityBoundary);
+    const auto priorRevision = app.SceneRevision();
+    const auto priorDirty = app.state.sceneModified;
+    Check(!nf::CellSelected(&app, -6, 2) && !app.ShadowKeys()[0].selected,
+          "the isolated negative shadow and zero root are initially unselected");
+    Command(app, 239);
+    Check(nf::CellSelected(&app, -6, 2) && app.ShadowKeys()[0].selected &&
+          !app.GravityKeys()[0].selected && !app.LightKeys()[0].selected &&
+          signedBytes() == fixedNegative && !history.UndoCount() && !history.RedoCount() &&
+          app.SceneRevision() == priorRevision && app.state.sceneModified == priorDirty,
+          "select all shadows includes negative and fixed frames without changing other families or history");
     std::puts("PASS ordinary mixed environment crosses zero in both directions through real HWND with history and PMM");
 }
 
@@ -615,6 +1016,7 @@ void CrossZeroCamera(MMDApp& app, plugins::SharedHistory& history) {
                                   90, 92, 94, 96, 98, 100, 78, 84, 90, 96, 102, 108};
     constexpr Controls secondCurve{32, 20, 28, 32, 36, 40, 20, 18, 30, 42, 54, 66,
                                    95, 92, 94, 96, 98, 100, 36, 84, 90, 96, 102, 108};
+    Controls movingFirst = firstCurve, movingSecond = secondCurve;
     constexpr float lamp = .875f;
     constexpr float fixedLight = .375f;
     constexpr Frames start{3, 8, 5}, negative{-8, -3, -6}, returned{8, 13, 10}, absent{};
@@ -674,7 +1076,7 @@ void CrossZeroCamera(MMDApp& app, plugins::SharedHistory& history) {
         const auto* moving = frames[2] ? FindKey(light, 0, unsigned(frames[2])) : nullptr;
         return matches(camera, root, secondCurve, false) && camera->frame == 0 && !camera->previous &&
             matches(tail, fixed, firstCurve, false) && !tail->next &&
-            (frames[0] ? matches(one, first, firstCurve, true) && matches(two, second, secondCurve, true) &&
+            (frames[0] ? matches(one, first, movingFirst, true) && matches(two, second, movingSecond, true) &&
                          camera->next == one - camera && !one->previous && one->next == two - camera &&
                          two->previous == one - camera && two->next == tail - camera && tail->previous == two - camera
                        : camera->next == tail - camera && !tail->previous) &&
@@ -689,14 +1091,15 @@ void CrossZeroCamera(MMDApp& app, plugins::SharedHistory& history) {
         std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.frame < b.frame; });
         return keys;
     };
-    const auto signedMatches = [&](bool preview = false) {
+    const auto signedMatches = [&](bool preview = false, int unmarked = -1) {
         const auto keys = signedCamera();
-        const auto matches = [](const auto& key, int frame, const Camera& values, const Controls& curve) {
-            return key.frame == frame && key.selected && key.nativeControls && !key.curveOverride &&
+        const auto matches = [&](int index, const Camera& values, const Controls& curve) {
+            const auto& key = keys[index];
+            return key.frame == negative[index] && key.selected == (index != unmarked) && key.nativeControls && !key.curveOverride &&
                 key.interpolation == curve && key.values == values;
         };
-        return keys.size() == 2 && matches(keys[0], negative[0], first, firstCurve) &&
-            matches(keys[1], negative[1], second, secondCurve) && nf::Count(&app) == 4 &&
+        return keys.size() == 2 && matches(0, first, movingFirst) &&
+            matches(1, second, movingSecond) && nf::Count(&app) == 4 &&
             (preview || nf::CellSelected(&app, negative[2], 1)) && !nf::CellSelected(&app, -7, 1);
     };
     const auto inspectNegative = [&] {
@@ -707,10 +1110,14 @@ void CrossZeroCamera(MMDApp& app, plugins::SharedHistory& history) {
         nf::EvaluateGlobals(&app, -5.5);
         // The second key's X controls are symmetric in time, so at u=1/2
         // its cubic Y uses Bernstein weights 1/8, 3/8, 3/8 and 1/8.
-        constexpr double easedX = (3 * (20.0 + 36.0) + 127.0) / (8 * 127.0);
+        const double easedX = (3.0 * (movingSecond[6] + movingSecond[18]) + 127.0) / (8 * 127.0);
         Check(std::abs(app.CameraPositionX() - (first[0] + (second[0] - first[0]) * easedX)) < .005 &&
             app.CameraPerspective() == 1 && app.CameraParentModel() == 0 && app.CameraParentBone() == 1,
             "fractional negative camera sample uses the incoming Bezier and left-key discrete channels");
+        nf::EvaluateGlobals(&app, -1.5);
+        Check(app.CameraPositionX() == (second[0] + root[0]) * .5 && app.CameraPerspective() == 0 &&
+            app.CameraParentModel() == 0 && app.CameraParentBone() == 0,
+            "the interval into frame zero keeps its linear timing and left parent");
         SeekTimeline(app, negative[2]);
         Check(app.LightColor()[0] == lamp, "mixed signed light arrives at the requested frame");
         SeekTimeline(app, -7);
@@ -742,6 +1149,12 @@ void CrossZeroCamera(MMDApp& app, plugins::SharedHistory& history) {
     Check(history.Reset() == MMS_OK && native(start) && nf::Count(&app) == 1,
         "two camera keys and one light key are marked above fixed zero and light anchors");
     history.Collect();
+    const auto linearAvailable = [&] {
+        const auto button = GetDlgItem(window, panel::kCurveLinearButton);
+        return button && IsWindowEnabled(button);
+    };
+    SelectionReeval(&app);
+    Check(linearAvailable(), "positive camera keys permit native presets before the first drag");
 
     const auto pointer = [&](UINT message, WPARAM buttons, int frame) {
         const int x = layout.Pixels(6) + layout.Pixels(100 + 13 * (frame - scroll) - 6);
@@ -775,6 +1188,7 @@ void CrossZeroCamera(MMDApp& app, plugins::SharedHistory& history) {
     pointer(WM_LBUTTONUP, 0, -11);
     Check(native(absent) && signedMatches() && history.UndoCount() == 1 && !history.RedoCount() && !GetCapture(),
         "one release moves both camera Beziers, both parent bones and the light into signed storage");
+    Check(linearAvailable(), "native UP keeps presets available for complete signed camera controls");
     inspectNegative();
     Command(app, 400);
     Check(native(start) && signedCamera().empty() && nf::Count(&app) == 1 &&
@@ -782,9 +1196,104 @@ void CrossZeroCamera(MMDApp& app, plugins::SharedHistory& history) {
     Command(app, 401);
     Check(native(absent) && signedMatches() && history.UndoCount() == 1 && !history.RedoCount(),
         "one Redo restores the signed controls, values and markers");
+
+    // Select one camera key at a time without disturbing the light. The
+    // second X handle on -3 has no writable neighbor across zero. Editing
+    // -8 next mirrors onto the first handle of -3 in the same undo step.
+    const auto editSigned = [&](int unmarked, unsigned y) {
+        Check(nf::SelectCell(&app, negative[unmarked], 0, true) && signedMatches(false, unmarked),
+            "only the requested camera key and unrelated light stay marked");
+        SelectionReeval(&app);
+        const auto beforeFirst = movingFirst, beforeSecond = movingSecond;
+        const auto undo = history.UndoCount();
+        const auto edit = [&] {
+            std::wstring error;
+            Check(plugins::CommitRateHandle(app, true, UINT32_MAX, 0, 2, true, 95, y, error),
+                "submit a linked camera X handle through the ordinary curve command");
+            FlushObjectUi(&app);
+        };
+        edit();
+        if (unmarked == 0) {
+            movingSecond[18] = std::uint8_t(y);
+        } else {
+            movingFirst[12] = 95;
+            movingFirst[18] = std::uint8_t(y);
+            movingSecond[6] = std::uint8_t(127 - y);
+        }
+        const auto afterFirst = movingFirst, afterSecond = movingSecond;
+        const auto edited = [&] {
+            return native(absent) && signedMatches(false, unmarked) && app.CurrentFrame() == 0 &&
+                pose() == root && history.UndoCount() == undo + 1 && !history.RedoCount();
+        };
+        Check(edited(), "signed handle and its eligible mirror change only the expected X bytes");
+        edit();
+        Check(edited(), "resubmitting an unchanged signed handle does not create history");
+        Command(app, 400);
+        movingFirst = beforeFirst;
+        movingSecond = beforeSecond;
+        Check(native(absent) && signedMatches(false, unmarked) && history.UndoCount() == undo &&
+            history.RedoCount() == 1, "one Undo restores both signed curves and retains the current marks");
+        Command(app, 401);
+        movingFirst = afterFirst;
+        movingSecond = afterSecond;
+        Check(edited(), "one Redo restores the signed handle and mirror without touching zero");
+        Check(nf::SelectCell(&app, negative[unmarked], 0, true) && signedMatches(),
+            "restore the camera pair and light for the next operation");
+        SelectionReeval(&app);
+        inspectNegative();
+    };
+    editSigned(0, 92);
+    editSigned(1, 80);
     Reopen(app, history, L"ordinary-cross-zero-camera-negative.pmm");
     Check(native(absent) && signedMatches(), "negative PMM round trip restores native camera control bytes and marks");
     inspectNegative();
+
+    Check(nf::SelectCell(&app, negative[0], 0, true), "mark only the right camera and the unrelated light");
+    SelectionReeval(&app);
+    const auto base = SignedHandle(app, 4, -8, -3);
+    nf::EvaluateGlobals(&app, -5.5);
+    const auto sampled = pose();
+    SeekTimeline(app, 0);
+    const auto gesture = [&](bool cancel) {
+        SelectionReeval(&app);
+        const auto* plot = interpolation_ui::Current(&app);
+        Check(plot && plot->axis == 4 && plot->xMin == -8, "the signed rotation reached the native bitmap");
+        const auto pixel = plot->controls[0].design;
+        const auto rect = BottomCurveRect(&app, client.bottom);
+        const int x = rect.left + MulDiv(pixel.x, rect.right - rect.left - 1, 127);
+        const int y = rect.top + MulDiv(pixel.y, rect.bottom - rect.top - 1, 127);
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x + 5, y + 9));
+        Check(GetCapture() == window && signedMatches(false, 0) && !history.UndoCount(),
+              "camera Value drag has capture and leaves registered rows unchanged");
+        if (cancel) SendMessageW(window, WM_CANCELMODE, 0, 0);
+        SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(x + 5, y + 9));
+        FlushObjectUi(&app);
+        Check(!GetCapture() && history.UndoCount() == (cancel ? 0 : 1),
+              "cancel or release the native signed camera drag once");
+    };
+    gesture(true);
+    Check(signedMatches(false, 0), "cancel does not change a single camera byte");
+    gesture(false);
+    const auto edited = SignedHandle(app, 4, -8, -3);
+    Check(edited.controls[0].x != base.controls[0].x && edited.controls[0].y != base.controls[0].y &&
+          edited.controls[1].y == base.controls[1].y && edited.weights[1] == base.weights[1] &&
+          signedCamera()[1].curveOverride && native(absent), "edit only the signed Y rotation control");
+    nf::EvaluateGlobals(&app, -5.5);
+    auto result = pose();
+    const auto editedPose = result;
+    Check(result[4] != sampled[4], "native Y-axis rotation changes the fractional negative pose");
+    result[4] = sampled[4];
+    Check(result == sampled, "the other angles, parent, translations, distance and FOV stay exact");
+    SeekTimeline(app, 0);
+    const auto authoredProject = std::filesystem::absolute(L"ordinary-signed-camera-value.pmm");
+    Check(SaveSceneCopy(&app, authoredProject.c_str()), "save signed rotation without resetting the ordinary journal");
+    Command(app, 400);
+    Check(nf::SelectCell(&app, negative[0], 0, true) && signedMatches() && !history.UndoCount(),
+          "undo recovers both native curves before cross-zero movement");
+    Check(curve_host::ApplyEditorOptions(app, {MMS_UI_CURVE_RATE, 0, MMS_UI_CURVE_AXIS_AUTO, 0}) == MMS_OK,
+          "return to camera timing");
+    std::puts("PASS signed camera Value native drag, cancel, fractional rotation and exact other lanes");
 
     press(negative[0]);
     pointer(WM_MOUSEMOVE, MK_LBUTTON, 11);
@@ -795,6 +1304,7 @@ void CrossZeroCamera(MMDApp& app, plugins::SharedHistory& history) {
     pointer(WM_LBUTTONUP, 0, 11);
     Check(native(returned) && signedCamera().empty() && nf::Count(&app) == 1 &&
         history.UndoCount() == 1 && !history.RedoCount(), "one reverse release restores both bands with exact native values");
+    Check(linearAvailable(), "native UP keeps presets available after the reverse move");
     Command(app, 400);
     Check(native(absent) && signedMatches() && !history.UndoCount() && history.RedoCount() == 1,
         "one Undo reconstructs the signed camera and light keys after reverse migration");
@@ -811,6 +1321,24 @@ void CrossZeroCamera(MMDApp& app, plugins::SharedHistory& history) {
     SeekTimeline(app, returned[2]);
     Check(app.LightColor()[0] == lamp, "ordinary seek gives the restored positive light payload");
     std::puts("PASS ordinary mixed camera and light cross zero both ways with native Beziers, parents, history and PMM");
+
+    Check(LoadSceneFile(authoredProject.c_str()), "open the project saved before signed rotation undo");
+    FlushObjectUi(&app);
+    ChooseTimeline(app, true);
+    const auto reopened = SignedHandle(app, 4, -8, -3);
+    const auto rows = signedCamera();
+    Check(!history.UndoCount() && !history.RedoCount() && rows.size() == 2 && rows[1].curveOverride &&
+          rows[1].nativeControls && rows[1].interpolation == movingSecond && rows[1].values == second,
+          "signed camera PMM restores the override beside unchanged timing and registered values");
+    for (unsigned i = 0; i < 2; ++i)
+        Check(reopened.controls[i].x == edited.controls[i].x && reopened.controls[i].y == edited.controls[i].y &&
+              reopened.weights[i] == edited.weights[i], "both signed camera handles retain their exact weights and values");
+    nf::EvaluateGlobals(&app, -5.5);
+    Check(pose() == editedPose, "PMM restores every sampled camera component including the actual parent");
+    nf::EvaluateGlobals(&app, -1.5);
+    Check(app.CameraPositionX() == (second[0] + root[0]) * .5 && app.CameraParentModel() == 0 &&
+          app.CameraParentBone() == 0, "signed Value leaves the linear bridge to zero and its parent intact");
+    std::puts("PASS signed camera Value PMM reload, rotation, native timing, parent and zero bridge");
 }
 
 void AuthoredZeroFrameLines(MMDApp& app, plugins::SharedHistory& history) {

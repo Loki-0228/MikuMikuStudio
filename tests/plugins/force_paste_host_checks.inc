@@ -373,13 +373,17 @@ void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {
     Check(poseDepth(1, 0) && history.NextKind(false) == plugins::HistoryKind::Model &&
         model.boneTable[0].trans[0] == 0.f, "ordinary reset has one common model step");
     select(1);
-    selectBone(*second);
+    // Paste resolves the copied name, independently of the destination selection.
+    std::fill_n(second->boneSelection, second->boneCount, 0);
     command(497);
     Check(poseDepth(2, 0) && history.NextKind(false) == plugins::HistoryKind::Model &&
-        second->boneTable[0].trans[0] == 8.f, "ordinary cross-model paste has the second common step");
+        second->boneTable[0].trans[0] == 8.f && second->boneSelection[0],
+        "ordinary cross-model paste selects the match and has the second common step");
+    std::fill_n(second->boneSelection, second->boneCount, 0);
     command(498);
     Check(poseDepth(3, 0) && history.NextKind(false) == plugins::HistoryKind::Model &&
-        second->boneTable[0].trans[0] == -8.f, "ordinary mirror has the third common step");
+        second->boneTable[0].trans[0] == -8.f && second->boneSelection[0],
+        "ordinary mirror selects the match and has the third common step");
     const int plugin = value();
     publish();
     Check(poseDepth(4, 0) && value() == plugin + 1, "plugin transaction follows the mirror");
@@ -390,8 +394,17 @@ void OrdinaryPluginOrder(MMDApp& app, plugins::SharedHistory& history) {
     command(497);
     Check(poseDepth(2, 2), "identical ordinary paste preserves both redo nodes");
     std::fill_n(second->boneSelection, second->boneCount, 0);
-    for (unsigned id : {495u, 497u, 498u}) command(id);
-    Check(poseDepth(2, 2) && second->boneTable[0].trans[0] == 8.f, "empty selection preserves pose and redo");
+    command(495);
+    Check(poseDepth(2, 2) && second->boneTable[0].trans[0] == 8.f && !second->boneSelection[0],
+        "reset with an empty selection preserves pose and redo");
+    const auto copied = app.state.copiedBoneCount;
+    app.state.copiedBoneCount = 0;
+    for (unsigned id : {497u, 498u}) {
+        command(id);
+        Check(poseDepth(2, 2) && second->boneTable[0].trans[0] == 8.f && !second->boneSelection[0],
+            "empty clipboard preserves pose, selection and redo");
+    }
+    app.state.copiedBoneCount = copied;
     selectBone(*second);
     command(400);
     select(0);

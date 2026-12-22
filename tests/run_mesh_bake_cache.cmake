@@ -11,9 +11,15 @@ endif()
 file(MAKE_DIRECTORY "${run}/installation" "${run}/cwd" "${run}/temporary")
 file(COPY_FILE "${PROBE}" "${run}/installation/mesh-cache-probe.exe")
 get_filename_component(probe_dir "${PROBE}" DIRECTORY)
-if(EXISTS "${probe_dir}/MmsAlembicIO.dll")
-    file(COPY_FILE "${probe_dir}/MmsAlembicIO.dll" "${run}/installation/MmsAlembicIO.dll")
+file(COPY_FILE "${probe_dir}/plugins/MmsAlembicIO.dll" "${run}/installation/MmsAlembicIO.dll")
+execute_process(
+    COMMAND "${run}/installation/mesh-cache-probe.exe" --missing-alembic-plugin
+    WORKING_DIRECTORY "${run}/cwd" RESULT_VARIABLE missing_result TIMEOUT 15)
+if(NOT "${missing_result}" STREQUAL "0")
+    message(FATAL_ERROR "Alembic installation path regression: ${missing_result}")
 endif()
+file(MAKE_DIRECTORY "${run}/installation/plugins")
+file(RENAME "${run}/installation/MmsAlembicIO.dll" "${run}/installation/plugins/MmsAlembicIO.dll")
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env "TEMP=${run}/temporary" "TMP=${run}/temporary"
         "${run}/installation/mesh-cache-probe.exe" "${run}/fixtures"

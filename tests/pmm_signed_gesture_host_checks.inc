@@ -4,6 +4,8 @@
 #include "mikumikustudio/bone_scale_io.hpp"
 #include "../src/animation/negative_camera_author_codec.hpp"
 #include "../src/animation/negative_environment_author_codec.hpp"
+#include "../src/plugins/ui_curve_draft.hpp"
+#include "../src/window/interpolation_settings.hpp"
 
 namespace pmm_signed_gesture_host {
 namespace nf = negative_frames;
@@ -71,7 +73,8 @@ void SaveCameraSamplingFixtures(MMDApp& app, const std::filesystem::path& direct
     x[1].value = -75;
     write(L"camera-sampling-changed.pmm");
 }
-void SaveSignedCameraAuthoredFixture(MMDApp& app, const std::filesystem::path& directory, bool withParentRig = false) {
+void SaveSignedCameraAuthoredFixture(MMDApp& app, const std::filesystem::path& directory,
+                                     bool withParentRig = false, bool hiddenParent = false) {
     namespace ac = animation_curve;
     namespace author = nf::authoring;
     const auto oldX = app.CameraPositionAxis(0);
@@ -110,7 +113,27 @@ void SaveSignedCameraAuthoredFixture(MMDApp& app, const std::filesystem::path& d
         lane.track.keys.push_back(key(-12, endpoints.left[i], lane.track.discrete));
         if (i == 0) lane.track.keys.push_back(key(-10, 100, false));
         if (i == 8) lane.track.keys.push_back(key(-9, 1, true));
+        if (hiddenParent && i == 10) lane.track.keys.push_back(key(-9, 1, true));
         lane.track.keys.push_back(key(-7, endpoints.right[i], lane.track.discrete));
+        if (hiddenParent && i == 0) {
+            auto& x = lane.track.keys;
+            for (auto& point : x) point.tangent = ac::Tangent::Free;
+            x[1].interpolation = x[2].interpolation = ac::Interpolation::Bezier;
+            x[0].outSlope = 24;
+            x[1].inSlope = 33.87654321098;
+            x[1].inWeight = .23123456789123;
+            x[1].outSlope = 12.500000000012;
+            x[1].outWeight = .25123456789123;
+            x[2].inSlope = -19.987654321;
+        }
+        if (hiddenParent && i == 1) {
+            const auto& a = lane.track.keys[0];
+            auto& b = lane.track.keys[1];
+            lane.nativeCameraTiming = true;
+            b.interpolation = ac::Interpolation::Bezier;
+            lane.nativeControls = {{{20,20,107,107}}, {{13,117,104,7}}};
+            lane.controlGeometry = {{{0,0,0,0}}, {{a.outWeight,a.outSlope,b.inWeight,b.inSlope}}};
+        }
         track.lanes.push_back(std::move(lane));
     }
     const auto data = author::Make(author::Family::Camera, author::Mode::Authored, {}, author::Freeze(track));
@@ -156,6 +179,134 @@ void SaveSignedCameraAuthoredFixture(MMDApp& app, const std::filesystem::path& d
     const auto destinationPath = directory / (withParentRig ? L"camera-sampling-signed-authored-parent.pmm" :
         L"camera-sampling-signed-authored.pmm");
     WriteFixture(scaffold, destinationPath, standardSize, document);
+}
+
+void BoundCameraValue(MMDApp& app, const std::filesystem::path& directory) {
+    namespace ui = interpolation_ui;
+    namespace au = nf::authoring;
+    using Params = MmsUiCurveParametersV1;
+    using Point = MmsUiGeometryPointV1;
+    ResetAppState(&app);
+    LoadModelFile(&app, (directory / L"signed-rig.pmx").c_str(), false);
+    Check(app.ModelSlot(0) && mdl::Mdl(app.ModelSlot(0))->boneCount == 2, "load both real camera parent bones");
+    app.CameraMode() = 1;
+    app.CurrentFrame() = -11;
+    app.CameraParentModel() = 0;
+    app.CameraParentBone() = 0;
+    app.CameraDistance() = -10;
+    app.CameraFov() = 47;
+    SaveSignedCameraAuthoredFixture(app, directory, true, true);
+    Check(LoadSceneFile((directory / L"camera-sampling-signed-authored-parent.pmm").c_str()),
+          "open a full camera author with an unregistered position, projection and parent switch");
+    plugins::StorageStore storage;
+    plugins::SharedHistory history(storage);
+    plugins::NativePoseTestBinding binding(app, history);
+    const auto setup = [&] {
+        Check(app.ModelSlot(0) && mdl::Mdl(app.ModelSlot(0))->boneCount == 2 && app.CurrentFrame() == -11,
+              "the PMM retained the real parent model and negative playhead");
+        app.CameraMode() = 1;
+        curve_host::EnterInterpolationMode(app);
+        app.CameraKeys()[0].selected = 0;
+        Check(!app.CameraKeys()[0].next && nf::SelectCell(&app, -7, 0, false), "select only the destination camera");
+        Check(curve_host::ApplyEditorOptions(app, {MMS_UI_CURVE_VALUE,MMS_UI_CURVE_CHANNEL_X,0,0}) == MMS_OK,
+              "switch the real camera editor to absolute X controls");
+    };
+    setup();
+    const auto current = [&] {
+        std::vector<nf::RegisteredCameraKey> rows;
+        nf::VisitRegisteredCameraKeys(app, &rows, [](void* p, const nf::RegisteredCameraKey& row) {
+            static_cast<std::vector<nf::RegisteredCameraKey>*>(p)->push_back(row);
+        });
+        Check(rows.size() == 2 && rows[0].frame == -12 && rows[1].frame == -7 && !rows[0].curves &&
+              rows[1].curves && !rows[1].curves->Data().valueOverrides && rows[1].curves->Data().lanes.size() == 11,
+              "two registered keys share the timeline with exactly one full author");
+        return rows[1].curves;
+    };
+    const auto read = [&](bool marked) {
+        Params p{};
+        const auto rc = ui::ReadCurveParameters(app, p, plugins::CurveRead::Selection);
+        if (rc || p.xMin != (marked ? -10 : -12) || p.xMax != (marked ? -7 : -10))
+            std::printf("signed full camera rc=%d selected=%u range=%g..%g\n", rc, p.selectedCount, p.xMin, p.xMax);
+        Check(!rc && p.kind == MMS_TIMELINE_CAMERA && p.mode == MMS_UI_CURVE_VALUE && p.axis == 0 &&
+              p.selectedCount == unsigned(marked) && p.xMin == (marked ? -10 : -12) && p.xMax == (marked ? -7 : -10) &&
+              p.startValue == (marked ? 100 : 2) && p.endValue == (marked ? 10 : 100),
+              "selection resolves the final subsegment and unmarked playhead resolves the preceding subsegment");
+        return p;
+    };
+    const auto original = current();
+    const auto registered = Negative(app);
+    auto expected = original->Data();
+    const auto verify = [&] {
+        Check(au::detail::SameTrack(current()->Data(), expected) && Negative(app) == registered,
+              "all untouched double handles, peer timing, hidden lanes and registered poses stay exact");
+        for (double at : {-12., -11.5, -10., -9.25, -9., -8.5, -7.}) {
+            nf::EvaluateGlobals(&app, at);
+            const bool attached = at >= -9 && at < -7;
+            Check(app.CameraParentModel() == 0 && app.CameraParentBone() == int(attached) &&
+                  app.CameraPerspective() == int(at >= -9) && app.CameraFov() == 47 && app.CameraDistance() == -10 &&
+                  app.CameraPositionX() == float(animation_curve::Evaluate(expected.lanes[0].track, at).value),
+                  "sample both sides of the hidden projection and parent switch, including the exact registration");
+        }
+        nf::EvaluateGlobals(&app, -11);
+    };
+    verify();
+    for (bool marked : {true, false}) {
+        if (!marked) Check(nf::SelectCell(&app, -7, 0, true), "clear the camera mark without moving the playhead");
+        const auto before = read(marked);
+        const auto index = marked ? 1u : 0u;
+        const unsigned grip = marked ? MMS_UI_CURVE_SECOND : MMS_UI_CURVE_FIRST;
+        const Point request = marked ? Point{-7.75, 119.125} : Point{-11.375, 25.5625};
+        Point effective{};
+        const auto count = history.UndoCount();
+        const auto previous = expected;
+        Check(ui::PreviewCurveParameter(before, grip, request, effective) == MMS_OK &&
+              effective.x == request.x && effective.y == request.y && history.UndoCount() == count,
+              "preview a fractional handle without publishing an author");
+        verify();
+        Check(ui::CommitCurveParameter(app, before, grip, request, effective) == MMS_OK &&
+              history.UndoCount() == count + 1 && app.CurrentFrame() == -11,
+              "publish one signed camera handle in the bound history");
+        auto& point = expected.lanes[0].track.keys[marked ? 2 : 0];
+        const double span = before.xMax - before.xMin;
+        const double reach = marked ? before.xMax - effective.x : effective.x - before.xMin;
+        const double rise = marked ? point.value - effective.y : effective.y - point.value;
+        (marked ? point.inWeight : point.outWeight) = reach / span;
+        (marked ? point.inSlope : point.outSlope) = rise / ((reach / span) * span);
+        const auto after = read(marked);
+        Check(after.controls[index].x == effective.x && after.controls[index].y == effective.y &&
+              after.weights[1-index] == before.weights[1-index], "read the exact modified and facing handles");
+        verify();
+        Check(history.History(false) == MMS_OK && history.UndoCount() == count &&
+              au::detail::SameTrack(current()->Data(), previous), "undo restores only this hidden subsegment");
+        Check(history.History(true) == MMS_OK && history.UndoCount() == count + 1, "redo restores the edited author");
+        verify();
+    }
+    const auto project = directory / L"signed-camera-value.pmm";
+    Check(SaveSceneCopy(&app, project.c_str()) && history.Reset() == MMS_OK && LoadSceneFile(project.c_str()),
+          "save and reopen both signed subsegment edits with the real parent rig");
+    setup();
+    verify();
+    Check(read(true).controls[1].y == 119.125 && nf::SelectCell(&app, -7, 0, true) &&
+          read(false).controls[0].y == 25.5625, "both edited handles are readable after PMM reopen");
+    app.CurrentFrame() = -7;
+    nf::EvaluateGlobals(&app, -7);
+    const auto retained = current();
+    Check(nf::RegisterGlobal(&app, nf::Global::Camera, -7) && current() == retained && !history.UndoCount(),
+          "registering the same evaluated camera pose must not erase hidden author points or create history");
+    app.CameraPositionX() = 12.25f;
+    auto moved = retained->Data();
+    moved.lanes[0].track.keys.back().value = 12.25;
+    Check(nf::RegisterGlobal(&app, nf::Global::Camera, -7) && history.UndoCount() == 1 &&
+          au::detail::SameTrack(current()->Data(), moved),
+          "a real endpoint change preserves the hidden neighbor, control slopes, projection and parent");
+    Check(history.History(false) == MMS_OK && current() == retained &&
+          history.History(true) == MMS_OK && au::detail::SameTrack(current()->Data(), moved),
+          "one undo and redo restore the complete authored registration");
+    app.CameraDistance() = 0;
+    Check(!nf::RegisterGlobal(&app, nf::Global::Camera, -7) && history.UndoCount() == 1 &&
+          au::detail::SameTrack(current()->Data(), moved), "invalid orthographic registration cannot erase the author");
+    std::puts("PASS signed camera pose reregistration keeps the full author and rejects a singular endpoint");
+    std::puts("PASS signed full camera Value hidden subsegments, real parent, bound undo/redo and PMM");
 }
 void SaveSignedEnvironmentAuthorFixtures(MMDApp& app, const std::filesystem::path& directory) {
     namespace ac = animation_curve;
@@ -673,6 +824,7 @@ void Run(MMDApp& app,const std::filesystem::path& directory) {
         std::printf("PASS real signed gesture PMM roundtrip playhead=%d camera/light/shadow/gravity\n",playhead);
     }
     Models(app,directory);
+    BoundCameraValue(app,directory);
 }
 }
 #endif

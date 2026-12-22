@@ -12,6 +12,10 @@ namespace ac=mikumikustudio::animation_curve;
 void Check(bool condition,const char* text){if(!condition){std::fprintf(stderr,"FAIL: %s\n",text);std::exit(1);}}
 RECT Bounds(HWND window,HWND parent){RECT r{};GetWindowRect(window,&r);MapWindowPoints(nullptr,parent,reinterpret_cast<POINT*>(&r),2);return r;}
 SCROLLINFO Scroll(HWND tree){SCROLLINFO s{sizeof(s),SIF_ALL};GetScrollInfo(tree,SB_VERT,&s);return s;}
+LPARAM ScreenPoint(HWND window,int x,int y){
+    POINT point{x,y};Check(ClientToScreen(window,&point)!=FALSE,"wheel position uses screen coordinates");
+    return MAKELPARAM(point.x,point.y);
+}
 int main(){
     std::vector<ce::Channel> channels;
     for(int i=0;i<80;++i){ce::Channel channel;channel.id="bone/"+std::to_string(i);channel.label=L"骨骼通道 "+std::to_wstring(i);
@@ -31,18 +35,56 @@ int main(){
     Check(IsWindowVisible(bar),"themed scrollbar visible with overflow");
     RECT r{};GetClientRect(bar,&r);const int x=r.right/2;
     const auto selected=TreeView_GetSelection(tree);
+    const auto wheelWhileHeld=[&](int y){
+        const auto point=ScreenPoint(bar,x,y);
+        const auto position=Scroll(tree).nPos;
+        Check(GetCapture()==bar,"scrollbar owns the active gesture");
+        for(HWND target:{bar,tree})for(UINT message:{WM_MOUSEWHEEL,WM_MOUSEHWHEEL})for(int delta:{-WHEEL_DELTA,WHEEL_DELTA}){
+            SendMessageW(target,message,MAKEWPARAM(MK_LBUTTON,WORD(delta)),point);
+            Check(Scroll(tree).nPos==position,"wheel cannot move the channel tree during a scrollbar gesture");
+            Check(GetCapture()==bar&&TreeView_GetSelection(tree)==selected,"wheel preserves scrollbar capture and selection");
+        }
+    };
     SendMessageW(bar,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,r.bottom-r.right/2));
     SendMessageW(bar,WM_LBUTTONUP,0,MAKELPARAM(x,r.bottom-r.right/2));
     Check(Scroll(tree).nPos>before.nPos,"down arrow scrolls native tree");
     SendMessageW(bar,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,r.bottom-r.right/2));
+    wheelWhileHeld(r.bottom-r.right/2);
     SendMessageW(bar,WM_CANCELMODE,0,0);Check(GetCapture()!=bar,"scroll cancellation releases mouse capture");
-    before=Scroll(tree);SendMessageW(bar,WM_MOUSEWHEEL,MAKEWPARAM(0,short(-WHEEL_DELTA)),0);
+    const auto onBar=ScreenPoint(bar,x,r.bottom/2),onTree=ScreenPoint(tree,12,12);
+    before=Scroll(tree);SendMessageW(bar,WM_MOUSEWHEEL,MAKEWPARAM(0,short(-WHEEL_DELTA)),onBar);
     Check(Scroll(tree).nPos>before.nPos,"wheel over custom scrollbar scrolls native tree");
+    HWND plot=GetDlgItem(window,1020);RECT plotRect{};
+    Check(plot&&GetClientRect(plot,&plotRect)&&plotRect.right>100&&plotRect.bottom>100,"canvas has room for both range bars");
+    SetFocus(tree);Check(GetFocus()==tree,"channel list holds keyboard focus");
+    const auto checkStationary=[&](LPARAM point,HWND capture){
+        const auto position=Scroll(tree).nPos;
+        for(HWND target:{tree,bar})for(UINT message:{WM_MOUSEWHEEL,WM_MOUSEHWHEEL})for(int delta:{-WHEEL_DELTA,WHEEL_DELTA}){
+            SendMessageW(target,message,MAKEWPARAM(capture?MK_LBUTTON:0,WORD(delta)),point);
+            Check(Scroll(tree).nPos==position,"a wheel outside the sidebar or during another drag cannot scroll the tree");
+            Check(GetCapture()==capture&&GetFocus()==tree&&TreeView_GetSelection(tree)==selected,
+                  "a misplaced wheel preserves focus, capture and channel selection");
+        }
+    };
+    checkStationary(ScreenPoint(plot,plotRect.right/2,plotRect.bottom-2),nullptr);
+    checkStationary(ScreenPoint(plot,plotRect.right-2,plotRect.bottom/2),nullptr);
+    SetCapture(plot);Check(GetCapture()==plot,"canvas captures the pointer with focus still on the tree");
+    checkStationary(onTree,plot);
+    checkStationary(onBar,plot);
+    ReleaseCapture();
+    before=Scroll(tree);SendMessageW(tree,WM_MOUSEWHEEL,MAKEWPARAM(0,WORD(-WHEEL_DELTA)),onBar);
+    Check(Scroll(tree).nPos>before.nPos,"the focused tree scrolls over its bar after canvas release");
     TreeView_SelectSetFirstVisible(tree,TreeView_GetRoot(tree));
     SendMessageW(bar,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,r.right+3));
+    wheelWhileHeld(r.right+3);
+    SendMessageW(bar,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,r.bottom/2));
+    Check(Scroll(tree).nPos>0,"thumb drag starts scrolling before release");
+    wheelWhileHeld(r.bottom/2);
     SendMessageW(bar,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,r.bottom-r.right-2));
     SendMessageW(bar,WM_LBUTTONUP,0,MAKELPARAM(x,r.bottom-r.right-2));
     auto bottom=Scroll(tree);Check(bottom.nPos==bottom.nMax-int(bottom.nPage)+1,"thumb drag reaches last page");
+    SendMessageW(tree,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),onTree);
+    Check(GetCapture()!=bar&&Scroll(tree).nPos<bottom.nPos,"wheel on channel tree resumes after thumb release");
     Check(TreeView_GetSelection(tree)==selected,"scrolling preserves active channel");
     SendMessageW(tree,WM_VSCROLL,SB_TOP,0);before=Scroll(tree);
     SendMessageW(bar,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,r.bottom/2));

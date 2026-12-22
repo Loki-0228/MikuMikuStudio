@@ -3,8 +3,8 @@
 // production effect exercise the coverage/detail shadow planner. This is not a
 // loader, visible rendering, performance or GPU-image acceptance test. It does
 // not create settings, plugin services, files or a private desktop. The
-// production shader path is supplied by the runner; a zero ShadowResolutionLimit
-// keeps the allocation at the 512 coverage minimum.
+// production shader path is supplied by the runner. Exercise both an empty
+// allocation budget and the minimum supported 512-pixel coverage target.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -38,6 +38,7 @@ using namespace mikumikustudio;
 using Microsoft::WRL::ComPtr;
 namespace {
 using Matrix = std::array<float, 16>;
+constexpr unsigned kMinimumCoverage = 512;
 unsigned checks = 0;
 const char* stage = "setup";
 void Require(bool value, const char* message) {
@@ -209,7 +210,18 @@ struct Host {
     Matrix Expected() {
         const auto scene = SceneBounds();
         const auto focus = Focus();
-        return NativeShadowProjection(focus.data(), app->LightDirection(), .1f, 1, &scene);
+        auto projection = NativeShadowProjection(focus.data(), app->LightDirection(), .1f, 1, &scene);
+        if (app->ShadowResolutionLimit() == kMinimumCoverage) {
+            // This centred, 2000-unit box exceeds the available texel budget
+            // at both slider positions. The fitted grid leaves half a texel
+            // on each XY edge for snapping. Depth keeps its original scale.
+            constexpr float marginScale = 1.f - 1.f / kMinimumCoverage;
+            for (int row = 0; row < 3; ++row) {
+                projection[row * 4] *= marginScale;
+                projection[row * 4 + 1] *= marginScale;
+            }
+        }
+        return projection;
     }
     Matrix Call(const Matrix& frame) {
         const auto revision = app->SceneRevision(); const bool dirty = bool(app->SceneModified());
@@ -232,13 +244,28 @@ struct Host {
 };
 Matrix CameraView() { auto view = Identity(); view[12] = 3; view[13] = -6; view[14] = 8; return view; }
 const Matrix kFrame{0,-3,0,0, 2,1,0,0, 1,0,4,0, 2,-1,3,1};
-void CoverageCases(Host& host) {
-    stage = "coverage planning";
+Matrix CheckComparisonRamp(const Host& host, const Matrix& coverage, int mode) {
+    // Coverage uses a shared grid. Receiver/caster depth comparison uses the
+    // original mode's centre derivative, independent of the precision slider.
+    auto& api = d3dx::Get();
+    d3dx::D3DXMATRIXF inverse{};
+    Require(api.inverse(&inverse, nullptr, reinterpret_cast<const d3dx::D3DXMATRIXF*>(coverage.data())) != nullptr,
+        "invert the real coverage mapping");
+    const auto comparison = NativeShadowComparisonProjection(host.app->LightDirection(), mode);
+    Matrix expected{}, actual{};
+    api.multiply(reinterpret_cast<d3dx::D3DXMATRIXF*>(expected.data()), &inverse,
+        reinterpret_cast<const d3dx::D3DXMATRIXF*>(comparison.data()));
+    Require(SUCCEEDED((d3dx::EffectMethod<GetValue, 21>(host.effect.value)(host.effect.value, "MdsShadowToNative", &actual, sizeof(actual)))),
+        "read the production ramp conversion from the real effect");
+    SameMatrix(actual, expected, "real effect receives inverse(coverage)*stable-ramp");
+    return actual;
+}
+void CheckCoverageVariants(Host& host) {
     const auto scene = SceneBounds();
     for (bool safeReference : {true, false}) for (const Matrix& frame : std::array<Matrix, 2>{Identity(), kFrame}) {
         host.Light(safeReference);
         const auto expected = host.Expected();
-        Matrix baseline{};
+        Matrix baseline{}, firstModeRamp{};
         bool haveBaseline = false;
         unsigned variants = 0;
         for (int mode : {1, 2}) for (float range : {.1f, .02f})
@@ -250,31 +277,32 @@ void CoverageCases(Host& host) {
             const auto actual = host.Call(frame);
             SameMatrix(actual, expected, "actual update returns the fixed coverage projection computed from the real scene and light");
             Covers(actual, scene);
-            if (!haveBaseline) { baseline = actual; haveBaseline = true; }
+            const auto ramp = CheckComparisonRamp(host, expected, mode);
+            if (!haveBaseline) { baseline = actual; firstModeRamp = ramp; haveBaseline = true; }
             else SameMatrix(actual, baseline, "camera pose, AA jitter and precision never change the coverage mapping");
+            if (!safeReference && mode == 2)
+                Require(!NearMatrix(ramp, firstModeRamp), "the oblique light distinguishes both mode calibrations");
             ++variants;
         }
         Require(variants == 16, "every coverage variant was actually executed");
     }
-    // The effect ramp matrix must be the production inverse(coverage)*ramp,
-    // where the mode-2 camera-relative Y gain is zeroed for stability.
-    auto& api = d3dx::Get();
-    Matrix inverse{}, ramp{};
-    const auto expected = host.Expected();
-    auto* inverseMatrix = reinterpret_cast<d3dx::D3DXMATRIXF*>(inverse.data());
-    Require(api.inverse(inverseMatrix, nullptr, reinterpret_cast<const d3dx::D3DXMATRIXF*>(expected.data())) != nullptr, "invert the real coverage mapping");
-    const auto focus = host.Focus();
-    auto rampProjection = NativeShadowProjection(focus.data(), host.app->LightDirection(), .1f, 1);
-    for (int row = 0; row < 4; ++row) rampProjection[row * 4 + 1] = 0;
-    api.multiply(reinterpret_cast<d3dx::D3DXMATRIXF*>(ramp.data()), inverseMatrix,
-        reinterpret_cast<const d3dx::D3DXMATRIXF*>(rampProjection.data()));
-    Matrix actualRamp{};
-    Require(SUCCEEDED((d3dx::EffectMethod<GetValue, 21>(host.effect.value)(host.effect.value, "MdsShadowToNative", &actualRamp, sizeof(actualRamp)))),
-        "read the production ramp conversion from the real effect");
-    SameMatrix(actualRamp, ramp, "real effect receives inverse(coverage)*stable-ramp");
+}
+void CoverageCases(Host& host) {
+    stage = "coverage planning without a texture budget";
+    CheckCoverageVariants(host);
+    Require(!host.renderer->hdrTexture && !host.renderer->shadowSurface && !host.renderer->shadowDepthSurface,
+        "a zero cap does not allocate a coverage target");
+    stage = "minimum coverage allocation";
+    host.app->ShadowResolutionLimit() = kMinimumCoverage;
+    CheckCoverageVariants(host);
     Require(host.renderer->hdrTexture && host.renderer->shadowSurface && host.renderer->shadowDepthSurface &&
-        host.renderer->renderTargetWidth == 512 && host.renderer->renderTargetHeight == 512,
-        "zero precision limit still allocates the 512 minimum coverage map");
+        host.renderer->renderTargetWidth == kMinimumCoverage && host.renderer->renderTargetHeight == kMinimumCoverage &&
+        host.app->DynamicShadowQuality() == kMinimumCoverage,
+        "the minimum supported budget allocates and reports a 512-pixel coverage map");
+    D3DSURFACE_DESC desc{};
+    Require(SUCCEEDED(host.renderer->hdrTexture->GetLevelDesc(0, &desc)) &&
+        desc.Width == kMinimumCoverage && desc.Height == kMinimumCoverage && desc.Format == D3DFMT_R32F,
+        "the device allocated the requested 512-pixel depth texture");
     auto* texture = host.renderer->hdrTexture;
     (void)host.Call(kFrame);
     Require(host.renderer->hdrTexture == texture, "unchanged precision reuses the existing coverage target");

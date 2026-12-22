@@ -24,11 +24,19 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/pmx21.hpp"
 #include "mikumikustudio/scene_sampling.hpp"
+#include "mikumikustudio/local_data_path.hpp"
+#include "mikumikustudio/subrecord_layout.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
 #include "mikumikustudio/physics_scene.hpp"
 #include "btBulletDynamicsCommon.h"
 #include "BulletSoftBody/btSoftBodyHelpers.h"
+#if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/animation_curve_host.hpp"
+#include "mikumikustudio/plugin_scene.hpp"
+#include "../src/app/playback_physics_samples.hpp"
+#include <stdexcept>
+#endif
 #include "../src/plugins/physics_solver_registry.hpp"
 #include "../src/plugins/native_object_commands.hpp"
 #include "../src/window/baking_menu_commands.hpp"
@@ -36,6 +44,7 @@
 #include <Alembic/AbcCoreOgawa/All.h>
 #include <filesystem>
 #include <fstream>
+#include <tuple>
 #include <vector>
 #include <cstdio>
 #include <cmath>
@@ -43,6 +52,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iterator>
+#include <memory>
 #include <cstdlib>
 #include <MinHook.h>
 #include <CommCtrl.h>
@@ -128,6 +138,44 @@ void CheckLayout(HWND window){
     for(HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))RemoveWindowSubclass(child,PrintClippedChild,2);
     std::printf("layout work=%dx%d language=%d window=%ldx%ld failures=%d\n",workWidth,workHeight,g_Block->EnglishUI(),outer.right-outer.left,outer.bottom-outer.top,layoutFailures);
 }
+bool inspectWheel=false;
+int wheelDialogs=0;
+void CheckDialogWheel(HWND window){
+    const HWND list=GetDlgItem(window,129);
+    Check(list&&ListView_GetItemCount(list)==24,"the object list can scroll independently");
+    Check(SetWindowPos(window,nullptr,0,0,400,200,SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER)!=FALSE,
+          "shrink the export dialog to require both scrollbars");
+    RECT bounds{};
+    SCROLLINFO info{sizeof info,SIF_ALL};
+    Check(GetWindowRect(window,&bounds)&&GetScrollInfo(window,SB_VERT,&info)&&
+          info.nPos==0&&int(info.nPage)+48<=info.nMax+1,"export dialog has a full wheel step available");
+    const auto bar=MAKELPARAM(bounds.right-5,(bounds.top+bounds.bottom)/2);
+    const auto outside=MAKELPARAM(bounds.right+50,bounds.top+12);
+    const auto down=MAKEWPARAM(0,WORD(-WHEEL_DELTA));
+    const auto unchanged=[&]{return GetScrollPos(window,SB_VERT)==0&&GetScrollPos(window,SB_HORZ)==0&&
+                                    ListView_GetTopIndex(list)==0;};
+    for(HWND owner:{window,list}){
+        SetCapture(owner);
+        for(HWND target:{window,list}){
+            SendMessageW(target,WM_MOUSEWHEEL,down,bar);
+            SendMessageW(target,WM_MOUSEHWHEEL,down,bar);
+            Check(GetCapture()==owner&&unchanged(),"scrollbar capture suppresses wheels on both the page and list");
+        }
+        ReleaseCapture();
+    }
+    for(HWND target:{window,list}){
+        SendMessageW(target,WM_MOUSEWHEEL,down,outside);
+        Check(unchanged(),"off-window wheel does not move either export scrollbar");
+    }
+    SendMessageW(list,WM_MOUSEWHEEL,down,bar);
+    Check(GetScrollPos(window,SB_VERT)==48&&ListView_GetTopIndex(list)==0,
+          "wheel at the page scrollbar delivered to the list moves only the page once");
+    SendMessageW(window,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),bar);
+    Check(unchanged(),"reverse wheel restores export page after capture");
+    SendMessageW(window,WM_VSCROLL,SB_LINEDOWN,0);
+    Check(GetScrollPos(window,SB_VERT)==24,"the native scrollbar can still advance one line");
+    ++wheelDialogs;
+}
 bool rejectKeyframeDialog=false;int rejectedKeyframeDialogs=0,keyframeGuardFailures=0;
 bool acceptAccessoryDeletion=false;
 unsigned acceptedAccessoryDeletions=0;
@@ -155,7 +203,9 @@ LRESULT CALLBACK Dialogs(int code,WPARAM wp,LPARAM lp){
         }
         if(event.message==WM_INITDIALOG){
             const auto window=event.hwnd;
-            if(inspectBakeRun&&GetDlgItem(window,126)){
+            if(inspectWheel&&GetDlgItem(window,126)){
+                CheckDialogWheel(window);EndDialog(window,IDCANCEL);
+            }else if(inspectBakeRun&&GetDlgItem(window,126)){
                 CheckDlgButton(window,126,BST_UNCHECKED);CheckDlgButton(window,127,BST_CHECKED);
                 if(inspectBakeRun==3)SetDlgItemTextW(window,121,L"30");
                 SendMessageW(window,WM_COMMAND,IDOK,0);
@@ -211,6 +261,7 @@ enum class FixtureRigid { None, Platform, FallingSphere };
 struct ContactFixture {
     FixtureRigid rigid = FixtureRigid::None;
     uint32_t pins = 1;
+    bool animateMorph = false;
 };
 void Fixture(const std::filesystem::path& path,bool soft=false,ContactFixture physics={}){
     std::ofstream f(path,std::ios::binary);f.write("PMX ",4);Put(f,soft?2.1f:2.f);
@@ -229,7 +280,12 @@ void Fixture(const std::filesystem::path& path,bool soft=false,ContactFixture ph
     Put(f,int8_t(-1));Put(f,int8_t(-1));Put(f,uint8_t(0));Put(f,uint8_t(1));Put(f,uint8_t(0));Text(f,L"");Put(f,3u);
     Put(f,1u);Text(f,L"root");Text(f,L"root");for(int i=0;i<3;++i)Put(f,0.f);
     Put(f,int8_t(-1));Put(f,0u);Put(f,uint16_t(0x1a));for(int i=0;i<3;++i)Put(f,0.f);
-    Put(f,0u);Put(f,1u);Text(f,L"Root");Text(f,L"Root");Put(f,uint8_t(1));Put(f,1u);Put(f,uint8_t(0));Put(f,int8_t(0));
+    Put(f,uint32_t(physics.animateMorph));
+    if (physics.animateMorph) {
+        Text(f,L"lift");Text(f,L"lift");Put(f,uint8_t(1));Put(f,uint8_t(1));Put(f,1u);
+        Put(f,uint8_t(2));Put(f,0.f);Put(f,2.f);Put(f,0.f);
+    }
+    Put(f,1u);Text(f,L"Root");Text(f,L"Root");Put(f,uint8_t(1));Put(f,1u);Put(f,uint8_t(0));Put(f,int8_t(0));
     Put(f,uint32_t(physics.rigid!=FixtureRigid::None));
     if(physics.rigid!=FixtureRigid::None){
         const bool dynamic=physics.rigid==FixtureRigid::FallingSphere;
@@ -326,6 +382,490 @@ void Same(const std::vector<Sample>& actual,const std::vector<Sample>& expected,
         }}
 }
 void Frame(MMDApp& app){app.DeltaTime()=1.f/30;app.state.messageSeen=1;FrameDriver(&app);}
+mdl::AccessoryRecord* LoadTriangleAccessory(MMDApp& app,const std::filesystem::path& out) {
+    const auto path=out/L"triangle.x";
+    std::ofstream(path)<<R"X(xof 0303txt 0032
+Mesh {3; 0;20;0;, 1;20;0;, 0;21;0;; 1; 3;0,1,2;;
+MeshNormals {3; 0;0;-1;,0;0;-1;,0;0;-1;; 1;3;0,1,2;;}
+MeshTextureCoords {3;0;0;,1;0;,0;1;;}
+MeshMaterialList {1;1;0;; Material {1;1;1;1;; 1; 0;0;0;; 0;0;0;;}}})X";
+    LoadAccessoryFile(path.c_str());
+    Check(app.AccessorySlot(0) && app.AccessoryKeys(0),"load generated accessory fixture");
+    return app.AccessorySlot(0);
+}
+void CheckPlaybackStopFrames(MMDApp& app) {
+    const auto previous=app.state.playbackReturnsToStartFrame;
+    app.state.playbackReturnsToStartFrame=1;
+    app.SavedPlaybackPhysicsMode()=app.PlaybackPhysicsMode();
+    const auto stop=[&](double frame,int expected) {
+        app.PlaybackCursorSeconds()=frame/30.0;
+        StopPlayback(&app);
+        BOOL valid=FALSE;
+        const auto shown=GetDlgItemInt(app.MainWindow(),panel::kCurrentFrameEdit,&valid,FALSE);
+        Check(app.CurrentFrame()==expected && valid && shown==static_cast<UINT>(expected),
+              "stop places the timeline and frame edit on the sampled frame");
+    };
+    stop(60,60);
+    // Both integer timestamps round-trip just below their key. Seek back
+    // from 245 to 123, then verify that genuine subframes still truncate.
+    stop(245,245);
+    stop(123,123);
+    stop(122.5,122);
+    stop(122.999999,122);
+    app.state.playbackReturnsToStartFrame=previous;
+}
+#if !MMD_ORIGINAL_PROFILE
+void OfflineLinkSampling(MMDApp& app,const std::filesystem::path& out) {
+    const auto path=out/L"sampling-linked.pmx";
+    Fixture(path,false,{FixtureRigid::None,0,true});
+    LoadModelFile(&app,path.c_str(),false);
+    auto* sourceRaw=app.ModelSlot(0);
+    auto* copyRaw=app.ModelSlot(1);
+    Check(sourceRaw && copyRaw && app.modelLinks.empty(),"load a separate linked sampling target");
+    auto& source=*mdl::Mdl(sourceRaw);
+    auto& copy=*mdl::Mdl(copyRaw);
+    const auto srcId=plugins::SceneObjectIdentity(sourceRaw).id;
+    const auto dstId=plugins::SceneObjectIdentity(copyRaw).id;
+    const auto revision=app.SceneRevision()^1ull;
+    app.modelLinks.push_back({dstId.lo,dstId.hi,srcId.lo,srcId.hi,0,true,revision});
+    copy.boneKeys[0].position[0]=9.f;
+    copy.morphKeys[0].value=.25f;
+    const auto saved=copy.boneTable[0];
+    const auto* bones=copy.boneKeys;
+    const auto* morphs=copy.morphKeys;
+    const auto* display=copy.displayKeys;
+    const auto verifyEditor=[&](int offset,bool enabled=true) {
+        Check(app.modelLinks.size()==1,"private records never prune editor links");
+        const auto& link=app.modelLinks.front();
+        Check(link.copyIdLo==dstId.lo && link.copyIdHi==dstId.hi && link.sourceIdLo==srcId.lo &&
+              link.sourceIdHi==srcId.hi && link.syncedSceneRevision==revision &&
+              link.frameOffset==offset && link.enabled==enabled,"preserve editor link identity and revision");
+        Check(app.ModelSlot(0)==sourceRaw && app.ModelSlot(1)==copyRaw &&
+              !std::memcmp(&saved,copy.boneTable,sizeof(saved)) && copy.boneKeys==bones &&
+              copy.morphKeys==morphs && copy.displayKeys==display &&
+              bones[0].position[0]==9.f && bones[0].next==0 && morphs[0].value==.25f && morphs[0].next==0 &&
+              source.boneKeys[1].position[0]==2.f && source.morphKeys[1].value==1.f,
+              "sampling keeps original key pools and restores linked editor poses");
+    };
+    std::string error;
+    int visits=0;
+    Check(scene_sampling::Visit(app,0,2,60,[&](double seconds,bool) {
+        const double x=seconds*30;
+        Check(std::abs(copy.boneTable[0].trans[0]-x)<.001 && std::abs(copy.morphs[0].value-.5*x)<.001,
+              "zero-offset link follows the private pose at exact and fractional samples");
+        ++visits;
+        return true;
+    },error) && visits==5,"sample a linked private playback world");
+    verifyEditor(0);
+
+    app.modelLinks.front().frameOffset=1;
+    visits=0;
+    Check(!scene_sampling::VisitPlaybackModels(app,0,1,30,[&](const scene_sampling::ModelSlots& slots) {
+        const auto& sampled=*mdl::Mdl(slots[1]);
+        const int x=++visits;
+        Check(slots[1]!=copyRaw && sampled.boneKeys==bones && sampled.morphKeys==morphs &&
+              sampled.displayKeys==display && std::abs(sampled.boneTable[0].trans[0]-x)<.001 &&
+              std::abs(sampled.morphs[0].value-.5*x)<.001,
+              "offset samples use source keys and restore the private model's own pool identity");
+        return visits<2;
+    },error) && visits==2,"cancel after two linked CPU samples");
+    verifyEditor(1);
+    Check(!scene_sampling::Visit(app,0,1,30,[&](double,bool)->bool {
+        Check(std::abs(copy.boneTable[0].trans[0]-1.f)<.001,"render the linked offset before failure");
+        throw std::runtime_error("linked sample failure");
+    },error) && error=="linked sample failure","propagate a failed linked render");
+    verifyEditor(1);
+
+    app.modelLinks.front().enabled=false;
+    Check(scene_sampling::Visit(app,0,0,30,[&](double,bool) {
+        return std::abs(copy.boneTable[0].trans[0]-9.f)<.001 && std::abs(copy.morphs[0].value-.25f)<.001;
+    },error),"disabled links retain the copy's own motion");
+    verifyEditor(1,false);
+    app.modelLinks.front().enabled=true;
+    app.modelLinks.front().frameOffset=0;
+    source.boneTable[0].trans[0]=7.f;
+    model_duplicate::SyncLinkedModels(&app,0);
+    Check(copy.boneTable[0].trans[0]==7.f,"return to live link resolution after private sampling");
+    app.modelLinks.clear();
+    std::puts("PASS private links, fractional poses, offset keys, cancellation and failure restoration");
+}
+
+void OfflineAccessorySampling(MMDApp& app,const std::filesystem::path& out) {
+    const auto* accessory=LoadTriangleAccessory(app,out);
+    std::vector<curve_editor::Channel> channels;
+    std::wstring error;
+    constexpr auto kind=curve_host::Kind::Accessory;
+    Check(curve_host::Read(app,kind,0,channels,error) && channels.size()==12 &&
+          channels[0].track.keys.size()==1 && channels[8].track.keys.size()==1,
+          "read accessory animation channels");
+    auto& x=channels[0].track.keys;
+    x.front().value=0;
+    auto end=x.front();
+    end.frame=123;end.value=123;end.interpolation=animation_curve::Interpolation::Linear;
+    x.push_back(end);
+    auto& visible=channels[8].track.keys;
+    visible.front().value=1;
+    auto cut=visible.front();
+    cut.frame=123;cut.value=0;
+    visible.push_back(cut);
+    Check(curve_host::Write(app,kind,0,channels,error) && curve_host::Has(&app,kind,0),
+          "write continuous position and a discrete visibility cut at frame 123");
+
+    const auto savedX=accessory->position[0];
+    const auto savedVisible=accessory->visible;
+    int samples=0;
+    std::string detail;
+    Check(scene_sampling::Visit(app,122,123,60,[&](double,bool output) {
+        if(!output)return true;
+        Check(std::abs(accessory->position[0]-(122.+.5*samples))<1.e-5,
+              "offline accessory curves preserve fractional positions");
+        Check(accessory->visible==(samples<2),"offline visibility switches exactly at frame 123");
+        ++samples;
+        return true;
+    },detail) && samples==3,"sample accessory at 122, 122.5 and 123");
+    Check(accessory->position[0]==savedX && accessory->visible==savedVisible,
+          "geometry sampling restores the editor accessory");
+}
+
+void OfflineSampling(MMDApp& app, const std::filesystem::path& out) {
+    const auto file=out/L"sampling.pmx";
+    Fixture(file,false,{FixtureRigid::Platform,0,true});
+    LoadModelFile(&app,file.c_str(),false);
+    auto* raw=app.ModelSlot(0);
+    Check(raw && mdl::Mdl(raw)->morphCount==1,"load animated sampling fixture");
+    auto& m=*mdl::Mdl(raw);
+    auto& key=m.boneKeys[1];
+    key=m.boneKeys[0];key.frame=2;key.position[0]=2;key.previous=key.next=0;key.allocated=1;
+    m.boneKeys[0].next=1;m.maxFrame=2;
+    m.morphKeys[0].next=1;
+    m.morphKeys[1]={2,0,0,1.f,1};
+    auto* camera=app.CameraKeys();
+    camera[0].eye[0]=0;
+    camera[2]=camera[0];camera[2].frame=2;camera[2].eye[0]=2;camera[0].next=2;
+    std::memset(camera[2].interpolation,0,sizeof(camera[2].interpolation));
+    app.PlaybackTiming()={};
+    app.PlaybackTiming().interpolate=true;
+    app.FrameStepPlayback()=0;
+    app.PlaybackPhysicsMode()=2;
+    struct Probe { unsigned steps=0; bool slow=false; } probe;
+    const MmsPhysicsSolverV1 solver{{sizeof(solver),1,0},
+        MMS_PHYSICS_CAP_PLANE|MMS_PHYSICS_CAP_BOX|MMS_PHYSICS_CAP_KINEMATIC|MMS_PHYSICS_CAP_STEP_TIMING,&probe,
+        [](void* user,const MmsPhysicsSceneV1*,MmsPhysicsWorld* world)->MmsResult {
+            *world=reinterpret_cast<MmsPhysicsWorld>(user);return MMS_OK;
+        },[](void* user,MmsPhysicsWorld,const MmsPhysicsStepV1* step)->MmsResult {
+            auto& state=*static_cast<Probe*>(user);
+            Check(step->frameBudgetSeconds==0,"offline solver receives no wall-clock budget");
+            if(state.slow) Sleep(10);
+            ++state.steps;
+            std::copy_n(step->input,step->stateCount,step->output);
+            return MMS_OK;
+        },[](void*,MmsPhysicsWorld){}};
+    MmsHandle handle=0;
+    Check(physics_solver::Register(&probe,&solver,&handle,L"Output sampling probe")==MMS_OK &&
+          physics_solver::SelectFromHost(handle)==MMS_OK,"select output sampling solver");
+    const auto saved=m.boneTable[0];
+    for (int hz:{30,60}) for (int fps:{24,60,120}) {
+        app.PlaybackTiming().physics.baseRateHz=hz;
+        const int expectedCount=1+2*fps/30;
+        std::string error;
+        int count=0;
+        probe.steps=0;
+        const bool sampled=scene_sampling::Visit(app,0,2,fps,[&](double seconds,bool output) {
+            const double x=30.*count++/fps;
+            Check(output && std::abs(seconds*30-x)<1e-9,"independent output clock");
+            Check(std::abs(m.boneTable[0].trans[0]-x)<.001 && std::abs(m.boneTable[0].matInit[12]-x)<.001,
+                  "authored bone and skinning matrix follow the output timestamp");
+            Check(std::abs(m.morphs[0].value-.5*x)<.001 && std::abs(app.CameraPositionAxis(0)-x)<.001,
+                  "morph and camera share the bone timestamp");
+            return true;
+        },error);
+        if(!sampled)std::printf("sampling error: %s\n",error.c_str());
+        Check(sampled && count==expectedCount && probe.steps>0,"sample private playback with external solver");
+        const auto steps=probe.steps;
+        probe.steps=0;
+        probe.slow=true;
+        alembic_export::Options options;
+        options.lastFrame=2;options.framesPerSecond=fps;
+        const auto path=out/("sampling-"+std::to_string(hz)+"-"+std::to_string(fps)+".abc");
+        const auto result=alembic_export::Export(app,path,options);
+        probe.slow=false;
+        Check(result.success && result.samples==expectedCount && probe.steps==steps,
+              "delayed solver executes the same number of steps in ABC export");
+        const auto data=Read(path,expectedCount,0,1./fps);
+        for(int i=0;i<expectedCount;++i) {
+            const double x=30.*i/fps;
+            Check(data[i].positions.size()==3 && std::abs(data[i].positions.front().x-x)<.001 &&
+                  std::abs(data[i].positions.back().y-11-x)<.001,"ABC contains posed and morphed vertices at output time");
+        }
+        Check(!std::memcmp(&saved,m.boneTable,sizeof(saved)) && !app.PlaybackActive() &&
+              !app.FrameStepPlayback(),"output sampling restores the editing pose and clock mode");
+        std::printf("PASS sampling %d Hz / %d FPS: %d samples, %u steps\n",hz,fps,count,steps);
+    }
+    // The preroll starts at zero. Output restarts at the exact authored
+    // boundary even when it is not on the 24 FPS grid.
+    int visits=0;
+    std::string error;
+    app.PlaybackTiming().playbackFps=60;
+    app.PlaybackTiming().physics.baseRateHz=30;
+    probe.steps=0;
+    Check(scene_sampling::Visit(app,1,2,24,[&](double seconds,bool output) {
+        Check(output==(visits==1) && seconds==double(visits)/30 && app.CurrentFrame()==visits,
+              "preroll and output use separate origins");
+        ++visits;
+        return true;
+    },error) && visits==2 && probe.steps==1,"nonzero output origin at double playback speed");
+    visits=0;
+    Check(!scene_sampling::Visit(app,0,1,60,[&](double,bool) {
+        ++visits;
+        app.PlaybackTiming().playbackFps=0;
+        return true;
+    },error) && visits==1 && error.find("rate changed")!=std::string::npos,
+        "reject a rate change before computing another output timestamp");
+    app.PlaybackTiming().playbackFps=30;
+    Check(physics_solver::RevokeOwner(&probe),"release output sampling solver");
+    OfflineLinkSampling(app,out);
+    OfflineAccessorySampling(app,out);
+    CheckPlaybackStopFrames(app);
+}
+void OfflineSoftSampling(MMDApp& app,const std::filesystem::path& out) {
+    const auto path=out/L"soft-display.pmx";
+    Fixture(path,true,{FixtureRigid::None,0});
+    LoadModelFile(&app,path.c_str(),false);
+    auto* model=app.ModelSlot(0);
+    Check(model && pmx21::HasSoftBodies(model),"load falling cloth");
+    app.PlaybackPhysicsMode()=2;
+    app.PlaybackTiming()={};
+    app.PlaybackTiming().interpolate=true;
+    app.PlaybackTiming().physics.baseRateHz=30;
+    std::vector<pmx21::GpuSoftVertex> original;
+    pmx21::CaptureGpuSoftVertices(model,original);
+    std::string error;
+    const auto sample=[&](int fps) {
+        std::vector<float> heights;
+        const bool done=scene_sampling::Visit(app,0,3,fps,[&](double,bool) {
+            std::vector<pmx21::GpuSoftVertex> vertices;
+            pmx21::CaptureGpuSoftVertices(model,vertices);
+            std::vector<mdl::SkinnedVertexBase> cpu;
+            Check(vertices.size()==3 && scene_sampling::SkinPlaybackModel(model,cpu) && cpu.size()==3,
+                  "sample CPU and GPU cloth vertices");
+            for (const auto& node:vertices)
+                Check(node.index<cpu.size() && std::abs(cpu[node.index].position[1]-node.position[1])<1.e-6f,
+                      "CPU and GPU consume the same display pose");
+            heights.push_back(vertices.front().position[1]);
+            return true;
+        },error);
+        if (!done) std::printf("cloth sampling error: %s\n",error.c_str());
+        Check(done && pmx21::MatchesGpuSoftVertices(model,original),"preserve editor soft nodes");
+        return heights;
+    };
+    const auto ticks=sample(30);
+    app.NativePhysicsOverridden()=true;
+    DynamicsWorld::beforeStep=[](btDiscreteDynamicsWorld& world) { static_cast<DynamicsWorld&>(world).BumpTopology(); };
+    const auto display=sample(120);
+    DynamicsWorld::beforeStep=nullptr;
+    Check(app.NativePhysicsOverridden(),"restore editor physics override across unrelated rigid topology changes");
+    app.NativePhysicsOverridden()=false;
+    Check(ticks.size()==4 && display.size()==13 && ticks[3]<ticks[0]-.001f,"advance falling cloth");
+    for (unsigned i=0;i<display.size();++i) {
+        const auto lo=i/4, hi=(i+3)/4;
+        const float expected=ticks[lo]+(ticks[hi]-ticks[lo])*(i%4)*.25f;
+        Check(std::abs(display[i]-expected)<.00001f,"interpolate cloth independently of solver steps");
+    }
+    DynamicsWorld::beforeStep=[](btDiscreteDynamicsWorld&) {
+        auto* copy=g_Block->ModelSlot(0);
+        pmx21::SuspendSoftBodies(copy);
+        pmx21::SyncSoftBodies(copy,true);
+    };
+    const auto done=scene_sampling::Visit(app,0,1,60,[](double,bool){return true;},error);
+    DynamicsWorld::beforeStep=nullptr;
+    Check(!done && error.find("topology changed")!=std::string::npos && pmx21::MatchesGpuSoftVertices(model,original),
+          "reject topology changes without leaking a display pose");
+    std::puts("PASS offline cloth endpoints, quarter frames, topology rejection and editor isolation");
+}
+void LiveSoftSampling(MMDApp& app) {
+    auto* model=app.ModelSlot(0);
+    auto& world=dynamic_cast<DynamicsWorld&>(*app.Physics()->world);
+    pmx21::SyncSoftBodies(model,true);
+    auto& bodies=world.getSoftBodyArray();
+    Check(bodies.size()==1 && bodies[0]->m_nodes.size()==3,"attach the live three-node PMX cloth");
+    // Distinguish current, previous and velocity fields so a display that
+    // temporarily rewrites the Bullet endpoint cannot pass by coincidence.
+    const auto solve=[&](float x) {
+        for (int i=0;i<3;++i) {
+            auto& node=bodies[0]->m_nodes[i];
+            node.m_x.setX(x+i);
+            node.m_q.setX(x+i-1);
+            node.m_v.setX(x+i+10);
+            node.m_n=x==0 ? btVector3(0,1,0) : btVector3(0,0,1);
+        }
+    };
+    const auto verify=[&](float display,float endpoint) {
+        std::vector<pmx21::GpuSoftVertex> gpu;
+        std::vector<mdl::SkinnedVertexBase> cpu;
+        pmx21::CaptureGpuSoftVertices(model,gpu);
+        Check(gpu.size()==3 && scene_sampling::SkinViewportModel(model,cpu) && cpu.size()==3,
+              "read live cloth from both render paths");
+        for (int i=0;i<3;++i) {
+            const auto& v=gpu[i];
+            Check(v.index<cpu.size() && std::abs(v.position[0]-(display+i))<1.e-5f &&
+                  std::abs(cpu[v.index].position[0]-v.position[0])<1.e-6f,
+                  "live CPU and GPU cloth share the selected pose");
+            if (display==2) {
+                const float n=std::sqrt(.5f);
+                Check(v.replaceNormal && std::abs(v.normal[1]-n)<1.e-5f && std::abs(v.normal[2]-n)<1.e-5f &&
+                      std::abs(cpu[v.index].normal[1]-n)<1.e-5f && std::abs(cpu[v.index].normal[2]-n)<1.e-5f,
+                      "half-step cloth normals are normalized and shared");
+            }
+            const auto& node=bodies[0]->m_nodes[i];
+            Check(node.m_x.x()==endpoint+i && node.m_q.x()==endpoint+i-1 && node.m_v.x()==endpoint+i+10 &&
+                  node.m_n.z()==1,"display sampling never writes Bullet position, history, velocity or normal");
+        }
+    };
+    constexpr double dt=1./30;
+    auto& clock=app.PlaybackPhysicsClock();
+    clock.Reset(0);
+    clock.samples=std::make_shared<playback_timing::PhysicsSamples>();
+    auto& samples=*clock.samples;
+    solve(0);
+    samples.Initialize(app,0,30);
+    world.BumpTopology();
+    solve(4);
+    samples.Complete(app,dt);
+    Check(samples.HoldPreviousDisplay(app),"hold the lower endpoint until the first display");
+    verify(0,4);
+    Check(samples.Apply(app,dt*.25),"select quarter frame after unrelated rigid topology change");
+    verify(1,4);
+    for (int retry=0;retry<2;++retry) {
+        Check(samples.Apply(app,dt*.5),"retry the same cloth timestamp");
+        verify(2,4);
+    }
+    Check(samples.RestoreSimulation(app),"release blended display before the next step");
+    verify(4,4);
+    solve(8);
+    samples.Complete(app,2*dt);
+    solve(12);
+    samples.CaptureCheckpoint(app,3*dt);
+    samples.SkipTo(5*dt);
+    Check(!samples.Apply(app,4*dt) && samples.HoldPreviousDisplay(app),
+          "a skipped bracket holds the last published cloth after both endpoints were recycled");
+    verify(2,12);
+    Check(samples.RestoreSimulation(app),"return to the checkpoint after a skipped bracket");
+    verify(12,12);
+    solve(16);
+    samples.Complete(app,6*dt);
+    Check(samples.Apply(app,5.5*dt),"resume interpolation from the skipped clock");
+    verify(14,16);
+    app.SavedPlaybackPhysicsMode()=2;
+    app.PlaybackActive()=0;
+    StopPlayback(&app);
+    Check(!clock.samples,"stop releases the displayed bracket even when physics stays live");
+    solve(16);
+    verify(16,16);
+    clock.Reset(0);
+    verify(16,16);
+
+    playback_timing::PhysicsSamples stale;
+    stale.Initialize(app,0,30);
+    solve(20);
+    stale.Complete(app,dt);
+    Check(stale.Apply(app,.5*dt),"publish a pose before rebuilding the same number of nodes");
+    pmx21::SyncSoftBodies(model,true);
+    solve(20);
+    verify(20,20);
+    Check(stale.Apply(app,.5*dt),"same-topology reset releases the display without rebuilding nodes");
+    pmx21::SuspendSoftBodies(model);
+    pmx21::SyncSoftBodies(model,true);
+    Check(bodies.size()==1 && bodies[0]->m_nodes.size()==3,"recreate the same cloth topology");
+    solve(24);
+    Check(!stale.Matches(app,30) && !stale.Apply(app,.5*dt) &&
+          !stale.HoldPreviousDisplay(app) && !stale.RestoreSimulation(app),
+          "a rebuilt cloth invalidates every old display and simulation endpoint");
+    verify(24,24);
+    pmx21::SyncSoftBodies(model,true);
+    std::puts("PASS live cloth interpolation, retries, held checkpoints, reset and topology invalidation");
+
+    // Run the recorder's real fixed-step path without starting an encoder.
+    // Keep every output inside the recording range, including the retry.
+    const auto save=[](auto&... fields) {
+        return std::make_pair(std::tie(fields...),std::make_tuple(fields...));
+    };
+    auto settings=save(clock,app.PlaybackCursorSeconds(),app.PlaybackActive(),app.FrameStepPlayback(),
+        app.PhysicsResetPending(),app.state.gravityNoiseTimer,app.state.messageSeen,
+        app.state.recordPlaybackStartPending,app.state.recordedFrameCount,app.AviRecordStartFrame(),
+        app.AviRecordEndFrame(),app.AviRecordFps(),DynamicsWorld::beforeStep);
+    Check(!app.RecordingWindow() && app.NativePhysicsMode()==2 &&
+          playback_timing::SimulationRate(app.PlaybackTiming())==30,"record the live 30 Hz fixture");
+    clock.Reset(0);
+    app.PlaybackCursorSeconds()=0;
+    app.PlaybackActive()=app.FrameStepPlayback()=1;
+    app.state.messageSeen=1;
+    app.state.recordPlaybackStartPending=0;
+    app.AviRecordStartFrame()=0;
+    app.AviRecordEndFrame()=4;
+    app.AviRecordFps()=60.f;
+    static unsigned ticks;
+    static DynamicsWorld::StepHook previous;
+    ticks=0;
+    previous=DynamicsWorld::beforeStep;
+    DynamicsWorld::beforeStep=[](btDiscreteDynamicsWorld& stepping) {
+        ++ticks;
+        if (previous) previous(stepping);
+    };
+    const auto record=[&](int output,unsigned steps) {
+        app.state.recordedFrameCount=output-1;
+        PlaybackCatchup(&app,0);
+        Check(clock.visualSampleReady && clock.step==steps && ticks==steps &&
+              std::abs(app.PlaybackCursorSeconds()-output/60.)<1.e-9,
+              "record each cloth endpoint once, including repeated output timestamps");
+    };
+    const auto endpoint=[&] {
+        Check(bodies.size()==1 && bodies[0]->m_nodes.size()==3,"recording retains the PMX cloth");
+        struct Node { btVector3 position,history,velocity,normal; };
+        std::array<Node,3> result;
+        for (int i=0;i<3;++i) {
+            const auto& node=bodies[0]->m_nodes[i];
+            result[i]={node.m_x,node.m_q,node.m_v,node.m_n};
+        }
+        return result;
+    };
+    record(2,1);
+    const auto lower=endpoint();
+    record(3,2);
+    const auto upper=endpoint();
+    bool moved=false;
+    for (int i=0;i<3;++i)
+        moved|=(upper[i].position-lower[i].position).length2()>1.e-8f;
+    Check(moved,"real cloth endpoints differ across the recorded half frame");
+    const auto verifyRecording=[&](int output) {
+        std::vector<pmx21::GpuSoftVertex> gpu;
+        std::vector<mdl::SkinnedVertexBase> cpu;
+        pmx21::CaptureGpuSoftVertices(model,gpu);
+        Check(gpu.size()==3 && scene_sampling::SkinViewportModel(model,cpu) && cpu.size()==3,
+              "read recorded cloth from CPU and GPU upload paths");
+        const auto live=endpoint();
+        for (int i=0;i<3;++i) {
+            Check(live[i].position==upper[i].position && live[i].history==upper[i].history &&
+                  live[i].velocity==upper[i].velocity && live[i].normal==upper[i].normal,
+                  "recording and retries preserve the solved Bullet nodes");
+            const auto& v=gpu[i];
+            const auto target=output==3 ? (lower[i].position+upper[i].position)*.5f : upper[i].position;
+            for (int c=0;c<3;++c)
+                Check(v.index<cpu.size() && std::abs(v.position[c]-target[c])<1.e-5f &&
+                      std::abs(cpu[v.index].position[c]-v.position[c])<1.e-6f &&
+                      (!v.replaceNormal || std::abs(cpu[v.index].normal[c]-v.normal[c])<1.e-5f),
+                      "recorded CPU and GPU cloth use the same interpolated pose");
+        }
+    };
+    verifyRecording(3);
+    record(3,2);
+    verifyRecording(3);
+    record(4,2);
+    verifyRecording(4);
+    settings.first=settings.second;
+    pmx21::SyncSoftBodies(model,true);
+    std::puts("PASS recorded cloth half frames, repeated output and Bullet endpoint isolation");
+}
+#endif
 float CompareLiveSoftBake(MMDApp& app,const wchar_t* path,int rate){
     if(path)LoadModelFile(&app,path,false);
     Check(app.ModelSlot(0)&&pmx21::HasSoftBodies(app.ModelSlot(0)),"comparison model has PMX soft bodies");
@@ -748,11 +1288,28 @@ void KeyframeMenuState(MMDApp& app,bool enabled,const char* context){
 #include "mesh_import_checks.inc"
 
 int wmain(int argc,wchar_t** argv){
+    if(argc==2&&std::wstring_view(argv[1])==L"--wheel"){
+        const auto app=std::make_unique<MMDApp>();
+        ::new (&app->state) MMDAppState{};
+        const auto objects=std::make_unique<mdl::AccessoryRecord[]>(24);
+        for(int i=0;i<24;++i)app->AccessorySlot(i)=&objects[i];
+        const auto hide=SetWindowsHookExW(WH_CBT,Hidden,nullptr,GetCurrentThreadId());
+        const auto dialogs=SetWindowsHookExW(WH_CALLWNDPROCRET,Dialogs,nullptr,GetCurrentThreadId());
+        Check(hide&&dialogs,"install the hidden dialog observers");
+        inspectWheel=true;
+        alembic_export::ShowDialog(app.get());
+        alembic_export::ShowBakeDialog(app.get());
+        UnhookWindowsHookEx(dialogs);UnhookWindowsHookEx(hide);
+        Check(wheelDialogs==2&&!unexpectedDialogs,"inspect both export and bake dialogs");
+        std::puts("PASS: Alembic export and bake scrollbar capture, bounds and wheel routing");
+        return 0;
+    }
     if(argc<3)return 2;std::setvbuf(stdout,nullptr,_IONBF,0);
     const auto hasSoftSolver = [] {
         return physics_solver::HasWorldSoftSolver() || physics_solver::HasStatelessSoftSolver();
     };
     const std::wstring mode=argv[2];
+    const bool packagedSampling = mode == L"package-sampling" || mode == L"package-soft-sampling";
     const bool isolatedStorage=mode==L"storage"||mode==L"mme-storage";
     const auto out=mode==L"mme-storage"?mme_storage::FreshOutput(argv[1]):
         mode==L"storage"?bake_storage::FreshOutput(argv[1]):std::filesystem::absolute(argv[1]);
@@ -775,7 +1332,34 @@ int wmain(int argc,wchar_t** argv){
     auto* app=new MMDApp;g_Block=app;app->state=MMDAppState{};app->InitDefaults();
     Check(InitMainWindowAndD3D(app,GetModuleHandleW(nullptr),SW_HIDE),"hidden renderer initialization");
     Check(!IsWindowVisible(app->MainWindow()),"test remains hidden");app->EnglishUI()=1;
-    Check(bool(GetModuleHandleW(L"MMEffect.dll"))==mme,"expected MME runtime");Check((GetModuleHandleW(L"MMV.dll")!=nullptr)==(mmv||extra),"expected MMV runtime");Frame(*app);
+    Check(bool(GetModuleHandleW(L"MMEffect.dll"))==mme,"expected MME runtime");
+    Check((GetModuleHandleW(L"MMV.dll")!=nullptr)==(mmv||extra||packagedSampling),"expected MMV runtime");
+    if (packagedSampling) {
+        Check(!GetModuleHandleW(L"MmsAlembicIO.dll"), "plugin discovery leaves Alembic unloaded");
+    }
+    Frame(*app);
+#if !MMD_ORIGINAL_PROFILE
+    if(mode==L"sampling" || mode==L"soft-sampling" || packagedSampling){
+        if(mode==L"soft-sampling" || mode==L"package-soft-sampling") {
+            OfflineSoftSampling(*app,out);
+            LiveSoftSampling(*app);
+        }
+        else OfflineSampling(*app,out);
+        if (mode == L"package-soft-sampling") {
+            Check(!GetModuleHandleW(L"MmsAlembicIO.dll"), "cloth preview alone does not load Alembic");
+        } else if (packagedSampling) {
+            std::vector<wchar_t> helper(32768);
+            const auto module = GetModuleHandleW(L"MmsAlembicIO.dll");
+            Check(module && GetModuleFileNameW(module, helper.data(), static_cast<DWORD>(helper.size())) &&
+                  std::filesystem::equivalent(helper.data(), local_data::ExecutableDirectory() / L"plugins/MmsAlembicIO.dll"),
+                  "sample export loads the packaged Alembic DLL from plugins");
+            std::puts("PASS: packaged Alembic loaded on demand with MMV active");
+        }
+        Check(!unexpectedDialogs,"output sampling needs no dialogs");
+        ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
+        return 0;
+    }
+#endif
     if(mode==L"cross-contact"||mode==L"cross-pinned"||mode==L"mixed-soft"||mode==L"preview-bones"){
         const std::wstring backend=argc>3?argv[3]:L"bullet275";
         if(backend==L"ppf")Check(hasSoftSolver(),"enable PPF-Bone through the host");
@@ -1106,6 +1690,7 @@ technique Main<string MMVType="Mesh";>{pass P{ComputeShader=compile cs_5_1 CS();
         }
         Check(restoredRecordingWindows==2,"both stop-position choices exercise production window restoration");
         MH_DisableHook(reinterpret_cast<void*>(&ShowWindow));MH_RemoveHook(reinterpret_cast<void*>(&ShowWindow));
+        CheckPlaybackStopFrames(*app);
         Check(!IsWindowVisible(app->MainWindow())&&m.boneKeys[0].next==1&&m.boneKeys[1].next==0,"focus regression stays hidden and creates no bone keyframes");
         ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
         std::puts("PASS: Recording focus restoration");return 0;
@@ -1220,13 +1805,7 @@ technique Main<string MMVType="Mesh";>{pass P{ComputeShader=compile cs_5_1 CS();
         Check(std::abs(cleared[2].positions[0].x-(mme?15.f:12.f))<.02f,"clearing restores edited bone animation and preserves MME shading");
     }
     if(mode==L"native"){
-        const auto path=out/L"triangle.x";
-        std::ofstream(path)<<R"X(xof 0303txt 0032
-Mesh {3; 0;20;0;, 1;20;0;, 0;21;0;; 1; 3;0,1,2;;
-MeshNormals {3; 0;0;-1;,0;0;-1;,0;0;-1;; 1;3;0,1,2;;}
-MeshTextureCoords {3;0;0;,1;0;,0;1;;}
-MeshMaterialList {1;1;0;; Material {1;1;1;1;; 1; 0;0;0;; 0;0;0;;}}})X";
-        LoadAccessoryFile(path.c_str());auto* accessory=app->AccessorySlot(0);Check(accessory&&app->AccessoryKeys(0),"load generated accessory fixture");
+        auto* accessory=LoadTriangleAccessory(*app,out);
         auto* keys=app->AccessoryKeys(0);keys[0].position[0]=4;keys[0].scale=2;
         options.writeAbc=true;options.bakeIntoProject=true;
         result=alembic_export::Export(*app,out/L"accessory.abc",options);Check(result.success,"bake transformed accessory and model together");

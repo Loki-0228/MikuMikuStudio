@@ -113,7 +113,7 @@ static void CapabilityNegotiationAndMasks() {
             CHECK(mask == expectedMask && limit && limit <= 64 * MiB); ++calls; out = Data(query, mask); return MMS_OK;
         }), supported);
         EvaluationStore::Client client; const auto api = Bind(store, client);
-        CHECK(HeaderOk(api) && sizeof(api) == 768); MmsEvaluationCapsV1 caps{};
+        CHECK(HeaderOk(api) && sizeof(api) == 848); MmsEvaluationCapsV1 caps{};
         CHECK(api.getCapabilities(api.context, &caps) == MMS_OK && HeaderOk(caps) && caps.flags == supported);
         const auto query = Query();
         for (uint32_t mask = 1; mask <= allMask; ++mask) {

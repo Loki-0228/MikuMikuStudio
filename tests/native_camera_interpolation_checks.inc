@@ -1,6 +1,12 @@
 // Include after native_global_registration_checks.inc. The byte oracle calls
 // the unbound production 431/432 commands with hidden controls, without D3D.
 #include "../src/plugins/native_camera_interpolation.hpp"
+#include "../src/plugins/native_signed_key_delete.hpp"
+#include "../src/animation/negative_history.hpp"
+#include "../src/animation/negative_authoring.hpp"
+#include "../src/animation/negative_value.hpp"
+#include "../src/animation/native_camera_sampling.hpp"
+#include "mikumikustudio/negative_frames.hpp"
 #include "../src/plugins/native_key_commands.hpp"
 #include "../src/plugins/native_pose_scope.hpp"
 #include "mikumikustudio/panel_controls.hpp"
@@ -130,6 +136,45 @@ void Author(Fixture& f) {
     for (std::size_t slot = 0; slot < mdl::KeyPoolCapacity(f.app->CameraKeys()); ++slot) f.app->CameraKeys()[slot].selected = 0;
     f.app->CameraKeys()[0].selected = 2; f.app->CameraKeys()[2].selected = 5;
 }
+void InvalidButtonChannels() {
+    const auto exercise = [](auto& f, int count, auto digest) {
+        auto& app = *f.app;
+        auto* previous = g_Block;
+        g_Block = &app;
+        app.SceneModified() = 0;
+        const auto revision = app.SceneRevision();
+        const auto presets = [&] {
+            std::array<std::array<unsigned char, 4>, 6> rows{};
+            for (unsigned i = 0; i < rows.size(); ++i)
+                rows[i] = {app.state.lightA[i], app.state.lightB[i], app.state.lightC[i], app.state.lightD[i]};
+            return rows;
+        };
+        const auto copied = presets();
+        const auto keys = digest();
+        const auto reject = [&] {
+            for (int command : {430, 431, 432}) {
+                CmdControl400(&app, app.MainWindow(), command, 0);
+                Check(presets() == copied && digest() == keys && app.SceneRevision() == revision &&
+                      !app.SceneModified() && !f.history.UndoCount() && !f.history.RedoCount(),
+                      "invalid selector preserves presets, keys, dirty state and history on unbound curve buttons");
+            }
+        };
+        SendMessageW(f.combo, CB_SETCURSEL, WPARAM(-1), 0);
+        Check(SendMessageW(f.combo, CB_GETCURSEL, 0, 0) == CB_ERR, "clear interpolation channel selection");
+        reject();
+        Check(SendMessageW(f.combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"extra")) == count &&
+              SendMessageW(f.combo, CB_SETCURSEL, count, 0) == count, "select the first invalid channel after all");
+        reject();
+        Check(DestroyWindow(f.combo) && !GetDlgItem(app.MainWindow(), panel::kInterpCurveCombo),
+              "remove interpolation selector while the parent still handles commands");
+        reject();
+        g_Block = previous;
+    };
+    Fixture camera;
+    exercise(camera, 7, [&] { return camera.Digest(); });
+    BoneInterpolationFixture bone;
+    exercise(bone, 6, [&] { return bone.first.Digest(); });
+}
 void LegacyParity() {
     for (bool reset : {false, true}) for (unsigned channel = 0; channel < 7; ++channel) {
         Fixture f, oracle;
@@ -155,6 +200,305 @@ void LegacyParity() {
             "camera interpolation redo neither seeks nor changes other tracks and native metadata");
     }
 }
+void SingleHandleEdit() {
+    for (bool start : {false, true}) for (bool link : {false, true}) {
+        Fixture f;
+        auto* keys = f.app->CameraKeys();
+        // Reused slots: the two selected keys are ordered 0 -> 2 -> 1.
+        std::swap(keys[1], keys[2]);
+        keys[0].selected = 0; keys[0].next = 2;
+        keys[2].selected = 3; keys[2].next = 1; keys[1].previous = 2;
+        auto options = f.Options(6); options.handle = start ? 1 : 2; options.link = link;
+        // On channel 0, mirroring must shorten the arm against the newly
+        // dragged handle of a key that is both selected and a neighbor.
+        options.values[0] = {80, 40, 47, 87};
+        const auto original = GlobalRegistrationKeys(keys);
+        auto expected = original;
+        const unsigned point = start ? 0 : 2;
+        for (unsigned c = 0; c < 6; ++c) {
+            for (unsigned slot : {1u, 2u}) {
+                expected[slot].interpolation[point][c] = options.values[c][point];
+                expected[slot].interpolation[point + 1][c] = options.values[c][point + 1];
+            }
+            if (link) {
+                auto& neighbor = expected[start ? 2 : 1];
+                neighbor.interpolation[2 - point][c] = c ? std::uint8_t(127 - options.values[c][point]) :
+                    std::uint8_t(start ? 81 : 46);
+                neighbor.interpolation[3 - point][c] = c ? std::uint8_t(127 - options.values[c][point + 1]) :
+                    std::uint8_t(start ? 104 : 23);
+            }
+        }
+        const auto before = f.Digest(), protectedBefore = f.Protected();
+        auto change = Plan(f, options);
+        Check(change && f.Digest() == before, "planning a camera drag preserves every live byte");
+        Commit(f, change);
+        Check(f.history.UndoCount() == 1 && GlobalRegistrationSame(keys, expected) && f.Protected() == protectedBefore,
+            "camera drag merges overlapping edits by time and never mirrors onto frame zero");
+        Check(!Plan(f, options) && f.history.UndoCount() == 1, "repeating a camera drag is a no-op");
+        Check(f.history.History(false) == MMS_OK && GlobalRegistrationSame(keys, original) &&
+            f.history.History(true) == MMS_OK && GlobalRegistrationSame(keys, expected),
+            "all six camera channels and linked neighbors undo and redo in one step");
+    }
+    for (bool start : {false, true}) {
+        Fixture f; auto* keys = f.app->CameraKeys();
+        const unsigned slot = start ? 2 : 0, point = start ? 0 : 2;
+        keys[2 - slot].selected = 0;
+        auto options = f.Options(4); options.handle = start ? 1 : 2; options.link = true;
+        auto& values = options.values[4];
+        values[point] = keys[slot].interpolation[point][4];
+        values[point + 1] = keys[slot].interpolation[point + 1][4];
+        values[2 - point] = 255;
+        const auto before = f.Digest();
+        Check(!Plan(f, options) && f.Digest() == before, "unchanged camera handle leaves an unaligned neighbor alone");
+        values[point] = 128;
+        std::shared_ptr<plugins::HistoryChange> change;
+        Check(plugins::PlanCameraInterpolationEdit(*f.app, options, change) == MMS_E_ARGUMENT && !change &&
+            f.Digest() == before, "invalid active camera coordinate is rejected");
+        values[point] = start ? 21 : 85;
+        auto expected = GlobalRegistrationKeys(keys);
+        expected[slot].interpolation[point][4] = values[point];
+        expected[1].interpolation[2 - point][4] = std::uint8_t(127 - values[point]);
+        expected[1].interpolation[3 - point][4] = std::uint8_t(127 - values[point + 1]);
+        change = Plan(f, options);
+        ++keys[1].interpolation[0][4];
+        const auto stale = f.Digest();
+        std::unique_ptr<plugins::PreparedHistoryChange> candidate;
+        Check(change && change->Prepare(true, candidate) == MMS_E_STALE && !candidate && f.Digest() == stale,
+            "changing an unselected linked camera key invalidates the whole drag");
+        --keys[1].interpolation[0][4];
+        Commit(f, change);
+        Check(GlobalRegistrationSame(keys, expected) && f.history.History(false) == MMS_OK && f.Digest() == before,
+            "single-channel drag edits its unselected neighbor and ignores the unused pair");
+    }
+}
+namespace signed_camera {
+namespace nf = negative_frames;
+namespace au = negative_frames::authoring;
+using Rows = std::vector<nf::RegisteredCameraKey>;
+struct SignedFixture : Fixture {
+    plugins::NativePoseTestBinding binding{*app, history};
+    explicit SignedFixture(bool linear = false, ::Fixture* unrelated = nullptr) {
+        if (unrelated) {
+            auto* previous = g_Block;
+            g_Block = app.get();
+            app->ModelSlot(1) = unrelated->raw();
+            const auto seeded = nf::RegisterBone(unrelated->raw(), 0, -41);
+            g_Block = previous;
+            Check(seeded && nf::Count(app.get()) == 1, "seed an unrelated signed row ahead of the camera");
+        }
+        std::vector<plugins::CameraMotionRangeKey> keys;
+        for (int frame : {-40, -30, -20, -10}) {
+            plugins::CameraMotionRangeKey key{};
+            key.frame = frame;
+            key.values = {double(frame), 2, 3, 0, 0, 0, -45, 49, 1, -1, 0};
+            key.nativeControls = !linear || frame != -20;
+            if (key.nativeControls)
+                for (unsigned lane = 0; lane < 6; ++lane) {
+                    key.controls[lane] = key.controls[lane + 6] = std::uint8_t(10 + lane);
+                    key.controls[lane + 12] = key.controls[lane + 18] = std::uint8_t(107 + lane);
+                }
+            keys.push_back(key);
+        }
+        std::shared_ptr<nf::SelectedDeletion> seed;
+        Check(nf::PlanCameraMotionRange(*app, -40, -10, keys, false, history.MaxBytes(), seed) == MMS_OK && seed,
+            "seed negative camera controls through the range planner");
+        Commit(*this, seed);
+        Check(history.Reset() == MMS_OK, "retire setup history before a signed interpolation command");
+        nf::SelectRange(app.get(), -20, -20);
+        app->CurrentFrame() = -25;
+        Check(Read().size() == 4 && Read()[2].selected, "the negative range exposes its marked interior key");
+    }
+    ~SignedFixture() { nf::Reset(app.get()); }
+    Rows Read() const {
+        Rows keys;
+        nf::VisitRegisteredCameraKeys(*app, &keys, [](void* out, const nf::RegisteredCameraKey& row) {
+            static_cast<Rows*>(out)->push_back(row);
+        });
+        std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.frame < b.frame; });
+        return keys;
+    }
+    bool Matches(const Rows& expected) const {
+        const auto actual = Read();
+        return actual.size() == expected.size() &&
+            std::equal(actual.begin(), actual.end(), expected.begin(), [](const auto& a, const auto& b) {
+                return a.frame == b.frame && a.values == b.values && a.selected == b.selected &&
+                    a.nativeControls == b.nativeControls && a.curveOverride == b.curveOverride &&
+                    a.interpolation == b.interpolation && a.curves == b.curves;
+            });
+    }
+    void MakeAuthored() {
+        const auto row = Read()[2];
+        au::Track track;
+        track.family = au::Family::Camera;
+        for (unsigned i = 0; i < row.values.size(); ++i) {
+            au::Lane lane;
+            lane.index = i;
+            lane.track.discrete = i >= 8;
+            for (int frame : {-30, -20}) {
+                animation_curve::Key key;
+                key.frame = frame;
+                key.value = i ? row.values[i] : double(frame);
+                key.tangent = animation_curve::Tangent::Free;
+                key.interpolation = lane.track.discrete ? animation_curve::Interpolation::Step :
+                                                         animation_curve::Interpolation::Bezier;
+                lane.track.keys.push_back(key);
+            }
+            track.lanes.push_back(std::move(lane));
+        }
+        std::shared_ptr<nf::SelectedDeletion> edit;
+        Check(nf::PlanCameraAuthorEdit(*app, {{row.frame, row.values, au::Freeze(track)}},
+              history.MaxBytes(), edit) == MMS_OK && edit, "author a free interval over stored native controls");
+        Commit(*this, edit);
+        Check(history.Reset() == MMS_OK && Read()[2].curveOverride && Read()[2].nativeControls,
+            "the free override retains its exact native fallback");
+    }
+};
+#include "native_authored_camera_value_checks.inc"
+void MixedHandles() {
+    for (bool start : {true, false}) {
+        SignedFixture f;
+        auto options = f.Options(0);
+        options.handle = start ? 1 : 2;
+        options.link = true;
+        const unsigned p = start ? 0 : 2;
+        auto before = f.Read(), after = before;
+        auto positive = GlobalRegistrationKeys(f.app->CameraKeys()), edited = positive;
+        // Marked positive head and tail both adjoin the unmarked middle key.
+        // The negative key has a different unmarked neighbor on each side.
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto value = options.values[0][p + i];
+            edited[0].interpolation[p + i][0] = edited[2].interpolation[p + i][0] = value;
+            after[2].interpolation[6 * (p + i)] = value;
+            const auto mirror = std::uint8_t(127 - value);
+            edited[1].interpolation[2 - p + i][0] = mirror;
+            after[start ? 1 : 3].interpolation[6 * (2 - p + i)] = mirror;
+        }
+        const auto preserved = f.Protected();
+        auto change = Plan(f, options);
+        Check(f.Matches(before) && GlobalRegistrationSame(f.app->CameraKeys(), positive),
+            "signed interpolation planning leaves both signs unchanged");
+        Commit(f, change);
+        Check(f.history.UndoCount() == 1 && f.Matches(after) && GlobalRegistrationSame(f.app->CameraKeys(), edited) &&
+              f.Protected() == preserved && !Plan(f, options),
+            "one signed camera handle and both neighbor domains commit once without an implicit seek");
+        const auto& controls = after[2].interpolation;
+        const auto eased = native_camera_sampling::CurveTime(
+            {double(controls[0]), double(controls[6]), double(controls[12]), double(controls[18])}, .5f);
+        nf::EvaluateGlobals(f.app.get(), -25);
+        Check(f.app->CameraPositionX() == float(-30. + 10. * eased) && f.app->CameraPositionX() != -25.f,
+            "explicit playback samples the edited incoming negative segment");
+        nf::SelectRange(f.app.get(), -40, -40);
+        before[0].selected = after[0].selected = true;
+        before[2].selected = after[2].selected = false;
+        f.app->CameraKeys()[2].selected = positive[2].selected = edited[2].selected = 0;
+        f.app->CameraPositionX() = 128.5f;
+        const auto draft = f.Protected();
+        Check(f.history.History(false) == MMS_OK && !f.history.UndoCount() && f.history.RedoCount() == 1 &&
+              f.Matches(before) && GlobalRegistrationSame(f.app->CameraKeys(), positive) && f.Protected() == draft,
+            "one undo restores both sets of controls without reverting later marks or the draft");
+        nf::EvaluateGlobals(f.app.get(), -25);
+        Check(f.app->CameraPositionX() == -25.f, "undo restores the original negative timing");
+        f.app->CameraPositionX() = 128.5f;
+        Check(f.history.History(true) == MMS_OK && f.history.UndoCount() == 1 && !f.history.RedoCount() &&
+              f.Matches(after) && GlobalRegistrationSame(f.app->CameraKeys(), edited) && f.Protected() == draft,
+            "one redo preserves the current selection and pose on a negative playhead");
+    }
+}
+void PresetsAndEdges() {
+    SignedFixture f;
+    f.app->CameraKeys()[0].selected = f.app->CameraKeys()[2].selected = 0;
+    const auto positive = f.Digest();
+    nf::SelectRange(f.app.get(), -40, -10);
+    const auto before = f.Read();
+    auto expected = before;
+    const auto preset = f.Options(6);
+    for (auto& key : expected) for (unsigned p = 0; p < 4; ++p) for (unsigned c = 0; c < 6; ++c)
+        key.interpolation[p * 6 + c] = preset.values[c][p];
+    Commit(f, Plan(f, preset));
+    Check(f.Matches(expected) && f.Digest() == positive && !Plan(f, preset),
+        "whole-curve preset reaches all six lanes of every negative key including the first");
+    for (int id : {panel::kPlayStartFrameEdit, panel::kPlayStopFrameEdit})
+        Check(CreateWindowExW(0, L"EDIT", L"0", WS_CHILD, 0, 0, 40, 20, f.app->MainWindow(),
+            reinterpret_cast<HMENU>(INT_PTR(id)), GetModuleHandleW(nullptr), nullptr) != nullptr,
+            "provide signed playback bounds for the PMM writer");
+    pmm_extension::Document document;
+    nf::Capture(*f.app, document);
+    Check(f.history.History(false) == MMS_OK && f.Matches(before) && nf::Load(*f.app, document) && f.Matches(expected),
+        "PMM extensions reload the committed negative camera controls and marks");
+    Check(f.history.Reset() == MMS_OK, "retire the previous PMM lifetime");
+    nf::SelectRange(f.app.get(), -10, -10);
+    auto edge = f.Options(4, true);
+    edge.handle = 2;
+    edge.link = true;
+    const auto unchanged = f.Digest();
+    Commit(f, Plan(f, edge));
+    Check(f.Digest() == unchanged && f.Read().back().interpolation[16] == 107,
+        "a linked end handle on the last negative key does not mirror across zero");
+}
+void Rejections() {
+    {
+        ::Fixture model;
+        SignedFixture f(false, &model);
+        const auto before = f.Read();
+        auto options = f.Options(0);
+        options.link = true;
+        options.handle = 1;
+        Commit(f, Plan(f, options));
+        const auto after = f.Read();
+        nf::ForgetModel(model.raw());
+        f.app->ModelSlot(1) = nullptr;
+        Check(nf::Count(f.app.get()) == 4 && f.history.History(false) == MMS_OK && f.Matches(before) &&
+              f.history.History(true) == MMS_OK && f.Matches(after),
+              "re-resolve camera and mirror identities after an unrelated owner compacts signed storage");
+    }
+    for (bool late : {false, true}) {
+        SignedFixture f;
+        auto* keys = f.app->CameraKeys();
+        keys[2].selected = 0;
+        auto options = f.Options(0);
+        for (unsigned i = 0; i < 4; ++i) options.values[0][i] = keys[0].interpolation[i][0];
+        const auto before = f.Read();
+        auto change = Plan(f, options);
+        std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
+        if (late) Check(f.history.PrepareNative("signed camera", change, transaction) == MMS_OK,
+                        "prepare a signed edit with an unchanged marked root");
+        ++keys[0].interpolation[0][0];
+        const auto current = f.Digest();
+        const auto result = late ? f.history.CommitNative(std::move(transaction)) :
+                                   f.history.PrepareNative("signed camera", change, transaction);
+        Check(result == MMS_E_STALE && !transaction && f.Matches(before) && f.Digest() == current &&
+              !f.history.UndoCount(), "a selected root which initially needed no patch must still match");
+    }
+    for (bool late : {false, true}) for (bool negative : {false, true}) {
+        SignedFixture f;
+        auto change = Plan(f, f.Options(6));
+        std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
+        if (late) Check(f.history.PrepareNative("signed camera", change, transaction) == MMS_OK,
+                        "prepare both signed camera participants");
+        if (negative) nf::SelectRange(f.app.get(), -30, -30);
+        else std::swap(f.app->CameraKeys()[1].selected, f.app->CameraKeys()[2].selected);
+        const auto current = f.Read();
+        const auto unchanged = f.Digest();
+        if (late) failAfter = 0;
+        const auto result = late ? f.history.CommitNative(std::move(transaction)) :
+                                   f.history.PrepareNative("signed camera", change, transaction);
+        failAfter = -1;
+        Check(result == MMS_E_STALE && !transaction && f.Matches(current) && f.Digest() == unchanged &&
+              !f.history.UndoCount() && !f.history.RedoCount(),
+            "same-count selection replacement in either store rejects the whole prepared edit");
+    }
+    for (bool authored : {false, true}) {
+        SignedFixture f(!authored);
+        if (authored) f.MakeAuthored();
+        const auto before = f.Read();
+        const auto positive = f.Digest();
+        std::shared_ptr<plugins::HistoryChange> change;
+        Check(plugins::PlanCameraInterpolationEdit(*f.app, f.Options(6), change) == MMS_E_UNSUPPORTED &&
+              !change && f.Matches(before) && f.Digest() == positive && !f.history.UndoCount(),
+            "a marked legacy or free key cannot be silently promoted or partially overwritten");
+    }
+}
+} // namespace signed_camera
 void AuthoringAndGrowth() {
     for (unsigned channel : {0u, 2u, 3u, 6u}) {
         Fixture f, oracle; Author(f); Author(oracle);
@@ -230,8 +574,10 @@ void NoopAndInvalid() {
     auto zero = options; zero.channels = 0; zero.values[0][0] = 255;
     Check(!Plan(f, zero) && f.Digest() == before && f.history.RedoCount() == 1,
         "zero channel mask ignores disabled values and preserves redo");
-    for (unsigned invalid = 0; invalid < 5; ++invalid) {
+    for (unsigned invalid = 0; invalid < 7; ++invalid) {
         auto bad = f.Options(0); if (invalid == 0) bad.channels = 64;
+        else if (invalid == 5) bad.handle = 3;
+        else if (invalid == 6) bad.link = true;
         else bad.values[0][invalid - 1] = 128;
         std::shared_ptr<plugins::HistoryChange> out;
         Check(plugins::PlanCameraInterpolationEdit(*f.app, bad, out) == MMS_E_ARGUMENT && !out && f.Digest() == before,
@@ -449,6 +795,14 @@ namespace {
 void NativeCameraInterpolationChecks() {
     using namespace camera_interpolation_checks;
     std::puts("RUN camera interpolation legacy six-channel parity"); LegacyParity();
+    std::puts("RUN unbound camera and bone curve buttons with invalid selectors"); InvalidButtonChannels();
+    std::puts("RUN camera interpolation single-handle drag and linked neighbors"); SingleHandleEdit();
+    std::puts("RUN signed camera interpolation handles, presets, storage and stale selection");
+    signed_camera::MixedHandles();
+    signed_camera::PresetsAndEdges();
+    signed_camera::Rejections();
+    std::puts("RUN signed authored camera Value handles and hidden native timing");
+    signed_camera::AuthoredCameraValues();
     std::puts("RUN camera interpolation authored curves and owned growth"); AuthoringAndGrowth();
     std::puts("RUN camera interpolation followed by registration growth"); RegistrationGrowthComposition();
     std::puts("RUN camera interpolation no-op malformed and borrowed rejection"); NoopAndInvalid();

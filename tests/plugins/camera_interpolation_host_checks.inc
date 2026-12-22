@@ -202,11 +202,28 @@ void ChannelsAndHistory(Context& c) {
     }
 }
 
+void CopyChannels(Context& c) {
+    Mark(c.app);
+    for (int channel : {0, 5, 6}) {
+        c.Channel(channel);
+        const auto presets = Presets(c.app);
+        const auto before = c.EntireState();
+        SendMessageW(c.app.MainWindow(), WM_COMMAND, 430, 0);
+        const auto copied = Presets(c.app);
+        for (int lane = 0; lane < 6; ++lane)
+            for (int point = 0; point < 4; ++point)
+                Check(copied[lane][point] == c.pool[0].interpolation[point][channel == 6 ? lane : channel],
+                      "actual 430 copies the selected channel or each individual channel from the first marked key");
+        Presets(c.app, presets);
+        Check(c.EntireState().data == before.data, "camera copy changes only the interpolation presets");
+    }
+}
+
 void Rejections(Context& c) {
     std::puts("RUN actual camera interpolation rejection paths"); std::fflush(stdout);
     Mark(c.app); c.Channel(0);
-    for (UINT command : {431u, 432u}) {
-        SendMessageW(c.combo, CB_SETCURSEL, WPARAM(-1), 0);
+    for (UINT command : {430u, 431u, 432u}) {
+        c.Channel(-1);
         c.NoMutation(command, "CB_ERR camera interpolation selector consumes command without legacy fallback");
         const auto extra = SendMessageW(c.combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Invalid probe item"));
         Check(extra == 7, "test installs one out-of-range camera channel after the real all item");
@@ -279,7 +296,7 @@ void Run(MMDApp* app) {
     Check(value && flags && pending && (flags() & 1) && !(flags() & 2), "actual camera probe DLL negotiates controlled edit service");
     Check(RefreshBoundObjectUi(*app, *history), "camera fixture synchronizes real object and scope lists before measured commands");
     auto scene = CreateSceneStore(app); SceneClient client; Context c(*app, *history, ([&]{ MmsSceneApiV1 value{}; if (scene->Api(client, value) != MMS_OK) throw std::runtime_error("scene API binding failed"); return value; }()), value, pending);
-    ChannelsAndHistory(c); Rejections(c);
+    ChannelsAndHistory(c); CopyChannels(c); Rejections(c);
     std::puts("PASS actual camera 431/432, six channels/all, real DLL mixed undo/redo, no-op and blocked requests");
 }
 }

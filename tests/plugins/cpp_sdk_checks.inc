@@ -583,6 +583,24 @@ static void SceneSdkChecks() {
     CHECK(!scene.ready());
     CHECK(sdk::SceneServices::Query(x.host, scene) == MMS_OK && scene.ready());
     CHECK(x.sceneQueries == 1 && x.queryArguments);
+    MmsSceneRevisionsV1 stamps{};
+    stamps.meshRevision = 91;
+    CHECK(scene.QueryRevisions({}, MMS_OBJECT_MODEL, 2, stamps) == MMS_E_UNSUPPORTED && stamps.meshRevision == 91);
+    x.scene.queryRevisions = [](void*, MmsObjectRef ref, uint32_t kind, uint32_t slot,
+                                MmsSceneRevisionsV1* out) -> MmsResult {
+        if (out->h.size != sizeof(*out) || out->h.major != 1 || out->h.minor || kind != MMS_OBJECT_MODEL ||
+            slot != 2 || ref.id.lo != 7) return MMS_E_ARGUMENT;
+        out->meshRevision = 123;
+        return ref.generation == 4 ? MMS_OK : MMS_E_STALE;
+    };
+    sdk::SceneServices probe;
+    CHECK(sdk::SceneServices::Query(x.host, probe) == MMS_OK);
+    CHECK(probe.QueryRevisions({{7, 0}, 3}, MMS_OBJECT_MODEL, 2, stamps) == MMS_E_STALE && stamps.meshRevision == 91);
+    CHECK(probe.QueryRevisions({{7, 0}, 4}, MMS_OBJECT_MODEL, 2, stamps) == MMS_OK && stamps.meshRevision == 123 &&
+          !x.sceneAcquires && !x.sceneReleases);
+    x.scene.h.minor = 1;
+    CHECK(sdk::SceneServices::Query(x.host, probe) == MMS_E_VERSION);
+    x.scene.h.minor = 0;
     MmsObjectRef filter{}; filter.id.lo = 7;
     sdk::SceneSnapshot snapshot;
     CHECK(scene.Acquire(MMS_STAGE_BIND, MMS_SCENE_CURRENT_TIME, MMS_CHANNEL_BONES | MMS_CHANNEL_MESH,

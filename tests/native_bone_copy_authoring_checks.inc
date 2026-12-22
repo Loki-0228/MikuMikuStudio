@@ -60,7 +60,8 @@ bool Same(const bc::Tracks& a,const bc::Tracks& b) {
 }
 bool Same(const Copies& a,const Copies& b) {
     if(a.size()!=b.size())return false;
-    for(std::size_t i=0;i<a.size();++i)if(a[i].bone!=b[i].bone||!Same(a[i].tracks,b[i].tracks))return false;
+    for(std::size_t i=0;i<a.size();++i)if(a[i].bone!=b[i].bone||
+        a[i].quaternionInterpolation!=b[i].quaternionInterpolation||!Same(a[i].tracks,b[i].tracks))return false;
     return true;
 }
 void Write(Model& f,int bone,double offset=0) {
@@ -115,6 +116,7 @@ void FieldsOrderAndHistory() {
     Model f;Write(f,0,-7);Write(f,1,-17);
     const auto older=bc::AuthoringState::Capture(f.raw());bc::CaptureUndo(f.raw(),7);
     Write(f,0,7);Write(f,1,17);
+    Check(bc::SetQuaternionInterpolation(f.raw(),1,true),"only one selected author uses quaternion rotation");
     bc::Undo(f.raw(),7);bc::Redo(f.raw(),7); // Populate both side-table directions.
     f.bones[0].trans[0]=81;f.selected={0,1};f.dirty={7,3};
     Check(bone_scale::SetPose(f.raw(),0,Scale(2)),"seed independent dirty pose scale");
@@ -123,6 +125,8 @@ void FieldsOrderAndHistory() {
     f.m->boneKeys[f.Slot(1,15)].allocated=1;
     const Native native(f);const auto author=bc::AuthoringState::Capture(f.raw());auto observer=Observe(f);
     const auto out=Capture(f,{1,0,1,0});
+    Check(out.size()==2&&out[0].quaternionInterpolation&&!out[1].quaternionInterpolation,
+          "each unique source retains its own rotation mode");
     Check(out.size()==2&&out[0].bone==1&&out[1].bone==0&&Same(out[0].tracks,Tracks(17))&&Same(out[1].tracks,Tracks(7)),
         "first occurrence ordering deduplicates indices and preserves every field of all nine lanes");
     Check(out[0].tracks[0].keys.front().frame==0&&out[0].tracks[0].keys.back().frame==60&&

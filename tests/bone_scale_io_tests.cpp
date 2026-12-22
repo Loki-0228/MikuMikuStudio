@@ -371,9 +371,6 @@ void PmmCurveVersioning() {
     // One key curve selects version 2: four bytes per key record, after the
     // whole version 1 layout and in the same order.
     bsio::Samples curved = linear;
-    // Both tuples must be non-linear under bone_scale::Linear, whose rule is
-    // x1 == y1 && x2 == y2: {0,0,127,127} would count as linear there, exactly
-    // as bone_scale stores the identity tuple.
     curved.keys[0].curve = {20, 20, 20, 107};
     curved.keys[1].curve = {20, 40, 100, 120};
     Check(bsio::PmmHasCurves(curved),
@@ -473,6 +470,14 @@ void PmmCurveVersioning() {
     Check(!bsio::PmmHasCurves(defaultOnly) &&
               bsio::EncodePmm(defaultOnly).size() == 8,
           "a key with neither a matrix nor a curve stays out of the payload");
+    constexpr bs::Curve diagonal{40, 40, 107, 107};
+    defaultOnly.keys[0].curve = diagonal;
+    const auto diagonalRecord = bsio::EncodePmm(defaultOnly);
+    Check(bsio::PmmHasCurves(defaultOnly) &&
+              bsio::DecodePmm(diagonalRecord.data(), diagonalRecord.size(),
+                              bsio::kPmmVersionV2, decoded) == bsio::PmmDecode::Ok &&
+              decoded.keys.size() == 1 && decoded.keys[0].curve == diagonal,
+          "PMM keeps a custom linear control pair even with an identity scale");
 }
 
 void PmmRejects() {
@@ -713,6 +718,14 @@ void ExtensionCurveVersioning() {
     const std::vector<std::uint8_t> none = bsio::EncodeExtension(defaultOnly);
     Check(ReadU32(none, 8) == bsio::kExtensionVersion && none.size() == 32 + 4,
           "an entry with neither a matrix nor a curve stays out of the payload");
+    constexpr bs::Curve diagonal{40, 40, 107, 107};
+    defaultOnly.entries[0].curve = diagonal;
+    const auto diagonalTail = bsio::EncodeExtension(defaultOnly);
+    Check(ReadU32(diagonalTail, 8) == bsio::kExtensionVersionV2 &&
+              bsio::DecodeExtension(diagonalTail.data(), diagonalTail.size(), decoded) ==
+                  bsio::ExtensionDecode::Ok &&
+              decoded.entries.size() == 1 && decoded.entries[0].curve == diagonal,
+          "VMD keeps a custom linear control pair even with an identity scale");
 
     // The version decides the stride: a version 2 header over 55-byte entries
     // is refused instead of being read with the wrong entry size.

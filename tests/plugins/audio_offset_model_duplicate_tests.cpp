@@ -1,6 +1,13 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_duplicate.hpp"
+#include "mikumikustudio/panel_controls.hpp"
+#include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/shortcut_settings.hpp"
+#include "mikumikustudio/system_settings.hpp"
+#include "mikumikustudio/viewport_corner_settings.hpp"
+#include <CommCtrl.h>
+#include <d3d9.h>
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
@@ -15,7 +22,10 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <cwchar>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -68,10 +78,17 @@ struct TestModel {
         if (m) {
             if (m->boneKeys) mikumikustudio::mdl::BoneKeyPoolDestroy(m->boneKeys);
             if (m->morphKeys) mikumikustudio::mdl::MorphKeyPoolDestroy(m->morphKeys);
-            if (m->displayKeys) mikumikustudio::mdl::KeyPoolDestroy(m->displayKeys);
+            const auto count = mikumikustudio::mdl::KeyPoolCapacity(m->displayKeys);
+            for (std::size_t i = 0; i < count; ++i) {
+                std::free(m->displayKeys[i].ikStates);
+                std::free(m->displayKeys[i].selectorStates);
+            }
+            mikumikustudio::mdl::KeyPoolDestroy(m->displayKeys);
         }
     }
 };
+
+#include "viewport_model_combo_checks.inc"
 
 void TestObjectDuplicatedAbi() {
     static_assert(MMS_EVENT_OBJECT_DUPLICATED == 17u, "MMS_EVENT_OBJECT_DUPLICATED value");
@@ -129,6 +146,58 @@ void TestAudioOffsetHistoryAndPmm() {
     CHECK(history.History(false) == MMS_OK && app->AudioStartFrame() == 45);
     CHECK(history.History(false) == MMS_OK && app->AudioStartFrame() == 0);
     CHECK(history.History(true) == MMS_OK && app->AudioStartFrame() == 45);
+}
+
+void TestDisplayKeyOwnership() {
+    using namespace mikumikustudio;
+    TestModel src;
+    const auto prepare = [](mdl::ModelRecord& model) {
+        mdl::KeyPoolDestroy(model.displayKeys);
+        model.ikChainCount = 2;
+        model.boneOrderCount = 2;
+        CHECK(mdl::DisplayKeyPoolEnsure(model, 1));
+    };
+    prepare(*src.m);
+    const auto tail = mdl::KeyPoolCapacity(src.m->displayKeys);
+    CHECK(mdl::DisplayKeyPoolEnsure(*src.m, tail + 1));
+    auto& first = src.m->displayKeys[0];
+    first.next = static_cast<std::uint32_t>(tail);
+    first.ikStates[1] = 0;
+    first.selectorStates[1] = {5, 6};
+    auto& last = src.m->displayKeys[tail];
+    last.frame = 15;
+    last.visible = 0;
+    last.allocated = 1;
+    last.ikStates[0] = 0;
+    last.selectorStates[0] = {7, 3};
+    {
+        TestModel copy;
+        prepare(*copy.m);
+        auto* ownIk = copy.m->displayKeys[0].ikStates;
+        auto* ownSelectors = copy.m->displayKeys[0].selectorStates;
+        copy.m->ikChainCount = 1;
+        model_duplicate::CloneModelAnimationAndAppearance(src.raw.get(), copy.raw.get());
+        CHECK(mdl::KeyPoolCapacity(copy.m->displayKeys) == tail && copy.m->displayKeys[0].next == 0);
+        copy.m->ikChainCount = src.m->ikChainCount;
+        model_duplicate::CloneModelAnimationAndAppearance(src.raw.get(), copy.raw.get());
+        CHECK(mdl::KeyPoolCapacity(copy.m->displayKeys) > tail);
+        auto& head = copy.m->displayKeys[0];
+        auto& end = copy.m->displayKeys[tail];
+        CHECK(head.ikStates == ownIk && head.selectorStates == ownSelectors);
+        CHECK(head.next == tail && head.ikStates[1] == 0 && head.selectorStates[1].boneIndex == 6);
+        CHECK(end.frame == 15 && end.visible == 0 && end.allocated == 1);
+        CHECK(end.ikStates && end.ikStates != last.ikStates && end.ikStates[0] == 0);
+        CHECK(end.selectorStates && end.selectorStates != last.selectorStates && end.selectorStates[0].modelIndex == 7);
+        head.ikStates[1] = 1;
+        head.selectorStates[1].modelIndex = 8;
+        end.selectorStates[0].boneIndex = 11;
+        CHECK(first.ikStates[1] == 0 && first.selectorStates[1].modelIndex == 5);
+        CHECK(last.selectorStates[0].boneIndex == 3);
+        model_duplicate::CloneModelAnimationAndAppearance(src.raw.get(), copy.raw.get());
+        CHECK(head.ikStates == ownIk && head.ikStates[1] == 0);
+        CHECK(head.selectorStates == ownSelectors && head.selectorStates[1].modelIndex == 5);
+    }
+    CHECK(first.ikStates[1] == 0 && last.selectorStates[0].boneIndex == 3);
 }
 
 void TestModelCloneAndLinkedSync() {
@@ -194,11 +263,30 @@ void TestModelCloneAndLinkedSync() {
 }
 }  // namespace
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
     try {
+        const bool remap = argc == 3 && !std::wcscmp(argv[1], L"--surface-shortcuts");
+        CHECK(argc == 1 || remap);
+        if (remap) {
+            // This mode writes preferences. Only run a copied EXE with a fresh data directory.
+            namespace fs = std::filesystem;
+            wchar_t module[32768]{};
+            const auto length = GetModuleFileNameW(nullptr, module, 32768);
+            CHECK(length && length < 32768);
+            const auto directory = fs::canonical(fs::path(module).parent_path());
+            CHECK(fs::equivalent(directory, fs::canonical(argv[2])));
+            const auto path = mikumikustudio::system_settings::Path();
+            CHECK(path == directory / L"data" / L"settings.json" && !fs::exists(path.parent_path()));
+        }
+        TestViewportModelCombo(remap);
+        if (remap) {
+            std::printf("surface shortcut tests passed (%u checks)\n", checks);
+            return 0;
+        }
         TestObjectDuplicatedAbi();
         TestWaveStreamNegativeCursorSilence();
         TestAudioOffsetHistoryAndPmm();
+        TestDisplayKeyOwnership();
         TestModelCloneAndLinkedSync();
         std::printf("audio_offset_model_duplicate_tests passed (%u checks)\n", checks);
         return 0;

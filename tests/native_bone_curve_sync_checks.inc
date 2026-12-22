@@ -61,8 +61,10 @@ void BSyncCommit(BoneRegistrationFixture& f,const std::shared_ptr<plugins::Histo
     Check(CommitRegistrationNoAllocation(f.history,std::move(transaction))==MMS_OK,"publish native and reconciled authoring together without allocation");
 }
 void BSyncExplicitRoundTrip(){
-    for(bool paste:{false,true})for(auto mode:{plugins::SharedHistory::RecordingMode::AllOperations,plugins::SharedHistory::RecordingMode::ExplicitOnly}){
+    for(bool quaternion:{false,true})for(bool paste:{false,true})for(auto mode:{plugins::SharedHistory::RecordingMode::AllOperations,plugins::SharedHistory::RecordingMode::ExplicitOnly}){
         BoneRegistrationFixture f;BSyncAuthor(f.first);BSyncPoseAt(f.first,10);f.app->CurrentFrame()=7;
+        Check(bone_curve::SetQuaternionInterpolation(f.first.raw(),0,quaternion),"set the target rotation mode");
+        const auto modeIntact=[&]{return bone_curve::QuaternionInterpolation(f.first.raw(),0)==quaternion;};
         Check(f.history.SetMode(mode)==MMS_OK,"free bone explicit history mode configured");
         const auto before=BSyncEncode(BSyncRead(f.first));const auto other=BSyncEncode(BSyncRead(f.first,1));
         const auto original=RegistrationKeys(f.first);const auto ring=PoseRingDigest(f.first);const auto digest=f.first.Digest();
@@ -75,14 +77,15 @@ void BSyncExplicitRoundTrip(){
             Check(plugins::PlanBoneRegistration(*f.app,0,options,change)==MMS_OK,"same-valued bone registration privately plans sparse lane completion");}
         Check(change&&f.first.Digest()==digest&&BSyncEncode(BSyncRead(f.first))==before,"free-curve planning preserves all native pose, ring, scale and live authored data");
         source={};BSyncCommit(f,change);const auto afterTracks=BSyncRead(f.first);const auto after=BSyncEncode(afterTracks);
+        Check(modeIntact(),"a local registration or paste keeps the target rotation mode");
         Check(std::all_of(afterTracks.begin(),afterTracks.end(),[](const auto& track){return BSyncKey(track,10)!=nullptr;})&&
             BSyncKey(afterTracks[4],20)->value==540.000012&&BSyncKey(afterTracks[4],40)->value==1080.000012&&BSyncEncode(BSyncRead(f.first,1))==other,
             "explicit sparse completion preserves untouched Euler revolutions, high precision and another bone's free handles");
         Check(PoseRingDigest(f.first)==ring&&f.history.UndoCount()==1&&f.app->CurrentFrame()==7,"explicit synchronized authoring records once in both modes without legacy ring or playhead writes");
         f.app->CurrentFrame()=27;f.app->SelectedModelSlot()=1;f.app->CameraMode()=1;
-        Check(f.history.History(false)==MMS_OK&&SameRegistrationKeys(f.first,original)&&BSyncEncode(BSyncRead(f.first))==before&&
+        Check(f.history.History(false)==MMS_OK&&modeIntact()&&SameRegistrationKeys(f.first,original)&&BSyncEncode(BSyncRead(f.first))==before&&
             bone_scale::AuthoringState::Capture(f.first.raw()).Equals(scale),"undo restores exact sparse tracks, scale, marks and native keys across selected model and mode changes");
-        Check(f.history.History(true)==MMS_OK&&BSyncEncode(BSyncRead(f.first))==after&&f.app->CurrentFrame()==27&&PoseRingDigest(f.first)==ring,
+        Check(f.history.History(true)==MMS_OK&&modeIntact()&&BSyncEncode(BSyncRead(f.first))==after&&f.app->CurrentFrame()==27&&PoseRingDigest(f.first)==ring,
             "redo restores the owned reconciled tracks after source destruction without seeking");
         f.app->SelectedModelSlot()=0;f.app->CameraMode()=0;BSyncPoseAt(f.first,10);
         if(paste){const auto repeated=BSyncSource(f.first,10);Check(plugins::PlanBoneKeyPaste(*f.app,0,false,repeated,change)==MMS_OK&&!change,

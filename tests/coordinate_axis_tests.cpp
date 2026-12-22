@@ -33,6 +33,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <d3d9.h>
+#include <MinHook.h>
 
 #include <array>
 #include <cmath>
@@ -44,6 +45,7 @@
 #include <utility>
 
 #include "mikumikustudio/mmd_app.hpp"
+#include "../src/render/scene_font_revision.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/model.hpp"
@@ -337,10 +339,20 @@ LRESULT CALLBACK ToolPressWndProc(HWND hwnd, UINT msg, WPARAM wParam,
 
 }  // namespace
 
+// Exercise successful cursor recentering without moving the desktop pointer.
+static BOOL WINAPI TestCursorPosition(int, int) { return TRUE; }
+
 int main() {
+    const auto initialized = MH_Initialize();
+    Check((initialized == MH_OK || initialized == MH_ERROR_ALREADY_INITIALIZED) &&
+          MH_CreateHook(&SetCursorPos, &TestCursorPosition, nullptr) == MH_OK &&
+          MH_EnableHook(&SetCursorPos) == MH_OK, "install the test cursor warp");
     viewport_corner_settings::ResetCacheForTest(viewport_tool_layout::Corner::BottomRight);
+    // The scale row stays at the edge. The other controls and caption are
+    // measured from the bottom anchor above the extra row separation.
+    constexpr int toolLift = static_cast<int>(viewport_tool_layout::kScaleRowSeparation);
     HWND window = CreateWindowW(L"STATIC", L"Coordinate axis regression",
-                                WS_POPUP, 0, 0, kWidth, kHeight + 192, nullptr,
+                                WS_POPUP, 0, 0, kWidth, kHeight, nullptr,
                                 nullptr, GetModuleHandleW(nullptr), nullptr);
     Check(window != nullptr, "create the test window");
     auto* d3d = Direct3DCreate9(D3D_SDK_VERSION);
@@ -359,9 +371,12 @@ int main() {
 
     auto app = std::make_unique<MMDApp>();
     app->state = MMDAppState{};
-    // This fixture has no sidebar. Reserve the normal bottom panels in the
-    // hidden host so its presentation frame ends at the test render target.
-    app->SidebarWidth() = -9;
+    // A hidden client matching the render target keeps the overlay geometry
+    // independent of the sidebar, toolbar and bottom-panel layout.
+    app->Hwnd() = window;
+    app->FullscreenMode() = 1;
+    app->RenderWidth() = kWidth;
+    app->RenderHeight() = kHeight;
     auto renderer = std::make_unique<D3DRenderer>();
     std::memset(renderer.get(), 0, sizeof(*renderer));
     app->Renderer() = renderer.get();
@@ -418,6 +433,19 @@ int main() {
     app->EnglishUI() = kUiEnglish;
     app->state.optflag[0] = 0;
     Check(InitSceneFontTexture(app.get()), "build the English HUD atlas");
+#if !MMD_ORIGINAL_PROFILE
+    auto fontRevision = scene_font::Revision(app->TextOverlayTexture());
+    Check(fontRevision != 0, "completed host atlas carries a nonzero revision");
+    const scene_font::UploadStamp uploaded{fontRevision, 7};
+    Check(uploaded.Matches({fontRevision, 7}) && !uploaded.Matches({fontRevision, 8}),
+          "font atlas reuse requires the same device reset generation");
+    Check(!scene_font::Revision(nullptr) && !scene_font::UploadStamp{}.Matches({0, 0}),
+          "an empty or unversioned atlas never hits a cold slot");
+    auto* sameAddress = app->TextOverlayTexture();
+    Check(SUCCEEDED(sameAddress->FreePrivateData(scene_font::revisionKey)) &&
+          !uploaded.Matches({scene_font::Revision(sameAddress), 7}),
+          "losing a font revision invalidates an unchanged DX9 address");
+#endif
     for (const char* key : {"Local", "Global", "View", "Accessory"}) {
         SceneFontCell cell{};
         if (!SceneFontLabelCell(key, renderer->viewScale, &cell)) {
@@ -552,7 +580,7 @@ int main() {
     app->state.playbackActive = 0;
     app->Hwnd() = window;
     app->MouseX() = app->ViewportRect().right - 70;
-    app->MouseY() = app->ViewportRect().bottom - 145;
+    app->MouseY() = app->ViewportRect().bottom - toolLift - 145;
     Check(HandleViewportToolPress(app.get()),
           "the selector strip answers a press");
     Check(app->state.coordinateSystem == 1,
@@ -601,7 +629,7 @@ int main() {
     app->state.optflag[0] = 1;
     app->state.coordinateSystem = 0;
     app->MouseX() = app->ViewportRect().right - 70;
-    app->MouseY() = app->ViewportRect().bottom - 145;
+    app->MouseY() = app->ViewportRect().bottom - toolLift - 145;
     Check(HandleCoordinateStripPress(app.get()),
           "the strip answers the double click that carries a second press");
     Check(app->state.coordinateSystem == 1,
@@ -637,7 +665,6 @@ int main() {
         WNDPROC previousProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
             window, GWLP_WNDPROC,
             reinterpret_cast<LONG_PTR>(ToolPressWndProc)));
-        app->Hwnd() = nullptr;         // WarpCursor must not move the real pointer
         app->state.optflag[0] = 1;     // camera / light / accessory panel
         app->state.playbackActive = 0;
         app->state.v32c = 0;
@@ -647,7 +674,7 @@ int main() {
         ReleaseLeftButtonState(app.get(), /*physicallyHeld=*/false);
         const RECT view = app->ViewportRect();
         const int buttonX = view.right - 70;    // move row, middle column
-        const int buttonY = view.bottom - 65;   // camera translate Y (op 16)
+        const int buttonY = view.bottom - toolLift - 65;   // camera translate Y (op 16)
         app->MouseX() = app->PreviousMouseX() = buttonX;
         app->MouseY() = app->PreviousMouseY() = buttonY;
         Check(HandleViewportToolPress(app.get()),
@@ -720,13 +747,12 @@ int main() {
         const HWND previousHwnd = static_cast<HWND>(app->Hwnd());
         MMDApp* previousApp = g_Block;
         g_Block = app.get();
-        app->Hwnd() = nullptr;         // the warp itself must not move the pointer
         app->state.optflag[0] = 1;
         app->state.playbackActive = 0;
         app->state.coordinateSystem = 0;
         const RECT view = app->ViewportRect();
         app->MouseX() = app->PreviousMouseX() = view.right - 70;
-        app->MouseY() = app->PreviousMouseY() = view.bottom - 65;
+        app->MouseY() = app->PreviousMouseY() = view.bottom - toolLift - 65;
         Check(HandleViewportToolPress(app.get()),
               "an operation button answers the press for the recentring check");
         // Drag far below the viewport: the vertical axis must come back to the
@@ -840,16 +866,21 @@ int main() {
             app->state.optflag[0] = static_cast<unsigned char>(panel);
             Check(InitSceneFontTexture(app.get()),
                   "build the HUD font atlas for every UI language");
+#if !MMD_ORIGINAL_PROFILE
+            const auto fresh = scene_font::Revision(app->TextOverlayTexture());
+            Check(fresh && fresh != fontRevision, "every HUD atlas rebuild publishes a fresh revision");
+            fontRevision = fresh;
+#endif
             // The toolbar can compress to a different height in each panel.
             // HUD drawing and hit testing use the remaining presentation area,
             // which can extend below the scene's aspect-ratio rectangle.
             const RECT overlay = FrameOverlayRect(app.get());
             Check(FrameOverlayScale(app.get()) == 1.0f,
                   "caption fixture has room for the normal HUD size");
-            const RECT strip{overlay.right - 130, overlay.bottom - 165,
-                             overlay.right - 10, overlay.bottom - 135};
+            const RECT strip{overlay.right - 130, overlay.bottom - toolLift - 165,
+                             overlay.right - 10, overlay.bottom - toolLift - 135};
             const float stripCenterX = float(overlay.right) - 70.0f;
-            const float stripCenterY = float(overlay.bottom) - 150.0f;
+            const float stripCenterY = float(overlay.bottom) - toolLift - 150.0f;
             float previousCenterX = -1.0f;
             for (int state = 0; state < 3; ++state) {
                 app->state.coordinateSystem = state;
@@ -956,7 +987,7 @@ int main() {
     const TextBatch lifted = ReadTextBatch(app.get(), -1);
     const float captionCentreY = (lifted.minY + lifted.maxY) * 0.5f;
     const float wantCentreY =
-        static_cast<float>(FrameOverlayRect(app.get()).bottom) - 150.0f;
+        static_cast<float>(FrameOverlayRect(app.get()).bottom) - toolLift - 150.0f;
     if (!(std::fabs(captionCentreY - wantCentreY) <= 2.0f)) {
         std::fprintf(stderr,
                      "FAIL: caption centre y is %.1f, expected %.1f\n",
@@ -1178,9 +1209,10 @@ int main() {
             referenceModel->boneTable = referenceBones;
             referenceModel->boneCount = 2;
             referenceModel->selectedBone = 1;
-            referenceBones[0].position[0] = 17.0f;
-            referenceBones[0].position[1] = 29.0f;
-            referenceBones[0].position[2] = -11.0f;
+            referenceModel->centerBone = 0;
+            referenceBones[0].position[0] = 16.0f;
+            referenceBones[0].position[1] = 27.0f;
+            referenceBones[0].position[2] = -14.0f;
             referenceBones[1].position[0] = -5.0f;
             referenceBones[1].position[1] = 41.0f;
             referenceBones[1].position[2] = 12.0f;
@@ -1188,12 +1220,17 @@ int main() {
             identity._11 = identity._22 = identity._33 = identity._44 = 1.0f;
             for (auto& bone : referenceBones)
                 std::memcpy(bone.matInit, &identity, sizeof(identity));
+            // Model view uses the centre translation. A parented camera
+            // instead follows the transformed bone position (17, 29, -11).
+            referenceBones[0].matInit[12] = 1.0f;
+            referenceBones[0].matInit[13] = 2.0f;
+            referenceBones[0].matInit[14] = 3.0f;
             app->ModelSlot(0) = reinterpret_cast<unsigned char*>(
                 referenceModel.get());
             app->SetSelectedModelSlot(0);
             for (const auto& expected : {
                      std::pair{CameraAttachmentReference::ModelRoot,
-                               std::array<float, 3>{17.0f, 29.0f, -11.0f}},
+                               std::array<float, 3>{1.0f, 2.0f, 3.0f}},
                      std::pair{CameraAttachmentReference::SelectedBone,
                                std::array<float, 3>{-5.0f, 41.0f, 12.0f}}}) {
                 app->CameraReferenceMode() = expected.first;
@@ -1470,7 +1507,6 @@ int main() {
         scaleBones[0].flags = mdl::kBoneFlagVisible;
         app->ModelSlot(0) = reinterpret_cast<unsigned char*>(scaleModel.get());
         app->SetSelectedModelSlot(0);
-        app->Hwnd() = nullptr;     // BeginCenteredDrag must not move the pointer
         app->state.optflag[0] = 0;
         app->state.v32c = 0;
         app->state.playbackActive = 0;
@@ -1664,7 +1700,7 @@ int main() {
             Check(std::fabs(centreX - (wideView.right - 70.0f * hudScale)) <=
                       3.0f,
                   "the caption keeps its horizontal centre at any HUD scale");
-            Check(std::fabs(centreY - (wideView.bottom - 150.0f * hudScale)) <=
+            Check(std::fabs(centreY - (wideView.bottom - (toolLift + 150.0f) * hudScale)) <=
                       3.0f,
                   "the caption keeps its new band at any HUD scale");
         }
@@ -1782,6 +1818,9 @@ int main() {
     device->Release();
     d3d->Release();
     DestroyWindow(window);
+    MH_DisableHook(&SetCursorPos);
+    MH_RemoveHook(&SetCursorPos);
+    if (initialized == MH_OK) MH_Uninitialize();
     std::puts("PASS axis.x colours, caption centring and outline");
     return 0;
 }

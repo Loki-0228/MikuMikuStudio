@@ -449,8 +449,8 @@ int ParseOptions(int argc, wchar_t** argv, Options& options) {
         }
     }
     if ((options.cameraGiven || options.orbitDegrees != 0) &&
-        (options.copiesGiven || options.layoutGiven || options.skinOnly || options.native)) {
-        std::fputs("camera/orbit cannot be combined with layouts, skin-only or native mode\n", stderr);
+        (options.copiesGiven || options.layoutGiven || options.skinOnly || (options.native && options.orbitDegrees != 0))) {
+        std::fputs("camera/orbit cannot use layouts or skin-only mode, native mode requires a static camera\n", stderr);
         return kExitUsage;
     }
     if (options.requireMmv && options.forbidMmv) {
@@ -1392,6 +1392,10 @@ int wmain(int argc, wchar_t** argv) {
         app->viewportRender.percent = options.previewScale;
     }
     if (options.lightLevel >= 0) {
+        // A PMX opens in model mode. Global slider edits require the camera
+        // timeline selection independently of the viewport edit mode.
+        const auto savedCameraMode = app->CameraMode();
+        app->CameraMode() = 1;
         for (const int id : {panel::kLightColorSliderR, panel::kLightColorSliderG,
                              panel::kLightColorSliderB}) {
             const HWND slider = GetDlgItem(app->MainWindow(), id);
@@ -1400,6 +1404,7 @@ int wmain(int argc, wchar_t** argv) {
             SendMessageW(app->MainWindow(), WM_HSCROLL, TB_THUMBPOSITION,
                          reinterpret_cast<LPARAM>(slider));
         }
+        app->CameraMode() = savedCameraMode;
         const float expected = options.lightLevel / 256.0f;
         const auto* rgb = app->LightColor();
         if (rgb[0] != expected || rgb[1] != expected || rgb[2] != expected) return kExitInit;
@@ -2868,7 +2873,7 @@ int wmain(int argc, wchar_t** argv) {
             json.End();
         }
         json.End();
-        json.Integer("resolution", app->Renderer()->renderTargetWidth);
+        json.Integer("resolution", native ? app->DynamicShadowQuality() : app->Renderer()->renderTargetWidth);
         const auto detailShadow = shadow_filter::ReadDetailInfo(app);
         json.Bool("detail_valid", detailShadow.valid);
         json.Integer("detail_resolution", detailShadow.size);
@@ -2907,7 +2912,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         json.End();
         D3DSURFACE_DESC actualShadow{};
-        if (app->Renderer()->shadowSurface && SUCCEEDED(app->Renderer()->shadowSurface->GetDesc(&actualShadow))) {
+        if (native) {
+            actualShadow.Width = actualShadow.Height = app->DynamicShadowQuality();
+        } else if (app->Renderer()->shadowSurface) {
+            app->Renderer()->shadowSurface->GetDesc(&actualShadow);
+        }
+        if (actualShadow.Width && actualShadow.Height) {
             json.Integer("surface_width", actualShadow.Width);
             json.Integer("surface_height", actualShadow.Height);
             const float scale = std::sqrt(shadowMatrix[0]*shadowMatrix[0] +

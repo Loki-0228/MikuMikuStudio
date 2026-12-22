@@ -24,7 +24,7 @@ struct Fixture {
     manager_refresh_checks::Window window;
     UiRegistry registry;
     UiClient owner{&registry,"example.menustate"},foreign{&registry,"example.menuforeign"};
-    UiRefreshQueue& queue=registry.Refresh();RefreshClient client{&queue,owner.id};
+    UiRefreshQueue& queue=registry.Refresh();RefreshClient client{&queue, owner.id, &owner};
     MmsUiApiV1 ui=registry.Api(owner);MmsUiRefreshApiV1 refresh=queue.Api(client);
     MmsUiRefreshStateContentApiV1 content=registry.StateContentApi(owner);
     StorageStore storage;SharedHistory history{storage};

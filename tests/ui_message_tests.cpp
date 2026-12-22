@@ -7,6 +7,7 @@
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "mikumikustudio/ui_message.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/ui_scale.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
@@ -17,6 +18,18 @@
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
+#include "../src/io/mesh_diagnostic_text.hpp"
+#include "../src/media/media_diagnostic_text.hpp"
+#include "../src/plugins/startup_diagnostic_text.hpp"
+#include "../src/plugins/manifest.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/global_key_layout.hpp"
+#include "mikumikustudio/negative_frames.hpp"
+#include "slider_readout_spy.hpp"
+#include "../src/plugins/native_pose_scope.hpp"
+#include "../src/window/curve_publication.hpp"
+#include "../src/plugins/storage_store.hpp"
+#endif
 #include <vector>
 #include <type_traits>
 #include <cstdio>
@@ -122,7 +135,26 @@ void NativeCurveLinkRegression(MMDApp* app, HWND owner) {
     SendMessageW(combo,CB_SETCURSEL,0,0);
     auto* previousApp=g_Block;
     g_Block=app;
+    app->WindowLayoutReady()=1;
     CurvePanelRepaint(app);
+    const auto published=[&] {
+        const auto* p=interpolation_ui::Current(app);
+        Check(p&&!p->camera&&!p->valueMode&&p->ownerSlot==0&&p->boneIndex==UINT32_MAX,
+              "bone Rate publication represents a selection, independent of the active bone");
+        return *p;
+    };
+    const auto first=published();
+    CurvePanelRepaint(app);
+    Check(first.revision==published().revision,"pure Rate repaint preserves revision");
+    const auto root=bones[0];
+    std::memcpy(bones[0].interpolation,bones[1].interpolation,sizeof(bones[0].interpolation));
+    bones[0].allocated=1; bones[1].allocated=0;
+    CurvePanelRepaint(app);
+    const auto other=published();
+    Check(other.revision!=first.revision&&other.SamePlot(first),"equal grips on a different selected key retire the old view");
+    bones[0]=root; bones[1].allocated=1;
+    CurvePanelRepaint(app);
+    Check(published().revision!=first.revision,"restored bone selection still has a new mapping revision");
     const RECT plot=BottomCurveRect(app,client.bottom);
     const auto& cache=app->state.interpCurveControlCache;
     const auto point=[&](int x,int y){
@@ -142,6 +174,7 @@ void NativeCurveLinkRegression(MMDApp* app, HWND owner) {
     MainWndProc(owner,WM_LBUTTONUP,0,point(48,81));
     Check(bones[1].interpolation[0]==48&&bones[1].interpolation[4]==46&&app->SceneModified()&&
           app->PendingTimelineSelectionRow()==TimelineSelectionRow::None,"release uses the final Rate pointer position");
+    Check(published().controls[0].x==48&&published().controls[0].y==46,"published bone handle follows final release");
     Check(bone_curve::Read(raw,0,tracks)&&std::abs(tracks[0].keys.front().outWeight-48.0/127.0)<1e-8,
           "the authored value track reflects the edited Rate handle");
     MainWndProc(owner,WM_LBUTTONDBLCLK,MK_LBUTTON,point(cache[2],cache[3]));
@@ -192,6 +225,10 @@ void EdgeThicknessRegression(MMDApp* app,HWND owner){
         HWND dialog=app->state.edgeThicknessDialog;Check(dialog!=nullptr&&!IsWindowVisible(dialog),"edge dialog opens and stays hidden");
         HWND edit=GetDlgItem(dialog,panel::kEdgeThicknessEdit),slider=GetDlgItem(dialog,panel::kEdgeThicknessSlider);
         Check(SendMessageW(slider,TBM_GETPOS,0,0)==75,"edge dialog loads model thickness");
+#if !MMD_ORIGINAL_PROFILE
+        SendMessageW(slider,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),0);
+        Check(SendMessageW(slider,TBM_GETPOS,0,0)==75 && model->edgeScale==.75f,"wheel leaves edge thickness unchanged");
+#endif
         SetWindowTextA(edit,"1.25");SendMessageW(edit,WM_KEYDOWN,VK_RETURN,0);
         Check(std::fabs(model->edgeScale-1.25f)<0.001f&&SendMessageW(slider,TBM_GETPOS,0,0)==125,"typing edge thickness updates model and slider");
         SendMessageW(slider,TBM_SETPOS,TRUE,50);SendMessageW(dialog,WM_HSCROLL,TB_THUMBPOSITION,reinterpret_cast<LPARAM>(slider));
@@ -210,6 +247,104 @@ std::wstring Text(HWND window) {
     return text;
 }
 #include "accessory_message_regression.inc"
+
+#if !MMD_ORIGINAL_PROFILE
+void GravitySliderRegression(HWND owner) {
+    auto app = std::make_unique<MMDApp>();
+    auto* previous = g_Block;
+    g_Block = app.get();
+    // Keep both large state images off the 1 MiB UI thread stack.
+    std::memset(&app->state, 0, sizeof(app->state));
+    app->MainWindow() = owner;
+    app->HInstance() = GetModuleHandleW(nullptr);
+    app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Gravity);
+    app->GravityMagnitude() = 9.8f;
+    app->GravityX() = .53f;
+    app->GravityY() = -.53f;
+    app->GravityZ() = .53f;
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_BAR_CLASSES};
+    InitCommonControlsEx(&controls);
+    CmdViewMenu(app.get(), owner, 266, 0);
+    const auto dialog = app->GravitySettingDialog();
+    Check(dialog != nullptr, "open the modeless gravity dialog");
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto slider = GetDlgItem(dialog, panel::kGravityDirXSlider + axis);
+        const auto edit = GetDlgItem(dialog, panel::kGravityDirXEdit + axis);
+        const auto matches = [&](int tick) {
+            return SendMessageW(slider, TBM_GETPOS, 0, 0) == tick &&
+                app->GravityDirection()[axis] == float(double(tick) / 100.) &&
+                std::abs(std::wcstod(Text(edit).c_str(), nullptr) * 100. - tick) < .001;
+        };
+        Check(matches(axis == 1 ? -53 : 53), "gravity dialog opens at the exact signed hundredth");
+        SendMessageW(slider, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+        Check(matches(axis == 1 ? -53 : 53), "wheel leaves the gravity direction and both readouts unchanged");
+        for (int sign : {1, -1}) {
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+            SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(sign > 0 ? L"0.53" : L"-0.53"));
+            Check(matches(sign * 53), "gravity input updates the slider at the typed hundredth");
+            SendMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+            Check(matches(sign * 53), "gravity Enter preserves the same thumb position");
+        }
+        slider_readout_probe::Spy thumb, number;
+        Check(thumb.Watch(slider) && number.Watch(edit), "observe the gravity controls");
+        for (int tick : {53, 52, -53, -52}) {
+            SendMessageW(slider, TBM_SETPOS, TRUE, tick);
+            thumb.Clear();
+            number.Clear();
+            InvalidateRect(edit, nullptr, FALSE);
+            SendMessageW(dialog, WM_HSCROLL, TB_THUMBTRACK, reinterpret_cast<LPARAM>(slider));
+            Check(matches(tick) && thumb.counts.positions == 0 && number.counts.TextWrites() == 1,
+                  "gravity movement writes once and never repositions its source thumb");
+            Check(!IsWindowVisible(edit) || !GetUpdateRect(edit, nullptr, FALSE),
+                  "gravity numeric text is painted before the next notification");
+        }
+        number.Clear();
+        SendMessageW(dialog, WM_HSCROLL, TB_THUMBPOSITION, reinterpret_cast<LPARAM>(slider));
+        SendMessageW(dialog, WM_HSCROLL, TB_ENDTRACK, reinterpret_cast<LPARAM>(slider));
+        Check(matches(-52) && thumb.counts.NoEcho() && number.counts.NoEcho(),
+              "gravity release retains both controls without more writes");
+    }
+    mdl::GravityKey zero{};
+    zero.acceleration = 9.81234f;
+    zero.direction[0] = .53f;
+    zero.direction[1] = -.53f;
+    zero.direction[2] = .531234f;
+    app->GravityKeys() = &zero;
+    Check(negative_frames::RegisterGlobal(app.get(), negative_frames::Global::Gravity, -6),
+          "register distinct negative gravity pose");
+    app->CurrentFrame() = 0;
+    ApplyGravityTrack(app.get());
+    Check(app->GravityMagnitude() == zero.acceleration && app->GravityZ() == zero.direction[2] &&
+          SendDlgItemMessageW(dialog, panel::kGravityDirXSlider, TBM_GETPOS, 0, 0) == 53 &&
+          SendDlgItemMessageW(dialog, panel::kGravityDirYSlider, TBM_GETPOS, 0, 0) == -53,
+          "gravity seek keeps full author precision and exact slider ticks");
+    app->CurrentFrame() = -6;
+    ApplyGravityTrack(app.get());
+    Check(app->GravityX() == -.52f && Text(GetDlgItem(dialog, panel::kGravityDirXEdit)) == L"-0.52" &&
+          SendDlgItemMessageW(dialog, panel::kGravityDirXSlider, TBM_GETPOS, 0, 0) == -52,
+          "negative gravity seek shows the evaluated pose");
+    SetDlgItemTextW(dialog, panel::kGravityDirXEdit, L"0");
+    SetDlgItemTextW(dialog, panel::kGravityDirZEdit, L"0");
+    const auto y = GetDlgItem(dialog, panel::kGravityDirYEdit);
+    for (bool enter : {true, false}) {
+        SetFocus(y);
+        SendMessageW(y, EM_SETSEL, 0, -1);
+        SendMessageW(y, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"0."));
+        Check(Text(y) == L"0.", "a partial Y input survives the zero-vector correction");
+        if (enter) SendMessageW(y, WM_KEYDOWN, VK_RETURN, 0);
+        else SetFocus(GetDlgItem(dialog, panel::kGravityDirXEdit));
+        Check(app->GravityY() == .1f && Text(y) == L"0.10" &&
+              SendDlgItemMessageW(dialog, panel::kGravityDirYSlider, TBM_GETPOS, 0, 0) == 10,
+              "gravity Y shows the corrected direction after Enter or focus loss");
+    }
+    DestroyWindow(dialog);
+    app->GravitySettingDialog() = nullptr;
+    app->GravityKeys() = nullptr;
+    negative_frames::Reset(app.get());
+    g_Block = previous;
+    std::puts("PASS gravity dialog input, live drag, release and signed seek");
+}
+#endif
 
 int physicsDialogsSeen = 0;
 LRESULT CALLBACK InspectPhysicsDialog(int code, WPARAM wp, LPARAM lp) {
@@ -632,14 +767,78 @@ void RecoveryLayoutRegression(MMDApp& app, HWND owner, bool longNames = false) {
     std::puts("PASS project recovery dialog scale, text, buttons, and cancellation");
 }
 }
+#include "error_message_translation_checks.inc"
+
+static void CheckDiagnosticDetails() {
+    using plugins::StartupDiagnosticText;
+    Check(StartupDiagnosticText(kUiChinese, "legacy MME missing direct export OnResetDevice") ==
+          L"MME 未直接导出以下回调函数：OnResetDevice", "identify the missing MME callback");
+    Check(StartupDiagnosticText(kUiChinese, "legacy MME entry SHA-256 mismatch") ==
+          L"扫描后 MME 文件已变化，请重启以重新检测。", "distinguish a changed file from an incompatible build");
+    Check(StartupDiagnosticText(kUiChinese, "DLL inspection failed: expected valid x64 DLL") ==
+          L"DLL 检查失败：需要有效的 x64 DLL 文件。", "nested DLL inspection reason");
+    Check(StartupDiagnosticText(kUiJapanese, "MMEffect: NotAmd64 NotAmd64: expected AMD64") ==
+          L"MMEffect の読み込みに失敗しました：x64 版の DLL が必要です。 (NotAmd64)", "one MME image error code");
+    Check(StartupDiagnosticText(kUiChinese, "LoadLibraryEx failed 126: D:/插件😀/missing field: a.dll") ==
+          L"加载 DLL 失败，Win32 错误码为 126: D:/插件😀/missing field: a.dll", "keep code and UTF-8 path verbatim");
+    Check(StartupDiagnosticText(kUiChinese, "cannot open Windows directory: 5") ==
+          L"无法打开 Windows 目录，错误码为 5", "specific errors take precedence over open-file paths");
+    Check(StartupDiagnosticText(kUiChinese, "Vendor: missing field: 商品名") == L"Vendor: missing field: 商品名",
+          "third-party details are not searched for substrings");
+    Check(StartupDiagnosticText(255, "invalid JSON at byte 17") == L"invalid JSON at byte 17",
+          "unknown UI language falls back to English");
+    plugins::Manifest loose, declared;
+    loose.id = declared.id = "example.same-id";
+    loose.implicitManifest = true;
+    plugins::Discovery discovery;
+    std::vector<std::string> duplicates;
+    discovery.packages = {declared, declared};
+    Check(plugins::Resolve(discovery, {}, &duplicates).empty() && duplicates == std::vector<std::string>{declared.id},
+          "one diagnostic per conflicting explicit plugin ID");
+    discovery.packages = {loose, declared};
+    Check(plugins::Resolve(discovery, {}, &duplicates) == std::vector<size_t>{1} && duplicates.empty(),
+          "a superseded loose copy does not report a conflict");
+    discovery.packages = {loose, loose};
+    discovery.config.disabled.insert(loose.id);
+    Check(plugins::Resolve(discovery, {}, &duplicates).empty() && duplicates.empty(),
+          "disabled duplicates do not produce startup messages");
+    Check(mesh_diagnostic::Text(2, "Cannot open the mesh cache archive 'D:/场景/镜头😀.abc'") ==
+          L"无法打开网格缓存文件。\nD:/场景/镜头😀.abc", "preserve a non-ASCII archive path");
+    Check(mesh_diagnostic::Text(2, "frame 123 maps past the accepted maximum 100") ==
+          L"第 123 帧换算后超出帧号上限 100。", "preserve frame and limit in a retiming error");
+    Check(mesh_diagnostic::Text(0, "Cannot create the temporary ABC file (Win32 5)").find(L"\n(Win32 5)") != std::wstring::npos,
+          "ABC export preserves Win32 error codes");
+    Check(media_diagnostic::Text(2, L"Open video (0x80004005)") == L"打开视频文件 (0x80004005)",
+          "preserve a video HRESULT");
+    Check(media_diagnostic::Text(1, L"Open audio (0x80004005)\nWindows 无法解码该文件。请检查文件及系统媒体组件。") ==
+          L"Open audio (0x80004005)\nWindows cannot decode this file. Check the file and the system media components.",
+          "localize the decoder's second line");
+    Check(media_diagnostic::Text(0, L"无效或不支持的 WAVE 音频格式。") == L"WAVE 音声の形式が無効か、サポートされていません。",
+          "Japanese audio diagnostics");
+    std::puts("PASS plugin resolution, nested errors, mesh paths, frame limits and media details");
+}
+
 int main(int argc,char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 1 && std::strcmp(argv[1], "diagnostic-details") == 0) {
+        CheckDiagnosticDetails();
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "error-translation") == 0)
+        return error_message_translation::Run();
     auto app = std::make_unique<MMDApp>();
-    app->state = MMDAppState{};
+    std::memset(&app->state, 0, sizeof(app->state));
     HWND owner = CreateWindowExW(0, L"STATIC", L"dialog regression", WS_OVERLAPPED,
                                 0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     Check(owner != nullptr, "create test-owned window");
     app->state.hwnd = owner;
+#if !MMD_ORIGINAL_PROFILE
+    if (argc > 1 && std::strcmp(argv[1], "gravity-sliders") == 0) {
+        GravitySliderRegression(owner);
+        DestroyWindow(owner);
+        return 0;
+    }
+#endif
     if(argc>1&&std::strcmp(argv[1],"accessory-load")==0){const bool ok=AccessoryLoadMessageRegression(app.get(),owner);DestroyWindow(owner);return ok?0:1;}
     if(argc>1&&std::strcmp(argv[1],"auto-curve")==0){NativeCurveLinkRegression(app.get(),owner);DestroyWindow(owner);return 0;}
     if(argc>1&&std::strcmp(argv[1],"edge")==0){EdgeThicknessRegression(app.get(),owner);DestroyWindow(owner);return 0;}
@@ -669,6 +868,14 @@ int main(int argc,char** argv) {
     const HWND modelCombo = combo(panel::kMainComboModel, true);
     const HWND accessoryCombo = combo(panel::kAccessoryCombo, false);
     Check(modelCombo && accessoryCombo, "create selection fixtures");
+#if !MMD_ORIGINAL_PROFILE
+    // The modern accessory command checks its dependent controls and
+    // journal before showing the confirmation.
+    for (int id : {panel::kRegisterScopeCombo, panel::kMainComboNormal, panel::kBoneRegisterCombo,
+                   panel::kMainComboGround, panel::kAttachBoneCombo})
+        Check(combo(id, false) != nullptr, "create dependent object selector");
+    const wchar_t* undoable[] = {L"元に戻せます", L"You can undo this operation", L"可以撤销"};
+#endif
     Check(SendMessageW(modelCombo, CB_GETCOUNT, 0, 0) == 2 &&
           SendMessageW(modelCombo, CB_GETCURSEL, 0, 0) == 1 &&
           SendMessageW(modelCombo, CB_GETITEMDATA, 0, 0) == static_cast<LPARAM>(-1) &&
@@ -727,7 +934,19 @@ int main(int argc,char** argv) {
               "model delete cancel preserves selected model");
         expectedTitle = accessoryTitles[selected]; expectedDetail = nativeName;
         before = seen;
+#if !MMD_ORIGINAL_PROFILE
+        {
+            plugins::StorageStore storage;
+            plugins::SharedHistory history(storage);
+            plugins::NativePoseTestBinding binding(*app, history);
+            expectedBody = undoable[selected];
+            CmdControl450(app.get(), owner, 473, 0);
+            Check(!history.UndoCount() && !history.RedoCount(), "cancelled deletion leaves the journal empty");
+        }
+        expectedBody = deleteBodies[selected];
+#else
         CmdControl450(app.get(), owner, 473, 0);
+#endif
         Check(seen == before + 1 && app->AccessorySlot(0) == accessory.get(),
               "accessory delete cancel preserves selected accessory");
         expectedTitle = eyeTitles[selected]; expectedDetail = nullptr;
@@ -795,6 +1014,9 @@ int main(int argc,char** argv) {
     g_Block = previousApp;
     UnhookWindowsHookEx(hook);
     PhysicsDialogTranslation(app.get(), owner);
+#if !MMD_ORIGINAL_PROFILE
+    GravitySliderRegression(owner);
+#endif
     ShadowBrightnessDialog(app.get(), owner);
     app->ModelSlot(0) = nullptr; app->AccessorySlot(0) = nullptr;
     DestroyWindow(owner);

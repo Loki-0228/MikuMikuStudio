@@ -78,6 +78,8 @@ void CameraProjectionOrdinaryChecks() {
     auto* history = plugins::NativeHistory(f.app.get());
     Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
         "ordinary projection check runs with unbound NativeHistory");
+    Check(history->Configure(plugins::SharedHistory::RecordingMode::AllOperations, 32, 256ull * 1024 * 1024) == MMS_OK,
+        "record both camera projection adjustments independently of saved history preferences");
     f.app->CameraMode() = 1;
     const auto beforePerspective = f.app->CameraPerspective();
     const float beforeFov = f.app->CameraFov();

@@ -918,6 +918,113 @@ void StillImageLanguageTests(MMDApp* app) {
 #include "export_physics_preroll_checks.hpp"
 #include "image_export_render_state_checks.inc"
 
+void AsyncWriterTests(MMDApp* app) {
+    seq::Options o;
+    o.directory = output.wstring();
+    o.width = 17;
+    o.height = 16;
+    o.end = 16; // More than a full ring, with odd width and padded source rows.
+    constexpr std::size_t pitch = 80;
+    std::vector<BYTE> pixels(pitch * o.height);
+    const auto bytes = pitch * (o.height - 1) + o.width * 4;
+    std::wstring error;
+    for (int format : {2, 0, 1}) {
+        o.format = format;
+        o.prefix = L"异步_" + std::to_wstring(format) + L"_";
+        Check(seq::Prepare(app, o, error) && seq::SupportsAsyncWrite(app), "start WIC workers");
+        Check(!seq::QueueFrame(app, pixels.data(), o.width * 4 - 1, bytes, error) && !error.empty(),
+            "reject undersized rows without consuming a frame number");
+        Check(!seq::QueueFrame(app, pixels.data(), pitch, bytes - 1, error) && !error.empty(),
+            "reject a truncated last row");
+        for (unsigned n = 1; n <= seq::FrameCount(o); ++n) {
+            for (int y = 0; y < o.height; ++y) {
+                for (int x = 0; x < o.width; ++x) {
+                    BYTE* p = pixels.data() + y * pitch + x * 4;
+                    p[0] = static_cast<BYTE>(n * 10);
+                    p[1] = y < 8 ? 44 : 188;
+                    p[2] = 215;
+                    p[3] = format == 2 ? 255 : 0;
+                }
+            }
+            if (format == 2) {
+                const BYTE alpha[] = {64, 32, 16, 128, 18, 65, 12, 0};
+                std::memcpy(pixels.data(), alpha, sizeof alpha);
+            }
+            Check(seq::QueueFrame(app, pixels.data(), pitch, bytes, error), "enqueue a mapped frame");
+            std::fill(pixels.begin(), pixels.end(), 0xcc); // Mapping is immediately reusable.
+        }
+        Check(seq::Finish(app, true, error) && error.empty() && !seq::Active(app),
+            "wait for all workers, including the last incomplete batch");
+        for (unsigned n = 1; n <= seq::FrameCount(o); ++n) {
+            UINT w = 0, h = 0;
+            const auto decoded = ImagePixels(seq::FramePath(o, n), &w, &h);
+            Check(w == 17 && h == 16, "async output preserves dimensions");
+            for (int y : {1, 14}) {
+                const BYTE* p = decoded.data() + (y * w + 8) * 4;
+                const int tolerance = format == 1 ? 3 : 0;
+                Check(std::abs(int(p[0]) - int(n) * 10) <= tolerance &&
+                    std::abs(int(p[1]) - (y < 8 ? 44 : 188)) <= tolerance &&
+                    std::abs(int(p[2]) - 215) <= tolerance && p[3] == 255,
+                    "decoded order, channel layout, row orientation and colour match the source");
+            }
+            if (format == 2) {
+                const BYTE expected[] = {128, 64, 32, 128, 0, 0, 0, 0};
+                Check(std::memcmp(decoded.data(), expected, sizeof expected) == 0,
+                    "PNG has straight alpha and transparent black");
+            }
+        }
+    }
+    o.format = 2;
+    o.prefix = L"async_collision_";
+    o.end = 2;
+    Check(seq::Prepare(app, o, error), "prepare before a late name collision");
+    const auto blocked = seq::FramePath(o, 3);
+    { std::ofstream sentinel{fs::path(blocked)}; sentinel << "keep"; }
+    for (int i = 0; i < 3; ++i)
+        Check(seq::QueueFrame(app, pixels.data(), pitch, bytes, error), "submit through the conflicting last frame");
+    Check(!seq::Finish(app, true, error) && error.find(blocked) != std::wstring::npos &&
+        fs::file_size(blocked) == 4 && fs::exists(seq::FramePath(o, 1)) && fs::exists(seq::FramePath(o, 2)),
+        "finish reports a delayed error, retaining earlier images and the conflicting file");
+
+    o.prefix = L"async_error_";
+    o.end = 20;
+    Check(seq::Prepare(app, o, error), "prepare a mid-stream collision");
+    { std::ofstream sentinel{fs::path(seq::FramePath(o, 2))}; sentinel << "keep"; }
+    int accepted = 0;
+    while (accepted < 21 && seq::QueueFrame(app, pixels.data(), pitch, bytes, error)) ++accepted;
+    Check(accepted >= 2 && accepted < 21 && error.find(seq::FramePath(o, 2)) != std::wstring::npos,
+        "a worker failure wakes a blocked producer with the failing path");
+    Check(!seq::Finish(app, false, error) && error.empty() && fs::exists(seq::FramePath(o, 1)) &&
+        fs::file_size(seq::FramePath(o, 2)) == 4 && !fs::exists(seq::FramePath(o, 3)),
+        "failed sequence publishes no later frames and reports the error only once");
+
+    for (bool abort : {false, true}) {
+        o.prefix = abort ? L"async_abort_" : L"async_cancel_";
+        Check(seq::Prepare(app, o, error), "retry after a worker failure");
+        for (int i = 0; i < 12; ++i)
+            Check(seq::QueueFrame(app, pixels.data(), pitch, bytes, error), "queue before cancellation");
+        if (abort) seq::Abort(app);
+        else Check(!seq::Finish(app, false, error) && error.empty(), "cancel quietly");
+        Check(!seq::Active(app), "cancelled workers have joined");
+        bool gap = false;
+        for (int i = 1; i <= 12; ++i) {
+            const auto path = seq::FramePath(o, i);
+            if (!fs::exists(path)) gap = true;
+            else Check(!gap && !ImagePixels(path).empty(), "cancel retains only a complete prefix");
+        }
+    }
+    o.prefix = L"async_fallback_";
+    o.format = 3;
+    Check(seq::Prepare(app, o, error) && !seq::SupportsAsyncWrite(app), "DDS keeps the surface encoder");
+    seq::Abort(app);
+    o.format = 2;
+    o.width = o.height = 16384;
+    Check(seq::Prepare(app, o, error) && !seq::SupportsAsyncWrite(app), "oversized frames use synchronous capture");
+    seq::Abort(app);
+    for (const auto& entry : fs::directory_iterator(output))
+        Check(entry.path().extension() != L".tmp", "workers leave no temporary files");
+}
+
 void StillImageReentryTests(MMDApp* app) {
     StillSaveDialogProbe probe;
     const int width = app->RenderWidth(), height = app->RenderHeight();
@@ -1823,6 +1930,16 @@ static int RunImageSequenceTests(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     Check(argc == 2 || argc == 3, "isolated artifact directory required"); output = fs::absolute(argv[1]);
     fs::create_directories(output);
+    if (argc == 3 && wcscmp(argv[2], L"--async-writer-only") == 0) {
+        Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), "initialize independent decoder");
+        auto app = std::make_unique<MMDApp>();
+        app->EnglishUI() = 2;
+        AsyncWriterTests(app.get());
+        app.reset();
+        CoUninitialize();
+        std::printf("PASS async image sequence writer checks=%u\n", checks);
+        return 0;
+    }
     const bool scaledSequence = argc == 3 && wcscmp(argv[2], L"--sequence-ui-scale-only") == 0;
     const bool writeFailures = argc == 3 && wcscmp(argv[2], L"--sequence-write-failures") == 0;
     const bool saveRetry = argc == 3 && wcscmp(argv[2], L"--sequence-save-retry") == 0;

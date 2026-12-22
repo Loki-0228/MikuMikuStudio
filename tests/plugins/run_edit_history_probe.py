@@ -14,9 +14,10 @@ case = sys.argv[4] if len(sys.argv) >= 5 else "--edit-history-only"
 private = sys.argv[5:] == ["--private-desktop"]
 if sys.argv[5:] and not private:
     raise ValueError("unknown desktop option")
-if private and case not in ("--ordinary-legacy-undo-wrap-only", "--ordinary-plugin-undo-order-only"):
+if private and case not in ("--ordinary-legacy-undo-wrap-only", "--ordinary-plugin-undo-order-only", "--ordinary-slider-pairs-only",
+                            "--ordinary-timeline-drag-only", "--ordinary-model-timeline-drag-only"):
     raise ValueError("this sidebar case does not accept isolated desktop arguments")
-if case not in ("--edit-history-only", "--curve-motion-only", "--motion-transaction-only", "--morph-motion-transaction-only",
+if case not in ("--edit-history-only", "--ordinary-slider-pairs-only", "--curve-motion-only", "--motion-transaction-only", "--morph-motion-transaction-only",
                 "--all-morph-registration-only", "--force-paste-only", "--ordinary-force-paste-only",
                 "--ordinary-legacy-undo-wrap-only", "--ordinary-plugin-undo-order-only", "--ordinary-timeline-drag-only", "--ordinary-model-timeline-drag-only",
                 "--ordinary-cross-zero-light-only", "--ordinary-cross-zero-environment-only", "--ordinary-cross-zero-camera-only",

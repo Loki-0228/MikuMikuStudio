@@ -514,6 +514,18 @@ int main() {
         CHECK(result.ok());
         CHECK(result.rewritten == 2);
         CHECK(result.image == expected);
+        for (const auto ordinal : {22, 23, 24, 25}) {
+            Put64(input, lookup, ordinalFlag | ordinal);
+            Put64(input, iat, ordinalFlag | ordinal);
+            const auto adapted = RedirectBuiltinMmeImports(input);
+            if (ordinal == 23) {
+                CHECK(adapted.error == LegacyImageError::InvalidImportDescriptor);
+            } else {
+                Put64(expected, lookup, ordinalFlag | (100 + ordinal));
+                Put64(expected, iat, ordinalFlag | (100 + ordinal));
+                CHECK(adapted.ok() && adapted.image == expected);
+            }
+        }
         Put64(input, lookup, ordinalFlag | 26);
         Put64(input, iat, ordinalFlag | 26);
         CHECK(RedirectBuiltinMmeImports(input).error == LegacyImageError::InvalidImportDescriptor);
@@ -535,6 +547,17 @@ int main() {
         std::memcpy(expected.data() + fixture.name_offsets[0], kAdapterText, sizeof(kAdapterText));
         const auto result = RedirectLegacyMmdImports(fixture.image);
         CHECK(result.ok() && result.rewritten == 2 && result.image == expected);
+
+        auto withHack = MakeFixture({"MikuMikuDance.exe", "MMHack.dll"});
+        const auto hackSkipped = RedirectLegacyMmdImports(withHack.image, false);
+        CHECK(hackSkipped.ok() && hackSkipped.rewritten == 1);
+        const auto hackRedirected = RedirectLegacyMmdImports(withHack.image, true);
+        CHECK(hackRedirected.ok() && hackRedirected.rewritten == 2);
+        auto facadeAndHack = MakeFixture({"MMDFacade.dll", "MMHack.dll"});
+        const auto facadeHack = RedirectLegacyMmdImports(facadeAndHack.image, true);
+        CHECK(facadeHack.ok() && facadeHack.rewritten == 1);
+        auto hackOnly = MakeFixture({"MMHack.dll"});
+        CHECK(RedirectLegacyMmdImports(hackOnly.image, true).error == LegacyImageError::NoMatchingImport);
 
         constexpr auto ordinal = (std::uint64_t{1} << 63) | 21;
         Put64(fixture.image, lookup, ordinal);

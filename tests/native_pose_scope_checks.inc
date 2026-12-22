@@ -127,6 +127,7 @@ void PoseScopeBudgetAndCancellation() {
             "unchanged scope does not append history");
     }
     bone_scale::SetPose(f.first.raw(),0,Scale(2));
+    float rigid[16];std::memcpy(rigid,f.first.bones[0].matInit,sizeof(rigid));
     float before[3]{};Check(SelectedBoneScaleReadout(f.app.get(),before)&&before[0]==2,"nonuniform scale fixture readout");
     {
         plugins::NativePoseScope scope;bool changed=true;
@@ -135,8 +136,12 @@ void PoseScopeBudgetAndCancellation() {
         failAfter=0;const auto result=scope.Commit(changed);failAfter=-1;
         Check(result==MMS_E_MEMORY&&!changed&&bone_scale::Pose(f.first.raw(),0)==Scale(2),"Finish allocation failure restores existing scale authoring");
         float after[3]{};Check(SelectedBoneScaleReadout(f.app.get(),after)&&after[0]==before[0]&&after[1]==before[1]&&after[2]==before[2],
-            "failed scale readout rebuilds the original nonuniform transform");
-        Check(f.first.bones[0].matInit[0]==2&&f.first.bones[0].matInit[5]==1&&f.first.bones[0].matInit[10]==1,
+            "failed scale readout reports the original nonuniform transform");
+        Check(!bone_scale::TransformsApplied(f.first.raw())&&!std::memcmp(rigid,f.first.bones[0].matInit,sizeof(rigid)),
+            "rollback and readout preserve the rigid matrix without installing a scale cache");
+        bone_scale::ApplyTransforms(f.first.raw());
+        Check(bone_scale::TransformsApplied(f.first.raw())&&
+            f.first.bones[0].matInit[0]==2&&f.first.bones[0].matInit[5]==1&&f.first.bones[0].matInit[10]==1,
             "rollback scale cache rebuild matches original authored matrix");
     }
     Check(PoseRingDigest(f.first)==ring&&f.history.UndoCount()==0&&f.app->SceneModified()==0,

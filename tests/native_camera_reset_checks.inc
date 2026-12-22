@@ -203,6 +203,8 @@ void CameraFullReset451Checks() {
             auto* history = plugins::NativeHistory(f.app.get());
             Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
                 "ordinary 451 check runs with unbound NativeHistory");
+            Check(history->Configure(plugins::SharedHistory::RecordingMode::AllOperations, 32, 256ull * 1024 * 1024) == MMS_OK,
+                "record camera reset adjustments independently of saved history preferences");
             f.app->CameraMode() = 1; f.app->CameraParentModel() = parentModel;
             f.app->CameraPositionX() = 4.0f; f.app->CameraPositionY() = 18.0f; f.app->CameraPositionZ() = 2.0f;
             f.app->CameraPitch() = 0.4f; f.app->CameraYaw() = 0.2f; f.app->CameraRoll() = -0.3f;
@@ -255,6 +257,8 @@ void CameraFullReset451Checks() {
         auto* history = plugins::NativeHistory(f.app.get());
         Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
             "ordinary 302 check runs with unbound NativeHistory");
+        Check(history->Configure(plugins::SharedHistory::RecordingMode::AllOperations, 32, 256ull * 1024 * 1024) == MMS_OK,
+            "record camera rotation resets independently of saved history preferences");
         f.app->CameraMode() = 1;
         const auto before = CameraResetRotation(*f.app);
         CmdViewMenu(f.app.get(), nullptr, 302, 0);

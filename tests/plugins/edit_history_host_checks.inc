@@ -688,11 +688,12 @@ void AllMorphRegistration(MMDApp& app, plugins::SharedHistory& history, int (*pl
 }
 #include "force_paste_host_checks.inc"
 #include "ordinary_timeline_host_checks.inc"
+#include "ordinary_slider_pair_checks.inc"
 #include "vsq_history_host_checks.inc"
 enum class Case {
     All, CurveMotion, MotionTransaction, MorphMotionTransaction, AllMorphRegistration, ForcePaste,
     OrdinaryForcePaste, LegacyUndoWrap, PluginUndoOrder, OrdinaryTimelineDrag, OrdinaryModelTimelineDrag, OrdinaryCrossZeroLight, OrdinaryCrossZeroEnvironment,
-    OrdinaryCrossZeroCamera, OrdinaryModelFrameLines, OrdinaryGlobalFrameLines, Vsq
+    OrdinaryCrossZeroCamera, OrdinaryModelFrameLines, OrdinaryGlobalFrameLines, OrdinarySliderPairs, Vsq
 };
 static void DrainQueuedMessages() {
     constexpr unsigned limit = 20'000;
@@ -840,6 +841,12 @@ void Run(MMDApp* app, Case mode = Case::All) {
     auto* raw = app->ModelSlot(0); Check(raw != nullptr, "load real model before controlled history binding");
     auto& model = *mdl::Mdl(raw);
     Check(model.boneCount && model.bonePhysicsState && model.boneSelection, "model has editable bones");
+    if (mode == Case::OrdinarySliderPairs) {
+        auto* history = NativeHistory(app);
+        Check(history && !BoundNativePoseHistory(app), "slider checks use the ordinary runtime");
+        ordinary_timeline_checks::SliderPairs(*app, *history);
+        return;
+    }
     if (mode == Case::OrdinaryTimelineDrag || mode == Case::OrdinaryModelTimelineDrag || mode == Case::OrdinaryCrossZeroLight ||
         mode == Case::OrdinaryCrossZeroEnvironment || mode == Case::OrdinaryCrossZeroCamera ||
         mode == Case::OrdinaryModelFrameLines || mode == Case::OrdinaryGlobalFrameLines) {

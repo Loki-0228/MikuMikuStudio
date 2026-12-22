@@ -83,6 +83,8 @@ void CameraAxisOrdinaryChecks() {
     auto* history = plugins::NativeHistory(f.app.get());
     Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
         "ordinary camera axis check runs with unbound NativeHistory");
+    Check(history->Configure(plugins::SharedHistory::RecordingMode::AllOperations, 32, 256ull * 1024 * 1024) == MMS_OK,
+        "record both camera field adjustments independently of saved history preferences");
     f.app->CameraMode() = 1;
     const auto before = NumericCameraPose(*f.app);
     CameraAxisCommand(*f.app, 0, false);

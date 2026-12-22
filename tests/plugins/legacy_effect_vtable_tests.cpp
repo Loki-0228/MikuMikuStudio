@@ -207,6 +207,15 @@ void Synthetic(const wchar_t* fixturePath) {
     Register(&ownerB, otherPlugin);
     BindBoundary(&ownerA); BindBoundary(&ownerB);
     Effect first{firstTable}, shared{firstTable}, second{secondTable};
+    int sharedClient = 0;
+    Register(&sharedClient, otherPlugin);
+    Check(!MMSInstallLegacyEffectHook(first.Get(), 3, reinterpret_cast<void*>(&ReplaceHookEffectGetDesc), callerB),
+          "ambiguous helper cannot install for another owner");
+    Check(!MMSInstallLegacyEffectHook(first.Get(), 3, reinterpret_cast<void*>(callerB), &ownerA) &&
+          Current(first, 3) == reinterpret_cast<void*>(&OriginalHookEffectGetDesc),
+          "ambiguous helper cannot supply unowned code");
+    Check(MMSRetireLegacyEffectOwner(&sharedClient) && MMSForgetLegacyEffectOwner(&sharedClient),
+          "remove just one shared dependency owner");
     unsigned checked = 0;
 #define MMS_EFFECT_METHOD(slot, name, result, parameters) { \
     using F = mmp::name##PF; \

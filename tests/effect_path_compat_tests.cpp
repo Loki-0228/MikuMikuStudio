@@ -21,6 +21,11 @@ BOOL WINAPI TestAssignmentRead(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
 #include <fstream>
 #include <new>
 
+// This fixture has no host load operation or progress window.
+namespace mikumikustudio::progress_dialog {
+MmsHandle ActiveLoadHandle() noexcept { return 0; }
+void ReportLoadSubstep(const wchar_t*, const wchar_t*, uint64_t, uint64_t, float, bool) noexcept {}
+}
 namespace mikumikustudio::plugins {
 static LegacyMmeStartupStatus fixtureMmeStatus;
 const LegacyMmeStartupStatus& LegacyMmeStatus() noexcept {
@@ -2109,6 +2114,78 @@ void DeepModelOffscreenHistoryText() {
           "twelve registered model material passes converge after restoring the final hidden row");
 }
 
+void ForeignDirectoryResourceResolution(const fs::path& root) {
+    const auto savedCwd = fs::current_path();
+    struct RestoreCwd {
+        fs::path path;
+        ~RestoreCwd() { std::error_code ec; fs::current_path(path, ec); }
+    } restore{savedCwd};
+
+    const auto scratch = root / L"foreign_dir_resource_probe";
+    std::error_code ec;
+    fs::remove_all(scratch, ec);
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code e; fs::remove_all(path, e); }
+    } cleanup{scratch};
+
+    // 1. Shift-JIS (CP932) directory spelling passed to SetCurrentDirectoryA
+    //    (matching MME FUN_18000ea80: _chdir(fx_dir) -> _fullpath("curve0.png") -> _access_s).
+    const auto sjisDir = scratch / L"PostMovie\u6539\u5909" / L"\u30C6\u30B9\u30C8";
+    fs::create_directories(sjisDir);
+    const auto curveFile = sjisDir / L"curve0.png";
+    { std::ofstream out(curveFile, std::ios::binary); out << "png"; }
+
+    std::string sjisBytes;
+    if (text_encoding::EncodeExact(sjisDir.c_str(), 932u, sjisBytes)) {
+        Check(EffectSetCurrentDirectoryA(sjisBytes.c_str()) != FALSE,
+              "SetCurrentDirectoryA accepts CP932 effect directory");
+        Check(_wcsicmp(fs::current_path().c_str(), sjisDir.c_str()) == 0,
+              "CWD switched to actual CP932 Unicode directory");
+        char resolved[1024]{};
+        const DWORD n = EffectFullPathNameA("curve0.png", DWORD(sizeof(resolved)), resolved, nullptr);
+        Check(n > 0 && n < sizeof(resolved), "GetFullPathNameA resolves relative texture in CP932 directory");
+        Check(EffectFileAttributes(resolved) != INVALID_FILE_ATTRIBUTES,
+              "GetFileAttributesA finds relative texture resolved from CP932 directory");
+        wchar_t wide[1024]{};
+        const int wn = DecodeEffectPath(CP_ACP, 0, resolved, -1, wide, int(std::size(wide)));
+        Check(wn > 0 && _wcsicmp(wide, curveFile.c_str()) == 0,
+              "MultiByteToWideChar decodes relative texture path to exact Unicode file");
+        fs::current_path(savedCwd);
+    }
+
+    // 2. Non-ACP Unicode directory (e.g. Hangul/Greek outside CP932/CP936/CP1252):
+    //    GetCurrentDirectoryA returns UTF-8, GetFullPathNameA preserves UTF-8 for
+    //    ASCII relative files, and SetCurrentDirectoryA restores the UTF-8 directory.
+    const auto unicodeDir = scratch / L"PostMovie_\uD55C\uAE00_\u03A9";
+    fs::create_directories(unicodeDir);
+    const auto maskFile = unicodeDir / L"mask.png";
+    { std::ofstream out(maskFile, std::ios::binary); out << "png"; }
+
+    std::string utf8Dir;
+    Check(text_encoding::EncodeExact(unicodeDir.c_str(), CP_UTF8, utf8Dir), "UTF-8 encode unicode dir");
+    Check(EffectSetCurrentDirectoryA(utf8Dir.c_str()) != FALSE,
+          "SetCurrentDirectoryA accepts UTF-8 effect directory");
+    Check(_wcsicmp(fs::current_path().c_str(), unicodeDir.c_str()) == 0,
+          "CWD switched to non-ACP Unicode directory");
+    const DWORD needed = EffectCurrentDirectoryA(0, nullptr);
+    Check(needed > 1, "GetCurrentDirectoryA reports required UTF-8 buffer size");
+    std::string cwdBuf(needed, '\0');
+    const DWORD got = EffectCurrentDirectoryA(needed, cwdBuf.data());
+    Check(got == needed - 1 && cwdBuf.find('?') == std::string::npos,
+          "GetCurrentDirectoryA preserves non-ACP CWD without '?' loss");
+    char resolvedMask[1024]{};
+    const DWORD mn = EffectFullPathNameA("mask.png", DWORD(sizeof(resolvedMask)), resolvedMask, nullptr);
+    Check(mn > 0 && mn < sizeof(resolvedMask) && std::strchr(resolvedMask, '?') == nullptr,
+          "GetFullPathNameA preserves non-ACP CWD for ASCII relative texture");
+    Check(EffectFileAttributes(resolvedMask) != INVALID_FILE_ATTRIBUTES,
+          "GetFileAttributesA finds ASCII texture inside non-ACP directory");
+    fs::current_path(savedCwd);
+    Check(EffectSetCurrentDirectoryA(cwdBuf.c_str()) != FALSE &&
+          _wcsicmp(fs::current_path().c_str(), unicodeDir.c_str()) == 0,
+          "SetCurrentDirectoryA restores UTF-8 CWD returned by GetCurrentDirectoryA");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const auto root = ExecutableDirectory(); const auto cwd = fs::current_path();
@@ -2148,6 +2225,7 @@ int main(int argc, char** argv) {
     FullPathNameUtf8SourceAndRecovery(root); FullPathNameDirectUtf8(root);
     FullPathNameAcpSourcePriority(root); JapaneseAssignmentPaths(root);
     ProjectRelocationPaths(root);
+    ForeignDirectoryResourceResolution(root);
     ImportScope(); ModuleFileNameForwarding(); LongManagedPreferences(root);
     fs::current_path(cwd);
     Check(!GetModuleHandleW(L"MMEffect.dll") && !GetModuleHandleW(L"MMHack.dll"), "tests did not load optional third-party DLLs");

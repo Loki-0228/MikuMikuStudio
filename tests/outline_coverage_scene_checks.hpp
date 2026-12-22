@@ -41,9 +41,7 @@ void CheckOutlineCoverage(MMDApp* app,const wchar_t* directory) {
     app->CameraPositionX()=app->ViewOffsetX()=app->ViewOffsetY()=app->CameraPositionZ()=0;
     app->CameraPositionY()=app->ViewOffsetY()=10;app->CameraDistance()=-45;
     app->CameraYaw()=.05f;app->CameraPitch()=app->CameraRoll()=0;
-    const auto originalHull=app->antialiasing.outlineHull;
-    const auto originalPush=app->antialiasing.outlinePushBack;
-    app->antialiasing.outlinePushBack=antialias::kDefaultOutlinePushBackPercent/100.f;
+    const bool originalHull=app->antialiasing.silhouetteHullEnabled;
     std::wstring error;
     for(auto mode:{antialias::Algorithm::Fxaa,antialias::Algorithm::SmaaStandard,antialias::Algorithm::Smaa,
                   antialias::Algorithm::Taa,antialias::Algorithm::SmaaT2xStandard,antialias::Algorithm::SmaaT2xEnhanced}) {
@@ -59,7 +57,7 @@ void CheckOutlineCoverage(MMDApp* app,const wchar_t* directory) {
         for(auto variant:{Variant::Legacy,Variant::Classic,Variant::Silhouette}) {
             const bool legacy=variant==Variant::Legacy;
             const bool silhouette=variant==Variant::Silhouette;
-            app->antialiasing.outlineHull=silhouette?antialias::OutlineHull::Silhouette:antialias::OutlineHull::Classic;
+            app->antialiasing.silhouetteHullEnabled=silhouette;
             legacyCoverage=legacy;antialias::ResetHistory(app);coverageCalls=coverageDraws=0;
             for(unsigned i=0;i<8;++i) {
                 captureRequested=i==7;app->DeltaTime()=1.f/30;app->state.messageSeen=10;FrameDriver(app);
@@ -82,7 +80,7 @@ void CheckOutlineCoverage(MMDApp* app,const wchar_t* directory) {
             }
             before=capturedPixels;
         }
-        app->antialiasing.outlineHull=antialias::OutlineHull::Classic;
+        app->antialiasing.silhouetteHullEnabled=false;
         if(mode==antialias::Algorithm::Fxaa && std::getenv("MMS_OUTLINE_BENCHMARK")) {
             const unsigned drawsPerFrame=coverageCalls/8;
             Microsoft::WRL::ComPtr<IDirect3DQuery9> fence;
@@ -103,8 +101,7 @@ void CheckOutlineCoverage(MMDApp* app,const wchar_t* directory) {
             }
         }
     }
-    app->antialiasing.outlineHull=originalHull;
-    app->antialiasing.outlinePushBack=originalPush;
+    app->antialiasing.silhouetteHullEnabled=originalHull;
     MH_DisableHook(helper);FinishOutlinePresentation(app);
     Check(!IsWindowVisible(app->MainWindow()),"outline comparison host stays hidden");
 }
@@ -170,9 +167,9 @@ void CheckOutlineStability(MMDApp* app,const wchar_t* directory) {
         }
         if(mode==antialias::Algorithm::Taa||mode==antialias::Algorithm::SmaaT2xStandard||mode==antialias::Algorithm::SmaaT2xEnhanced) {
             const float originalYaw=app->CameraYaw();
-            const auto oldHull=app->antialiasing.outlineHull;
-            for(auto hull:{antialias::OutlineHull::Classic,antialias::OutlineHull::Silhouette}) {
-                app->antialiasing.outlineHull=hull;
+            const bool oldHull=app->antialiasing.silhouetteHullEnabled;
+            for(bool hull:{false,true}) {
+                app->antialiasing.silhouetteHullEnabled=hull;
                 antialias::ResetHistory(app);
                 for(unsigned frame=0;frame<8;++frame) {
                     captureRequested=frame==7;app->DeltaTime()=0;app->state.messageSeen=10;FrameDriver(app);
@@ -186,7 +183,7 @@ void CheckOutlineStability(MMDApp* app,const wchar_t* directory) {
                     captureRequested=true;app->DeltaTime()=0;app->state.messageSeen=10;FrameDriver(app);
                     Check(!captureRequested,"capture moving outline");
                     maxMotion=std::max(maxMotion,ReadAntialiasMotionField(app).MaximumPixels());
-                    if(mode==antialias::Algorithm::Taa && hull==antialias::OutlineHull::Silhouette) {
+                    if(mode==antialias::Algorithm::Taa && hull) {
                         const auto name="rotation-"+std::to_string(frame);
                         std::ofstream raw(output/(name+".bgra"),std::ios::binary);
                         raw.write(reinterpret_cast<const char*>(capturedPixels.data()),capturedPixels.size()*4);
@@ -200,7 +197,7 @@ void CheckOutlineStability(MMDApp* app,const wchar_t* directory) {
                     unsigned(mode),maxMotion,antialias::AccumulatedSamples(app),unsigned(hull));
                 app->CameraYaw()=originalYaw;
             }
-            app->antialiasing.outlineHull=oldHull;
+            app->antialiasing.silhouetteHullEnabled=oldHull;
         }
     }
     FinishOutlinePresentation(app);

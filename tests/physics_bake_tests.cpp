@@ -25,8 +25,14 @@
 #include "mikumikustudio/ui_language.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/kinematic_bake.hpp"
+#include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/physics_backend.hpp"
+#include "mikumikustudio/pmx21.hpp"
+#include "mikumikustudio/scene_sampling.hpp"
 #include "../src/physics/playback_constraint.hpp"
+#include "../src/physics/mesh_hull_source.hpp"
 #include "../src/plugins/physics_solver_registry.hpp"
+#include "../src/window/physics_settings_controls.hpp"
 #endif
 #include <btBulletDynamicsCommon.h>
 #include <CommCtrl.h>
@@ -65,6 +71,31 @@ LRESULT CALLBACK WarningProgress(HWND window,UINT message,WPARAM wp,LPARAM lp){
 bool growCapacity=false;bool scenePhysicsDialog=false,scenePhysicsRun=false;
 bool inspectAllChannels=false,selectOnlyBeforePicker=true;
 void Check(bool ok,const char* name){if(!ok){++failures;std::printf("FAIL: %s\n",name);}}
+#if !MMD_ORIGINAL_PROFILE
+#include "physics_selector_wheel_checks.inc"
+const wchar_t* bakeWheelEngine = nullptr;
+int bakeWheelPages = 0;
+void InspectBakeWheel(HWND dialog) {
+    if (HWND engines = GetDlgItem(dialog, 146)) {
+        const auto index = SendMessageW(engines, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(bakeWheelEngine));
+        Check(index != CB_ERR, "registered offline solver is offered in the bake dialog");
+        if (index != CB_ERR) {
+            SendMessageW(engines, CB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(146, CBN_SELCHANGE), reinterpret_cast<LPARAM>(engines));
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(107, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(dialog, 107)));
+        }
+    } else if (HWND mode = GetDlgItem(dialog, 3710)) {
+        ++bakeWheelPages;
+        namespace controls = physics_settings_controls;
+        for (int id : {controls::Rate, controls::Erp, controls::Cfm, controls::Iterations})
+            CheckSelectorWheel(dialog, mode, id);
+        std::puts("advanced bake wheel: external enum, 4 sliders, 32 guarded messages and 4 release checks");
+    } else {
+        Check(false, "advanced bake dialog contains the external solver's enum");
+    }
+    EndDialog(dialog, IDCANCEL);
+}
+#endif
 template<class T>bool Equal(const std::vector<T>& a,const T* b){return !std::memcmp(a.data(),b,a.size()*sizeof(T));}
 void Capture(HWND window,const wchar_t* suffix){
     if(images.empty())return;RECT r{};GetClientRect(window,&r);RECT button{};GetWindowRect(GetDlgItem(window,IDOK),&button);MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&button),2);Check(button.bottom<=r.bottom&&button.right<=r.right,"dialog buttons fit client area");HDC source=GetDC(window),dc=CreateCompatibleDC(source);
@@ -118,6 +149,12 @@ LRESULT CALLBACK BakeStepHook(HWND window,UINT message,WPARAM wp,LPARAM lp){
 LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
     if(code>=0){const auto& m=*reinterpret_cast<CWPRETSTRUCT*>(lp);if(m.message==WM_INITDIALOG){
         wchar_t cls[32]{};GetClassNameW(m.hwnd,cls,32);
+#if !MMD_ORIGINAL_PROFILE
+        if (bakeWheelEngine && !wcscmp(cls, L"#32770")) {
+            InspectBakeWheel(m.hwnd);
+            return CallNextHookEx(nullptr,code,wp,lp);
+        }
+#endif
         if(loadingRigMotion&&!wcscmp(cls,L"#32770")){
             wchar_t message[512]{};GetDlgItemTextW(m.hwnd,65535,message,512);
             if(wcsstr(message,L"matching")&&wcsstr(message,L"Continue?")){
@@ -319,6 +356,11 @@ LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
 }
 LRESULT CALLBACK HideHook(int code,WPARAM wp,LPARAM lp){
     if(code==HCBT_CREATEWND){auto* cs=reinterpret_cast<CBT_CREATEWNDW*>(lp)->lpcs;if(!(cs->style&WS_CHILD))cs->style&=~WS_VISIBLE;}
+#if !MMD_ORIGINAL_PROFILE
+    // SetFocus on the still-hidden advanced page activates its dialog.
+    if (code == HCBT_ACTIVATE && bakeWheelEngine && GetDlgItem(reinterpret_cast<HWND>(wp),3710))
+        return CallNextHookEx(nullptr,code,wp,lp);
+#endif
     if(code==HCBT_ACTIVATE)return 1;return CallNextHookEx(nullptr,code,wp,lp);
 }
 struct Fixture {
@@ -333,6 +375,9 @@ struct Fixture {
     ~Fixture(){bone_scale::Forget(raw());for(auto& ring:model->undoRings)for(auto& slot:ring.slots){mikumikustudio::undo_storage::Free(slot.bonePose);mikumikustudio::undo_storage::Free(slot.auxiliaryPose);}}
     unsigned char* raw(){return reinterpret_cast<unsigned char*>(model.get());}
 };
+#if !MMD_ORIGINAL_PROFILE
+#include "offline_pmx_joint_checks.inc"
+#endif
 void TraceFrameStep() {
     Fixture fixture;
     mdl::BoneOrderEntry order{};
@@ -411,6 +456,7 @@ void TraceFrameStep() {
     world.removeRigidBody(&body);
 }
 
+bool SameResults(const bake::Result& first,const bake::Result& second);
 void ScenePhysicsUnit(){
     Fixture a,b;auto app=std::make_unique<MMDApp>();std::memset(&app->state,0,sizeof app->state);
     app->ModelSlot(0)=a.raw();app->ModelSlot(1)=b.raw();app->SelectedModelSlot()=0;app->state.optflag[0]=1;
@@ -454,14 +500,27 @@ void ScenePhysicsUnit(){
         a.model->rigidTable=linked.data();a.model->rigidCount=2;
         a.model->jointTable=&record;a.model->jointCount=1;
         b.model->rigidTable=nullptr;b.model->rigidCount=0;
-        struct Calls {int worlds=0;int steps=0;} calls;
-        const MmsPhysicsSolverV1 provider{{sizeof(provider),1,0},MMS_PHYSICS_CAP_SPHERE|MMS_PHYSICS_CAP_SPRING_6DOF,&calls,
+        mdl::PmdVertex vertex{};
+        a.model->vertexCount=1;
+        a.model->rawVertices=&vertex;
+        struct Calls {
+            int worlds=0,steps=0;
+            bool sawHull=false;
+            std::weak_ptr<const mesh_hull_source::PrecomputedModel> hull;
+        } calls;
+        const MmsPhysicsSolverV1 provider{{sizeof(provider),1,0},MMS_PHYSICS_CAP_SPHERE|MMS_PHYSICS_CAP_SPRING_6DOF|MMS_PHYSICS_CAP_MESH_HULLS,&calls,
             [](void* user,const MmsPhysicsSceneV1* scene,MmsPhysicsWorld* out)->MmsResult {
                 if(scene->bodyCount!=2||scene->jointCount!=1)return MMS_E_ARGUMENT;
                 const auto& joint=scene->joints[0];
                 if(!joint.disableLinkedCollision||!joint.springEnabled[0]||joint.stiffness[0]!=18.f||joint.damping[0]!=.7f)
                     return MMS_E_ARGUMENT;
-                ++static_cast<Calls*>(user)->worlds;
+                auto& state=*static_cast<Calls*>(user);
+                ++state.worlds;
+                const auto& published=mesh_hull_source::Published();
+                if(!published.empty()) {
+                    state.hull=published.front().precomputed;
+                    state.sawHull=!state.hull.expired();
+                }
                 *out=reinterpret_cast<MmsPhysicsWorld>(user);
                 return MMS_OK;
             },[](void* user,MmsPhysicsWorld,const MmsPhysicsStepV1* step)->MmsResult {
@@ -477,6 +536,42 @@ void ScenePhysicsUnit(){
         const auto baked=bake::Compute(*app,request);
         Check(baked.error==bake::Error::None&&calls.worlds==1&&calls.steps==10,
               "physics bake runs all substeps with the selected provider and cloned PMX joint");
+        Check(calls.sawHull && calls.hull.expired(), "temporary hull cache drops the completed bake model");
+        {
+            auto* ownedKeys = mdl::KeyPoolCreate<mdl::DisplayKey>();
+            ownedKeys[0] = a.displayKeys[0];
+            a.model->displayKeys = ownedKeys;
+            physics_solver::SelectBuiltIn();
+            physics_backend::SetModelSolver(mdl::KeyPoolIdentity(ownedKeys), handle);
+            calls.sawHull = false;
+            calls.steps = 0;
+            const auto routed = bake::Compute(*app, request);
+            Check(routed.error == bake::Error::None && calls.steps == 10 && calls.sawHull,
+                  "the isolated bake routes the copied model to its own solver with hulls");
+            Check(calls.hull.expired(), "temporary hull cache drops the per-model bake copy");
+            physics_backend::ClearModelSolvers();
+            a.model->displayKeys = a.displayKeys.data();
+            mdl::KeyPoolDestroy(ownedKeys);
+            Check(physics_solver::SelectFromHost(handle) == MMS_OK, "restore global bake provider");
+        }
+        for (int rate : {15, 50}) {
+            request.settings.baseRateHz = rate;
+            auto interpolated = bake::Compute(*app, request);
+            const auto first = std::find_if(interpolated.changes.begin(), interpolated.changes.end(),
+                [](const auto& change) { return change.key.frame == 1; });
+            Check(interpolated.error == bake::Error::None && first != interpolated.changes.end() &&
+                  std::abs(first->key.position[1] - .25f * rate / 30.f) < 1e-5f,
+                  "dynamic bone samples between fixed steps at the exact authored frame");
+        }
+        request.settings.baseRateHz = 6000;
+        calls.steps = 0;
+        calls.sawHull = false;
+        const auto cancelled = bake::Compute(*app, request, [](int frame, int) { return frame < 1; });
+        Check(cancelled.error == bake::Error::Cancelled && cancelled.changes.empty() &&
+              calls.steps > 0 && calls.steps < 200, "high rate bake can cancel during one output frame");
+        Check(calls.sawHull && calls.hull.expired(), "temporary hull cache drops the cancelled bake model");
+        a.model->vertexCount=0;
+        a.model->rawVertices=nullptr;
         Check(physics_solver::RevokeOwner(&calls),"remove the bake test provider");
         {
             struct BakeableProbe {
@@ -567,6 +662,17 @@ void ScenePhysicsUnit(){
                   "isolated bake engine override preserves the live viewport's active physics solver");
             Check(bakeable.applyCount >= 2,
                   "custom bake engine settings are applied before bake and restored afterwards");
+            const int priorPages = bakeWheelPages, priorApplies = bakeable.applyCount;
+            for (const auto& choice : bakeChoices) {
+                if (choice.handle != bakeableHandle) continue;
+                bakeWheelEngine = choice.name.c_str();
+                bake::HandleCommand(app.get(), bake::kBakePhysicsMenuCommand);
+                bakeWheelEngine = nullptr;
+                break;
+            }
+            Check(bakeWheelPages == priorPages + 1 && bakeable.applyCount == priorApplies &&
+                  physics_solver::Active() == realtimeHandle,
+                  "cancelling the advanced page preserves the external solver settings and live solver");
             Check(physics_solver::RevokeOwner(&bakeable) && physics_solver::RevokeOwner(&realtimeOnly),
                   "unregister test bake solvers");
         }
@@ -584,6 +690,27 @@ void ScenePhysicsUnit(){
     std::printf("scene physics: error=%d models=%zu steps=%llu time_ms=%llu\n",int(scene.error),scene.models.size(),scene.simulationSteps,GetTickCount64()-start);
     Check(scene.error==bake::Error::None&&scene.models.size()==2,"scene bake collects both dynamic models on camera page");
     Check(scene.simulationSteps==10,"scene bake advances one shared world rather than one world per model");
+    {
+        auto windy=request;
+        windy.lastFrame=30;
+        const auto calm=bake::Compute(*app,windy);
+        const auto seed=app->PlaybackPhysicsClock().windSeed;
+        const auto timer=app->state.gravityNoiseTimer;
+        app->GravityNoiseEnabled()=1;
+        app->GravityNoise()=3;
+        const auto shortWind=bake::ComputeScene(*app,request);
+        Check(shortWind.error==bake::Error::None && shortWind.models.size()==2 && scene.models.size()==2 &&
+              SameResults(scene.models[0].result,shortWind.models[0].result),
+              "before the first wind event bake uses ordinary gravity");
+        const auto wind=bake::Compute(*app,windy);
+        Check(wind.error==bake::Error::None && calm.error==bake::Error::None &&
+              !SameResults(wind,calm) && SameResults(wind,bake::Compute(*app,windy)),
+              "wind begins after the threshold and repeats deterministically");
+        Check(app->PlaybackPhysicsClock().windSeed==seed && app->state.gravityNoiseTimer==timer,
+              "bake wind never consumes the live clock");
+        app->GravityNoiseEnabled()=0;
+        app->GravityNoise()=0;
+    }
     for(int rate:{15,75,120,960}) {
         request.settings.baseRateHz=rate;
         auto timed=bake::ComputeScene(*app,request);
@@ -1355,6 +1482,12 @@ void FreeCurveCopyBake(){
     mdl::BoneKey midpoint{},last{};
     Check(sample(2,midpoint)&&std::abs(midpoint.position[1]-4.f)<1e-4f,"bake output preserves free-curve overshoot instead of native endpoint interpolation");
     Check(sample(4,last)&&std::abs(last.position[0]-40.f)<1e-4f,"bake output uses the privately reconciled native edit");
+    request.settings.baseRateHz=50;
+    const auto fractional=bake::Compute(*app,request);
+    const auto middle=std::find_if(fractional.changes.begin(),fractional.changes.end(),
+        [](const auto& change){return change.key.frame==2;});
+    Check(fractional.error==bake::Error::None&&middle!=fractional.changes.end()&&
+          std::abs(middle->key.position[1]-4.f)<1e-4f,"50 Hz bake samples the authored curve at frame two");
     unchanged();
 }
 #endif
@@ -1921,6 +2054,7 @@ int wmain(int argc,wchar_t** argv){
     else if(argc==2&&!wcscmp(argv[1],L"--select-all"))AllChannelPicker();
     else if(argc==2&&!wcscmp(argv[1],L"--scene-physics")){
 #if !MMD_ORIGINAL_PROFILE
+        OfflinePmxJointChecks();
         FreeCurveCopyBake();
 #endif
         ScenePhysicsUnit();

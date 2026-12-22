@@ -1,11 +1,15 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
+#include "../../src/plugins/history_runtime.hpp"
 #include "../../src/legacy_mmhack/tests/device_probe_base.hpp"
 #include <MinHook.h>
 #include <algorithm>
 #include <atomic>
 #include <array>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -19,6 +23,7 @@ constexpr UINT kQueueProbe = WM_USER + 0x72, kQueueRewritten = WM_USER + 0x73;
 constexpr UINT kObserverProbe = WM_USER + 0x74;
 std::vector<int> events;
 HRESULT observedResult;
+const void* resetParameters;
 const void* observedParameters;
 const void* createdDevice;
 const void* peerObject;
@@ -107,6 +112,9 @@ struct StartupMessages {
     inline static StartupMessages* active = nullptr;
     HWND owner;
     const wchar_t* expected = nullptr;
+    const unsigned char language;
+    const bool duplicate;
+    const bool mixed;
     unsigned count = 0;
     bool unexpected = false;
     using SetHook = HHOOK(WINAPI*)(int, HOOKPROC, HINSTANCE, DWORD);
@@ -115,6 +123,9 @@ struct StartupMessages {
     inline static SetHook originalSetHook = nullptr;
     inline static Unhook originalUnhook = nullptr;
     inline static NextHook originalNextHook = nullptr;
+    static constexpr std::array<int, 5> observerHooks{WH_CALLWNDPROC, WH_MSGFILTER, WH_MOUSE, WH_GETMESSAGE, WH_KEYBOARD};
+    std::array<unsigned, observerHooks.size()> installations{};
+    std::array<HHOOK, observerHooks.size()> installed{};
     HHOOK mouseHook = nullptr, keyboardHook = nullptr;
     HOOKPROC mouseProc = nullptr, keyboardProc = nullptr;
     bool inputProbe = false;
@@ -124,10 +135,20 @@ struct StartupMessages {
     LPARAM nextLp = 0;
     static constexpr LRESULT nextResult = LRESULT(0x123456789abLL);
 
-    StartupMessages(HWND window, const std::wstring& mode) : owner(window) {
-        if (mode == L"unsupported") expected = L"unsupported legacy MMDPlugin profile";
-        if (mode == L"wrong-version") expected = L"version does not match";
-        if (mode == L"create-null") expected = L"factory refused the host";
+    StartupMessages(HWND window, const std::wstring& mode) : owner(window),
+        language(mode == L"duplicate-ja" ? kUiJapanese : mode == L"duplicate-en" ? kUiEnglish : kUiChinese),
+        duplicate(mode == L"duplicate-zh" || mode == L"duplicate-en" || mode == L"duplicate-ja" || mode == L"invalid-manifest"),
+        mixed(mode == L"invalid-manifest") {
+        if (duplicate) {
+            constexpr const wchar_t* reasons[] = {
+                L"同じ ID のプラグインが複数あります。インストール先を 1 つだけ残してください。",
+                L"duplicate plugin identity; select one installed copy",
+                L"检测到多个同 ID 的插件，请只保留一个安装副本。"};
+            expected = reasons[language];
+        }
+        if (mode == L"unsupported") expected = L"不支持此旧版 MMDPlugin 配置。";
+        if (mode == L"wrong-version") expected = L"旧版 MMDPlugin 的版本与所选配置的创建和销毁函数不匹配。";
+        if (mode == L"create-null") expected = L"旧版 MMDPlugin 拒绝创建插件实例。";
         if (mode == L"create-throw") expected = L"reset factory fixture";
         Check(MH_Initialize() == MH_OK, "initialize test-local notification hook");
         active = this;
@@ -156,17 +177,33 @@ struct StartupMessages {
     }
     static HHOOK WINAPI InstallHook(int kind, HOOKPROC proc, HINSTANCE module, DWORD thread) {
         const auto result = originalSetHook(kind, proc, module, thread);
-        if (kind == WH_MOUSE || kind == WH_KEYBOARD) {
+        const auto hook = std::find(observerHooks.begin(), observerHooks.end(), kind);
+        if (hook != observerHooks.end() && proc != FilterTail) {
             auto& self = *active;
-            self.unexpected |= module != nullptr || thread != GetCurrentThreadId();
+            self.unexpected |= !result || module != nullptr || thread != GetCurrentThreadId();
+            const auto index = static_cast<size_t>(hook - observerHooks.begin());
+            if (result) {
+                self.unexpected |= self.installed[index] != nullptr;
+                ++self.installations[index];
+                self.installed[index] = result;
+            }
             if (kind == WH_MOUSE) { self.mouseHook = result; self.mouseProc = proc; }
-            else { self.keyboardHook = result; self.keyboardProc = proc; }
+            if (kind == WH_KEYBOARD) { self.keyboardHook = result; self.keyboardProc = proc; }
         }
         return result;
+    }
+    void VerifyObserverHooks(unsigned expectedCount) const {
+        for (size_t i = 0; i < installations.size(); ++i) {
+            if (installations[i] != expectedCount)
+                throw std::runtime_error("observer hook " + std::to_string(observerHooks[i]) + " installed " +
+                    std::to_string(installations[i]) + " times, expected " + std::to_string(expectedCount));
+        }
     }
     static BOOL WINAPI RemoveHook(HHOOK hook) {
         const auto result = originalUnhook(hook);
         if (result) {
+            for (auto& live : active->installed)
+                if (live == hook) live = nullptr;
             if (active->mouseHook == hook) active->mouseHook = nullptr;
             if (active->keyboardHook == hook) active->keyboardHook = nullptr;
         }
@@ -191,9 +228,24 @@ struct StartupMessages {
     static int WINAPI Observe(HWND owner, LPCWSTR text, LPCWSTR title, UINT flags) {
         auto& self = *active;
         ++self.count;
+        constexpr const wchar_t* titles[] = {L"MMDFacade：旧プラグインの読み込みに失敗しました",
+            L"MMDFacade: Failed to load legacy plugin", L"MMDFacade：旧插件加载失败"};
         self.unexpected |= !self.expected || owner != self.owner || !text || !title ||
-            wcscmp(title, L"MMDFacade：旧插件加载失败") != 0 || flags != (MB_OK | MB_ICONERROR) ||
-            (self.expected && text && !wcsstr(text, self.expected));
+            wcscmp(title, titles[self.language]) != 0 || flags != (MB_OK | MB_ICONERROR) ||
+            !wcsstr(text, self.expected);
+        if (text && self.duplicate) {
+            const auto* id = wcsstr(text, L"io.github.mmd-next.bullet3-mms");
+            const auto* reason = wcsstr(text, self.expected);
+            self.unexpected |= !id || !reason || wcsstr(id + 1, L"io.github.mmd-next.bullet3-mms") ||
+                wcsstr(reason + 1, self.expected);
+            if (self.mixed)
+                self.unexpected |= !wcsstr(text, L"坏插件_日本語😀\\plugin.json") ||
+                    !wcsstr(text, L"不支持此旧版 MMDPlugin 配置。");
+        }
+        if (text && self.language != kUiEnglish)
+            for (const auto* raw : {L"duplicate plugin identity", L"unsupported legacy MMDPlugin profile",
+                                    L"version does not match", L"factory refused the host"})
+                self.unexpected |= wcsstr(text, raw) != nullptr;
         return IDOK;
     }
     void Verify() const {
@@ -204,6 +256,7 @@ struct StartupMessages {
 extern "C" __declspec(dllexport) void __cdecl MMSFacadeTestEvent(int value, HRESULT result, const void* pointer) {
     events.push_back(value);
     if (value == 20) createdDevice = pointer;
+    if (value == 21) resetParameters = pointer;
     if (value == 22) { observedResult = result; observedParameters = pointer; }
     if (value == 21 && stopInReset) legacy_mmd_plugin::Stop();
     if (value >= 100 && value <= 103) resetObservations.push_back({value, result, pointer});
@@ -251,6 +304,18 @@ int wmain(int argc, wchar_t** argv) {
     try {
         const std::wstring mode = argc > 1 ? argv[1] : L"enabled";
         const bool resetHasPost = argc < 3 || std::wstring(argv[2]) != L"1";
+        const bool privateDesktop = argc > 3;
+        if (privateDesktop) {
+            Check(argc == 5 && std::wstring(argv[3]) == L"--expect-private-desktop",
+                  "invalid private desktop arguments");
+            const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+            wchar_t name[256]{};
+            BOOL receivesInput = TRUE;
+            Check(desktop && GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), nullptr) &&
+                  GetUserObjectInformationW(desktop, UOI_IO, &receivesInput, sizeof(receivesInput), nullptr) &&
+                  !receivesInput && std::wstring(name) == argv[4], "verify requested non-input desktop");
+            std::printf("Verified non-input desktop: %ls\n", name);
+        }
         WNDCLASSW windowClass{};
         windowClass.lpfnWndProc = TestWindowProc;
         windowClass.hInstance = GetModuleHandleW(nullptr);
@@ -263,18 +328,49 @@ int wmain(int argc, wchar_t** argv) {
         Check(filterTail != nullptr, "install downstream filter chain probe");
         StartupMessages messages(window, mode);
         app = std::make_unique<MMDApp>();
+        std::memset(&app->state, 0, sizeof(app->state));
+        app->EnglishUI() = messages.language;
         renderer = std::make_unique<D3DRenderer>();
         app->MainWindow() = window;
         app->Renderer() = renderer.get();
         renderer->device = &device;
+        // The merged Facade attaches to the ordinary host's service manager.
+        app->WindowLayoutReady() = 1;
+        plugins::Initialize(app.get());
+        Check(plugins::NativeHistory(app.get()) != nullptr, "initialize native services for callback tests");
         const auto getHostWindow = reinterpret_cast<HWND(__cdecl*)()>(GetProcAddress(GetModuleHandleW(nullptr), "MMSLegacyMmdGetWindow"));
         const auto findPlugin = reinterpret_cast<void*(__cdecl*)(const char*)>(GetProcAddress(GetModuleHandleW(nullptr), "MMSLegacyMmdFindPlugin"));
         Check(findPlugin && !findPlugin("ABI 3 regression observer"), "no object before host start");
         Check(getHostWindow && !getHostWindow(), "window unavailable before legacy host start");
         legacy_mmd_plugin::Start(app.get());
         messages.Verify();
-        if (mode == L"disabled" || mode == L"unsupported" || mode == L"wrong-version") {
+        const bool rejected = mode == L"disabled" || mode == L"unsupported" || mode == L"wrong-version";
+        if (!rejected && !messages.duplicate && mode != L"device-only") messages.VerifyObserverHooks(1);
+        if (mode == L"device-only") {
+            Check(events == std::vector<int>{20} && createdDevice == &device && getHostWindow() == window &&
+                  GetModuleHandleW(L"reset.dll") && !GetModuleHandleW(L"observer.dll"),
+                  "device-only factory borrows the host device without an observer");
+            const auto order = resetHasPost ? std::vector<int>{21, 25, 22} : std::vector<int>{21, 25};
+            for (const HRESULT result : std::array<HRESULT, 2>{S_OK, D3DERR_DEVICELOST}) {
+                events.clear();
+                D3DPRESENT_PARAMETERS parameters{};
+                device.result = result;
+                Check(legacy_mmd_plugin::ResetDevice(&device, &parameters) == result && events == order &&
+                      resetParameters == &parameters && (!resetHasPost ||
+                      (observedParameters == &parameters && observedResult == result)),
+                      "device-only Reset preserves callback order, parameters and native result");
+            }
+            events.clear();
+            legacy_mmd_plugin::Stop();
+            Check(events == std::vector<int>{23} && !getHostWindow() && !GetModuleHandleW(L"reset.dll"),
+                  "device-only stop destroys and unloads the client once");
+        } else if (rejected) {
             Check(events.empty(), "rejected/disabled package executed a factory");
+            legacy_mmd_plugin::Stop();
+        } else if (messages.duplicate) {
+            messages.VerifyObserverHooks(0);
+            Check(GetModuleHandleW(L"reset.dll") && !GetModuleHandleW(L"observer.dll"),
+                  "duplicate identical copies keep only the first client");
             legacy_mmd_plugin::Stop();
         } else if (mode == L"create-null" || mode == L"create-throw") {
             Check(!Count(20) && !Count(23) && !GetModuleHandleW(L"reset.dll"),
@@ -546,7 +642,8 @@ int wmain(int argc, wchar_t** argv) {
                   "retrieval hook removed after stop");
             Check(events.size() == stoppedCount, "observer called after stop");
             Check(!GetModuleHandleW(L"reset.dll") && !GetModuleHandleW(L"observer.dll") &&
-                !GetModuleHandleW(L"MMDFacade.dll") && !GetModuleHandleW(L"MMDPlugin.dll"), "DLLs did not unload");
+                !GetModuleHandleW(L"MMDPlugin.dll"), "legacy DLLs did not unload");
+            Check(GetModuleHandleW(L"MMDFacade.dll") == facade, "native services retain the shared Facade");
             if (mode == L"enabled" || mode == L"array") {
                 for (int method = 0; method < 5; ++method) {
                     events.clear(); legacy_mmd_plugin::Start(app.get()); messages.Verify(); events.clear();
@@ -617,7 +714,7 @@ int wmain(int argc, wchar_t** argv) {
                     events.clear(); messages.count = 0;
                     const bool startFailure = wcscmp(flag, L"MMDFACADE_TEST_PEER_THROW") == 0;
                     const bool nullArray = wcscmp(flag, L"MMDFACADE_TEST_ARRAY_NULL") == 0;
-                    messages.expected = startFailure ? L"start callback failed" : L"invalid object array";
+                    messages.expected = startFailure ? L"插件启动回调失败。" : L"旧版 MMDPlugin 返回了无效的对象数组。";
                     SetEnvironmentVariableW(flag, L"1");
                     legacy_mmd_plugin::Start(app.get());
                     SetEnvironmentVariableW(flag, nullptr);
@@ -652,14 +749,28 @@ int wmain(int argc, wchar_t** argv) {
                 mode == L"queue-stop" || mode == L"queue-throw" || mode == L"filter-stop" || mode == L"filter-throw" ||
                 mode == L"mouse-stop" || mode == L"mouse-throw" || mode == L"key-stop" || mode == L"key-throw" ||
                 mode == L"nested-stop" || mode == L"nested-throw" || mode == L"cwp-stop" || mode == L"cwp-throw") {
-                d3d = Direct3DCreate9(D3D_SDK_VERSION);
-                Check(d3d != nullptr, "Direct3DCreate9");
                 parameters = {};
                 parameters.Windowed = TRUE;
                 parameters.SwapEffect = D3DSWAPEFFECT_DISCARD;
                 parameters.hDeviceWindow = window;
-                Check(SUCCEEDED(d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
-                    D3DCREATE_SOFTWARE_VERTEXPROCESSING, &parameters, &real)), "real D3D9 device creation");
+                if (privateDesktop) {
+                    IDirect3D9Ex* extended = nullptr;
+                    Check(SUCCEEDED(Direct3DCreate9Ex(D3D_SDK_VERSION, &extended)), "Direct3DCreate9Ex");
+                    d3d = extended;
+                    parameters.BackBufferWidth = 320;
+                    parameters.BackBufferHeight = 240;
+                    parameters.BackBufferFormat = D3DFMT_A8R8G8B8;
+                    parameters.BackBufferCount = 1;
+                    IDirect3DDevice9Ex* deviceEx = nullptr;
+                    Check(SUCCEEDED(extended->CreateDeviceEx(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
+                        D3DCREATE_SOFTWARE_VERTEXPROCESSING, &parameters, nullptr, &deviceEx)), "real D3D9Ex device creation");
+                    real = deviceEx;
+                } else {
+                    d3d = Direct3DCreate9(D3D_SDK_VERSION);
+                    Check(d3d != nullptr, "Direct3DCreate9");
+                    Check(SUCCEEDED(d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window,
+                        D3DCREATE_SOFTWARE_VERTEXPROCESSING, &parameters, &real)), "real D3D9 device creation");
+                }
                 renderer->device = real;
                 events.clear();
                 legacy_mmd_plugin::Start(app.get());
@@ -740,6 +851,15 @@ int wmain(int argc, wchar_t** argv) {
                     if (stopInInput) Check(!getHostWindow() && !messages.mouseHook && !messages.keyboardHook && Count(76) == 1 &&
                         std::find(events.begin(), events.end(), 76) < std::find(events.begin(), events.end(), 33),
                         "input callback returns before deferred host stop and hook removal");
+                    if (!stopInInput) {
+                        Check(getHostWindow() == window && GetModuleHandleW(L"reset.dll") &&
+                              std::none_of(messages.installed.begin(), messages.installed.end(), [](HHOOK h) { return h; }),
+                              "last observer failure removes all five hooks and keeps the device client");
+                        events.clear();
+                        const auto order = resetHasPost ? std::vector<int>{21, 22} : std::vector<int>{21};
+                        Check(SUCCEEDED(legacy_mmd_plugin::ResetDevice(real, &parameters)) && events == order,
+                              "device callbacks survive the last observer failure");
+                    }
                     stopInInput = false;
                 }
                 if (mode == L"nested-stop" || mode == L"nested-throw") {
@@ -769,6 +889,12 @@ int wmain(int argc, wchar_t** argv) {
                 d3d->Release(); d3d = nullptr;
             }
         }
+        plugins::Shutdown();
+        Check(!GetModuleHandleW(L"MMDFacade.dll"), "release Facade on native service shutdown");
+        if (mode == L"device-only") {
+            messages.VerifyObserverHooks(0);
+            std::printf("PASS device-only ABI %d without observer hooks\n", resetHasPost ? 2 : 1);
+        }
         renderer->device = nullptr;
         app->Renderer() = nullptr;
         app->MainWindow() = nullptr;
@@ -779,6 +905,7 @@ int wmain(int argc, wchar_t** argv) {
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL %s\n", error.what());
         legacy_mmd_plugin::Stop();
+        plugins::Shutdown();
         if (renderer) renderer->device = nullptr;
         if (app) { app->Renderer() = nullptr; app->MainWindow() = nullptr; }
         if (real) real->Release();

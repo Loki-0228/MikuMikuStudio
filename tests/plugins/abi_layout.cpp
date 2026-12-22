@@ -1,5 +1,19 @@
 #include <mms/display_names.h>
+#include <mms/bone_motion_curve.h>
+#include <mms/bone_curve_edit.h>
 #include <type_traits>
+static_assert(std::is_trivially_copyable_v<MmsBoneCurveHandleV1> &&
+    offsetof(MmsBoneCurveHandleV1, model) == 8 && offsetof(MmsBoneCurveHandleV1, axis) == 48 &&
+    offsetof(MmsBoneCurvePreviewV1, last) == 80 &&
+    std::is_same_v<decltype(MmsBoneCurveEditApiV1::stage),
+        MmsResult(MMS_CALL*)(void*, MmsHandle, MmsHandle, const MmsBoneCurveHandleV1*)>);
+static_assert(std::is_trivially_copyable_v<MmsBoneCurvePageV1> &&
+    offsetof(MmsBoneCurveInfoV1, bone) == 8 && offsetof(MmsBoneCurveInfoV1, flags) == 24 &&
+    offsetof(MmsBoneCurvePageV1, firstKey) == 28 && offsetof(MmsBoneCurvePageV1, totalKeys) == 36 &&
+    offsetof(MmsBoneCurveKeyV1, inSlope) == 24 && offsetof(MmsBoneCurveKeyV1, inWeight) == 40);
+static_assert(std::is_trivially_copyable_v<MmsSignedBoneValuesV1> &&
+    offsetof(MmsSignedBoneValuesV1, frame) == 28 && offsetof(MmsSignedBoneValuesV1, activeAxes) == 36 &&
+    offsetof(MmsSignedBoneValueAxisV1, startValue) == 8 && offsetof(MmsSignedBoneValueAxisV1, inWeight) == 40);
 static_assert(std::is_same_v<decltype(MmsSceneApiV1::readName),
     MmsResult (MMS_CALL *)(void*, const MmsSceneNameQueryV1*, MmsSceneNameInfoV1*, char*, uint64_t)>);
 #include <mms/surface.h>
@@ -19,6 +33,23 @@ static_assert(sizeof(MmsPlaybackProjectMeshCacheRequestV1) == 64 && offsetof(Mms
 static_assert(sizeof(MmsAccessoryProjectMeshCacheRequestV1) == 64 && offsetof(MmsAccessoryProjectMeshCacheRequestV1, maxWorkspaceBytes) == 56);
 #include <mms/physics_simulation.h>
 #include <mms/dx12_viewport.h>
+#include <mms/dx12_deformer.h>
+static_assert(std::is_standard_layout_v<MmsDx12DeformerConstantsV1> &&
+    std::is_trivially_copyable_v<MmsDx12DeformerConstantsV1> &&
+    std::is_same_v<decltype(MmsDx12DeformerConstantsV1::cpu), void*> &&
+    std::is_same_v<decltype(MmsDx12DeformerConstantsV1::gpu), uint64_t> &&
+    MMS_DX12_DEFORMER_CONSTANT_BYTES == D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16);
+static_assert(std::is_standard_layout_v<MmsDx12DeformerSkinningV1> &&
+    std::is_trivially_copyable_v<MmsDx12DeformerSkinningV1> &&
+    std::is_same_v<decltype(MmsDx12DeformerSkinningV1::vertices), ID3D12Resource*> &&
+    offsetof(MmsDx12DeformerSkinningV1, boneCount) == 52 &&
+    offsetof(MmsDx12DeformerSkinningV1, reserved) == 76);
+static_assert(std::is_standard_layout_v<MmsDx12DeformerMaterialsV1> &&
+    std::is_trivially_copyable_v<MmsDx12DeformerMaterialsV1> &&
+    std::is_same_v<decltype(MmsDx12DeformerMaterialsV1::indices), const uint32_t*> &&
+    std::is_same_v<decltype(MmsDx12DeformerMaterialsV1::materials), const MmsDx12DeformerMaterialRangeV1*>);
+static_assert(offsetof(MmsDx12DeformerFrameV1, queryData) == 136 &&
+    offsetof(MmsDx12DeformerMaterialsV1, materialCount) == 12);
 static_assert(std::is_standard_layout_v<MmsDx12FrameGravityDataV1> &&
     std::is_trivially_copyable_v<MmsDx12FrameGravityDataV1> && sizeof(MmsDx12FrameGravityDataV1) == 48);
 static_assert(MMS_DX12_FRAME_GRAVITY_WORLD == 1 && MMS_DX12_FRAME_GRAVITY_SETTINGS == 2);
@@ -65,6 +96,8 @@ static_assert(std::is_same_v<decltype(MmsDx12DepthTransferApiV1::readPolicy),
 static_assert(MMS_DX12_DEPTH_TRANSFER_UNKNOWN == 0 && MMS_DX12_DEPTH_TRANSFER_COPY_SAMPLE == 1 &&
     MMS_DX12_DEPTH_TRANSFER_KEEP == 2 && MMS_DX12_DEPTH_TRANSFER_UNSUPPORTED == 3 &&
     MMS_DX12_DEPTH_TRANSFER_AVERAGE == 4 && MMS_DX12_DEPTH_TRANSFER_MIN == 5 && MMS_DX12_DEPTH_TRANSFER_MAX == 6);
+static_assert(std::is_same_v<decltype(MmsDx12ViewportFrameV1::recordSceneView),
+    MmsResult (MMS_CALL *)(void*, const MmsDx12SceneViewV1*, MmsDx12FrameLayerV1*)>);
 static_assert(offsetof(MmsDx12ViewportFrameV1, rasterFlags) == offsetof(MmsDx12ViewportFrameV1, reserved2) &&
     sizeof(MmsDx12ViewportFrameV1::rasterFlags) == sizeof(uint32_t) &&
     MMS_DX12_RASTER_MULTISAMPLE_TARGETS == 1 && MMS_DX12_RASTER_SRGB_RESOLVE == 2 &&
@@ -188,11 +221,14 @@ static_assert(offsetof(MmsUiLayoutSessionInfoV1, revision) == 8, "session revisi
 static_assert(std::is_standard_layout<MmsUiLayoutSessionApiV1>::value, "session standard layout");
 #include <mms/scene.h>
 #include <mms/storage.h>
-static_assert(sizeof(MmsSceneQueryV1) == 80 && sizeof(MmsSnapshotV1) == 40 && sizeof(MmsSceneApiV1) == 104 &&
+static_assert(sizeof(MmsSceneQueryV1) == 80 && sizeof(MmsSnapshotV1) == 40 && sizeof(MmsSceneApiV1) == 112 &&
     offsetof(MmsSceneApiV1, acquireTextureImage) == 48 && offsetof(MmsSceneApiV1, readEditorFlags) == 56 &&
     offsetof(MmsSceneApiV1, describeLiveObjects) == 64 && offsetof(MmsSceneApiV1, readLiveObjects) == 72 &&
     offsetof(MmsSceneApiV1, readAccessoryAttachment) == 80 && offsetof(MmsSceneApiV1, readName) == 88 &&
-    offsetof(MmsSceneApiV1, readSourcePath) == 96,
+    offsetof(MmsSceneApiV1, readSourcePath) == 96 && offsetof(MmsSceneApiV1, queryRevisions) == 104 &&
+    sizeof(MmsSceneRevisionsV1) == 88 && offsetof(MmsSceneRevisionsV1, observedChannels) == 8 &&
+    offsetof(MmsSceneRevisionsV1, dirtyChannels) == 16 && offsetof(MmsSceneRevisionsV1, structureRevision) == 24 &&
+    offsetof(MmsSceneRevisionsV1, topologyRevision) == 56 && offsetof(MmsSceneRevisionsV1, textureRevision) == 80,
     "unified scene 1.0 layout");
 static_assert(sizeof(MmsSceneEditorFlagsV1) == 24 && offsetof(MmsSceneEditorFlagsV1, known) == 8 &&
     offsetof(MmsSceneEditorFlagsV1, enabled) == 16);
@@ -245,6 +281,10 @@ static_assert(sizeof(MmsTriangleV1) == 32 && sizeof(MmsMeshV1) == 80, "mesh layo
 static_assert(sizeof(MmsWeightV1) == 120 && sizeof(MmsBindingV1) == 104, "binding layout");
 static_assert(sizeof(MmsMaterialV1) == 272 && sizeof(MmsTextureV1) == 64, "material layout");
 static_assert(sizeof(MmsMorphV1) == 96 && sizeof(MmsRigidV1) == 296 && sizeof(MmsJointV1) == 336 && sizeof(MmsShapeV1) == 136, "definition layout");
+static_assert(MMS_MORPH_FLIP == 9 && MMS_MORPH_IMPULSE == 10 && sizeof(MmsMorphFlipElementV1) == 24 && offsetof(MmsMorphFlipElementV1, weight) == 16 &&
+    sizeof(MmsMorphImpulseElementV1) == 48 && offsetof(MmsMorphImpulseElementV1, local) == 16 &&
+    offsetof(MmsMorphImpulseElementV1, velocity) == 24 && offsetof(MmsMorphImpulseElementV1, torque) == 36,
+    "PMX 2.1 morph element layout");
 static_assert(sizeof(MmsMorphGroupElementV1) == 24 && sizeof(MmsMorphVertexElementV1) == 32 && sizeof(MmsMorphBoneElementV1) == 48 && sizeof(MmsMorphUvElementV1) == 32 && sizeof(MmsMorphMaterialElementV1) == 136, "morph element layout");
 #include <type_traits>
 static_assert(std::is_standard_layout<MmsPluginApiV1>::value, "standard layout");
@@ -432,7 +472,7 @@ static_assert(sizeof(MmsAccessoryMotionSourceInfoV1) == 72 && sizeof(MmsAccessor
     sizeof(MmsAccessoryCurveReplaceV1) == 32 && sizeof(MmsPositiveAccessoryCurvesV1) == 64 &&
     sizeof(MmsAccessoryTailInfoV1) == 16 && sizeof(MmsAccessoryTailEditV1) == 64);
 static_assert(sizeof(MmsEvaluationImpulseV1) == 44 && offsetof(MmsEvaluationImpulseV1, linearImpulse) == 20);
-static_assert(sizeof(MmsEvaluationApiV1) == 800 && std::is_standard_layout_v<MmsEvaluationApiV1> &&
+static_assert(sizeof(MmsEvaluationApiV1) == 848 && std::is_standard_layout_v<MmsEvaluationApiV1> &&
     std::is_trivially_copyable_v<MmsEvaluationApiV1>, "unified MmsEvaluationApiV1 layout");
 static_assert(offsetof(MmsEvaluationApiV1, context) == 8 &&
     offsetof(MmsEvaluationApiV1, sampleBone) == 48 &&
@@ -455,7 +495,16 @@ static_assert(offsetof(MmsEvaluationApiV1, context) == 8 &&
     offsetof(MmsEvaluationApiV1, readBonePoses) == 768 &&
     offsetof(MmsEvaluationApiV1, sampleBones) == 776 &&
     offsetof(MmsEvaluationApiV1, sampleMorphs) == 784 &&
-    offsetof(MmsEvaluationApiV1, queryData) == 792);
+    offsetof(MmsEvaluationApiV1, queryData) == 792 &&
+    offsetof(MmsEvaluationApiV1, sampleCapabilities) == 800 &&
+    offsetof(MmsEvaluationApiV1, requestSamples) == 808 &&
+    offsetof(MmsEvaluationApiV1, querySamples) == 816 &&
+    offsetof(MmsEvaluationApiV1, readSample) == 824 &&
+    offsetof(MmsEvaluationApiV1, cancelSamples) == 832 &&
+    offsetof(MmsEvaluationApiV1, releaseSamples) == 840);
+static_assert(std::is_standard_layout_v<MmsSampleRequestV1> && std::is_trivially_copyable_v<MmsSampleRequestV1> &&
+    sizeof(MmsSampleRequestV1) == 88 && offsetof(MmsSampleRequestV1, channels) == 72 &&
+    offsetof(MmsSampleResultV1, status) == 40 && offsetof(MmsSampleJobInfoV1, completed) == 48);
 static_assert(std::is_same_v<decltype(MmsEvaluationApiV1::sampleBone),
     MmsResult (MMS_CALL *)(void*, MmsHandle, MmsId, MmsTime, MmsBoneChannelsV1*)>);
 static_assert(std::is_same_v<decltype(MmsEvaluationApiV1::sampleParentState),

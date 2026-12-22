@@ -14,7 +14,7 @@ void CheckInitializationReadout(MMDApp* app){
     app->ApplyTimelineLightState();plugins::RefreshBoundGlobalReadout(*app);
     for(unsigned field=0;field<6;++field){char expected[64]{},actual[64]{};const auto edit=GetDlgItem(app->MainWindow(),461+int(field));
         if(field<3)std::snprintf(expected,sizeof(expected),"%3d",int(double(app->LightColor()[field])*256.0));
-        else std::snprintf(expected,sizeof(expected),"%+.1f",double(app->LightDirection()[field-3]));
+        else std::snprintf(expected,sizeof(expected),"%+.2f",double(app->LightDirection()[field-3]));
         GetWindowTextA(edit,actual,sizeof(actual));
         Check(!std::strcmp(actual,expected)&&!SendMessageW(edit,EM_GETMODIFY,0,0),
             "actual initialized light controls refresh every live value after binding instead of retaining startup text");}

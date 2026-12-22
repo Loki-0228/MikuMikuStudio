@@ -411,7 +411,7 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
 MmsResult MMS_CALL Start(void* state) {
     auto& p = *static_cast<Probe*>(state);
     static_assert(offsetof(MmsEvaluationApiV1, createAccessoryMotionSource) == 608);
-    static_assert(sizeof(MmsEvaluationApiV1) == 768);
+    static_assert(sizeof(MmsEvaluationApiV1) == 848 && offsetof(MmsEvaluationApiV1, queryData) == 792);
     const auto query = [&](MmsString service, uint32_t minor, uint32_t bytes, void* out) {
         return p.host->queryService(p.host->context, service, 1, minor, bytes, out);
     };
@@ -433,6 +433,7 @@ MmsResult MMS_CALL Start(void* state) {
             std::memcmp(original, &unchanged, sizeof(unchanged)) == 0;
     };
     if (!rejectedEvaluation(0, 608, MMS_E_ARGUMENT) || !rejectedEvaluation(0, 640, MMS_E_ARGUMENT) ||
+        !rejectedEvaluation(0, 768, MMS_E_ARGUMENT) ||
         !rejectedEvaluation(0, sizeof(MmsEvaluationApiV1) - 1, MMS_E_ARGUMENT))
         return p.Fail("accessory evaluation prefix query did not preserve its entire output");
     for (uint32_t minor = 1; minor <= 35; ++minor)

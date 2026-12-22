@@ -97,9 +97,9 @@ void ReadoutFovBoundChecks(){
         for(unsigned i=0;i<10;++i)plugins::RefreshBoundGlobalReadout(*f.app);
         Check(spies.NoEcho()&&slider.counts.NoEcho()&&edit.counts.NoEcho()&&f.app->CameraFov()==45.125f&&LightTextPose(*f.app)==light,
             "bound global readout does not rewrite stable RGB, fractional direction, FOV or text peers");
-        // The displayed tick was already 45. This is still a real authored edit.
+        // An explicit position without a drag authors the displayed tick.
         SendMessageW(f.Slider(),TBM_SETPOS,TRUE,45);slider.Clear();edit.Clear();spies.Clear();g_Block=f.app.get();
-        HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_THUMBTRACK);
+        HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_THUMBPOSITION);
         Check(f.app->CameraFov()==45&&f.history.UndoCount()==(mode==Mode::AllOperations?1u:0u)&&f.app->SceneModified()&&
             slider.counts.NoEcho()&&edit.counts.TextWrites()==1&&spies.NoEcho(),
             "45.125 to displayed tick45 remains an effective FOV edit in both modes while stable RGB peers receive no echo");
@@ -115,10 +115,37 @@ void ReadoutFovBoundChecks(){
             "rejected moved FOV thumb is restored once without echoing unchanged readouts or RGB peers");
         SendMessageW(f.Slider(),TBM_SETPOS,TRUE,67);slider.Clear();edit.Clear();spies.Clear();
         HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_THUMBTRACK);
-        Check(f.app->CameraFov()==67&&slider.counts.NoEcho()&&edit.counts.TextWrites()==1&&spies.NoEcho()&&
-            f.history.UndoCount()==(mode==Mode::AllOperations?2u:0u)&&LightTextPose(*f.app)==light&&f.app->CurrentFrame()==frame&&
+        Check(f.app->CameraFov()==67&&f.Echo(67)&&slider.counts.NoEcho()&&edit.counts.TextWrites()==1&&spies.NoEcho()&&
+            !f.app->SceneModified()&&f.history.UndoCount()==(mode==Mode::AllOperations?1u:0u)&&
+            LightTextPose(*f.app)==light&&f.app->CurrentFrame()==frame&&
             GlobalRegistrationSame(f.app->CameraKeys(),keys)&&PoseRingDigest(f.first)==ring,
-            "new FOV tick still publishes immediately without echoing its native thumb or repainting RGB siblings");
+            "FOV preview updates the number once without committing or repainting the thumb and RGB siblings");
+        edit.Clear();
+        HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_THUMBPOSITION);
+        Check(f.app->CameraFov()==67&&f.Echo(67)&&f.app->SceneModified()&&
+            f.history.UndoCount()==(mode==Mode::AllOperations?2u:0u)&&
+            slider.counts.NoEcho()&&edit.counts.NoEcho()&&spies.NoEcho(),
+            "FOV release commits the preview exactly once without rewriting controls");
+        f.app->SceneModified()=0;
+        HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_ENDTRACK);
+        Check(!f.app->SceneModified()&&f.history.UndoCount()==(mode==Mode::AllOperations?2u:0u)&&
+            slider.counts.NoEcho()&&edit.counts.NoEcho()&&spies.NoEcho(),"trailing FOV ENDTRACK is silent");
+        if(mode==Mode::AllOperations){
+            Check(f.history.History(false)==MMS_OK&&f.app->CameraFov()==45&&
+                f.history.History(false)==MMS_OK&&f.app->CameraFov()==45.125f,
+                "undo the FOV drag and the separate explicit quantization");
+            plugins::RefreshBoundGlobalReadout(*f.app);
+            f.app->SceneModified()=0;
+            f.Scroll(67,TB_THUMBTRACK);
+            f.Scroll(45,TB_THUMBTRACK);
+            Check(f.Echo(45)&&!f.history.UndoCount()&&f.history.RedoCount()==2,"FOV return previews the thumb tick");
+            slider.Clear();edit.Clear();
+            HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_THUMBPOSITION);
+            HandleHScroll(reinterpret_cast<LPARAM>(f.Slider()),TB_ENDTRACK);
+            Check(f.app->CameraFov()==45.125f&&f.Echo(45.125f)&&!f.app->SceneModified()&&
+                !f.history.UndoCount()&&f.history.RedoCount()==2&&slider.counts.NoEcho()&&
+                edit.counts.TextWrites()==1&&spies.NoEcho(),"return to the starting FOV tick restores exact text and redo");
+        }
     }
 }
 void ReadoutDirectionBoundChecks(){
@@ -128,9 +155,9 @@ void ReadoutDirectionBoundChecks(){
         f.app->LightDirection()[0]=.531234f;f.app->ApplyTimelineLightState();plugins::RefreshBoundGlobalReadout(*f.app);
         ReadoutLightSpies spies(*f.app);const auto frame=f.app->CurrentFrame();const auto keys=GlobalRegistrationKeys(f.app->LightKeys());
         Check(SendMessageW(f.Slider(3),TBM_GETPOS,0,0)==53,"fractional direction starts at the same displayed hundredth tick");
-        g_Block=f.app.get();HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(3)),TB_THUMBTRACK);
+        g_Block=f.app.get();HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(3)),TB_THUMBPOSITION);
         Check(f.app->LightDirection()[0]==.53f&&f.history.UndoCount()==(mode==Mode::AllOperations?1u:0u)&&spies.NoEcho()&&LightTextMirror(*f.app),
-            "fractional direction to identical displayed tick is still authored while unchanged one-decimal text is not rewritten");
+            "fractional direction to identical displayed tick is authored without rewriting the same hundredth");
         spies.Clear();f.app->SceneModified()=0;HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(3)),TB_ENDTRACK);
         Check(spies.NoEcho()&&!f.app->SceneModified(),"equal direction ENDTRACK does not echo stable native controls");
         Check(f.history.Enter()==MMS_OK,"hold direction journal before negative tick rejection");SendMessageW(f.Slider(3),TBM_SETPOS,TRUE,-53);spies.Clear();
@@ -139,8 +166,43 @@ void ReadoutDirectionBoundChecks(){
             "rejected negative direction thumb returns once to the authored positive tick");
         SendMessageW(f.Slider(3),TBM_SETPOS,TRUE,-53);spies.Clear();HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(3)),TB_THUMBTRACK);
         Check(f.app->LightDirection()[0]==-.53f&&!spies.sliders[3].counts.positions&&spies.edits[3].counts.TextWrites()==1&&
-            f.history.UndoCount()==(mode==Mode::AllOperations?2u:0u)&&f.app->CurrentFrame()==frame&&GlobalRegistrationSame(f.app->LightKeys(),keys),
-            "negative direction still publishes immediately and preserves native keys and playhead in either history mode");
+            !f.app->SceneModified()&&f.history.UndoCount()==(mode==Mode::AllOperations?1u:0u)&&
+            f.app->CurrentFrame()==frame&&GlobalRegistrationSame(f.app->LightKeys(),keys),
+            "negative direction preview updates text immediately and preserves keys, playhead and history");
+        spies.Clear();
+        HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(3)),TB_ENDTRACK);
+        Check(f.app->LightDirection()[0]==-.53f&&LightTextMirror(*f.app)&&f.app->SceneModified()&&spies.NoEcho()&&
+            f.history.UndoCount()==(mode==Mode::AllOperations?2u:0u),
+            "direction drag ending without THUMBPOSITION commits once without echoing controls");
+    }
+    // Adjacent ticks must produce distinct text, including negative values.
+    for(int sign:{1,-1}){
+        LightSliderFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);
+        f.app->LightDirection()[0]=sign*.53f;
+        f.app->ApplyTimelineLightState();plugins::RefreshBoundLightReadout(*f.app);
+        const auto slider=f.Slider(3);
+        const auto matches=[&](int tick){
+            return f.app->LightDirection()[0]==float(double(sign*tick)/100.0)&&LightTextMirror(*f.app)&&
+                SendMessageW(slider,TBM_GETPOS,0,0)==sign*tick&&
+                ReadoutHasText(f.Field(3),tick==53?(sign>0?"+0.53":"-0.53"):(sign>0?"+0.52":"-0.52"));
+        };
+        Check(matches(53),"direction begins on the exact signed hundredth");
+        ReadoutLightSpies spies(*f.app);
+        SendMessageW(slider,TBM_SETPOS,TRUE,sign*52);spies.Clear();
+        HandleHScroll(reinterpret_cast<LPARAM>(slider),TB_THUMBTRACK);
+        Check(matches(52)&&spies.edits[3].counts.TextWrites()==1&&!spies.sliders[3].counts.positions&&
+              !f.history.UndoCount(),"one-tick direction preview writes exactly one new hundredth");
+        spies.Clear();
+        HandleHScroll(reinterpret_cast<LPARAM>(slider),TB_THUMBTRACK);
+        Check(spies.NoEcho()&&matches(52),"a repeated preview tick does not rewrite any control");
+        HandleHScroll(reinterpret_cast<LPARAM>(slider),TB_THUMBPOSITION);
+        Check(matches(52)&&spies.NoEcho()&&f.history.UndoCount()==1,"adjacent direction tick stays put on release");
+        HandleHScroll(reinterpret_cast<LPARAM>(slider),TB_ENDTRACK);
+        Check(matches(52)&&spies.NoEcho()&&f.history.UndoCount()==1,"adjacent direction release has no trailing edit");
+        Check(f.history.History(false)==MMS_OK,"undo one signed direction step");
+        plugins::RefreshBoundLightReadout(*f.app);
+        Check(matches(53)&&spies.sliders[3].counts.positions==1&&spies.edits[3].counts.TextWrites()==1,
+            "direction undo restores the original tick and hundredth once");
     }
 }
 void ReadoutMorphBoundChecks(){
@@ -155,11 +217,32 @@ void ReadoutMorphBoundChecks(){
             "rejected morph tick restores native thumb once without rewriting identical fractional readout");
         SendMessageW(f.Slider(1),TBM_SETPOS,TRUE,53);slider.Clear();edit.Clear();HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(1)),TB_THUMBTRACK);
         Check(f.firstMorphs[1].value==.53f&&SendMessageW(f.Slider(1),TBM_GETPOS,0,0)==53&&slider.counts.NoEcho()&&edit.counts.TextWrites()==1&&
-            f.history.UndoCount()==(mode==Mode::AllOperations?1u:0u),"morph .53f retains tick53 and writes only changed text once in both history modes");
-        slider.Clear();edit.Clear();f.app->SceneModified()=0;
+            ReadoutHasText(f.Field(1),"0.5300")&&!f.history.UndoCount()&&!f.app->SceneModified(),
+            "morph preview retains tick 53 and updates text once without adding history");
+        slider.Clear();edit.Clear();
+        HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(1)),TB_THUMBPOSITION);
+        Check(f.firstMorphs[1].value==.53f&&slider.counts.NoEcho()&&edit.counts.NoEcho()&&f.app->SceneModified()&&
+            f.history.UndoCount()==(mode==Mode::AllOperations?1u:0u),"morph release commits once without redundant echo");
+        f.app->SceneModified()=0;
         for(unsigned i=0;i<10;++i){plugins::RefreshBoundMorphReadout(*f.app);HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(1)),TB_ENDTRACK);}
         Check(slider.counts.NoEcho()&&edit.counts.NoEcho()&&f.firstMorphs[1].value==.53f&&SendMessageW(f.Slider(1),TBM_GETPOS,0,0)==53&&
             !f.app->SceneModified()&&f.history.UndoCount()==(mode==Mode::AllOperations?1u:0u),"repeated safe morph refresh and ENDTRACK cause no echo, drift or duplicate history");
+        if(mode==Mode::AllOperations){
+            Check(f.history.History(false)==MMS_OK&&f.firstMorphs[1].value==.12345678f,"undo restores exact morph weight");
+            plugins::RefreshBoundMorphReadout(*f.app);
+            f.app->SceneModified()=0;
+            f.Scroll(1,53,TB_THUMBTRACK);
+            f.Scroll(1,12,TB_THUMBTRACK);
+            Check(ReadoutHasText(f.Field(1),"0.1200")&&!f.history.UndoCount()&&f.history.RedoCount()==1,
+                "the returning morph thumb previews the integer percent");
+            slider.Clear();edit.Clear();
+            HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(1)),TB_THUMBPOSITION);
+            HandleHScroll(reinterpret_cast<LPARAM>(f.Slider(1)),TB_ENDTRACK);
+            Check(f.firstMorphs[1].value==.12345678f&&ReadoutHasText(f.Field(1),"0.1235")&&
+                SendMessageW(f.Slider(1),TBM_GETPOS,0,0)==12&&slider.counts.NoEcho()&&edit.counts.TextWrites()==1&&
+                !f.app->SceneModified()&&!f.history.UndoCount()&&f.history.RedoCount()==1,
+                "returning to the morph origin restores fractional readout and preserves redo");
+        }
     }
 }
 }

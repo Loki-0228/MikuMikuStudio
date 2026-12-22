@@ -261,8 +261,8 @@ static bool PoseMatches(const MmsEvaluationScenePoseV1& actual,double time,uint6
         !std::memcmp(actual.attachmentAfter,expected.attachmentAfter,sizeof(actual.attachmentAfter))&&!std::memcmp(actual.jointPosition,expected.jointPosition,sizeof(actual.jointPosition));
 }
 static void TablesAndCapabilities(){
-    section="1.4 ABI prefix and explicit capability discovery";
-    static_assert(sizeof(Api)==800&&sizeof(MmsEvaluationSceneCapsV1)==72&&sizeof(MmsEvaluationSceneQueryV1)==24);
+    section="unified evaluation ABI and explicit capability discovery";
+    static_assert(sizeof(Api)==848&&sizeof(MmsEvaluationSceneCapsV1)==72&&sizeof(MmsEvaluationSceneQueryV1)==24);
     static_assert(sizeof(MmsEvaluationSceneInfoV1)==40&&sizeof(MmsEvaluationSceneModelV1)==48&&sizeof(MmsEvaluationSceneBoneV1)==32);
     static_assert(sizeof(MmsEvaluationFrameQueryV1)==56&&sizeof(MmsEvaluationFrameInfoV1)==64&&sizeof(MmsEvaluationScenePoseV1)==296);
     static_assert(offsetof(Api,getSceneCapabilities)==160);
@@ -958,6 +958,8 @@ static void BatchReadAndQueryData(){
     CHECK(api.release(api.context,source)==MMS_OK);
 }
 #include "mesh_export_job_checks.inc"
+#include "evaluation_samples_checks.inc"
 int main(){try{TablesAndCapabilities();EnumerationTimeAndLifetime();AdmissionAndKinds();BadHostPayloads();SharedBudgetsAndFaults();SourceAndFrameInFlight();ParallelWorkspaceBudgets();FailedLegacyCaptureKeepsLeaseDuringDestruction();MeshPublicContracts();MeshReadInFlight();MeshDestroyOutsideMutex();LegacySceneDestroyOutsideMutex();FailedMeshCaptureDestroyOutsideMutex();MaterialPublicContracts();MaterialReadInFlight();ReferencePublicContracts();ReferenceReadInFlight();BatchReadAndQueryData();mesh_export_job_checks::Run();
+    evaluation_samples_checks::Run();
     std::printf("PASS %u mock evaluation scene checks\n",checks);return 0;
 }catch(const std::exception& error){failAfter=-1;std::fprintf(stderr,"FAIL %s unexpected exception: %s\n",section,error.what());return 1;}}

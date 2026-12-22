@@ -1,5 +1,8 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
+#include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
+#include "history_runtime.hpp"
 #include "../../src/legacy_mmhack/tests/device_probe_base.hpp"
 #include "manifest.hpp"
 #include <MinHook.h>
@@ -31,10 +34,15 @@ struct Environment {
         window = CreateWindowW(wc.lpszClassName, L"Manifestless fixture", WS_OVERLAPPEDWINDOW, 0, 0, 320, 240,
             nullptr, nullptr, wc.hInstance, nullptr);
         Check(window != nullptr, "create hidden host");
+        app->EnglishUI() = kUiEnglish;
         app->MainWindow() = window; app->Renderer() = renderer.get(); renderer->device = &device;
+        app->WindowLayoutReady() = 1;
+        plugins::Initialize(app.get());
+        Check(plugins::NativeHistory(app.get()) != nullptr, "initialize the Facade host services");
     }
     ~Environment() {
         legacy_mmd_plugin::Stop();
+        plugins::Shutdown();
         renderer->device = nullptr; app->Renderer() = nullptr; app->MainWindow() = nullptr;
         if (window) DestroyWindow(window);
         MH_DisableHook(reinterpret_cast<void*>(&MessageBoxW)); MH_RemoveHook(reinterpret_cast<void*>(&MessageBoxW)); MH_Uninitialize();
@@ -65,9 +73,9 @@ int wmain(int argc, wchar_t** argv) {
         Check(warm.inspectedDlls == 0 && warm.packages.size() == 1 && warm.packages.front().id == entry.id, "warm automatic cache");
         const auto cachePath = root.parent_path() / L"cache/plugins/legacy-discovery.json";
         auto obsolete = plugins::ReadFile(cachePath);
-        const auto schema = obsolete.find("\"schemaVersion\":3");
+        const auto schema = obsolete.find("\"schemaVersion\":6");
         Check(schema != std::string::npos, "current discovery cache schema");
-        obsolete.replace(schema, std::string("\"schemaVersion\":3").size(), "\"schemaVersion\":2");
+        obsolete.replace(schema, std::string("\"schemaVersion\":6").size(), "\"schemaVersion\":5");
         { std::ofstream file(cachePath); file << obsolete; }
         const auto migrated = plugins::Discover(root);
         Check(migrated.inspectedDlls > 0 && migrated.packages.size() == 1, "old rejection cache must be re-inspected");
@@ -100,9 +108,23 @@ int wmain(int argc, wchar_t** argv) {
             Check(legacy_mmd_plugin::ResetDevice(&env.device, &parameters) == D3DERR_DEVICELOST && events[25] == 1,
                 "automatic package receives a real dispatch body");
             Check(events[abi <= 2 ? 21 : 100] == 1, "inherited pre callback");
-            if (abi >= 2) Check(events[abi == 2 ? 22 : 101] == 1, "matching post callback");
+            const bool resetThrew = mode == L"process-throw";
+            if (abi >= 2) Check(events[abi == 2 ? 22 : 101] == (resetThrew ? 0 : 1), "matching post callback");
+            if (resetThrew) Check(events[33] == 1 && !events[34], "retire after a throwing pre callback");
             if (array) Check(events[102] == 1 && events[103] == 1, "array object callbacks");
             legacy_mmd_plugin::Stop();
+            if (mode == L"process-owned" || resetThrew) {
+                Check(events[33] == 1 && events[43] == 1 && !events[34] && GetModuleHandleW(L"candidate.dll"),
+                      "stop revokes ownership without deleting or unloading the object");
+                legacy_mmd_plugin::Stop();
+                legacy_mmd_plugin::Start(env.app.get());
+                legacy_mmd_plugin::ResetDevice(&env.device, &parameters);
+                legacy_mmd_plugin::Stop();
+                Check(failure.empty() && events[30] == 1 && events[31] == 1 && events[33] == 1 &&
+                      !events[34] && events[100] == 1 && events[101] == (resetThrew ? 0 : 1) && events[25] == 2,
+                      "retired process-owned objects must not restart or receive further callbacks");
+                break;
+            }
             Check(events[abi <= 2 ? 23 : 34] == 1, "matching destruction once");
             if (abi >= 3) Check(events[33] == 1 && events[43] == 1, "stop revokes worker ownership");
             if (array) Check(events[47] == 1 && events[49] == 1, "array teardown");

@@ -751,7 +751,7 @@ void MMS_CALL Destroy(void* context) noexcept {
     auto* p = static_cast<Probe*>(context);
     if (!p->active && !p->pending && Stop(p) == MMS_OK) delete p;
 }
-static_assert(sizeof(MmsSceneApiV1) == 104 && sizeof(MmsSceneEditApiV1) == 72 &&
+static_assert(sizeof(MmsSceneApiV1) == 112 && sizeof(MmsSceneEditApiV1) == 72 &&
     sizeof(MmsAccessoryAttachmentEditV1) == 72, "unified attachment edit service layouts");
 }
 extern "C" MmsResult MMS_CALL MMSPluginGetApi(uint32_t major, uint32_t minor, uint32_t bytes, MmsPluginApiV1* out) {

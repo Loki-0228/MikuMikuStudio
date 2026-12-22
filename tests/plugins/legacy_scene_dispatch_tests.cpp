@@ -1,4 +1,7 @@
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/main_panel_layout.hpp"
+#include "mikumikustudio/model.hpp"
+#include "../../src/window/timeline_rows.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -9,6 +12,19 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "native_pose_scope.hpp"
 #include "history_runtime.hpp"
+#include "legacy_file_callbacks.hpp"
+#include "legacy_dispatch_audit.hpp"
+#include "../../src/app/playback_physics_samples.hpp"
+#include "legacy_native_client.hpp"
+#include "legacy_scene_listener_probe.hpp"
+#include "scene_store.hpp"
+#include "mikumikustudio/background_save.hpp"
+#include "mikumikustudio/pmm_extension.hpp"
+#include <fcntl.h>
+#include <share.h>
+#include "mikumikustudio/autosave.hpp"
+#include <filesystem>
+#include <fstream>
 #include "native_history_commands.hpp"
 #include "native_global_key_delete.hpp"
 #include "native_display_keys.hpp"
@@ -19,14 +35,27 @@
 #include "../../src/legacy_mmhack/tests/device_probe_base.hpp"
 #include <MinHook.h>
 #include <array>
+#include <chrono>
+#include <condition_variable>
+#include <future>
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
 #include <iostream>
+#include <mutex>
+#include <optional>
 #include <d3dx9.h>
 #include <thread>
+#include <string>
+#include <vector>
 #include <commctrl.h>
+#include <shellapi.h>
+#include <shlobj.h>
 
+namespace mikumikustudio {
+void CmdFileMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
+void CmdControl500(MMDApp*, HWND, std::uint16_t, std::uint16_t);
+}
 using namespace mikumikustudio;
 using namespace mikumikustudio::plugins;
 namespace {
@@ -47,16 +76,110 @@ void DrainEffectRetirement(HWND window) {
     MSG message{};
     while (PeekMessageW(&message, window, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
 }
-std::array<int, 60> events{};
+std::array<int, 67> events{};
+unsigned projectBytes = 0;
+std::vector<const void*> registrations, writers;
 MMDApp* live = nullptr;
 int errors = 0;
 bool nestedStayedPrivate = false, stoppedFrameAlive = false;
 bool stopInTitle = false;
 bool probeUiRefresh = false;
 bool routeTimelineMessages = false;
+struct WorkerTrackGate {
+    std::promise<void> entered, resume;
+    bool resumed = false;
+};
+struct WorkerTimeline {
+    WorkerTrackGate* tracks = nullptr;
+    int firstFrame{}, listScroll{}, anchor[2]{}, oldHit{}, previewHit{};
+    int accessorySlot{}, accessoryCount{}, accessoryHit{}, accessoryCursor{}, accessoryActive{};
+    bool rowMark{};
+    std::array<unsigned char, 4> globalRows{};
+    int foldedBone{}, formerBone{}, expandedMorph{}, repeatedBone{};
+    int morphOneLink{}, morphTwoLink{};
+    bool registeredMorph{};
+    bool displayLabel{}, memberMarked{};
+    int focusedBone{}, mark0{}, mark1{}, edit0{}, edit1{}, displayMark{}, panelTarget{};
+    int physicsMode{};
+    float backupX{}, backupW{};
+    bool lightSelected = false, marquee = false;
+    bool dragging{};
+};
+thread_local WorkerTimeline* recordingTimeline = nullptr;
+struct WorkerSelection {
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool entered = false, published = false, resumed = false;
+    unsigned before = 0, after = 0;
+    void Observe(const MMDAppState& root) {
+        const auto read = [&] {
+            const auto* light = static_cast<const mdl::LightKey*>(root.lightKeyTrack);
+            if (!light || root.rowHitBand1[0] != 0 || root.rowHitBand1[4] != 1) return 0u;
+            return 4u | (light[0].selected ? 1u : 0u) | (light[1].selected ? 2u : 0u);
+        };
+        std::unique_lock lock(mutex);
+        before = read();
+        entered = true;
+        wake.notify_one();
+        resumed = wake.wait_for(lock, std::chrono::seconds(10), [&] { return published; });
+        after = read();
+    }
+};
+thread_local WorkerSelection* recordingSelection = nullptr;
 ID3DXEffect* refreshEffect = nullptr;
 int refreshMessages = 0;
+HDROP currentDrop = nullptr;
+std::string dropTrace;
+std::vector<std::wstring> dropPaths;
+std::string dropQueries;
+UINT nextDropPath = 0;
+thread_local bool insideDropQuery = false;
+decltype(&DragQueryFileA) queryCount = nullptr;
+decltype(&DragQueryFileW) queryPath = nullptr;
+decltype(&DragFinish) finishDrop = nullptr;
+
+// The observer reads the same HDROP before handoff. Only record calls made
+// by the host after H, excluding any nested A/W conversion inside the shell.
+bool HostDropQuery(HDROP drop) {
+    return !insideDropQuery && drop && drop == currentDrop && dropTrace.find('H') != std::string::npos;
+}
+UINT WINAPI ObserveDropCount(HDROP drop, UINT index, LPSTR file, UINT capacity) {
+    if (!HostDropQuery(drop)) return queryCount(drop, index, file, capacity);
+    insideDropQuery = true;
+    const UINT count = queryCount(drop, index, file, capacity);
+    insideDropQuery = false;
+    dropQueries += index == UINT(-1) && !file && !capacity && count == dropPaths.size() ? 'A' : '!';
+    return count;
+}
+UINT WINAPI ObserveDropPath(HDROP drop, UINT index, LPWSTR file, UINT capacity) {
+    if (!HostDropQuery(drop)) return queryPath(drop, index, file, capacity);
+    insideDropQuery = true;
+    const UINT length = queryPath(drop, index, file, capacity);
+    insideDropQuery = false;
+    bool valid = index == nextDropPath++ && index < dropPaths.size() && file && capacity == 257;
+    if (valid) {
+        const auto& expected = dropPaths[index];
+        valid = expected.size() >= 256 ? length >= 256
+            : length == expected.size() && std::wmemcmp(file, expected.c_str(), length + 1) == 0;
+    }
+    dropQueries += valid ? 'W' : '!';
+    return length;
+}
+void WINAPI ObserveDropFinish(HDROP drop) {
+    if (drop == currentDrop) {
+        if (dropTrace.find('F') != std::string::npos) {
+            dropTrace += '!'; // Record duplicate ownership without freeing twice.
+            return;
+        }
+        dropTrace += 'F';
+    }
+    finishDrop(drop);
+}
 LRESULT CALLBACK Window(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    if (currentDrop && message == WM_DROPFILES && window == live->MainWindow()) {
+        dropTrace += reinterpret_cast<HDROP>(wp) == currentDrop ? 'H' : '!';
+        return MainWndProc(window, message, wp, lp);
+    }
     if (routeTimelineMessages && live && window == live->MainWindow() &&
         (message == WM_CANCELMODE || message == WM_CAPTURECHANGED || message == WM_KEYDOWN || message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP))
         return MainWndProc(window, message, wp, lp);
@@ -68,7 +191,39 @@ LRESULT CALLBACK Window(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(window, message, wp, lp);
 }
 void Check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
-int WINAPI Message(HWND, LPCWSTR text, LPCWSTR, UINT) { ++errors; std::wcerr << (text ? text : L"") << '\n'; return IDOK; }
+int WINAPI Message(HWND, LPCWSTR text, LPCWSTR, UINT flags) {
+    if (currentDrop && (flags & MB_ICONERROR) && text &&
+        !std::wcscmp(text, L"The file path is too long. Move the file to a shorter path and try again.")) {
+        dropQueries += 'L';
+        return IDOK;
+    }
+    ++errors;
+    std::wcerr << (text ? text : L"") << '\n';
+    return IDOK;
+}
+WPARAM MakeDrop(std::vector<std::wstring> paths) {
+    dropPaths = std::move(paths);
+    dropTrace.clear();
+    dropQueries.clear();
+    nextDropPath = 0;
+    size_t chars = 1; // Double NUL at the end of the file list.
+    for (const auto& path : dropPaths) chars += path.size() + 1;
+    auto memory = GlobalAlloc(GHND, sizeof(DROPFILES) + chars * sizeof(wchar_t));
+    Check(memory != nullptr, "allocate drop files");
+    auto files = static_cast<DROPFILES*>(GlobalLock(memory));
+    if (!files) GlobalFree(memory);
+    Check(files != nullptr, "lock drop files");
+    files->pFiles = sizeof(DROPFILES);
+    files->fWide = TRUE;
+    auto* out = reinterpret_cast<wchar_t*>(files + 1);
+    for (const auto& path : dropPaths) {
+        std::wmemcpy(out, path.c_str(), path.size() + 1);
+        out += path.size() + 1;
+    }
+    GlobalUnlock(memory);
+    currentDrop = reinterpret_cast<HDROP>(memory);
+    return reinterpret_cast<WPARAM>(currentDrop);
+}
 struct Device : mme_re::mmhack::test::DeviceProbeBase {
     D3DLIGHT9 lastLight{};
     unsigned lightCalls = 0;
@@ -80,6 +235,7 @@ struct Device : mme_re::mmhack::test::DeviceProbeBase {
 };
 struct Environment {
     std::unique_ptr<MMDApp> app = std::make_unique<MMDApp>();
+    mdl::AccessoryRecord workerItems[2]{};
     std::unique_ptr<D3DRenderer> renderer = std::make_unique<D3DRenderer>();
     std::unique_ptr<mdl::ModelRecord> model = std::make_unique<mdl::ModelRecord>();
     mdl::BoneRecord bones[2]{};
@@ -89,12 +245,16 @@ struct Environment {
     mdl::BoneOrderEntry displayParent{};
     unsigned char displayFlags[2]{1,0};
     mdl::BoneReference displayParents[2]{{-1,0},{1,0}};
+    std::unique_ptr<mdl::ModelRecord> displayTarget;
+    mdl::BoneRecord targetBones[2]{};
+    unsigned char targetSelection[2]{};
     Device device;
     HWND window = nullptr;
     StorageStore storage;
     SharedHistory history{storage};
-    NativePoseTestBinding binding{*app, history};
-    Environment() {
+    std::optional<NativePoseTestBinding> binding;
+    explicit Environment(bool ordinaryPose) {
+        if (!ordinaryPose) binding.emplace(*app, history);
         std::memset(&app->state, 0, sizeof(app->state));
         const auto instance = GetModuleHandleW(nullptr);
         WNDCLASSW cls{}; cls.hInstance = instance; cls.lpfnWndProc = Window; cls.lpszClassName = L"MMSLegacySceneDispatchTest";
@@ -112,10 +272,23 @@ struct Environment {
         app->ApplyTimelineLightState();
         model->boneCount = 2; model->boneTable = bones; model->boneKeys = mdl::BoneKeyPoolCreate(4);
         model->bonePhysicsState = dirty; model->boneSelection = selected;
-        model->morphs = morphs; model->morphCount = 3; model->morphKeys = mdl::MorphKeyPoolCreate(4);
+        model->morphs = morphs; model->morphCount = 3;
+        model->morphKeys = mdl::MorphKeyPoolCreate(ordinaryPose ? 5 : 4);
         for (auto& morph : morphs) { morph.type = 1; morph.panel = mdl::MorphPanel::mouth; }
         for (auto& bone : bones) { bone.parent = -1; bone.tailBone = -1; bone.rotQuat[3] = 1; }
         app->ModelSlot(1) = reinterpret_cast<unsigned char*>(model.get());
+        if (ordinaryPose) {
+            app->CameraMode() = 0;
+            app->SelectedModelSlot() = 1;
+            model->loadComplete = 1;
+            for (unsigned i = 0; i < model->boneCount; ++i) {
+                bones[i].type = mdl::BoneType::RotateMove;
+                bones[i].slotIndex = -1;
+                model->boneKeys[i].rotation[3] = 1;
+            }
+            bones[0].trans[0] = model->boneKeys[0].position[0] = -.25f;
+            model->boneKeys[0].interpolation[0] = 37;
+        }
         Check(MH_Initialize() == MH_OK && MH_CreateHook(reinterpret_cast<void*>(&MessageBoxW),
             reinterpret_cast<void*>(&Message), nullptr) == MH_OK && MH_EnableHook(reinterpret_cast<void*>(&MessageBoxW)) == MH_OK,
             "capture unexpected startup dialogs");
@@ -128,6 +301,17 @@ struct Environment {
     }
     ~Environment() {
         legacy_mmd_plugin::Stop(); plugins::Shutdown(); live = nullptr; history.Reset();
+        for (int slot : {2, 254}) if (app->AccessorySlot(slot) == &workerItems[slot == 254]) {
+            ForgetSceneObject(app->AccessorySlot(slot));
+            app->AccessorySlot(slot) = nullptr;
+            mdl::KeyPoolDestroy(app->AccessoryKeys(slot));
+            app->AccessoryKeys(slot) = nullptr;
+        }
+        if (displayTarget) {
+            app->ModelSlot(3) = nullptr;
+            ForgetSceneObject(displayTarget.get());
+            mdl::BoneKeyPoolDestroy(displayTarget->boneKeys);
+        }
         app->ModelSlot(1) = nullptr; ForgetSceneObject(model.get()); mdl::BoneKeyPoolDestroy(model->boneKeys);
         mdl::MorphKeyPoolDestroy(model->morphKeys);mdl::KeyPoolDestroy(model->displayKeys);
         mdl::KeyPoolDestroy(app->LightKeys()); app->LightKeys() = nullptr;
@@ -137,9 +321,472 @@ struct Environment {
         MH_DisableHook(reinterpret_cast<void*>(&MessageBoxW)); MH_RemoveHook(reinterpret_cast<void*>(&MessageBoxW)); MH_Uninitialize();
     }
 };
+constexpr unsigned poseSteps = 5, bonePoolSteps = 6, morphPoolSteps = 6, morphPoseSteps = 4;
+constexpr unsigned morphSteps = morphPoolSteps + morphPoseSteps;
+constexpr unsigned growthSteps = 2, displaySteps = 5, growthAndDisplaySteps = growthSteps + displaySteps;
+constexpr unsigned morphAndGrowthSteps = morphSteps + growthAndDisplaySteps;
+float ReadOrdinaryPose(HWND window, WPARAM index) {
+    constexpr UINT boneProbe = WM_APP + 0x519;
+    const auto bits = static_cast<uint32_t>(SendMessageW(window, boneProbe, index, 0));
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+#include "legacy_ordinary_display_checks.inc"
+void CheckOrdinaryPoolGrowth(Environment& f, bool loaded) {
+    constexpr UINT growthProbe = WM_APP + 0x521, growthCommand = 0x8680;
+    constexpr unsigned slot = 16, priorSteps = poseSteps + bonePoolSteps + morphSteps;
+    auto& model = *f.model;
+    auto& history = *plugins::NativeHistory(f.app.get());
+    const auto boneId = mdl::BoneKeyPoolIdentity(model.boneKeys);
+    const auto morphId = mdl::MorphKeyPoolIdentity(model.morphKeys);
+    const auto before = f.app->SceneRevision();
+    if (loaded) {
+        Check(mdl::BoneKeyCapacity(model) == 4 && mdl::MorphKeyCapacity(model.morphKeys) == 5 &&
+              SendMessageW(f.window, growthProbe, 0, 0) == 0x731, "save private pool addresses before growth");
+        {
+            std::unique_ptr<mdl::MorphKeyPoolGrowth> growth;
+            Check(mdl::MorphKeyPoolGrowth::Prepare(model, slot + 1, growth) && growth->Grows() &&
+                  growth->Publish() && growth->Accept(), "grow the same model's expression pool");
+        }
+        {
+            std::unique_ptr<mdl::BoneKeyPoolGrowth> growth;
+            Check(mdl::BoneKeyPoolGrowth::Prepare(model, slot + 1, growth) && growth->Grows() &&
+                  growth->Publish() && growth->Accept(), "grow the same model's bone pool");
+        }
+    }
+    const auto verify = [&](unsigned step, unsigned total) {
+        Check(boneId && morphId && mdl::BoneKeyPoolIdentity(model.boneKeys) == boneId &&
+              mdl::MorphKeyPoolIdentity(model.morphKeys) == morphId &&
+              mdl::BoneKeyCapacity(model) > slot && mdl::MorphKeyCapacity(model.morphKeys) > slot,
+              "grown pools lost identity or capacity");
+        const bool morph = step >= 1, bone = step >= 2;
+        const auto* b = model.boneKeys;
+        const auto* m = model.morphKeys;
+        Check(history.UndoCount() == priorSteps + step && history.RedoCount() == total - step &&
+              model.maxFrame == (bone ? 31 : 24) && f.app->state.lastRegisteredFrame == model.maxFrame &&
+              model.searchCursor == 4 && !mdl::BoneKeyVisitMapOf(model).bytes[slot],
+              "grown pool history, extent, cursor or scratch map mismatch");
+        Check(!f.dirty[0] && !f.dirty[1] && f.bones[0].trans[0] == 5.25f && b[0].position[0] == 5.25f &&
+              b[0].interpolation[0] == 37 && b[1].next == 3 && b[3].previous == 1 && b[3].next == 2 &&
+              b[3].frame == 18 && b[3].position[0] == 2.f && b[2].previous == 3 && b[2].frame == 24 &&
+              b[2].position[0] == 4.5f && f.morphs[1].value == -.5f && m[1].value == .375f &&
+              m[1].next == 4 && m[4].previous == 1 && m[4].frame == 12 && m[4].value == 1.375f &&
+              m[2].next == 3 && m[3].previous == 2 && m[3].frame == 23 && m[3].value == -.5f,
+              "pool growth changed old tracks, pose or unregistered weight");
+        Check(m[4].next == (morph ? slot : 0) && m[slot].previous == (morph ? 4 : 0) && !m[slot].next &&
+              m[slot].frame == (morph ? 17 : 0) && m[slot].value == (morph ? .75f : 0.f) &&
+              b[2].next == (bone ? slot : 0) && b[slot].previous == (bone ? 2 : 0) && !b[slot].next &&
+              b[slot].frame == (bone ? 31 : 0) && b[slot].position[0] == (bone ? 6.5f : 0.f) &&
+              b[slot].rotation[3] == (bone ? 1.f : 0.f), "grown key slot or its predecessor mismatch");
+        if (loaded)
+            Check(SendMessageW(f.window, growthProbe, step + 1, 0) == 0x731 &&
+                  ReadOrdinaryPose(f.window, 0) == 5.25f && ReadOrdinaryPose(f.window, 6) == -.5f,
+                  "fresh getter lost grown slots, occupancy or unregistered values");
+    };
+    verify(0, loaded ? 0 : growthAndDisplaySteps);
+    Check(f.app->SceneRevision() == before, "capacity growth or readback changed the scene revision");
+    for (unsigned step = 1; step <= growthSteps; ++step) {
+        if (loaded)
+            Check(SendMessageW(f.window, WM_COMMAND, growthCommand + step - 1, 0) == 0x731,
+                  "ordinary edit in a newly available slot");
+        else
+            Check(TryOrdinaryLegacySceneHistory(f.app.get(), true), "redo grown pool command after unload");
+        verify(step, loaded ? step : growthAndDisplaySteps);
+    }
+    CheckOrdinaryDisplayPool(f, loaded);
+    for (unsigned step = growthSteps; step; --step) {
+        Check(TryOrdinaryLegacySceneHistory(f.app.get(), false), "undo grown pool command");
+        verify(step - 1, growthAndDisplaySteps);
+        if (loaded && step == growthSteps) {
+            const auto revision = f.app->SceneRevision();
+            for (UINT id : {growthCommand + 2, growthCommand + 3}) {
+                Check(SendMessageW(f.window, WM_COMMAND, id, 0) == 0x731, "invalid or empty grown pool command");
+                verify(step - 1, growthAndDisplaySteps);
+                Check(f.app->SceneRevision() == revision, "rejected or empty grown pool edit changed revision");
+            }
+        }
+    }
+}
+void CheckOrdinaryMorphPool(Environment& f, bool loaded) {
+    constexpr UINT morphPoolProbe = WM_APP + 0x520, morphPoolCommand = 0x8650;
+    constexpr UINT boneProbe = WM_APP + 0x519, morphPoseCommand = 0x8670;
+    struct Mixed {
+        float registered, local, otherTail, x;
+        unsigned char edited;
+    };
+    constexpr Mixed stages[] = {
+        { .125f, -.75f, .875f, 3.75f, 1},
+        { .625f, .625f, .875f, 3.75f, 1}, // Match the registered value.
+        { -.25f, 1.25f, .875f, 3.75f, 1}, // Explicit local target overrides resampling.
+        { -.25f, .125f,  -.5f, 3.75f, 1}, // Current weight and a different track.
+        { .375f,  -.5f,  -.5f, 5.25f, 0}, // Also synchronize the keyed pose and edit flag.
+    };
+    static_assert(ARRAYSIZE(stages) == morphPoseSteps + 1);
+    auto& history = *plugins::NativeHistory(f.app.get());
+    const auto verify = [&](unsigned step, unsigned total) {
+        if (history.UndoCount() != poseSteps + bonePoolSteps + step || history.RedoCount() != total - step)
+            std::cerr << "Expression key step " << step << "/" << total << " loaded=" << loaded
+                      << " undo=" << history.UndoCount() << " redo=" << history.RedoCount()
+                      << " errors=" << errors << " revision=" << f.app->SceneRevision() << '\n';
+        Check(history.UndoCount() == poseSteps + bonePoolSteps + step && history.RedoCount() == total - step,
+              "each expression key command must occupy exactly one history entry");
+        const auto& state = stages[step > morphPoolSteps ? step - morphPoolSteps : 0];
+        const auto& bone = f.model->boneKeys[0];
+        Check(!f.app->CurrentFrame() && f.model->maxFrame == 24 && f.app->state.lastRegisteredFrame == 24 &&
+              f.bones[0].trans[0] == state.x && bone.position[0] == state.x &&
+              !bone.frame && !bone.next && bone.interpolation[0] == 37 &&
+              f.dirty[0] == state.edited && !f.dirty[1] && f.morphs[0].value == 0 &&
+              f.morphs[1].value == state.local && f.morphs[2].value == 0,
+              "expression edit disagrees with the expected pose, edit flags, local weights or project extent");
+        if (loaded && step >= morphPoolSteps) {
+            Check(ReadOrdinaryPose(f.window, 0) == state.x && ReadOrdinaryPose(f.window, 1) == state.x &&
+                  ReadOrdinaryPose(f.window, 6) == state.local &&
+                  SendMessageW(f.window, boneProbe, 8, 0) == (0x10000 | state.edited),
+                  "fresh callback lost mixed pose, key, edit flags or unregistered weight");
+        }
+        std::array<mdl::MorphKey,5> expected{};
+        expected[1].value = state.registered;
+        if (step) {
+            const bool crossed = step >= 4;
+            expected[1].next = crossed ? 4 : 3;
+            expected[4] = {12, crossed ? 1u : 3u, step == 4 ? 3u : 0u, step == 1 ? .625f : 1.375f, 0};
+            if (step <= 4)
+                expected[3] = {crossed ? 17u : 7u, crossed ? 4u : 1u, crossed ? 0u : 4u,
+                               step == 1 ? .25f : -1.25f, uint8_t(step >= 3)};
+            if (step >= morphPoolSteps) {
+                expected[2].next = 3;
+                expected[3] = {23, 2, 0, state.otherTail, 0};
+            }
+        }
+        for (unsigned i = 0; i < expected.size(); ++i) {
+            const auto& row = expected[i];
+            const auto& live = f.model->morphKeys[i];
+            Check(live.frame == row.frame && live.previous == row.previous && live.next == row.next &&
+                  live.value == row.value && live.allocated == row.allocated &&
+                  !live.reserved[0] && !live.reserved[1] && !live.reserved[2],
+                  "ordinary expression key slot, links, selection or weight mismatch");
+            if (!loaded) continue;
+            const auto sample = uint64_t(SendMessageW(f.window, morphPoolProbe, i, 0));
+            uint32_t bits;
+            std::memcpy(&bits, &row.value, sizeof(bits));
+            Check(uint32_t(sample) == bits && uint8_t(sample >> 32) == row.frame &&
+                  uint8_t(sample >> 40) == row.previous && uint8_t(sample >> 48) == row.next &&
+                  uint8_t(sample >> 56) == row.allocated, "fresh legacy morph_keyframe disagrees with history");
+        }
+    };
+    verify(0, loaded ? 0 : morphAndGrowthSteps);
+    for (unsigned step = 1; step <= morphSteps; ++step) {
+        if (loaded) {
+            const UINT command = step <= morphPoolSteps ? morphPoolCommand + step - 1
+                                                        : morphPoseCommand + step - morphPoolSteps - 1;
+            Check(SendMessageW(f.window, WM_COMMAND, command, 0) == 0x731,
+                  "ordinary expression pool or mixed pose menu command");
+        } else
+            Check(TryOrdinaryLegacySceneHistory(f.app.get(), true), "redo expression key after plugin unload");
+        verify(step, loaded ? step : morphAndGrowthSteps);
+        if (step == 3)
+            Check(!history.LastPublicationRequiresPhysicsReset(), "expression selection alone reset physics");
+    }
+    CheckOrdinaryPoolGrowth(f, loaded);
+    for (unsigned step = morphSteps; step > 0; --step) {
+        Check(TryOrdinaryLegacySceneHistory(f.app.get(), false), "undo expression key command");
+        verify(step - 1, morphAndGrowthSteps);
+        if (step == 3)
+            Check(!history.LastPublicationRequiresPhysicsReset(), "undo expression selection reset physics");
+        if (loaded && step == morphSteps) {
+            const auto revision = f.app->SceneRevision();
+            for (UINT action = 4; action <= 8; ++action) {
+                Check(SendMessageW(f.window, WM_COMMAND, morphPoseCommand + action, 0) == (action == 8 ? 0 : 0x731),
+                      "invalid or unhandled mixed expression and pose callback");
+                verify(step - 1, morphAndGrowthSteps);
+                Check(f.app->SceneRevision() == revision, "rejected mixed edit advanced scene revision");
+            }
+            Check(TryOrdinaryLegacySceneHistory(f.app.get(), true), "mixed rejection lost the original redo");
+            verify(step, morphAndGrowthSteps);
+            Check(TryOrdinaryLegacySceneHistory(f.app.get(), false), "undo replayed mixed expression and pose");
+            verify(step - 1, morphAndGrowthSteps);
+        }
+        if (loaded && step == morphPoolSteps) {
+            const auto revision = f.app->SceneRevision();
+            for (UINT action = 6; action <= 16; ++action) {
+                Check(SendMessageW(f.window, WM_COMMAND, morphPoolCommand + action, 0) == (action == 13 ? 0 : 0x731),
+                      "invalid or unhandled expression key callback");
+                verify(step - 1, morphAndGrowthSteps);
+                Check(f.app->SceneRevision() == revision, "rejected expression key advanced scene revision");
+            }
+        }
+    }
+}
+void CheckOrdinaryBonePool(Environment& f, bool loaded) {
+    constexpr UINT boneProbe = WM_APP + 0x519, bonePoolCommand = 0x8640;
+    // Slot 2 crosses slot 3, is deleted while selected, then reused with fresh data.
+    struct Stage {
+        unsigned frame, maximum;
+        float x;
+        bool edited, selected;
+    };
+    constexpr Stage states[] = {
+        {0,   0,   0.f, false, false},
+        {9,  18,   1.f, false, false}, // insert slots 2 and 3
+        {9,  18, 3.25f, true,  false}, // edit payload
+        {9,  18, 3.25f, true,  true},  // select only
+        {21, 21, 3.25f, true,  true},  // move past frame 18
+        {0,  21,   0.f, false, false}, // free slot 2
+        {24, 24,  4.5f, false, false}, // reuse it
+    };
+    static_assert(ARRAYSIZE(states) == bonePoolSteps + 1);
+    auto& history = *plugins::NativeHistory(f.app.get());
+    const auto verify = [&](unsigned step, unsigned total) {
+        const auto [frame, maximum, x, edited, selected] = states[step];
+        const bool beforeSecond = frame == 9;
+        const bool afterSecond = frame > 18;
+        const auto* pool = f.model->boneKeys;
+        const auto& first = pool[2];
+        const auto& second = pool[3];
+        Check(history.UndoCount() == poseSteps + step && history.RedoCount() == total - step &&
+              f.model->maxFrame == maximum && f.app->state.lastRegisteredFrame == maximum &&
+              f.model->searchCursor == (frame ? 4 : 2),
+              "bone pool edit did not publish the expected journal, maximum and allocation cursor");
+        Check(!f.model->keyVisitMap[2] && !f.model->keyVisitMap[3],
+              "legacy slot occupancy must not overwrite the native scratch map");
+        Check(!pool[0].next && pool[0].position[0] == 3.75f && f.morphs[1].value == -.75f &&
+              f.dirty[0] == 1 && !f.dirty[1] &&
+              pool[1].next == (step ? (beforeSecond ? 2 : 3) : 0) &&
+              second.frame == (step ? 18 : 0) && second.position[0] == (step ? 2.f : 0.f) &&
+              second.previous == (step ? (beforeSecond ? 2 : 1) : 0) &&
+              second.next == (afterSecond ? 2 : 0) && !second.allocated,
+              "bone pool links, adjacent key or unrelated pose and morph changed");
+        Check(first.frame == frame && first.previous == (frame ? (afterSecond ? 3 : 1) : 0) &&
+              first.next == (beforeSecond ? 3 : 0) && first.allocated == uint8_t(selected) &&
+              first.physicsDisabled == uint8_t(edited) && first.interpolation[11] == (edited ? 96 : 0) &&
+              first.position[0] == x &&
+              first.rotation[1] == (edited ? .6f : 0.f) && first.rotation[3] == (edited ? .8f : frame ? 1.f : 0.f),
+              "bone pool payload, selected mark or slot reuse mismatch");
+        if (loaded) {
+            const auto observed = SendMessageW(f.window, boneProbe, 7, 0);
+            const auto expected = (frame != 0) | ((step != 0) << 1) | (selected << 2) | (edited << 3) |
+                (frame << 8) | (second.frame << 16);
+            Check(observed == expected, "fresh ordinary getter lost occupancy, frames, selection or physics");
+        }
+    };
+    constexpr unsigned poolSteps = bonePoolSteps + morphAndGrowthSteps;
+    verify(0, loaded ? 0 : poolSteps);
+    for (unsigned step = 1; step <= bonePoolSteps; ++step) {
+        if (loaded)
+            Check(SendMessageW(f.window, WM_COMMAND, bonePoolCommand + step - 1, 0) == 0x731,
+                  "ordinary bone pool menu command");
+        else
+            Check(TryOrdinaryLegacySceneHistory(f.app.get(), true), "redo ordinary bone pool edit after unload");
+        verify(step, loaded ? step : poolSteps);
+        if (step == 3)
+            Check(!history.LastPublicationRequiresPhysicsReset(), "key selection alone must not reset physics");
+    }
+    CheckOrdinaryMorphPool(f, loaded);
+    for (unsigned step = bonePoolSteps; step > 0; --step) {
+        Check(TryOrdinaryLegacySceneHistory(f.app.get(), false), "undo ordinary bone pool edit");
+        verify(step - 1, poolSteps);
+        if (step == 3)
+            Check(!history.LastPublicationRequiresPhysicsReset(), "undo key selection reset physics");
+        if (loaded && step == bonePoolSteps) {
+            const auto revision = f.app->SceneRevision();
+            for (UINT conflict : {bonePoolCommand + 6, bonePoolCommand + 7}) {
+                Check(SendMessageW(f.window, WM_COMMAND, conflict, 0) == 0x731, "conflicting occupancy callback");
+                verify(step - 1, poolSteps);
+                Check(f.app->SceneRevision() == revision, "conflicting occupancy changed revision or lost redo");
+            }
+        }
+    }
+}
+void CheckOrdinaryPose(Environment& f) {
+    constexpr UINT boneProbe = WM_APP + 0x519, boneCommand = 0x8623;
+    constexpr UINT mixedPoseCommand = 0x8630, boneEditCommand = 0x8634;
+    auto* const history = plugins::NativeHistory(f.app.get());
+    Check(history && !BoundNativePoseHistory(f.app.get()) && !errors && GetModuleHandleW(L"candidate.dll"),
+          "ordinary plugin must use the native host journal without a test binding");
+    const auto read = [&](WPARAM index) { return ReadOrdinaryPose(f.window, index); };
+    struct Stage {
+        float x, y, w, weight;
+        unsigned char edited;
+    };
+    constexpr Stage states[] = {
+        {-.25f,  0.f,  1.f, .375f, 0},
+        {1.25f,  .6f,  .8f, .375f, 0},
+        { 2.5f, -.6f,  .8f, 1.25f, 0},
+        { 2.5f, -.6f,  .8f, 1.25f, 1}, // set the edit byte alone
+        { 2.5f, -.6f,  .8f, 1.25f, 0}, // clear the edit byte alone
+        {3.75f, -.6f,  .8f, -.75f, 1}, // same bone, existing key, edit byte and morph
+    };
+    static_assert(ARRAYSIZE(states) == poseSteps + 1);
+    const auto verify = [&](unsigned step, unsigned total, bool loaded, const char* stage) {
+        const auto [x, y, w, weight, edited] = states[step];
+        const auto& pose = f.bones[0];
+        const auto& key = f.model->boneKeys[0];
+        Check(pose.trans[0] == x && pose.trans[1] == 0 && pose.trans[2] == 0 &&
+              pose.rotQuat[0] == 0 && pose.rotQuat[1] == y && pose.rotQuat[2] == 0 && pose.rotQuat[3] == w &&
+              key.position[0] == x && key.rotation[1] == y && key.rotation[3] == w &&
+              !key.frame && !key.next && key.interpolation[0] == 37 && !key.allocated &&
+              f.dirty[0] == edited && !f.dirty[1] && !f.selected[0] && !f.selected[1] &&
+              f.morphs[1].value == weight && f.model->morphKeys[1].value == .125f &&
+              f.morphs[0].value == 0 && f.morphs[2].value == 0 &&
+              history->UndoCount() == step && history->RedoCount() == total - step,
+              stage);
+        if (loaded) {
+            Check(SendMessageW(f.window, boneProbe, 4, 0) == 0x731 &&
+                  read(0) == x && read(1) == x && read(2) == y && read(3) == y &&
+                  read(5) == 37 && read(6) == weight &&
+                  SendMessageW(f.window, boneProbe, 8, 0) == (0x10000 | edited), stage);
+        }
+    };
+    verify(0, 0, true, "ordinary getter did not expose the seeded pose, frame-zero key and morph");
+    Check(SendMessageW(f.window, WM_COMMAND, boneCommand, 0) == 0x731, "ordinary menu command");
+    verify(1, 1, true, "ordinary pose and existing key must commit in one step");
+    const auto revision = f.app->SceneRevision();
+    Check(SendMessageW(f.window, WM_COMMAND, boneCommand + 1, 0) == 0x731, "ordinary invalid edit callback");
+    verify(1, 1, true, "invalid derived position must reject the entire pose edit");
+    Check(SendMessageW(f.window, WM_COMMAND, boneCommand + 2, 0) == 0, "ordinary unhandled menu command");
+    verify(1, 1, true, "unhandled pose edit must be discarded");
+    Check(f.app->SceneRevision() == revision, "discarded pose edits changed the scene revision");
+    Check(SendMessageW(f.window, WM_COMMAND, mixedPoseCommand, 0) == 0x731, "mixed pose menu command");
+    verify(2, 2, true, "pose, existing key and unregistered weight must commit together");
+    for (bool loaded : {true, false}) {
+        if (!loaded) {
+            legacy_mmd_plugin::Stop();
+            Check(!GetModuleHandleW(L"candidate.dll"), "ordinary plugin did not unload");
+        }
+        unsigned total = loaded ? 2 : poseSteps + bonePoolSteps + morphAndGrowthSteps;
+        const auto replay = [&](bool redo, unsigned step, const char* stage) {
+            Check(TryOrdinaryLegacySceneHistory(f.app.get(), redo), "ordinary pose history routing");
+            verify(step, total, loaded, stage);
+        };
+        if (!loaded) {
+            replay(false, 4, "undo mixed bone edit after unload");
+            replay(false, 3, "undo clearing the edit byte after unload");
+            replay(false, 2, "undo setting the edit byte after unload");
+        }
+        replay(false, 1, "one undo must restore pose, key and unregistered weight");
+        if (loaded) {
+            const auto before = f.app->SceneRevision();
+            Check(SendMessageW(f.window, WM_COMMAND, mixedPoseCommand + 1, 0) == 0x731, "invalid weight callback");
+            verify(1, 2, true, "nonfinite weight must reject pose and preserve redo");
+            Check(SendMessageW(f.window, WM_COMMAND, mixedPoseCommand + 2, 0) == 0x731, "invalid mixed pose callback");
+            verify(1, 2, true, "invalid pose must reject weight and preserve redo");
+            Check(SendMessageW(f.window, WM_COMMAND, mixedPoseCommand + 3, 0) == 0, "unhandled mixed callback");
+            verify(1, 2, true, "unhandled mixed callback must discard all edits and preserve redo");
+            Check(f.app->SceneRevision() == before, "discarded mixed edits changed the scene revision");
+        }
+        replay(false, 0, "ordinary pose and key undo");
+        replay(true, 1, "ordinary pose and key redo");
+        replay(true, 2, "one redo must restore pose, key and unregistered weight");
+        if (loaded) {
+            const auto keyBefore = f.model->boneKeys[0];
+            for (unsigned step = 3; step <= poseSteps; ++step) {
+                Check(SendMessageW(f.window, WM_COMMAND, boneEditCommand + step - 3, 0) == 0x731,
+                      "ordinary edit byte callback");
+                verify(step, step, true, "one history entry for each explicit bone edit");
+                if (step < poseSteps)
+                    Check(!std::memcmp(&keyBefore, &f.model->boneKeys[0], sizeof(keyBefore)),
+                          "standalone bone edit byte changed the existing key");
+            }
+            total = poseSteps;
+            replay(false, 4, "one undo must restore the pose, key, edit byte and weight");
+            const auto before = f.app->SceneRevision();
+            Check(SendMessageW(f.window, WM_COMMAND, boneEditCommand + 3, 0) == 0x731,
+                  "invalid second bone edit byte callback");
+            verify(4, total, true, "an invalid second edit byte must reject all changes and preserve redo");
+            Check(SendMessageW(f.window, WM_COMMAND, boneEditCommand + 4, 0) == 0,
+                  "unhandled mixed edit byte callback");
+            verify(4, total, true, "unhandled edit byte change must preserve redo");
+            Check(f.app->SceneRevision() == before, "rejected edit byte command changed revision");
+            replay(false, 3, "undo clearing the edit byte");
+            replay(false, 2, "undo setting the edit byte");
+        }
+        replay(true, 3, "redo setting only the edit byte");
+        replay(true, 4, "redo clearing only the edit byte");
+        replay(true, 5, "redo the pose, key, edit byte and weight together");
+        CheckOrdinaryBonePool(f, loaded);
+    }
+}
 }
 extern "C" __declspec(dllexport) void __cdecl MMSSceneDispatchEvent(int event, const void* pointer) {
     if (event >= 0 && event < int(events.size())) ++events[event];
+    if (event == 10 && recordingSelection && pointer)
+        recordingSelection->Observe(*static_cast<const MMDAppState*>(pointer));
+    if (event == 10 && recordingTimeline && pointer) {
+        // The DLL's reference-header getter has returned its private root.
+        // Copy observations inside this callback, before the fixture edits it.
+        const auto& root = *static_cast<const MMDAppState*>(pointer);
+        auto& sample = *recordingTimeline;
+        sample.physicsMode = root.playbackPhysicsMode;
+        sample.firstFrame = root.timelineStartFrame;
+        sample.listScroll = root.displayObjectListScrollPosition;
+        sample.accessorySlot = root.jointLineMap[0];
+        sample.accessoryCount = root.displayObjectListMatchCount;
+        sample.accessoryHit = root.rowHitAcc[200 * 2];
+        sample.accessoryCursor = root.accessoryTrackCursor[254];
+        sample.accessoryActive = root.accessoryTrackActive[254];
+        std::memcpy(sample.globalRows.data(), root.globalTrackSelected, sample.globalRows.size());
+        if (const auto* acc = static_cast<const mdl::AccessoryRecord*>(root.objectSlots[254]))
+            sample.rowMark = root.selectedObjectSlot == 254 && acc->rowSelected == 1;
+        std::memcpy(sample.anchor, &root.pad205, sizeof(sample.anchor));
+        sample.dragging = root.selectionBoxDragging && root.timelineSelectionChanged;
+        sample.oldHit = root.rowHitBand0[2];
+        sample.previewHit = root.rowHitBand0[4];
+        sample.foldedBone = root.rowHitBone[2];
+        sample.formerBone = root.rowHitBone[3];
+        sample.expandedMorph = root.rowHitMorph[4];
+        sample.repeatedBone = root.rowHitBone[6];
+        if (const auto* model = static_cast<const mdl::ModelRecord*>(root.modelSlots[1]);
+            model && model->morphCount >= 3 && model->morphKeyIndices) {
+            sample.morphOneLink = int32_t(model->morphKeyIndices[1]);
+            sample.morphTwoLink = int32_t(model->morphKeyIndices[2]);
+            if (const auto* keys = model->morphKeys; keys && keys[2].next == 3) {
+                const auto& last = keys[3];
+                sample.registeredMorph = last.previous == 2 && !last.next && last.frame == 12 &&
+                    last.value == .625f && last.allocated == 0x81;
+            }
+            if (model->groupCount == 5 && model->groupNames && model->facialFrameCount == 1 && model->displayFrames) {
+                sample.displayLabel = static_cast<const mdl::DisplayGroup*>(model->groupNames)[3].nameEn[0] == 'Z';
+                sample.memberMarked = model->displayFrames[0].selected != 0;
+                if (model->boneCount >= 2 && model->boneSelection) {
+                    sample.focusedBone = model->selectedBone;
+                    sample.mark0 = model->boneSelection[0];
+                    sample.mark1 = model->boneSelection[1];
+                    if (model->boneTable) {
+                        sample.backupX = model->boneTable[1].ikBackup[0];
+                        sample.backupW = model->boneTable[1].ikBackup[6];
+                    }
+                    if (model->bonePhysicsState) {
+                        sample.edit0 = model->bonePhysicsState[0];
+                        sample.edit1 = model->bonePhysicsState[1];
+                    }
+                    sample.displayMark = model->displayKeyframesPresent;
+                    sample.panelTarget = model->selectedMorphs[2];
+                }
+            }
+        }
+        sample.marquee = root.selectionBoxDragging != 0;
+        if (root.lightKeyTrack && root.rowHitBand1[4] == 1)
+            sample.lightSelected = static_cast<const mdl::LightKey*>(root.lightKeyTrack)[1].selected != 0;
+        if (sample.tracks) {
+            sample.tracks->entered.set_value();
+            sample.tracks->resumed = sample.tracks->resume.get_future().wait_for(std::chrono::seconds(10)) ==
+                                     std::future_status::ready;
+        }
+    }
+    if (event >= 52 && event <= 54)
+        dropTrace += pointer == currentDrop ? "QSW"[event - 52] : '!';
+    if (event >= 55 && event <= 58)
+        dropTrace += pointer == currentDrop ? "01R!"[event - 55] : '!';
+    if (event == 66) *static_cast<bool*>(const_cast<void*>(pointer)) = events[66] == 1;
+    if (event == 65) projectBytes = *static_cast<const unsigned*>(pointer);
+    if (event == 64) registrations.push_back(pointer);
+    if (event == 61) writers.push_back(pointer);
+    if (event == 60 && events[60] == 1 && !events[66] && registrations.size() == 2) {
+        // Remove the older writer inside open. The in-flight snapshot must
+        // still call it while the next save sees only the surviving client.
+        reinterpret_cast<void(__cdecl*)()>(const_cast<void*>(registrations.front()))();
+    }
     if (event == 9) nestedStayedPrivate = live && live->CameraPositionX() == 1;
     if (event == 50) legacy_mmd_plugin::Stop();
     if (event == 3 && stopInTitle) legacy_mmd_plugin::Stop();
@@ -159,18 +806,378 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("Verified non-input desktop: %ls\n", name);
             std::fflush(stdout);
         }
-        Environment f;
+        const bool ordinaryPose = mode == L"ordinary-pose";
+        if (ordinaryPose) {
+            Check(argc == 4 && std::wcscmp(argv[2], L"--expect-private-desktop") == 0,
+                  "ordinary pose requires a verified non-input desktop");
+            Check(SetEnvironmentVariableW(L"MMS_TEST_ORDINARY_GETTER", L"1") &&
+                  SetEnvironmentVariableW(L"MMS_TEST_ORDINARY_BONES", L"1") &&
+                  SetEnvironmentVariableW(L"MMS_TEST_ORDINARY_MIXED_POSE", L"1"), "enable ordinary pose and weight edits");
+        }
+        const bool startup = mode == L"factory-null" || mode == L"start-null" ||
+                             mode == L"factory-busy" || mode == L"factory-valid";
+        if (startup) {
+            Check(SetEnvironmentVariableW(L"MMS_TEST_ORDINARY_GETTER", L"1") &&
+                  SetEnvironmentVariableW(L"MMS_TEST_ORDINARY_STARTUP", L"1") &&
+                  SetEnvironmentVariableW(L"MMS_TEST_ORDINARY_DELAYED", mode == L"start-null" ? L"1" : nullptr),
+                  "enable cached startup getter");
+        }
+        Environment f(ordinaryPose || startup);
+        if (ordinaryPose) {
+            SeedOrdinaryDisplayPool(f);
+            f.model->searchCursor = 2;
+            f.morphs[1].value = .375f;
+            f.model->morphKeys[1].value = .125f;
+        }
+        if (startup) {
+            // Exercise both a projection error after Begin and an unavailable scene at Begin.
+            const bool valid = mode == L"factory-valid";
+            const bool delayed = mode == L"start-null";
+            if (mode == L"factory-busy") f.app->sceneRecoveryPending = true;
+            else if (!valid) f.model->boneTable = nullptr;
+            legacy_mmd_plugin::Start(f.app.get());
+            f.model->boneTable = f.bones;
+            f.app->sceneRecoveryPending = false;
+            const int starts = valid || delayed;
+            Check(events[0] == int(!valid) && events[1] == int(valid) && events[2] == starts,
+                  "startup dispatched an object with a missing cached root");
+            Check(errors == int(!valid) && (GetModuleHandleW(L"candidate.dll") != nullptr) == valid &&
+                  events[4] == int(delayed) && events[5] == int(!valid), "unexpected startup retirement");
+            legacy_mmd_plugin::Stop();
+            Check(events[4] == starts && events[5] == 1 && !GetModuleHandleW(L"candidate.dll"),
+                  "startup did not balance stop and destruction");
+            std::cout << "PASS real manifestless cached startup getter lifecycle\n";
+            return 0;
+        }
+        const bool fileSdk = mode == L"file-sdk" || mode == L"file-stop" || mode == L"file-throw";
+        const bool saveSdk = mode.find(L"save-") == 0;
+        if (fileSdk || saveSdk) SetEnvironmentVariableW(L"MMS_TEST_SCENE_FILE_SDK", mode.c_str());
         if (mode == L"factory-write" || mode == L"factory-throw") SetEnvironmentVariableW(L"MMS_TEST_SCENE_FACTORY_WRITE", L"1");
         if (mode == L"factory-throw") SetEnvironmentVariableW(L"MMS_TEST_SCENE_FACTORY_THROW", L"1");
         legacy_mmd_plugin::Start(f.app.get());
+        if (ordinaryPose) {
+            CheckOrdinaryPose(f);
+            std::cout << "PASS real manifestless ordinary pose and existing key with native history after unload\n"
+                         "PASS atomic mixed pose and morph, rejection with redo and replay after unload\n"
+                         "PASS explicit bone edit bytes, atomic pose and morph, rejection and unloaded replay\n"
+                         "PASS ordinary bone pool payload, selection, links, reuse, occupancy rejection and unloaded history\n"
+                         "PASS ordinary morph pool, 6 commands, 11 rejected or unhandled, fresh readback and unloaded history\n"
+                         "PASS mixed morph keys and weights, 4 commands, 5 rejected or unhandled, keyed pose and unloaded history\n"
+                         "PASS stable private morph pool address across callbacks at unchanged model and capacity\n"
+                         "PASS stable private bone and morph addresses through same-model pool growth\n"
+                         "PASS ordinary bone and morph pool growth, fresh slots, rejected and empty edits, unloaded history\n"
+                         "PASS ordinary display pool, 5 commands including cross-model binding, 13 rejected or unhandled, fresh readback and unloaded history\n";
+            return 0;
+        }
         if (mode == L"factory-throw") {
             Check(errors == 1 && events[0] == 1 && events[1] == 1 && !events[2] && !GetModuleHandleW(L"candidate.dll") &&
                   f.app->CameraPositionX() == 1 && f.bones[0].trans[0] == 0 && f.morphs[1].value == 0 && f.history.UndoCount() == 0,
                   "throwing factory published state or retained module");
             std::cout << "PASS real manifestless throwing factory leaves scene unchanged\n"; return 0;
         }
+        if (mode == L"listener" || mode == L"listener-stop") {
+            const auto module = GetModuleHandleW(L"candidate.dll");
+            const auto entry = reinterpret_cast<LPTHREAD_START_ROUTINE>(GetProcAddress(module, "ProbeListener"));
+            const auto uiBones = reinterpret_cast<const void* (__cdecl*)()>(GetProcAddress(module, "UiBones"));
+            Check(entry && uiBones, "worker entry");
+            ListenerProbe a, b;
+            struct Thread {
+                ListenerProbe& data;
+                HANDLE thread;
+                Thread(ListenerProbe& sample, LPTHREAD_START_ROUTINE run)
+                    : data(sample), thread(CreateThread(nullptr, 0, run, &data, 0, nullptr)) {
+                    Check(thread != nullptr, "create listener thread");
+                }
+                void Join() {
+                    SetEvent(data.finish);
+                    const auto limit = GetTickCount64() + 5000;
+                    while (WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
+                        // Never destroy the handoff while the DLL can still use it.
+                        if (GetTickCount64() >= limit) std::terminate();
+                        MSG msg{};
+                        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+                    }
+                }
+                ~Thread() { Join(); CloseHandle(thread); }
+            };
+            const auto await = [&](Thread& worker) {
+                const auto limit = GetTickCount64() + 4500;
+                const HANDLE signals[]{worker.data.ready, worker.thread};
+                for (;;) {
+                    const auto result = WaitForMultipleObjects(2, signals, FALSE, 1);
+                    if (result == WAIT_OBJECT_0) return;
+                    if (result != WAIT_TIMEOUT || GetTickCount64() >= limit) {
+                        DWORD code = 0;
+                        GetExitCodeThread(worker.thread, &code);
+                        throw std::runtime_error("listener did not respond, exit code " + std::to_string(code));
+                    }
+                    DrainEffectRetirement(f.window);
+                }
+            };
+            const auto isolated = [&] {
+                // Compare live projections, never a subpointer from a prior generation.
+                const auto* ui = uiBones();
+                return ui && a.bones && b.bones && a.bones != b.bones && a.bones != ui && b.bones != ui &&
+                       a.bones != f.bones && b.bones != f.bones;
+            };
+            auto& app = *f.app;
+            const auto pendingRead = [&] {
+                const auto wake = RegisterWindowMessageW(L"MMS.LegacyEffectHooks.Retire.v1");
+                const auto limit = GetTickCount64() + 2000;
+                MSG message{};
+                while (!PeekMessageW(&message, f.window, wake, wake, PM_NOREMOVE)) {
+                    Check(GetTickCount64() < limit, "listener request not queued");
+                    Sleep(1);
+                }
+                Check(WaitForSingleObject(a.ready, 0) == WAIT_TIMEOUT, "published during recovery");
+            };
+            app.sceneRecoveryPending = true;
+            Thread first(a, entry);
+            pendingRead();
+            wcscpy_s(app.EnvFileName(), 256, L"initial.pmm");
+            app.sceneRecoveryPending = false;
+            Thread second(b, entry);
+            await(first); await(second);
+            const auto* initialRoot = a.root;
+            Check(a.root && b.root && a.root != b.root && a.model && b.model && a.model != b.model &&
+                  isolated() && a.camera == 1 && b.camera == 1 && app.CameraPositionX() == 1 &&
+                  !std::wcscmp(a.project, L"initial.pmm"), "thread isolation and initial projection");
+            app.CurrentFrame() = 13;
+            f.bones[0].trans[0] = 6;
+            SetEvent(a.request); await(first);
+            Check(a.root == initialRoot && a.frame == 13 && a.bone == 6 && a.camera == 1 &&
+                  app.CameraPositionX() == 1 && f.history.UndoCount() == 0, "discard private edits on wake");
+            app.AdvanceSceneGeneration();
+            app.CameraPositionX() = 7;
+            wcscpy_s(app.EnvFileName(), 256, L"new.pmm");
+            SetEvent(a.request); SetEvent(b.request);
+            await(first); await(second);
+            Check(a.root == initialRoot && a.model && b.model && a.model != b.model &&
+                  isolated() && a.camera == 7 && b.camera == 7 && !std::wcscmp(b.project, L"new.pmm") &&
+                  !std::wcscmp(a.project, L"new.pmm"), "stable root across a replacement scene");
+            second.Join();
+            if (mode == L"listener-stop") {
+                // Stop with an outstanding request before the UI can capture.
+                DrainEffectRetirement(f.window);
+                app.sceneRecoveryPending = true;
+                a.checkRevoked = true;
+                SetEvent(a.request);
+                pendingRead();
+                app.sceneRecoveryPending = false;
+                legacy_mmd_plugin::Stop();
+                await(first);
+                Check(a.revoked && a.camera == 7, "cancel pending read at stop");
+                Check(events[4] == 1 && !events[5] && GetModuleHandleW(L"candidate.dll"),
+                      "unjoined listener retains object and code");
+                app.CameraPositionX() = 42;
+                a.revoked = false;
+                SetEvent(a.request); await(first);
+                Check(a.revoked && a.camera == 7 && a.root == initialRoot, "withdraw new reads and retain last view");
+                first.Join();
+            } else {
+                first.Join();
+                legacy_mmd_plugin::Stop();
+                Check(events[4] == 1 && events[5] == 1 && !GetModuleHandleW(L"candidate.dll"),
+                      "joined listener permits destroy and unload");
+            }
+            DWORD code = 0;
+            for (HANDLE thread : {first.thread, second.thread})
+                Check(GetExitCodeThread(thread, &code) && code == 0, "listener exit");
+            std::cout << "PASS real manifestless background listener snapshots\n";
+            return 0;
+        }
+        if (saveSdk) {
+            namespace fs = std::filesystem;
+            const bool privateOutput = mode == L"save-owners";
+            const int clients = (mode == L"save-chain" || privateOutput) ? 2 : 1;
+            Check(!errors && events[0] == clients && events[1] == clients && events[2] == clients, "start save clients");
+            const auto dir = fs::absolute(L"test-output-" + std::to_wstring(GetCurrentProcessId()));
+            Check(fs::create_directory(dir), "private project directory");
+            const auto path = dir / L"project.pmm";
+            const auto copy = dir / L"copy.pmm";
+            const auto contents = [](const fs::path& file) {
+                std::ifstream stream(file, std::ios::binary);
+                return std::string(std::istreambuf_iterator<char>(stream), {});
+            };
+            std::ofstream(path, std::ios::binary) << "original";
+            auto* app = f.app.get();
+            app->EnglishUI() = 1;
+            strcpy_s(f.model->name, "Fixture");
+            wcscpy_s(f.model->path, L"fixture.pmx");
+            for (int i = 0; i < 2; ++i) sprintf_s(f.bones[i].name, "Bone%d", i);
+            for (int i = 0; i < 3; ++i) sprintf_s(f.morphs[i].name, "Morph%d", i);
+            app->GravityKeys() = mdl::KeyPoolCreate<mdl::GravityKey>(2);
+            app->ShadowKeys() = mdl::KeyPoolCreate<mdl::SelfShadowKey>(2);
+            f.model->displayKeys = mdl::KeyPoolCreate<mdl::DisplayKey>(2);
+            app->CameraKeys()[0].parentModel = -1;
+            app->CameraKeys()[0].fov = 45;
+            wcscpy_s(app->EnvFileName(), 256, path.c_str());
+            app->SceneModified() = 1;
+            const bool observe = mode == L"save-observe";
+            const bool commit = mode == L"save-forward" || mode == L"save-chain" || observe;
+            const bool accepted = background_save::Request(app, path.c_str());
+            background_save::Wait(app);
+            std::printf("save accepted=%d errors=%d open=%d write=%d close=%d invalid=%d\n",
+                        accepted, errors, events[60], events[61], events[62], events[63]);
+            Check(accepted == commit && !SceneSaveInProgress() && bool(app->SceneModified()) != commit,
+                  "only a published PMM clears the dirty flag");
+            const int receivers = privateOutput ? 1 : clients;
+            Check(events[60] == clients && events[61] == (observe ? 0 : receivers) && events[62] == receivers &&
+                  !events[63] && !errors, "only the virtual owner receives private writes and close");
+            auto expected = std::vector<const void*>(registrations.rbegin(), registrations.rend());
+            if (privateOutput) expected.erase(expected.begin());
+            Check(writers == expected,
+                  "writers run in reverse registration order even during reset");
+            if (commit) {
+                Check(contents(path).find("Polygon Movie maker 000") == 0, "published PMM prefix");
+                int fd = -1;
+                Check(!_wsopen_s(&fd, path.c_str(), _O_RDONLY | _O_BINARY, _SH_DENYNO, 0), "read back PMM");
+                pmm_extension::Document extension;
+                std::uint64_t standard = 0;
+                const auto parsed = pmm_extension::Read(fd, extension, standard);
+                Check(!_close(fd) && parsed == pmm_extension::ReadResult::Loaded && !extension.records.empty() &&
+                      standard >= 30 && (observe || standard == projectBytes), "one standard PMM and a separate MMS tail");
+                app->SceneModified() = 1;
+                Check(SaveSceneFile(app) && !app->SceneModified() && events[60] == 2 * clients &&
+                      events[61] == (observe ? 0 : clients + 1) && events[62] == 2 * clients &&
+                      (observe || writers.back() == registrations.back()), "synchronous save respects individual reset");
+            } else {
+                Check(contents(path) == "original", "diverted or failed save overwrote the project");
+                if (mode == L"save-redirect")
+                    Check(contents(path.wstring() + L".alternate").find("Polygon Movie maker 000") == 0,
+                          "positive descriptor redirected the PMM stream");
+                if (mode == L"save-divert") {
+                    Check(fs::exists(path.wstring() + L".aux") && !SaveSceneFile(app) && app->SceneModified() &&
+                          contents(path) == "original" && events[62] == 2, "private output and synchronous interception");
+                }
+            }
+            const int opens = events[60];
+            Check(SaveSceneCopy(app, copy.c_str()) && events[60] == opens &&
+                  contents(copy).find("Polygon Movie maker 000") == 0, "backup bypasses SDK routing");
+            for (const auto& file : fs::directory_iterator(dir))
+                Check(file.path().extension() != L".tmp", "save leaked a temporary file");
+            DrainEffectRetirement(f.window);
+            legacy_mmd_plugin::Stop();
+            Check(events[4] == clients && events[5] == clients && !GetModuleHandleW(L"candidate.dll") &&
+                  !GetModuleHandleW(L"second.dll"), "release each save client once");
+            mdl::KeyPoolDestroy(app->GravityKeys()); app->GravityKeys() = nullptr;
+            mdl::KeyPoolDestroy(app->ShadowKeys()); app->ShadowKeys() = nullptr;
+            std::cout << "PASS real manifestless project save callbacks\n";
+            return 0;
+        }
         Check(!errors && events[0] == 1 && events[1] == 1 && events[2] == 1, "real automatic load/factory/start getter");
         const auto find = reinterpret_cast<void*(__cdecl*)(const char*)>(GetProcAddress(GetModuleHandleW(nullptr), "MMSLegacyMmdFindPlugin"));
+        if (mode == L"file-native-stop") {
+            using legacy_mmd_plugin::files::NativeInput;
+            {
+                NativeInput drop;
+                Check(drop.Begin(NativeInput::Kind::Drop), "enter native drop");
+                {
+                    NativeInput stream;
+                    Check(stream.Begin(NativeInput::Kind::Model), "enter nested native reader");
+                    legacy_mmd_plugin::Stop();
+                    Check(stream.Aborted() && drop.Aborted(), "nested native calls see shutdown");
+                }
+                DrainEffectRetirement(f.window);
+                Check(!events[4] && !events[5] && GetModuleHandleW(L"candidate.dll"),
+                      "outer native input still owns the plugin");
+            }
+            DrainEffectRetirement(f.window);
+            Check(events[4] == 1 && events[5] == 1 && !GetModuleHandleW(L"candidate.dll"),
+                  "last native input releases the plugin once");
+            std::cout << "PASS real manifestless deferred stop during native drop and model input\n";
+            return 0;
+        }
+        if (mode == L"drop" || fileSdk) {
+            struct Owner {
+                MMDApp* previous = g_Block;
+                ~Owner() { g_Block = previous; }
+            } owner;
+            g_Block = f.app.get();
+            Check(MH_CreateHook(reinterpret_cast<void*>(&DragQueryFileA), reinterpret_cast<void*>(&ObserveDropCount),
+                                reinterpret_cast<void**>(&queryCount)) == MH_OK &&
+                  MH_CreateHook(reinterpret_cast<void*>(&DragQueryFileW), reinterpret_cast<void*>(&ObserveDropPath),
+                                reinterpret_cast<void**>(&queryPath)) == MH_OK &&
+                  MH_EnableHook(reinterpret_cast<void*>(&DragQueryFileA)) == MH_OK &&
+                  MH_EnableHook(reinterpret_cast<void*>(&DragQueryFileW)) == MH_OK, "observe host drop queries");
+            Check(MH_CreateHook(reinterpret_cast<void*>(&DragFinish), reinterpret_cast<void*>(&ObserveDropFinish),
+                                reinterpret_cast<void**>(&finishDrop)) == MH_OK &&
+                  MH_EnableHook(reinterpret_cast<void*>(&DragFinish)) == MH_OK, "observe HDROP ownership");
+            // Q = GetMsgProc, S = sent CWP notification, W = plugin WndProc,
+            // H = host MainWndProc, F = DragFinish by the consuming side.
+            if (fileSdk) {
+                // 0/1 = SDK callback forwarded the corresponding wide query,
+                // R = SDK finish callback. F separately observes the shell release.
+                const auto sendDrop = [&](const char* order, const char* shell = "AWW") {
+                    const auto wp = MakeDrop({L"C:\\資料\\α.raw", L"D:\\素材\\第二.dat"});
+                    const auto result = SendMessageW(f.window, WM_DROPFILES, wp, 0);
+                    currentDrop = nullptr;
+                    std::cout << "SDK drop " << dropTrace << " shell " << dropQueries << '\n';
+                    Check(!result && !errors && dropTrace == order && dropQueries == shell,
+                          "SDK path queries, forwarding order and one shell release");
+                };
+                const bool abort = mode != L"file-sdk";
+                if (abort) {
+                    sendDrop("SWH0RF", "AW");
+                    Check(stoppedFrameAlive && events[51] == 1 && events[50] == int(mode == L"file-stop") &&
+                          !events[4] && !events[5] && GetModuleHandleW(L"candidate.dll"),
+                          "SDK file client retired before its operation drained");
+                    DrainEffectRetirement(f.window);
+                } else {
+                    sendDrop("SWH01RF");
+                    Check(SendMessageW(f.window, WM_APP + 0x51d, 0, 0) == 0x709, "reset only the SDK wide query");
+                    sendDrop("SWHRF");
+                    Check(SendMessageW(f.window, WM_APP + 0x51d, 1, 0) == 0x709, "reuse the same reference wrapper");
+                    // Match the old binder's second restore in legacy_winapi_hook_tests.
+                    sendDrop("SWHRF");
+                    Check(SendMessageW(f.window, WM_APP + 0x51d, 2, 0) == 0x709, "replace the binding after teardown");
+                    sendDrop("SWH01RF");
+                    legacy_mmd_plugin::Stop();
+                }
+                Check(events[4] == 1 && events[5] == 1 && !GetModuleHandleW(L"candidate.dll"),
+                      "retirement destroys and unloads the SDK file client");
+                sendDrop("HF");
+                Check(events[55] == (abort ? 1 : 2) && events[56] == (abort ? 0 : 2) && events[57] == (abort ? 1 : 4) &&
+                      !events[58] && f.history.UndoCount() == 0 && f.app->CameraPositionX() == 1,
+                      "no residual SDK file callbacks or scene edits");
+                std::cout << "PASS real manifestless SDK file forwarding, reset and stop\n";
+                return 0;
+            }
+            for (bool posted : {false, true}) for (bool consume : {false, true}) {
+                if (consume) Check(SetPropW(f.window, L"MMSFixtureConsumeDrop", f.window) != FALSE, "set drop mode");
+                const auto wp = MakeDrop({L"C:\\資料\\α.raw", L"D:\\素材\\第二.dat"});
+                LRESULT result;
+                if (posted) {
+                    MSG message{};
+                    Check(PostMessageW(f.window, WM_DROPFILES, wp, 0) &&
+                          PeekMessageW(&message, f.window, WM_DROPFILES, WM_DROPFILES, PM_REMOVE), "retrieve queued drop");
+                    result = DispatchMessageW(&message);
+                } else result = SendMessageW(f.window, WM_DROPFILES, wp, 0);
+                if (consume) RemovePropW(f.window, L"MMSFixtureConsumeDrop");
+                currentDrop = nullptr;
+                std::cout << "drop order " << dropTrace << " result " << result << '\n';
+                std::cout << "host queries " << dropQueries << '\n';
+                Check(dropQueries == (consume ? "" : "AWW"), "host count and single wide query per path");
+                Check(result == (consume ? 0x708 : 0) && dropTrace == std::string(posted ? "QW" : "SW") +
+                      (consume ? "F" : "HF") && !errors && !events[4], "drop callback order, ownership and result");
+            }
+            // The fixture consumes or validates a fixed two-file payload. After
+            // retirement, exercise the actual host alone with a mixed batch.
+            legacy_mmd_plugin::Stop();
+            f.app->EnglishUI() = 1;
+            const auto path = [](size_t length) {
+                return L"C:\\" + std::wstring(length - 7, L'資') + L".raw";
+            };
+            const auto batch = MakeDrop({path(255), path(256), path(1024), L"D:\\素材\\末尾.dat"});
+            const auto result = SendMessageW(f.window, WM_DROPFILES, batch, 0);
+            currentDrop = nullptr;
+            std::cout << "host boundary queries " << dropQueries << " order " << dropTrace << '\n';
+            Check(!result && dropTrace == "HF" && dropQueries == "AWWLWLW" && !errors,
+                  "accept 255, warn on 256 and oversized paths, continue to Unicode tail and finish once");
+            Check(f.history.UndoCount() == 0 && f.app->CameraPositionX() == 1, "drop mutated scene");
+            std::cout << "PASS real manifestless reference drops and single release\n";
+            return 0;
+        }
         if (mode == L"title-refresh" || mode == L"effect-refresh") {
             Effect effect;
             if (mode == L"effect-refresh") {
@@ -462,6 +1469,7 @@ int wmain(int argc, wchar_t** argv) {
                 Check(f.history.History(true) == MMS_OK && f.history.History(true) == MMS_OK &&
                       f.app->CameraPositionX() == 4 && negative_frames::CellSelected(f.app.get(), -6, 0),
                       "plugin and window drag redo ordering");
+#include "legacy_queued_marquee_checks.inc"
                 std::cout << "PASS real manifestless plugin with HWND motion, Escape, cancel, capture loss and release history\n";
                 return 0;
             }
@@ -550,29 +1558,210 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (mode.rfind(L"effect-", 0) == 0) {
             Effect effect;
-            const int callbackMode = mode == L"effect-throw" ? 2 : mode == L"effect-window" ? 3 :
+            if (mode == L"effect-worker") {
+                f.app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+                f.app->GlobalTrackSelected(GlobalTimelineTrack::SelfShadow) = 1;
+            } else if (mode == L"effect-selection" || mode == L"effect-marquee") {
+                // Establish the unselected scene before the DLL installs its
+                // Effect callback and takes its initial worker snapshot.
+                f.app->SidebarWidth() = 600;
+                auto* light = f.app->LightKeys();
+                light[0].next = 1;
+                light[1].frame = 4;
+            }
+            const bool trackCallbacks = mode == L"effect-rows" || mode == L"effect-members";
+            const int callbackMode = trackCallbacks ? 10 : mode == L"effect-throw" ? 2 : mode == L"effect-window" ? 3 :
                 mode == L"effect-unsupported" ? 4 : mode == L"effect-stop" ? 5 : mode == L"effect-recursive" ? 7 :
                 mode == L"effect-window-stop" ? 9 : 1;
             Check(SendMessageW(f.window, installEffect, callbackMode, reinterpret_cast<LPARAM>(effect.Get())) == 0x702,
                 "reference HookEffectGetDesc installation");
             D3DXEFFECT_DESC description{};
             HRESULT result = E_FAIL;
-            if (mode == L"effect-worker") {
-                std::thread worker([&] { result = effect.Get()->GetDesc(&description); }); worker.join();
+            if (mode == L"effect-selection") {
+                auto& app = *f.app;
+                auto* light = app.LightKeys();
+                const auto scene = app.SceneGeneration(), revision = app.SceneRevision();
+                const auto frame = app.CurrentFrame();
+                const auto stable = [&] {
+                    return app.SceneGeneration() == scene && app.SceneRevision() == revision &&
+                           app.CurrentFrame() == frame && app.CameraMode() && app.SidebarWidth() == 600 &&
+                           !app.TimelineStartFrame() && !app.DisplayObjectListScrollPosition() &&
+                           !app.SelectionBoxAnchorX() && !app.SelectionBoxAnchorY() &&
+                           !app.SelectionBoxDragging() && !negative_frames::NativeDragOffset(&app);
+                };
+                struct Audit {
+                    legacy_dispatch_audit::Sample* previous = legacy_dispatch_audit::current;
+                    ~Audit() { legacy_dispatch_audit::current = previous; }
+                } audit;
+                legacy_dispatch_audit::Sample sample{};
+                legacy_dispatch_audit::current = &sample;
+                SendMessageW(f.window, WM_NULL, 0, 0);
+                Check(stable() && !light[0].selected && !light[1].selected && !sample.workerSnapshots,
+                      "idle worker selection fixture changed before the native command");
+                CmdFileMenu(&app, f.window, 238, 0);
+                SendMessageW(f.window, WM_NULL, 0, 0);
+                const auto onSelect = sample.workerSnapshots;
+                SendMessageW(f.window, WM_NULL, 0, 0);
+                Check(stable() && light[0].selected && light[1].selected && sample.workerSnapshots == onSelect,
+                      "select all lights must leave timeline coordinates unchanged and then stay idle");
+                WorkerSelection observed;
+                std::thread worker([&] {
+                    recordingSelection = &observed;
+                    result = effect.Get()->GetDesc(&description);
+                    recordingSelection = nullptr;
+                });
+                // The DLL will edit its private view and retire on return. Hold
+                // its only callback open while a second native operation runs.
+                std::unique_lock lock(observed.mutex);
+                const bool entered = observed.wake.wait_for(lock, std::chrono::seconds(10), [&] { return observed.entered; });
+                lock.unlock();
+                ClearGlobalFrameSelection(&app);
+                SendMessageW(f.window, WM_NULL, 0, 0);
+                const auto onClear = sample.workerSnapshots;
+                SendMessageW(f.window, WM_NULL, 0, 0);
+                lock.lock();
+                observed.published = true;
+                lock.unlock();
+                observed.wake.notify_one();
+                worker.join();
+                std::printf("Selection snapshots select=%u clear=%u worker=%u held=%u\n",
+                            onSelect, onClear, observed.before, observed.after);
+                Check(entered && observed.resumed && observed.before == 7 && observed.after == observed.before &&
+                      stable() && !light[0].selected && !light[1].selected && onSelect == 1 && onClear == 2 &&
+                      sample.workerSnapshots == onClear,
+                      "worker missed a selection-only publication or changed its active private snapshot");
+            } else if (trackCallbacks) {
+#include "legacy_worker_rows_checks.inc"
+            } else if (mode == L"effect-marquee") {
+#include "legacy_worker_marquee_checks.inc"
+            } else if (mode == L"effect-worker") {
+                // All of these transitions leave the scene and playhead stamps
+                // alone. Each new mapping should publish once, then stay idle.
+                auto& app = *f.app;
+                const auto scene = app.SceneGeneration(), revision = app.SceneRevision();
+                const auto frame = app.CurrentFrame();
+                struct Cleanup {
+                    MMDApp& app;
+                    legacy_dispatch_audit::Sample* previous = legacy_dispatch_audit::current;
+                    MMDApp* previousApp = g_Block;
+                    ~Cleanup() {
+                        legacy_dispatch_audit::current = previous;
+                        negative_frames::Reset(&app);
+                        g_Block = previousApp;
+                    }
+                } cleanup{app};
+                g_Block = &app;
+                for (int i = 0; i < 2; ++i) {
+                    const int slot = i ? 254 : 2;
+                    auto& item = f.workerItems[i];
+                    item.parentModel = -1;
+                    item.order = uint8_t(1-i);
+                    item.scale = item.opacity = 1;
+                    app.AccessorySlot(slot) = &item;
+                    auto* pool = app.AccessoryKeys(slot) = mdl::KeyPoolCreate<mdl::AccessoryKey>(2);
+                    pool[0].parentModel = -1;
+                    pool[0].scale = pool[0].opacity = 1;
+                    pool[1] = pool[0];
+                    pool[0].next = 1;
+                    pool[1].frame = i ? 4 : 8;
+                }
+                app.AccessoryTrackCursor(254) = 1;
+                app.AccessoryTrackActive(254) = 1;
+                f.renderer->screenWidth = 900;
+                f.renderer->screenHeight = 700;
+                legacy_dispatch_audit::Sample sample{};
+                legacy_dispatch_audit::current = &sample;
+                const auto changed = [&](const char* label, bool publishRows = false) {
+                    const auto count = sample.workerSnapshots;
+                    if (publishRows) PostLanguageSweep(&app);
+                    SendMessageW(f.window, WM_NULL, 0, 0);
+                    Check(sample.workerSnapshots == count + 1, label);
+                    SendMessageW(f.window, WM_NULL, 0, 0);
+                    Check(sample.workerSnapshots == count + 1, "unchanged timeline recopied the worker scene");
+                };
+                auto* keys = app.CameraKeys();
+                keys[0].parentModel = -1;
+                keys[0].fov = 45;
+                keys[1] = keys[0];
+                keys[1].frame = 4;
+                keys[1].selected = 1;
+                keys[0].next = 1;
+                app.SidebarWidth() = 600;
+                changed("worker missed a change in timeline columns", true);
+                app.TimelineStartFrame() = 2;
+                changed("worker missed same-frame horizontal scrolling");
+                app.DisplayObjectListScrollPosition() = 1;
+                changed("worker missed same-frame list scrolling", true);
+                std::swap(f.workerItems[0].order, f.workerItems[1].order);
+                changed("worker missed same-frame accessory reordering", true);
+                const auto mapping = timeline_rows::Current(&app)->revision;
+                app.SelectedAccessorySlot() = 254;
+                f.workerItems[1].rowSelected = 1;
+                changed("worker missed a change in selected accessory and row marks", true);
+                Check(timeline_rows::Current(&app)->revision == mapping,
+                      "accessory row marks changed the geometry revision");
+                app.SelectionBoxDragging() = app.TimelineSelectionChanged() = 1;
+                changed("worker missed a key press");
+                app.SelectionBoxAnchorX() = 113;
+                changed("worker missed a horizontal anchor change while held");
+                app.SelectionBoxAnchorY() = 64;
+                changed("worker missed a vertical anchor change while held");
+                app.SelectionBoxDragging() = app.TimelineSelectionChanged() = 0;
+                changed("worker retained the preceding drag list after release");
+                app.SelectionBoxDragging() = app.TimelineSelectionChanged() = 1;
+                negative_frames::BeginDrag(&app);
+                changed("worker missed a second drag at the same anchor");
+                negative_frames::Drag(&app, 2);
+                Check(negative_frames::NativeDragOffset(&app) == 2 && keys[1].frame == 4,
+                      "prepare a private same-frame camera preview");
+                changed("worker missed the preview delta during a stationary press");
+                // Flip one mark at a time without invalidating the timeline or ending the preview.
+                const auto beforeRows = sample.workerSnapshots;
+                app.GlobalTrackSelected(GlobalTimelineTrack::Camera) = 0;
+                changed("worker missed clearing only the camera row");
+                app.GlobalTrackSelected(GlobalTimelineTrack::Light) = 1;
+                changed("worker missed selecting only the light row");
+                app.GlobalTrackSelected(GlobalTimelineTrack::SelfShadow) = 0;
+                changed("worker missed clearing only the self-shadow row");
+                app.GlobalTrackSelected(GlobalTimelineTrack::Gravity) = 1;
+                changed("worker missed selecting only the gravity row");
+                legacy_dispatch_audit::current = cleanup.previous;
+                WorkerTimeline observed;
+                std::thread worker([&] {
+                    recordingTimeline = &observed;
+                    result = effect.Get()->GetDesc(&description);
+                    recordingTimeline = nullptr;
+                });
+                worker.join();
+                std::printf("Global row snapshots changes=%u worker=%d%d%d%d\n", sample.workerSnapshots - beforeRows,
+                            observed.globalRows[0], observed.globalRows[1], observed.globalRows[2], observed.globalRows[3]);
+                Check(sample.workerSnapshots == beforeRows + 4 &&
+                      observed.globalRows == std::array<unsigned char, 4>{0, 1, 0, 1},
+                      "worker must see the four row changes independently of the selected camera key");
+                Check(observed.firstFrame == 2 && observed.listScroll == 1 && observed.dragging &&
+                      observed.accessorySlot == 254 && observed.accessoryCount == 3 && observed.rowMark &&
+                      observed.accessoryHit == 1 && observed.accessoryCursor == 1 && observed.accessoryActive == 1 &&
+                      observed.anchor[0] == 113 && observed.anchor[1] == 64 &&
+                      observed.oldHit == -1 && observed.previewHit == 1 &&
+                      app.SceneGeneration() == scene && app.SceneRevision() == revision &&
+                      app.CurrentFrame() == frame && keys[1].frame == 4,
+                      "worker must see only the scrolled preview without moving the committed camera key");
             } else {
                 if (mode == L"effect-busy") f.app->sceneRecoveryPending = true;
                 result = effect.Get()->GetDesc(&description);
                 f.app->sceneRecoveryPending = false;
             }
             Check(result == (mode == L"effect-throw" ? E_FAIL : S_OK), "effect native return preserved");
-            if (mode == L"effect-worker") {
-                Check(events[10] == 1 && !events[4] && originalDescriptions == 1 && description.Techniques == 9 &&
+            if (mode == L"effect-worker" || mode == L"effect-selection" ||
+                mode == L"effect-rows" || mode == L"effect-members" || mode == L"effect-marquee") {
+                const int callbacks = trackCallbacks ? 2 : 1;
+                Check(events[10] == 1 && !events[4] && originalDescriptions == callbacks && description.Techniques == 9 &&
                       f.app->CameraPositionX() == 1 && f.bones[0].trans[0] == 0 && f.dirty[0] == 0 &&
                       f.morphs[1].value == 0 && !f.app->SceneModified() && !f.history.UndoCount() && !f.history.RedoCount(),
                       "worker effect edit reached the private callback but escaped into live scene/history");
                 DrainEffectRetirement(f.window);
                 Check(events[4] == 1 && events[5] == 1 && !GetModuleHandleW(L"candidate.dll") &&
-                      effect.Get()->GetDesc(&description) == S_OK && originalDescriptions == 2 && events[10] == 1,
+                      effect.Get()->GetDesc(&description) == S_OK && originalDescriptions == callbacks + 1 && events[10] == 1,
                       "rejected worker write did not retire the plugin and restore the native method");
             } else if (mode == L"effect-busy") {
                 Check(!events[10] && !events[4] && originalDescriptions == 1 && description.Techniques == 9 &&

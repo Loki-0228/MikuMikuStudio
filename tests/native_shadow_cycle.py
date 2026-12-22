@@ -64,7 +64,8 @@ def main():
         for yaw in (0, 45, -45):
             name = root / f'mode-{mode}-yaw-{yaw}'
             command = [str(executable), str(model), '--forbid-mmv', '--throughput', '--processor', 'cpu',
-                       '--viewport', '480x360', '--camera', f'0,10,0,-45,{yaw},0,0',
+                       # The range slider edits the global track. Model mode rejects this edit.
+                       '--viewport', '480x360', '--camera-panel', '--camera', f'0,10,0,-45,{yaw},0,0',
                        '--self-shadow', str(mode), '--adaptive-shadow', '0', '--fine-shadow', '0',
                        '--shadow-range', '8216', '--warmup', '10', '--samples', '2',
                        '--verify-shadow-cycle', '--json', str(name.with_suffix('.json')), str(name.with_suffix('.png'))]

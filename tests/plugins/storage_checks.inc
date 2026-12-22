@@ -195,7 +195,127 @@ static void VersionStorageChecks(const fs::path& root){
     CHECK(ReadPluginProject(prior).mainHash==FileHash(prior) && ReadPluginProject(older).mainHash==FileHash(older));
 }
 #include "frozen_storage_checks.inc"
+namespace late_writer_checks {
+// The save lock coordinates MMS writers only. An unrelated program can
+// still replace the active PMM or write a plugin sidecar during publication.
+static void CheckConflict(const fs::path& root) {
+    enum Initial { Vacant, Legacy, Paired };
+    enum Mode { Replace, Retain, CreateOnly };
+    enum Member { Main, Side };
+    struct Case {
+        const wchar_t* name;
+        Initial initial;
+        Mode mode;
+        Member member;
+        unsigned checkpoint;
+    };
+    for (const auto& test : {
+        Case{L"legacy-side", Legacy, Replace, Side, 2},
+        Case{L"retained-legacy-side", Legacy, Retain, Side, 2},
+        Case{L"ordinary-main", Paired, Replace, Main, 1},
+        Case{L"ordinary-side", Paired, Replace, Side, 1},
+        Case{L"retained-side", Paired, Retain, Side, 2},
+        Case{L"new-main", Vacant, Replace, Main, 1},
+        Case{L"numbered-side", Vacant, CreateOnly, Side, 2},
+    }) {
+        const bool retain = test.mode == Retain;
+        const bool hadSide = test.initial == Paired;
+        const auto dir = root / test.name;
+        CHECK(fs::create_directory(dir));
+        const auto target = dir / L"scene.pmm", side = PluginSidecar(target), source = dir / L"source.tmp";
+        const fs::path journal = target.native() + L".mms-save.json", prior = target.native() + L"1";
+        PluginProject data;
+        data.records["example.a"] = StoredInt(201);
+        if (hadSide) {
+            Write(source, "old PMM");
+            PublishProjectPair(target, source, data, true);
+        } else if (test.initial != Vacant) Write(target, "old PMM");
+        const auto oldSide = hadSide ? ReadFile(side) : std::string{};
+        Write(source, "fresh PMM");
+        data.records["example.a"] = StoredInt(202);
+        const auto& conflict = test.member == Main ? target : side;
+        const auto parked = dir / L"original";
+        bool injected = false;
+        const bool failed = Throws([&] {
+            PublishProjectPair(target, source, data, test.mode == CreateOnly, [&](unsigned step) {
+                if (step != test.checkpoint) return;
+                if (fs::exists(conflict)) fs::rename(conflict, parked);
+                Write(conflict, "unrelated edit");
+                injected = true;
+            }, retain);
+        });
+        CHECK(injected);
+        CHECK(ReadFile(conflict) == "unrelated edit");
+        CHECK(failed && fs::exists(journal));
+        const auto record = ReadFile(journal);
+        for (int retry = 0; retry < 2; ++retry) {
+            CHECK(Throws([&] { RecoverProjectPair(target); }));
+            CHECK(ReadFile(conflict) == "unrelated edit" && ReadFile(journal) == record);
+            if (test.member == Side) CHECK(ReadFile(target) == (test.checkpoint == 1 ? "old PMM" : "fresh PMM"));
+        }
+        fs::rename(conflict, dir / L"external");
+        if (fs::exists(parked)) fs::rename(parked, conflict);
+        for (int retry = 0; retry < 2; ++retry) {
+            RecoverProjectPair(target);
+            const auto loaded = ReadPluginProject(target);
+            CHECK(ReadFile(target) == "fresh PMM" && loaded.saveId == data.saveId);
+            CHECK(SavedInt(loaded.records.at("example.a")) == 202);
+            CHECK(ReadFile(dir / L"external") == "unrelated edit" && !fs::exists(journal));
+            CHECK(fs::exists(prior) == retain && !fs::exists(target.native() + L"11"));
+            if (retain) {
+                CHECK(ReadFile(prior) == "old PMM" && fs::exists(PluginSidecar(prior)) == hadSide);
+                if (hadSide) CHECK(ReadFile(PluginSidecar(prior)) == oldSide);
+            }
+        }
+    }
+}
+
+// Introduce a previously absent file inside the actual Win32 rename, after
+// all checks have run. Both the live writer and the recovery must lose.
+static decltype(&MoveFileExW) originalMove;
+static fs::path incoming, destination;
+static bool inserted;
+static BOOL WINAPI OccupyTarget(LPCWSTR from, LPCWSTR to, DWORD flags) {
+    if (to && destination.native() == to && !inserted)
+        inserted = originalMove(incoming.c_str(), to, MOVEFILE_WRITE_THROUGH) != FALSE;
+    return originalMove(from, to, flags);
+}
+static void CheckRename(const fs::path& root) {
+    const auto target = root / L"at-rename.pmm", source = root / L"at-rename.tmp";
+    const fs::path journal = target.native() + L".mms-save.json";
+    Write(target, "legacy");
+    Write(source, "updated");
+    PluginProject project;
+    destination = PluginSidecar(target);
+    incoming = root / L"incoming";
+    for (const bool recovery : {false, true}) {
+        Write(incoming, "other writer");
+        inserted = false;
+        {
+            CHECK(MH_Initialize() == MH_OK);
+            struct RemoveHooks { ~RemoveHooks() { MH_Uninitialize(); } } cleanup;
+            auto* api = reinterpret_cast<void*>(&MoveFileExW);
+            CHECK(MH_CreateHook(api, reinterpret_cast<void*>(&OccupyTarget),
+                reinterpret_cast<void**>(&originalMove)) == MH_OK);
+            CHECK(MH_EnableHook(api) == MH_OK);
+            CHECK(Throws([&] {
+                if (recovery) RecoverProjectPair(target);
+                else PublishProjectPair(target, source, project, false);
+            }));
+        }
+        CHECK(inserted && ReadFile(destination) == "other writer" && fs::exists(journal));
+        fs::rename(destination, root / (recovery ? L"other-recovery" : L"other-live"));
+    }
+    RecoverProjectPair(target);
+    CHECK(ReadFile(target) == "updated" && ReadPluginProject(target).saveId == project.saveId);
+    CHECK(!fs::exists(journal));
+}
+} // namespace late_writer_checks
+
 static void StorageChecks(const fs::path& root){
+    late_writer_checks::CheckConflict(root);
+    late_writer_checks::CheckRename(root);
+    std::cout << "PASS SAVE-01 late writers, recovery and rename conflicts\n";
     StorageStore store;StorageClient a,b,other;a.id="example.a";b.id="example.b";other.id="example.other";
     auto api=store.Api(a),apiOther=store.Api(other);SerializerFixture first,second;first.store=&store;second.store=&store;
     auto s1=first.Api(),s2=second.Api();MmsHandle p1=0,p2=0,ignored=919;

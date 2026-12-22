@@ -53,6 +53,10 @@ void VmdGlobalRoundTripChecks() {
             if(wide)LoadVmdFile(input.path.c_str());else Check(LoadVmdMotion(f.app.get(),ansi.c_str())==0,"actual ANSI VMD loader keeps legacy return convention");}
         g_Block=previous;
         VmdGlobalOracle(oracle);
+        ReloadModels(oracle.app.get());
+        RefreshLightPanel(oracle.app.get());
+        if (version == 2) RefreshSelfShadowPanel(oracle.app.get());
+        Check(GlobalSourcePoseSame(*f.app, *oracle.app), "import evaluates the supplied global tracks at the current frame");
         Check(f.history.UndoCount()==1&&GlobalRegistrationSame(f.app->CameraKeys(),GlobalRegistrationKeys(oracle.app->CameraKeys()))&&
             GlobalRegistrationSame(f.app->LightKeys(),GlobalRegistrationKeys(oracle.app->LightKeys()))&&GlobalRegistrationSame(f.app->ShadowKeys(),GlobalRegistrationKeys(oracle.app->ShadowKeys()))&&
             f.app->LastRegisteredFrame()==oracle.app->LastRegisteredFrame(),"actual VMD loader imports camera curves parent defaults lights shadows and metadata as one explicit node");
@@ -83,5 +87,65 @@ void VmdGlobalFailureChecks() {
     f.app->CameraMode()=1;const auto stable=f.Digest();
     Check(plugins::PlanGlobalVmdImport(*f.app,nullptr,L"?:\\mms-missing-vmd-source.vmd",change)!=MMS_OK&&!change&&f.Digest()==stable,"camera VMD route reports missing-file failure without legacy fallback");
 }
-void NativeVmdGlobalChecks(){VmdGlobalRoundTripChecks();VmdGlobalFailureChecks();}
+void VmdPlayheadChecks() {
+    GlobalPasteFixture f, original, expected;
+    for (auto* fixture : {&f, &original, &expected}) {
+        auto& app = *fixture->app;
+        app.CurrentFrame() = 12;
+        auto* keys = app.CameraKeys();
+        keys[0].next = 0;
+        keys[1] = keys[2] = {};
+        keys[0].eye[0] = .125f; keys[0].eye[1] = -.25f; keys[0].eye[2] = .375f;
+        keys[0].target[0] = 2.25f; keys[0].target[1] = -4.5f; keys[0].target[2] = 8.75f;
+        app.CameraPositionX() = 2.25f;
+        app.cameraProjectionRefreshPending = false;
+    }
+    f.cameras.resize(1);
+    auto& key = f.cameras.front();
+    key.frame = 33;
+    key.eye[0] = 12.125f; key.eye[1] = 34.875f; key.eye[2] = 56.25f;
+    key.target[0] = key.target[1] = key.target[2] = 0;
+    key.fov = 42; key.distance = -45; key.perspective = 0;
+    f.lights.clear(); f.shadows.clear();
+    VmdGlobalFile input(f, 2, true);
+    expected.cameras = f.cameras;
+    expected.lights.clear(); expected.shadows.clear();
+    VmdGlobalOracle(expected);
+    ReloadModels(expected.app.get());
+    Check(expected.app->CameraKeys()[1].frame == 45 && expected.app->CameraPositionX() != 2.25f,
+          "independent seek samples the interval containing the current frame");
+    std::shared_ptr<plugins::HistoryChange> change;
+    Check(plugins::PlanGlobalVmdImport(*f.app, nullptr, input.path.c_str(), change) == MMS_OK && change,
+          "plan camera motion with an independent draft pose");
+    std::unique_ptr<plugins::SharedHistory::NativeTransaction> token;
+    Check(f.history.PrepareNative("VMD camera", change, token) == MMS_OK &&
+          GlobalSourcePoseSame(*f.app, *original.app) && !f.app->cameraProjectionRefreshPending,
+          "preparing the imported pose does not publish it");
+    f.app->CameraPositionX() += 1;
+    Check(f.history.CommitNative(std::move(token)) == MMS_E_STALE && !f.history.UndoCount() &&
+          !f.app->CameraKeys()[0].next && !f.app->cameraProjectionRefreshPending,
+          "a stale camera import cannot change keys or projection");
+    f.app->CameraPositionX() -= 1;
+    GlobalPasteCommit(f, change);
+    Check(f.app->CurrentFrame() == 12 && GlobalSourcePoseSame(*f.app, *expected.app),
+          "camera VMD publishes the evaluated pose without moving the playhead or changing unrelated tracks");
+    Check(f.app->cameraProjectionRefreshPending, "camera VMD invalidates the previous projection");
+    Check(DeleteFileW(input.path.c_str()), "remove motion before traversing history");
+    Check(f.history.History(false) == MMS_OK && GlobalSourcePoseSame(*f.app, *original.app),
+          "undo restores the unregistered pose replaced by the import");
+    Check(f.history.History(true) == MMS_OK && GlobalSourcePoseSame(*f.app, *expected.app),
+          "redo evaluates the imported pose without reopening the motion");
+    f.app->CameraPositionX() = -7;
+    Check(f.history.History(false) == MMS_OK && f.app->CameraPositionX() == -7 &&
+          f.history.History(true) == MMS_OK && f.app->CameraPositionX() == -7,
+          "replay leaves a subsequent independent camera edit intact");
+    f.app->CurrentFrame() = expected.app->CurrentFrame() = original.app->CurrentFrame() = 22;
+    ReloadModels(f.app.get()); ReloadModels(original.app.get());
+    Check(f.history.History(false) == MMS_OK && GlobalSourcePoseSame(*f.app, *original.app),
+          "undo at a different frame samples its track instead of restoring the import-frame draft");
+    ReloadModels(expected.app.get());
+    Check(f.history.History(true) == MMS_OK && GlobalSourcePoseSame(*f.app, *expected.app),
+          "redo samples the new playhead");
+}
+void NativeVmdGlobalChecks(){VmdPlayheadChecks();VmdGlobalRoundTripChecks();VmdGlobalFailureChecks();}
 }

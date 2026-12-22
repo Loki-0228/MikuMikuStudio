@@ -2353,6 +2353,35 @@ void CheckMagnifiedShadowPlaneGpu(IDirect3DDevice9* device,void* effect) {
     }
     std::printf("curved coarse receiver: max_difference=%u flat_negative_pixels=%u\n",curvedWorst,negative);
     if(curvedWorst>1||negative<100)throw std::runtime_error("coarse receiver curvature guard or planar control failed");
+
+    // A narrow caster on a curved face must survive magnification. A constant
+    // depth alone cannot catch a zero-gradient filter blurring the whole strip.
+    unsigned stripWorst=0, stripPixels=0;
+    for(int mode:{1,2}) {
+        BridgeProbe probe;
+        probe.enabled=false;
+        probe.coveragePattern=2;
+        probe.coverageHalfWidth=2;
+        probe.backgroundDepth=.5f;
+        probe.casterGap=.001f;
+        probe.stripeHalfWidth=.1f;
+        probe.edgeSlope=0;
+        probe.normalBend=.6f;
+        const auto draw=[&] {
+            return Draw(device,effect,8,mode,0,false,true,0,0,0,nullptr,1,false,0,true,0,nullptr,&probe);
+        };
+        const auto plain=draw();
+        probe.layerFilter=probe.receiverFilter=probe.directional=true;
+        const auto filtered=draw();
+        for(unsigned y=32;y<96;++y)for(unsigned x=24;x<104;++x) {
+            const auto pixel=y*kSize+x;
+            const int expected=int((plain[pixel]>>16)&255);
+            stripPixels+=expected<100;
+            stripWorst=(std::max)(stripWorst,unsigned(std::abs(int((filtered[pixel]>>16)&255)-expected)));
+        }
+    }
+    std::printf("curved receiver thin shadow: max_difference=%u shadow_pixels=%u\n",stripWorst,stripPixels);
+    if(stripWorst>2||stripPixels<100)throw std::runtime_error("thin shadow blurred across a curved receiver");
 }
 
 void CheckBridgeLayersGpu(IDirect3DDevice9* device,void* effect) {
@@ -3548,8 +3577,9 @@ void CheckDirectionalShadowGeometryGpu(IDirect3DDevice9* device,void* effect) {
     prototype.layerFilter=prototype.receiverFilter=true;prototype.casterGap=.002f;
     unsigned cases=0,qualityFailures=0,changed=0,keyGroups=0,isotropicCases=0;
     double oldRms=0,newRms=0,oldRipple=0,newRipple=0,maxWidthRatio=0,maxRippleGrowth=0,maxIsotropicMatchError=0;
-    for(int mode:{1,2})for(unsigned size:{16u,32u})for(float slope:{.125f,.15f,.25f,.35f,.7f,1.f,1.3f,3.f,4.f,8.f}) {
-        const bool keySlope=slope==.125f || slope==.25f || slope==4.f || slope==8.f;
+    for(int mode:{1,2})for(unsigned size:{16u,32u})for(float slope:{-.125f,-.25f,-4.f,-8.f,.125f,.15f,.25f,.35f,.7f,1.f,1.3f,3.f,4.f,8.f}) {
+        const auto angle=std::abs(slope);
+        const bool keySlope=angle==.125f || angle==.25f || angle==4.f || angle==8.f;
         double groupOld=0,groupNew=0,groupWidth=0,groupIsotropic=0;
         for(unsigned step=0;step<8;++step) {
             const float phase=float(step)/8;
@@ -3582,7 +3612,9 @@ void CheckDirectionalShadowGeometryGpu(IDirect3DDevice9* device,void* effect) {
         }
         if(keySlope) {
             ++keyGroups;
-            if(groupNew>groupOld*.7 || groupNew>groupIsotropic*.85)++qualityFailures;
+            // Shallow steps along either projected grid axis must lose most of
+            // their ripple without broadening the transition across the edge.
+            if(groupNew>groupOld*.4 || groupNew>groupIsotropic*.85)++qualityFailures;
         }
         std::printf("DIRECTION_EDGE mode=%d size=%u slope=%.3f key=%u ripple=%.6f->%.6f isotropic_ripple=%.6f width_ratio=%.6f\n",
             mode,size,slope,keySlope,groupOld/8,groupNew/8,keySlope?groupIsotropic/8:0,groupWidth/8);

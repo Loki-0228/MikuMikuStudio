@@ -588,16 +588,16 @@ void ParentBasicsAndPublicBoundary() {
     faultEnabled=false;
     CHECK(!faultInjected && allocationIndex==0 && borrowed.bytes==std::strlen(secondGroup) &&
           std::memcmp(borrowed.data,secondGroup,size_t(borrowed.bytes))==0 && visible==ControlLayoutVisibility::Visible);
-    for(unsigned minor:{0u,1u}) {
-        const auto api=f.registry.LayoutSessionApi(f.owner,minor);
+    {
+        const auto api=f.registry.LayoutSessionApi(f.owner);
         MmsUiLayoutSessionCapsV1 caps{};caps.h=Header<MmsUiLayoutSessionCapsV1>();
-        CHECK(api.queryCapabilities(api.context,&caps)==MMS_OK && caps.fields==7);
+        CHECK(api.queryCapabilities(api.context,&caps)==MMS_OK && caps.fields==15);
         MmsUiLayoutSessionTargetV1 target{Header<MmsUiLayoutSessionTargetV1>(),f.first,PreviewParent,0};
         MmsSpan span{&target,1,sizeof(target),1};MmsHandle sentinel=123456;
         CHECK(api.begin(api.context,span,&sentinel)==MMS_E_ARGUMENT && sentinel==123456);
         auto output=target;output.element=998;output.fields=99;
-        CHECK(api.queryClaim(api.context,handle,f.Info(handle).revision,0,&output)==MMS_E_UNSUPPORTED &&
-              output.element==998 && output.fields==99);
+        CHECK(api.queryClaim(api.context,handle,f.Info(handle).revision,0,&output)==MMS_OK &&
+              output.element==f.first && output.fields==PreviewParent && output.parent==destination);
     }
     CHECK(f.PersistVisible(secondGroup,false)==MMS_OK);
     CHECK(f.registry.ControlVisibility(f.registry.elements.at(firstId))==ControlLayoutVisibility::TemporaryHidden);
@@ -683,7 +683,15 @@ void ParentInvalidAndLifetime() {
     Fixture f;const auto destination=Destination(f);
     const auto foreign=f.RegisterElement(f.other,"example.foreign.group","mms.toolbar.main.extensions",MMS_UI_GROUP,nullptr);
     const auto otherRoot=f.registry.elements.at("mms.properties.main.extensions").handle;
-    for(auto target:{MmsHandle(0),f.first,f.second,foreign,otherRoot,MmsHandle(999999)}) {
+    const auto workspace=f.registry.elements.at("mms.workspace.tabs.extensions").handle;
+    // The property strip accepts an ordinary control. The workspace accepts
+    // only PANELs, so a control must never enter that mount in a parent batch.
+    const auto across=f.Begin({Parent(f.first,otherRoot)});
+    CHECK(f.registry.ApplyLayoutPreview(f.owner,across,1,{Parent(f.first,otherRoot)})==MMS_OK);
+    CHECK(ParentOf(f,firstId)=="mms.properties.main.extensions");
+    CHECK(f.registry.EndLayoutPreview(f.owner,across,f.Info(across).revision,false)==MMS_OK);
+    CHECK(f.registry.ReleaseLayoutPreview(f.owner,across)==MMS_OK && ParentOf(f,firstId)==groupId);
+    for(auto target:{MmsHandle(0),f.first,f.second,foreign,workspace,MmsHandle(999999)}) {
         const State before(f);MmsHandle out=919;
         CHECK(f.registry.BeginLayoutPreview(f.owner,{Parent(f.first,target)},out)!=MMS_OK && out==919);
         before.Same(f);CHECK(ParentOf(f,firstId)==groupId);
@@ -691,7 +699,7 @@ void ParentInvalidAndLifetime() {
     auto valid=std::vector<LayoutPreviewValue>{Parent(f.first,destination)};
     const auto handle=f.Begin(valid);CHECK(f.registry.ApplyLayoutPreview(f.owner,handle,1,valid)==MMS_OK);
     const auto revision=f.Info(handle).revision;const State applied(f);
-    auto invalid=valid;invalid[0].parent=otherRoot;
+    auto invalid=valid;invalid[0].parent=workspace;
     CHECK(f.registry.ApplyLayoutPreview(f.owner,handle,revision,invalid)!=MMS_OK);
     applied.Same(f);CHECK(ParentOf(f,firstId)==secondGroup && f.Info(handle).revision==revision);
     CHECK(f.api.unregisterItem(f.api.context,destination)==MMS_OK);
@@ -718,7 +726,7 @@ struct ParentTopologyProbe {
     HWND window=nullptr;
     MmsUiRefreshApiV1 api{};
     MmsUiRefreshRequestV1 request{};
-    explicit ParentTopologyProbe(Fixture& f):registry(f.registry),client{&registry.Refresh(),f.owner.id} {
+    explicit ParentTopologyProbe(Fixture& f):registry(f.registry),client{&registry.Refresh(), f.owner.id, &f.owner} {
         // A private message-only window makes the queue's presentation records
         // valid. Requests are cancelled before Drain: this observes admission,
         // not a replacement for the real NativeUi geometry tests.
@@ -895,8 +903,9 @@ static void RepeatedMoveStorage() {
         CHECK(String(original.desc.parentId) == groupId);
     }
 }
+#include "client_identity_checks.inc"
 int main() {
-    try { RepeatedMoveStorage(); FieldsAndOwnership(); ValidationAndAtomicity(); BaselineAndCommit(); StopAndRevoke();
+    try { ClientIdentityChecks(); RepeatedMoveStorage(); FieldsAndOwnership(); ValidationAndAtomicity(); BaselineAndCommit(); StopAndRevoke();
           DisjointCommit(); PartialSameValueTakeover(); ChangedReentry(); TargetLifetimeAndFailedImport();
           HostLayoutTokens(); HostLayoutPartialTakeover(); HostLayoutReentryAndAllocation(); AllocationFailures();
           ParentBasicsAndPublicBoundary();ParentGraphAndTakeover();ParentDisjointAndPersistentHide();

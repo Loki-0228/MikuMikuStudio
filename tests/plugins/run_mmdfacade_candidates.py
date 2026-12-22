@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 
+from legacy_mmd_cache import MME_CACHE, cached_modules
 from host_smoke import windows, send, u
 from pe_audit import inspect
 
@@ -118,8 +119,8 @@ def run_case(args, directory, layout, name, mode):
                 raise RuntimeError('product loaded a different MMDPlugin provider')
             if not any(Path(p).name.lower() == 'mmdfacade.dll' for p in paths):
                 raise RuntimeError('MMDFacade module absent')
-            mme_trace = (directory / 'cache/plugins/legacy_mme/startup.log').read_text(encoding='utf-8', errors='replace')
-            if 'test.mme loaded from' not in mme_trace:
+            mme_trace = (directory / MME_CACHE / 'startup.log').read_text(encoding='utf-8', errors='replace')
+            if 'test.mme loaded from' not in mme_trace or len(cached_modules(directory, 'MMEffect.dll', MME_CACHE)) != 1:
                 raise RuntimeError('MME control did not load')
             trace = (directory / 'runtime.log').read_text(encoding='utf-8', errors='replace')
             candidate_lines = [line for line in trace.splitlines() if 'LEGACY_MMD ' in line and ('test.candidate' in line or 'PLUGINS\\candidate' in line)]

@@ -30,8 +30,9 @@ void CheckStableSceneView() {
     state->objectSlots[254] = &accessory; state->axisMeshObject = &accessory;
     plugins::LegacyMemoryCapacities caps; caps.models[7] = {8, 1, 4};
     plugins::LegacySceneMemoryView view;
-    auto snapshot = [&](uint64_t generation, uint64_t revision) {
-        return std::make_unique<plugins::LegacySceneMemory>(*state, caps, generation, revision, true);
+    auto snapshot = [&](uint64_t generation, uint64_t revision, bool geometry = true) {
+        return std::make_unique<plugins::LegacySceneMemory>(*state, legacy_test::ModelMarks{*state, revision}.Bind(caps),
+                                                          generation, revision, geometry);
     };
     Check(view.Root() == nullptr && !view.HasChanges(), "empty native view");
     view.Refresh(snapshot(1, 1));
@@ -109,12 +110,18 @@ void CheckStableSceneView() {
             float before = 0, after = 0;
             std::memcpy(&before, block.before.data() + offsetof(mdl::BoneRecord, trans), sizeof(before));
             std::memcpy(&after, block.after.data() + offsetof(mdl::BoneRecord, trans), sizeof(after));
-            boneCaptured = block.sourceIdentity == reinterpret_cast<uintptr_t>(&bone) && before == 3.5f && after == 7.5f;
+            unsigned owner = UINT_MAX;
+            MmsObjectRef object{};
+            boneCaptured = block.sourceIdentity != reinterpret_cast<uintptr_t>(&bone) &&
+                view.BoneBlockOwner(block,owner,object) && owner == 7 && object.generation && before == 3.5f && after == 7.5f;
         }
         if (*block.storageType == typeid(mdl::BoneKey)) {
             uint32_t value = 0;
             std::memcpy(&value, block.after.data() + 6 * sizeof(mdl::BoneKey) + offsetof(mdl::BoneKey, frame), sizeof(value));
-            poolCaptured = value == 99 && block.sourceIdentity == reinterpret_cast<uintptr_t>(keys) &&
+            unsigned owner = UINT_MAX;
+            MmsObjectRef object{};
+            poolCaptured = value == 99 && block.sourceIdentity != reinterpret_cast<uintptr_t>(keys) &&
+                view.BoneBlockOwner(block,owner,object) && owner == 7 && object.generation &&
                 block.sourceCapacityBytes == 8 * sizeof(mdl::BoneKey);
         }
         if (*block.storageType == typeid(mdl::DisplayKey))
@@ -181,11 +188,13 @@ void CheckStableSceneView() {
     const_cast<MMDAppState&>(corrupt->Root()).modelSlots[7] = reinterpret_cast<void*>(UINT_PTR{1});
     expectRejected(std::move(corrupt), "unowned staging pointer accepted");
     caps.models[7].bones = 16;
-    expectRejected(snapshot(1, 3), "capacity change silently moved retained pool");
-    caps.models[7].bones = 8;
+    view.Refresh(snapshot(1, 2));
+    Check(root->model_data[7] == publishedModel && &publishedModel->bone_keyframe_pool[0] == pool &&
+          pool[7].frame_no == 30 && !pool[15].frame_no && !view.HasChanges(),
+          "capacity growth moved a retained pool or failed to clear the new tail");
     expectRejected(snapshot(1, 1), "stale revision accepted");
     expectRejected(snapshot(0, 99), "stale scene generation accepted");
-    expectRejected(std::make_unique<plugins::LegacySceneMemory>(*state, caps, 1, 3, false),
+    expectRejected(snapshot(1, 3, false),
                    "snapshot capabilities changed without retiring the view");
     auto otherOwner = std::make_unique<MMDAppState>();
     expectRejected(std::make_unique<plugins::LegacySceneMemory>(*otherOwner, plugins::LegacyMemoryCapacities{}, 1, 3, true),

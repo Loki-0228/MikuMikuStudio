@@ -33,6 +33,7 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/bone_combo.hpp"
 #include "../src/window/ui_controls.inc"  // generated creation table (caption sweep)
 
@@ -544,6 +545,11 @@ static void MissingEnglishPmxRegression(bool chineseNames = false) {
     Check(text_encoding::MorphName(model->morphs[0], true) == native[3], "optional English morph also falls back");
     Check(std::strcmp(mdl::DisplayGroups(raw)[3].nameEn, mdl::DisplayGroups(raw)[3].name) == 0,
           "display groups do not introduce English Null placeholders");
+    auto origins = mdl::DisplayOrigins(*model);
+    Check(origins && origins->bones == std::vector<std::uint32_t>({1, 0, 2}) &&
+          origins->morphs == std::vector<std::uint32_t>({3}) &&
+          origins->frames == std::vector<std::uint32_t>({0, 4, 5}),
+          "missing alternate slots retain source order across bones, morphs and groups");
     if (chineseNames) {
         HWND parent = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED,
             0, 0, 320, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -588,7 +594,10 @@ static void MissingEnglishPmxRegression(bool chineseNames = false) {
         Check(text_encoding::DisplayGroupName(group, false) == native[4],
               "English edits leave the native group name intact");
     }
+    const std::weak_ptr<const mdl::DisplayNameOrigins> owner = origins;
+    origins.reset();
     ModelDispose(raw);
+    Check(owner.expired(), "disposing the model also releases its imported name origins");
     std::puts("PASS actual PMX import: missing English names use original Unicode names");
 }
 
@@ -900,19 +909,15 @@ int main(int argc, char** argv) {
         MissingEnglishPmxRegression(true);
         return 0;
     }
-    for (unsigned short language : {0x0804, 0x0404, 0x0c04, 0x1004, 0x1404})
-        Check(ResolveStartupUiLanguage(-1, language) == kUiChinese,
-              "Chinese regions default to Chinese UI");
-    Check(ResolveStartupUiLanguage(-1, 0x0411) == kUiJapanese, "Japanese default");
-    for (unsigned short language : {0x0409, 0x0809, 0x040c, 0x0000})
+    for (unsigned short language : {0x0804, 0x0404, 0x0c04, 0x1004, 0x1404, 0x0411, 0x0409, 0x0809, 0x040c, 0x0000})
         Check(ResolveStartupUiLanguage(-1, language) == kUiEnglish,
-              "English and unsupported languages default to English UI");
+              "First launch defaults to English UI regardless of Windows language");
     for (int saved : {0, 1, 2})
         for (unsigned short language : {0x0804, 0x0411, 0x0409})
             Check(ResolveStartupUiLanguage(saved, language) == saved,
-                  "Saved language overrides Windows language, including Chinese");
-    Check(ResolveStartupUiLanguage(3, 0x0804) == kUiChinese,
-          "Invalid saved language falls back to Windows");
+                  "Saved language overrides default English");
+    Check(ResolveStartupUiLanguage(3, 0x0804) == kUiEnglish,
+          "Invalid saved language falls back to English");
     NameLanguageRegression();
     MainPanelComboRegression();
     ModelSelectorSelectionRegression();

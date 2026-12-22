@@ -20,7 +20,6 @@ FACADE = Path("MMDFacade.dll")
 STANDALONE_BRIDGES = {"mmdplugin.dll", "mmhack.dll"}
 TEMPLATE = Path("mms-adaptive-ui-template.zip")
 RELEASE_CONTRACT = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/package-abi-release.py"))
-TEMPLATE_SOURCES = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/package-adaptive-ui-template.py"))["SOURCES"]
 CTEST_CASES = ("legacy_mmd_menu_commands", "legacy_observer_export_preflight", "abi_release_package_layout")
 MANUAL_CASES = ("observer-and-aa", "product-still-png", "product-sequence-29-31", "product-transparent-mov")
 PROBES = (
@@ -100,6 +99,10 @@ def snapshot_source(repo, build):
     return {"head": git(repo, "rev-parse", "HEAD").decode().strip(), "files_sha256": hashes}
 
 
+def template_sources():
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/package-adaptive-ui-template.py"))["SOURCES"]
+
+
 def verify_template(path, source):
     with zipfile.ZipFile(path) as archive:
         entries = archive.infolist()
@@ -120,7 +123,7 @@ def verify_template(path, source):
         require(isinstance(hashes, dict) and {"LICENSE", "CMakeLists.txt", "README.md"}.issubset(hashes),
                 "Invalid adaptive UI manifest files")
         require(names == {prefix + name for name in hashes} | set(manifests), "Unexpected archive entries")
-        originals = {name: source["files_sha256"].get(path) for name, path in TEMPLATE_SOURCES.items()}
+        originals = {name: source["files_sha256"].get(path) for name, path in template_sources().items()}
         require(all(originals.values()) and hashes == originals, "Adaptive UI archived source hashes differ")
         for name, expected in hashes.items():
             require(all(part not in {"", ".", ".."} for part in name.split("/")) and "\\" not in name,
@@ -134,14 +137,17 @@ def verify_package(release, installed, build_binaries, archive, source_licenses,
     for path in (release, installed):
         providers = [item.relative_to(path) for item in path.rglob("*") if item.name.casefold() in STANDALONE_BRIDGES]
         require(not providers, f"Unexpected standalone compatibility DLL in {path}: {providers}")
-    expected = {Path(name).parts[0] for name in RELEASE_CONTRACT["PACKAGE_FILES"]}
+    expected_files = RELEASE_CONTRACT["PACKAGE_FILES"]
+    if archive is not None:
+        expected_files = expected_files | {TEMPLATE.as_posix()}
+    expected = {Path(name).parts[0] for name in expected_files}
     require({item.name for item in release.iterdir()} == expected, "Unexpected top-level release contents")
     release_files = {p.relative_to(release).as_posix() for p in release.rglob("*") if p.is_file()}
-    require(release_files == RELEASE_CONTRACT["PACKAGE_FILES"], "Unexpected ABI release file inventory")
+    require(release_files == expected_files, "Unexpected ABI release file inventory")
     sources = {Path(name): build_binaries / name for name in RELEASE_CONTRACT["BUILD_FILES"]}
     sources.update({Path(name): repo / name for name in RELEASE_CONTRACT["REPO_FILES"]})
     sources.update({Path(name): repo / original for name, original in RELEASE_CONTRACT["EXTRA_FILES"].items()})
-    sources[Path("PLUGINS/config.json")] = source_config
+    sources[Path("plugins/config.json")] = source_config
     # CMake installs the entire upstream notices directory, while ABI staging uses a fixed list.
     install_notices = {Path("licenses") / p.relative_to(source_licenses): p
                        for p in source_licenses.rglob("*") if p.is_file()}
@@ -151,7 +157,14 @@ def verify_package(release, installed, build_binaries, archive, source_licenses,
     require(packaged == install_notices.keys(), f"Unexpected license inventory in {installed}")
     installed_sources = {name: original for name, original in sources.items() if name.parts[0] != "licenses"}
     installed_sources.update(install_notices)
-    sources[TEMPLATE] = archive
+    # Compare the actual spelling even on case-insensitive Windows volumes.
+    installed_files = {p.relative_to(installed).as_posix() for p in installed.rglob("*") if p.is_file()}
+    require({name.as_posix() for name in installed_sources} <= installed_files,
+            "CMake installation has missing or misnamed files")
+    require(not (installed / Path(RELEASE_CONTRACT["ALEMBIC_IO"]).name).exists(),
+            "Unexpected root Alembic DLL in CMake installation")
+    if archive is not None:
+        sources[TEMPLATE] = archive
     hashes = {}
     for name in sorted(sources.keys() | installed_sources.keys()):
         source = sources.get(name) or installed_sources[name]
@@ -214,17 +227,18 @@ class Evidence:
 def run(args, evidence):
     build = args.build.resolve()
     repo = Path(__file__).resolve().parents[1]
-    archive = args.ui_template.absolute()
+    archive = args.ui_template.absolute() if args.ui_template is not None else None
     release, installed = (evidence.root / name for name in ("release", "cmake-install"))
     build_binaries = build / "Release"
     try:
         require(shutil.which("git"), "Git is not available on PATH")
-        require_file(archive)
         cache = cache_values(build, repo)
         probes = build / "tests/Release"
         inputs = [require_pe_x64(build_binaries / name) for name in RELEASE_CONTRACT["BUILD_FILES"]]
         verify_combined_facade(build_binaries / FACADE)
-        inputs.extend([build / "CMakeCache.txt", archive])
+        inputs.append(build / "CMakeCache.txt")
+        if archive is not None:
+            inputs.append(require_file(archive))
         probe_errors = {}
         for name in sorted({probe[1] for probe in PROBES}):
             try:
@@ -237,8 +251,9 @@ def run(args, evidence):
         evidence.write("build.json", {"source": str(repo), "build": str(build), "cache": cache,
                                       "sha256": binaries, "windows": list(sys.getwindowsversion()),
                                       "python": sys.version})
-        verify_template(archive, before)
-        evidence.record("preflight", "PASS", "full x64 UI-test build, template manifest and input hashes; build.json")
+        if archive is not None:
+            verify_template(archive, before)
+        evidence.record("preflight", "PASS", "full x64 UI-test build and input hashes; build.json")
     except (KeyError, OSError, ValueError, struct.error, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         evidence.record("preflight", "BLOCKED", str(error))
         return 1
@@ -250,9 +265,10 @@ def run(args, evidence):
             return False
         return evidence.command(case, (executable, *arguments), evidence.root, timeout, no_tests=no_tests)
 
+    template_args = ("-UiTemplateArchive", archive) if archive is not None else ()
     packed = external("release-packager", "pwsh", "-NoProfile", "-NonInteractive", "-File",
                       repo / "scripts/package_abi_release.ps1", "-BuildDirectory", build,
-                      "-ReleaseDirectory", release, "-UiTemplateArchive", archive)
+                      "-ReleaseDirectory", release, *template_args)
     staged = external("cmake-install", "cmake", "--install", build, "--config", "Release", "--prefix", installed)
     if packed and staged:
         try:
@@ -297,8 +313,8 @@ def run(args, evidence):
         evidence.write("source-after.json", after)
         require(before == after, "Git HEAD or source inventory changed; use a quiet checkout and rerun")
         changed = [path for path, expected in binaries.items() if digest(Path(path)) != expected]
-        require(not changed, f"Build or template input changed: {changed}")
-        evidence.record("inputs-unchanged", "PASS", "source and build/template SHA-256")
+        require(not changed, f"Candidate input changed: {changed}")
+        evidence.record("inputs-unchanged", "PASS", "source and candidate input SHA-256")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         evidence.record("inputs-unchanged", "FAIL", str(error))
     return int(any(result["status"] != "PASS" for result in evidence.results.values()))
@@ -307,7 +323,7 @@ def run(args, evidence):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True, help="already-built, disposable full x64 Release tree")
-    parser.add_argument("--ui-template", type=Path, required=True, help="existing adaptive UI template ZIP")
+    parser.add_argument("--ui-template", type=Path, help="also package and verify an existing adaptive UI template ZIP")
     parser.add_argument("--evidence", type=Path, required=True, help="new directory outside checkout and build")
     args = parser.parse_args(argv)
     if os.name != "nt":

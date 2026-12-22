@@ -152,7 +152,24 @@ static void DiscoveryChecks(const fs::path& root) {
     Discovery graph; Manifest a, b, c; a.id = "example.a"; b.id = "example.b"; c.id = "example.c"; a.version = b.version = c.version = {1, 0, 0};
     b.dependencies.push_back({a.id, {1,0,0}, {2,0,0}}); graph.packages = {b, c, a};
     auto order = Resolve(graph, {}); CHECK(order.size() == 3); CHECK(order[0] == 2 && order[1] == 0 && order[2] == 1);
-    graph.packages.push_back(a); order = Resolve(graph, {}); CHECK(order.size() == 1 && order[0] == 1);
+    std::vector<std::string> dups;
+    graph.packages.push_back(a); order = Resolve(graph, {}, &dups);
+    CHECK(order.size() == 3 && order[0] == 2 && dups.size() == 1 && dups[0] == a.id);
+    // Distinct binaries with the same ID are auto-disambiguated; identical copies keep first and report duplicate.
+    {
+        auto dr = p / "disambig";
+        Write(dr / "a" / "hello_menu.dll", "binary-alpha"); Write(dr / "a" / "plugin.json", ManifestText("example.dup"));
+        Write(dr / "b" / "hello_menu.dll", "binary-beta"); Write(dr / "b" / "plugin.json", ManifestText("example.dup"));
+        Write(dr / "c" / "hello_menu.dll", "binary-alpha"); Write(dr / "c" / "plugin.json", ManifestText("example.dup"));
+        auto dd1 = Discover(dr, false);
+        auto dd2 = Discover(dr, false);
+        CHECK(dd1.packages.size() == 3 && dd2.packages.size() == 3);
+        CHECK(dd1.packages[0].id == "example.dup" && dd1.packages[1].id.rfind("example.dup.", 0) == 0 &&
+              dd1.packages[1].id == dd2.packages[1].id && dd1.packages[2].id == "example.dup");
+        std::vector<std::string> ddups;
+        auto dorder = Resolve(dd1, {}, &ddups);
+        CHECK(dorder.size() == 2 && ddups.size() == 1 && ddups[0] == "example.dup");
+    }
     graph.packages.pop_back(); graph.packages[2].dependencies.push_back({b.id, {1,0,0}, {2,0,0}}); order = Resolve(graph, {}); CHECK(order.size() == 1 && order[0] == 1);
 }
 struct Counter { int invokes = 0, releases = 0; };

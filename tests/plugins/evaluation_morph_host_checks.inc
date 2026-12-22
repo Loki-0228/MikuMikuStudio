@@ -4,11 +4,11 @@ namespace evaluation_morph_host_checks {
 void Run(MMDApp* app) {
     using namespace mikumikustudio::plugins;
     const auto module = GetModuleHandleW(L"mms_evaluation_host_probe.dll");
-    Check(module != nullptr, "production runtime loads evaluation1.1 probe");
+    Check(module != nullptr, "production runtime loads evaluation 1.0 probe");
     using Getter = MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
-    const auto getter = reinterpret_cast<Getter>(GetProcAddress(module, "MmsEvaluationHostGetApi11"));
+    const auto getter = reinterpret_cast<Getter>(GetProcAddress(module, "MmsEvaluationHostGetApi"));
     MmsEvaluationApiV1 api{};
-    Check(getter && getter(&api) == MMS_OK && api.h.minor == 1, "real plugin receives evaluation1.1 table");
+    Check(getter && getter(&api) == MMS_OK && api.h.size == sizeof(api) && api.h.major == 1 && api.h.minor == 0, "real plugin receives evaluation 1.0 table");
     MmsEvaluationCapsV1 caps{};
     Check(api.getCapabilities(api.context, &caps) == MMS_OK && (caps.flags & 3) == 3, "production host advertises bone and morph channels");
     wchar_t path[32768]{};
@@ -44,10 +44,10 @@ void Run(MMDApp* app) {
     MmsHandle combined = 0, onlyMorph = 0, legacy = 0;
     Check(api.createSourceChannels(api.context, &query, 3, &combined) == MMS_OK, "capture both channels in one public source");
     Check(api.createSourceChannels(api.context, &query, 2, &onlyMorph) == MMS_OK, "capture morph-only source");
-    Check(api.createSource(api.context, &query, &legacy) == MMS_OK, "legacy prefix still captures only bones");
+    Check(api.createSource(api.context, &query, &legacy) == MMS_OK, "createSource captures only bones");
     MmsEvaluationSourceInfoV1 info{};
     Check(api.describeSourceChannels(api.context, combined, &info) == MMS_OK && info.flags == 3 &&
-        info.boneCount == model.boneCount && info.morphCount == model.morphCount && info.h.minor == 1,
+        info.boneCount == model.boneCount && info.morphCount == model.morphCount && info.h.minor == 0,
         "combined source describes both channel counts");
     const auto firstCapture = info.captureId;
     MmsEvaluationMorphV1 descriptor{};
@@ -61,7 +61,7 @@ void Run(MMDApp* app) {
         api.sampleMorph(api.context, legacy, morph.id, {0, 1}, &value) == MMS_E_UNSUPPORTED, "unrequested channels are explicitly unsupported");
     original.Verify();
 
-    // A broken unrequested channel must not alter the old API's capture scope.
+    // A broken unrequested channel must not alter the bone-only capture scope.
     const auto oldMorphNext = model.morphKeys[0].next;
     model.morphKeys[0].next = uint32_t(mdl::MorphKeyCapacity(model));
     MmsHandle unaffected = 0, rejected = 12345;
@@ -69,7 +69,7 @@ void Run(MMDApp* app) {
     const auto failedCombined = api.createSourceChannels(api.context, &query, 3, &rejected);
     model.morphKeys[0].next = oldMorphNext;
     Check(boneOnly == MMS_OK && failedCombined == MMS_E_ARGUMENT && rejected == 12345,
-        "bad morph chain does not break legacy bone capture; combined publication is atomic");
+        "bad morph chain does not break bone-only capture; combined publication is atomic");
     Check(api.release(api.context, unaffected) == MMS_OK, "release unaffected bone-only source");
     const auto oldBoneNext = model.boneKeys[0].next;
     model.boneKeys[0].next = uint32_t(mdl::BoneKeyCapacity(model));
@@ -118,6 +118,6 @@ void Run(MMDApp* app) {
         "release all production channel leases");
     bindApi.release(bindApi.context, bind.handle);
     ResetAppState(app);
-    std::puts("Production evaluation1.1: channels, identities, isolated capture and morph lifetime passed");
+    std::puts("Production evaluation 1.0: channels, identities, isolated capture and morph lifetime passed");
 }
 }

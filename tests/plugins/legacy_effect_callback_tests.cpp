@@ -3,7 +3,10 @@
 #include "mikumikustudio/legacy_effect_callbacks.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/key_pool.hpp"
+#include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
+#include "mikumikustudio/plugin_runtime.hpp"
+#include "../../src/plugins/history_runtime.hpp"
 #include "../../src/plugins/native_pose_scope.hpp"
 #include "legacy_callback_worker_scene.hpp"
 #include "../../src/legacy_mmhack/tests/device_probe_base.hpp"
@@ -297,6 +300,10 @@ struct AuthoredWorkerScene {
         ReplaceKeys(6.5f, 7.5f);
         app.ModelSlot(1) = reinterpret_cast<unsigned char*>(model.get());
         app.AccessorySlot(1) = &accessory;
+        app.AccessoryKeys(1) = mdl::KeyPoolCreate<mdl::AccessoryKey>(2);
+        Check(app.AccessoryKeys(1) != nullptr, "create the accessory timeline root for the published row");
+        app.AccessoryKeys(1)[0].parentModel = -1;
+        app.SidebarWidth() = 240;
         app.CurrentFrame() = 37; app.CameraPositionX() = 12.5f;
         app.CameraMode() = 1; app.CameraParentModel() = -1; app.CameraParentBone() = -1;
         app.CameraDistance() = -20;
@@ -319,6 +326,9 @@ struct AuthoredWorkerScene {
         Stop();
         history.Reset(); history.Collect();
         mdl::KeyPoolDestroy(app.CameraKeys());
+        app.CameraKeys() = nullptr;
+        mdl::KeyPoolDestroy(app.AccessoryKeys(1));
+        app.AccessoryKeys(1) = nullptr;
         app.ModelSlot(1) = nullptr;
         app.AccessorySlot(1) = nullptr;
         plugins::ForgetSceneObject(model.get());
@@ -372,8 +382,21 @@ float CheckImmediateCameraPublication(ID3DXEffect* effect, AuthoredWorkerScene& 
     return expected;
 }
 
+// Native services can queue more UI updates on each paint. This synthetic
+// host only needs to service the legacy worker's posted retirement request.
+void DrainWorkerRetirement(HWND window) {
+    const UINT wake = RegisterWindowMessageW(L"MMS.LegacyEffectHooks.Retire.v1");
+    Check(wake != 0, "register retirement message");
+    MSG message{};
+    while (IsWindow(window) && PeekMessageW(&message, window, wake, wake, PM_REMOVE))
+        DispatchMessageW(&message);
+}
+
 void CheckWorkerScene(MMDApp& app, IDirect3DDevice9* device, decltype(nestedEntry) compile, bool migrated) {
     AuthoredWorkerScene scene(app, device, migrated);
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+    // Accessory key visibility requires a published list for each project.
+    PostLanguageSweep(&app);
     Start(&app);
     ID3DXEffect* raw = nullptr;
     Check(SUCCEEDED(compile(device, L"callback-rewrite.fx", nullptr, nullptr, nullptr, 0, nullptr, &raw, nullptr)) && raw,
@@ -404,6 +427,7 @@ void CheckWorkerScene(MMDApp& app, IDirect3DDevice9* device, decltype(nestedEntr
         scene.ReplaceKeys(18.5f, 19.5f);
         app.CurrentFrame() = 44;
         app.AdvanceSceneGeneration();
+        PostLanguageSweep(&app);
         ObserveWorker(raw, currentUi);
         std::thread c([&] { ObserveWorker(raw, updated); ObserveWorker(raw, repeated); });
         c.join();
@@ -430,13 +454,22 @@ void CheckWorkerScene(MMDApp& app, IDirect3DDevice9* device, decltype(nestedEntr
         repeated.thread == updated.thread && SameAddresses(repeated.before, updated.before),
         "worker preserves the root across generations and nested pointers across calls in one generation");
     const auto revision = app.SceneRevision();
-    WorkerObservation steady, draft, uiDraft;
-    std::atomic<bool> readyForDraft{}, publishedDraft{};
+    WorkerObservation steady, rows, draft, uiDraft;
+    std::atomic<bool> readyForRows{}, publishedRows{}, readyForDraft{}, publishedDraft{};
     std::thread sameFrame([&] {
         ObserveWorker(raw, steady);
+        readyForRows.store(true);
+        if (WaitFlag(publishedRows)) ObserveWorker(raw, rows);
         readyForDraft.store(true);
         if (WaitFlag(publishedDraft)) ObserveWorker(raw, draft);
     });
+    const bool rowReady = WaitFlag(readyForRows);
+    if (rowReady) {
+        app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Light);
+        app.GlobalTrackSelected(GlobalTimelineTrack::Gravity) = 0xff;
+        SendMessageW(app.MainWindow(), WM_NULL, 0, 0);
+    }
+    publishedRows.store(true);
     const bool ready = WaitFlag(readyForDraft);
     if (ready) {
         app.CameraPositionX() = 13.25f;
@@ -444,6 +477,13 @@ void CheckWorkerScene(MMDApp& app, IDirect3DDevice9* device, decltype(nestedEntr
     }
     publishedDraft.store(true);
     sameFrame.join();
+    Check(rowReady && rows.callbacks == 1 && rows.nestedCallbacks == 1 && steady.thread == rows.thread &&
+        steady.before.globalRows == 1 && steady.after.globalRows == 1 && rows.before.globalRows == 10 &&
+        rows.nested.globalRows == 10 && rows.after.globalRows == 10 && draft.before.globalRows == 10 &&
+        SameAddresses(steady.before, rows.before) && SameAddresses(rows.before, rows.nested) &&
+        HasValues(rows.before, 44, 18.5f, 19.5f, false) && app.GlobalTrackSelected(GlobalTimelineTrack::Gravity) == 0xff,
+        "a retained worker view must see row changes without a frame advance or a UI Effect callback");
+    std::puts("Same-frame rows PASS: 1 -> 10, nested lease retained");
     Check(ready && app.SceneRevision() == revision && uiDraft.callbacks == 1 &&
         HasValues(steady.before, 44, 18.5f, 19.5f, false) && HasValues(draft.before, 44, 18.5f, 19.5f, false, 13.25f) &&
         SameAddresses(steady.before, draft.before), "same-frame UI edit was invisible in the next worker callback");
@@ -462,10 +502,7 @@ void CheckWorkerScene(MMDApp& app, IDirect3DDevice9* device, decltype(nestedEntr
         scene.model->boneKeys[3].frame == 917 && !scene.dirty && app.SceneRevision() == committedRevision && app.SceneModified() == dirty &&
         scene.history.UndoCount() == undoCount && scene.history.RedoCount() == redoCount,
         "worker write leaked into scene, allocated or spare keys, dirty flag, revision or history");
-    MSG message{};
-    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-        TranslateMessage(&message); DispatchMessageW(&message);
-    }
+    DrainWorkerRetirement(app.MainWindow());
     Check(Count(34) == 1 && !GetModuleHandleW(L"observer.dll"), "worker mirror write did not retire and unload its owner");
     readWorkerScene = nullptr;
     setSceneCamera = nullptr;
@@ -594,6 +631,7 @@ int wmain(int argc, wchar_t** argv) {
     IDirect3DDevice9* real = nullptr;
     HMODULE otherCompiler = nullptr;
     const auto releaseHost = [&] {
+        plugins::Shutdown();
         if (real) real->Release();
         if (d3d) d3d->Release();
         if (otherCompiler) FreeLibrary(otherCompiler);
@@ -619,6 +657,10 @@ int wmain(int argc, wchar_t** argv) {
             0, 0, 320, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         Check(window != nullptr, "hidden host window");
         app->MainWindow() = window; app->Renderer() = renderer.get(); renderer->device = &device;
+        app->WindowLayoutReady() = 1;
+        app->CameraMode() = 1;
+        plugins::Initialize(app.get());
+        Check(plugins::NativeHistory(app.get()) != nullptr, "initialize native services for Effect callbacks");
         const bool useEx = argc > 2 && std::wcscmp(argv[2], L"--d3d9ex") == 0;
         if (mode == L"late-d3dx-w" || mode == L"late-d3dx-exw") {
             CreateEffectDevice(window, useEx, d3d, real);
@@ -809,6 +851,7 @@ int wmain(int argc, wchar_t** argv) {
             renderer->device = real;
             CheckWorkerScene(*app, real, extended, argc > 1 && std::wcscmp(argv[1], L"array") == 0);
             app->CurrentFrame() = 51; app->CameraPositionX() = 10.5f;
+            PostLanguageSweep(app.get());
             for (int hookMode = 1; hookMode <= 6; ++hookMode) {
                 Start(app.get());
                 Check(GetModuleHandleW(L"observer.dll") != nullptr, "hook fixture restarts");
@@ -862,10 +905,7 @@ int wmain(int argc, wchar_t** argv) {
                 } else methodResult = output->GetDesc(&description);
                 Check(hookMode == 3 ? FAILED(methodResult) : SUCCEEDED(methodResult), "hook result or contained exception");
                 if (hookMode == 1) Stop();
-                MSG queued{};
-                while (PeekMessageW(&queued, nullptr, 0, 0, PM_REMOVE)) {
-                    TranslateMessage(&queued); DispatchMessageW(&queued);
-                }
+                DrainWorkerRetirement(window);
                 Check(Count(34) == 1 && !GetModuleHandleW(L"observer.dll"), "method callback package destroyed and unloaded once");
                 if (hookMode == 5)
                     Check(Count(23) == 1 && !GetModuleHandleW(L"reset.dll"), "foreign installer destroyed and unloaded once");

@@ -35,6 +35,7 @@ static std::unique_ptr<MMDApp> NewTestApp() {
     return app;
 }
 #if !MMD_ORIGINAL_PROFILE
+#include "negative_value_persistence_checks.inc"
 static void CheckNegativeEnvironmentAuthorPersistence() {
     namespace nf = negative_frames;
     namespace au = nf::authoring;
@@ -1229,6 +1230,11 @@ static void CheckAccessorySlotIdentity(bool sameFrame) {
 }
 int main(int argc,char** argv) {
 #if !MMD_ORIGINAL_PROFILE
+    if(argc==2 && std::strcmp(argv[1],"--value-persistence")==0) {
+        CheckNegativeValuePersistence();
+        std::printf("PASS negative value persistence checks=%u\n",checks);
+        return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--accessory-author-persistence")==0) {
         CheckNegativeAccessoryAuthorPersistence();
         std::printf("PASS negative accessory author checks=%u\n",checks);
@@ -1443,6 +1449,7 @@ int main(int argc,char** argv) {
     CheckAccessorySlotIdentity(true);
     CheckAccessorySlotIdentity(false);
 #if !MMD_ORIGINAL_PROFILE
+    CheckNegativeValuePersistence();
     CheckNegativeEnvironmentAuthorPersistence();
     CheckNegativeAccessoryAuthorPersistence();
     CheckNegativeCameraAuthorPersistence();

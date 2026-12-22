@@ -436,7 +436,14 @@ void CheckMergedCameraTiming() {
     std::wstring error;
     std::vector<curve_editor::Channel> source;
     if (!ch::Read(app, ch::Kind::Camera, 0, source, error) ||
-        !ch::Write(app, ch::Kind::Camera, 0, source, error)) {
+        source.size() < 2 || source[1].track.keys.size() != std::size(frames)) {
+        Check(false, "read camera lanes before authoring a compressed camera");
+        return;
+    }
+    // An unchanged native camera write drops the authoring state. Author a
+    // Step on Y so X enters retiming with all its native controls intact.
+    source[1].track.keys.back().interpolation = ac::Interpolation::Step;
+    if (!ch::Write(app, ch::Kind::Camera, 0, source, error) || !ch::HasCameraPlaybackOverride(&app)) {
         Check(false, "prepare authored native timing for a compressed camera");
         return;
     }
@@ -459,12 +466,16 @@ void CheckMergedCameraTiming() {
         Check(false, "read the converted authored camera");
         return;
     }
+    if (!converted[0].sample || !source[0].sample) {
+        Check(false, "camera channels expose their native timing sampler");
+        return;
+    }
     for (const double frame : {1.25, 1.5, 2.5})
-        Check(std::abs(curve_editor::EvaluateChannel(converted[0], frame).value -
+        Check(std::abs(converted[0].sample(converted[0], frame).value -
                        ac::Evaluate(expected, frame).value) < 1e-6,
               "merged camera endpoints retain the clipped scalar curve");
-    Check(std::abs(curve_editor::EvaluateChannel(converted[0], 4).value -
-                   curve_editor::EvaluateChannel(source[0], 40).value) < 1e-6,
+    Check(std::abs(converted[0].sample(converted[0], 4).value -
+                   source[0].sample(source[0], 40).value) < 1e-6,
           "unmerged camera endpoints retain their exact native timing");
 }
 

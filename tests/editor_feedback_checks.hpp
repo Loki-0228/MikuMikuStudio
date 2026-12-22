@@ -34,9 +34,37 @@ void CheckEditorFeedback(MMDApp* app, const wchar_t* mode, const std::filesystem
         negative_frames::SelectBox(app,-10,-7,0,2,true,false);PanelPaint(app);
         press(256,167);move(269,167);release(269,167);
         Check(negative_frames::CellSelected(app,-7,0)&&negative_frames::CellSelected(app,-9,1),"pressing selected negative key preserves and moves multi-selection");
-        Check(negative_frames::Command(app,400),"negative drag can undo with positive playback cursor");
+        // Ordinary editor commands route both signs through shared history.
+        // Calling the negative-only fallback here skips that dispatch.
+        const auto command=[&](unsigned id){
+            SendMessageW(main,WM_COMMAND,id,0);
+#if !MMD_ORIGINAL_PROFILE
+            const auto deadline=GetTickCount64()+2000;
+            while(plugins::NativeObjectUiPending(app)&&GetTickCount64()<deadline){
+                MSG message{};
+                for(int i=0;i<64&&PeekMessageW(&message,nullptr,0,0,PM_REMOVE);++i){
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                if(plugins::NativeObjectUiPending(app)) Sleep(1);
+            }
+            Check(!plugins::NativeObjectUiPending(app),"the timeline command completed its deferred refresh");
+#endif
+        };
+#if !MMD_ORIGINAL_PROFILE
+        const auto* history=plugins::NativeHistory(app);
+        Check(history&&history->UndoCount(),"the signed drag reached the editor journal");
+        const auto undo=history->UndoCount();
+#endif
+        command(400);
+#if !MMD_ORIGINAL_PROFILE
+        Check(history->UndoCount()+1==undo&&history->RedoCount()==1,"one Undo entry restores both tracks");
+#endif
         Check(negative_frames::CellSelected(app,-8,0)&&negative_frames::CellSelected(app,-10,1),"undo restores both dragged negative tracks");
-        Check(negative_frames::Command(app,401),"negative drag redo available");
+        command(401);
+#if !MMD_ORIGINAL_PROFILE
+        Check(history->UndoCount()==undo&&!history->RedoCount(),"one Redo entry moves both tracks");
+#endif
         Check(negative_frames::CellSelected(app,-7,0)&&negative_frames::CellSelected(app,-9,1),"redo restores negative drag as one operation");
         choose(model.comboSelIndex);app->SidebarWidth()=600;
         Check(model.boneCount > 1,"drag fixture has two bones for multi-selection");

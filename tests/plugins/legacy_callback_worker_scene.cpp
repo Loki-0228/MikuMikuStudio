@@ -21,6 +21,8 @@ extern "C" __declspec(dllexport) void __cdecl MMSFixtureReadWorkerScene(WorkerSc
     sample->root = root;
     if (!root) return;
     sample->frame = root->now_frame;
+    sample->globalRows = unsigned(root->camera_row_enabled) | (unsigned(root->light_row_enabled) << 1) |
+        (unsigned(root->selfshadow_row_enabled) << 2) | (unsigned(root->gravity_row_enabled) << 3);
     sample->camera = root->camera_pos.x;
     auto* accessory = static_cast<mmp::MMDAccessoryData*>(root->object_list[1]);
     sample->accessory = accessory;

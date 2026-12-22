@@ -212,11 +212,25 @@ void FreeCurvesAndConstCapture() {
 
 void LifetimeAndParallelRead() {
     auto source = std::make_unique<Model>(); WriteFree(*source, 10);
+    Check(bc::SetQuaternionInterpolation(source->raw(), 0, true), "capture shortest-path mode");
     auto frozen = Snapshot::Capture(source->raw());
+    bool quaternion = false;
+    const auto* tracks = frozen->FindCurves(0, quaternion);
+    Check(tracks && quaternion && (*tracks)[0].keys.size() == 3 && (*tracks)[0].keys[1].frame == 9 &&
+        (*tracks)[4].keys.size() == 2 && (*tracks)[4].keys.back().value == 450,
+        "retain the Euler winding and independent lanes even in quaternion mode");
     constexpr std::array<double, 6> times{0., .125, 5.5, 9., 19.75, 20.};
     std::array<BoneMotionSample, times.size()> expected{};
     for (std::size_t i = 0; i < times.size(); ++i) Check(frozen->SampleChannels(0, times[i], expected[i]) == Status::Ok, "capture lifetime baseline");
+    // X has a knot at frame 9. Only rotation knots divide the 90 degree short arc.
+    const double half = (9. / 20) * 3.14159265358979323846 / 4;
+    Check(Near(expected[3].rotation[1], float(std::sin(half))) && Near(expected[3].rotation[3], float(std::cos(half))),
+        "a translation-only knot does not split quaternion interpolation");
+    Check(bc::SetQuaternionInterpolation(source->raw(), 0, false), "switch the live author back to Euler mode");
     WriteFree(*source, 25); const auto changed = Snapshot::Capture(source->raw());
+    const auto* updated = changed->FindCurves(0, quaternion);
+    Check(updated && !quaternion && (*updated)[0].keys.back().value == 25,
+        "a new capture reads the updated mode and author");
     BoneMotionSample oldEnd, newEnd;
     Check(frozen->SampleChannels(0, 20, oldEnd) == Status::Ok && changed->SampleChannels(0, 20, newEnd) == Status::Ok &&
         oldEnd.position[0] == 10 && newEnd.position[0] == 25, "old snapshot freezes prior motion while new snapshot captures edits");
@@ -226,6 +240,9 @@ void LifetimeAndParallelRead() {
         failAfter = 0;
         for (unsigned repeat = 0; repeat < 300; ++repeat) for (std::size_t i = 0; i < times.size(); ++i) {
             BoneMotionSample sample;
+            bool rotationMode = false;
+            if (frozen->FindCurves(0, rotationMode) != tracks || !rotationMode ||
+                (*tracks)[0].keys.back().value != 10 || (*tracks)[2].keys.back().value != .1234567890123) ++failures;
             if (frozen->SampleChannels(0, times[i], sample) != Status::Ok || !SameSample(sample, expected[i])) ++failures;
         }
         failAfter = -1;
@@ -237,6 +254,11 @@ void LifetimeAndParallelRead() {
 
 void InvalidRequestsAndBones() {
     Model source; auto frozen = Snapshot::Capture(source.raw());
+    for (int bone : {-1, 0, 1, 2, (std::numeric_limits<int>::max)()}) {
+        bool quaternion = true;
+        Check(!frozen->FindCurves(bone, quaternion) && !quaternion,
+            "invalid and native-only bones have no independent curves or rotation mode");
+    }
     const auto sentinel = Sentinel();
     for (int bone : {-1, 2, (std::numeric_limits<int>::max)()}) {
         auto output = sentinel;

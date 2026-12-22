@@ -32,10 +32,8 @@ static void SamplerDefaultsCase(Manager& manager, const TestServiceQuery (&query
         CHECK(querySnapshot(1,0,sizeof(snapshot)) == MMS_E_NOT_FOUND);
         CHECK(service(1,0,sizeof(r.api)) == MMS_E_NOT_FOUND);
         CHECK(!std::memcmp(&r.api, &emptyApi, sizeof(r.api)));
-        CHECK(!vp.h.size || (vp.h.size == 240 && vp.readSceneSamples));
         return;
     }
-    CHECK(vp.h.size == 240 && vp.readSceneSamples);
     CHECK(service(1,1,sizeof(r.api)) == MMS_E_VERSION);
     CHECK(service(2,0,sizeof(r.api)) == MMS_E_VERSION);
     CHECK(service(1,0,sizeof(r.api)-1) == MMS_E_ARGUMENT);

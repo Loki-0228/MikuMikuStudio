@@ -21,6 +21,7 @@ import psutil
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
+from legacy_mmd_cache import is_mme_generation
 from private_ui_desktop import gui_test_host, private_desktop, thread_desktop_name
 from run_accessory_motion_probe import FIXTURES, generate
 from run_model_import_probe import ModelImportEditor
@@ -332,7 +333,7 @@ def mapped_modules(process, install, inputs, mme):
         checks[name] = dict(path=str(paths[0]), sha256=value)
     if mme:
         paths = mme_paths
-        if len(paths) != 1 or not paths[0].is_relative_to(install / "cache/plugins/legacy_mme"):
+        if len(paths) != 1 or not is_mme_generation(install, paths[0].parent):
             raise RuntimeError(f"Original MME was not mapped from the fixture-local cache: {paths}")
         expected, ranges = expected_mme_image(inputs["MMEffect.dll"]["path"])
         actual = paths[0].read_bytes()

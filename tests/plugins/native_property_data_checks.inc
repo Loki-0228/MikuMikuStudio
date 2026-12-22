@@ -17,7 +17,8 @@ struct Queue {
     RefreshClient client;
     MmsUiRefreshApiV1 api;
     MmsHandle element = 0;
-    Queue(UiRegistry& registry, const std::string& owner, MmsHandle value): queue(registry.Refresh()), client{&queue, owner}, api(queue.Api(client)), element(value) {}
+    Queue(UiRegistry& registry, UiClient& owner, MmsHandle value): queue(registry.Refresh()), client{&queue, owner.id, &owner}, api(queue.Api(client)), element(value) {}
+    explicit Queue(Fixture& f): Queue(f.edit.manager->Ui(), *f.edit.manager->Ui().elements.at(f.id + ".input").owner, f.element) {}
     MmsUiRefreshTargetV1 Target() {
         MmsUiRefreshTargetV1 target{}; target.h = Header<MmsUiRefreshTargetV1>();
         CHECK(api.getTarget(api.context, element, &target) == MMS_OK && target.ready);
@@ -38,7 +39,7 @@ struct Queue {
     }
 };
 void CurrentAndDraft(const fs::path& root, const fs::path& dll) {
-    Fixture f(root / "native-property-data-current", dll); Queue q(f.edit.manager->Ui(), f.id, f.element);
+    Fixture f(root / "native-property-data-current", dll); Queue q(f);
     const auto initial = q.Target(); const auto revision = f.edit.Revision(); const auto field = f.field, wrapper = f.wrapper;
     const auto ticket = q.Request(true); Canonical(f, 5); CHECK(Caption(field) == L"0");
     auto state = q.Drain(ticket); CHECK(state.status == MMS_UI_REFRESH_COMPLETED && state.completedKinds == MMS_UI_REFRESH_DATA);
@@ -61,7 +62,7 @@ void FailuresAndIdentity(const fs::path& root, const fs::path& dll) {
         native_property_input_checks::TransientReadProbe probe; const auto record = f.edit.manager->Ui().properties.at(f.id + ".editable");
         probe.original = record->desc; auto desc = record->desc; desc.read = native_property_input_checks::TransientReadProbe::Read;
         auto api = f.OwnerApi(); CHECK(api.updateProperty(api.context, record->handle, &desc) == MMS_OK); f.Refresh();
-        Queue q(f.edit.manager->Ui(), f.id, f.element); Text(f.field, L"7"); Canonical(f, 5); probe.Arm(mode);
+        Queue q(f); Text(f.field, L"7"); Canonical(f, 5); probe.Arm(mode);
         const auto state = q.Drain(q.Request(true)); CHECK(state.status == MMS_UI_REFRESH_FAILED && !state.completedKinds && probe.failures == 1);
         CHECK(Caption(f.field) == L"7"); f.Clean(0, 5, 0);
         CHECK(q.Drain(q.Request()).status == MMS_UI_REFRESH_COMPLETED && Caption(f.field) == L"7");
@@ -73,7 +74,7 @@ void FailuresAndIdentity(const fs::path& root, const fs::path& dll) {
         CHECK(q.api.release(q.api.context, stale) == MMS_OK); f.Refresh();
         CHECK(q.Drain(q.Request()).status == MMS_UI_REFRESH_COMPLETED); f.Clean(0, 5, 0); f.Close();
     }
-    Fixture f(root / "native-property-data-nohost", dll, false); Queue q(f.edit.manager->Ui(), f.id, f.element);
+    Fixture f(root / "native-property-data-nohost", dll, false); Queue q(f);
     Canonical(f, 4); CHECK(q.Drain(q.Request(true)).status == MMS_UI_REFRESH_COMPLETED);
     CHECK(Caption(f.field) == L"4" && (GetWindowLongPtrW(f.field, GWL_STYLE) & ES_READONLY) && !f.probe.PropertyCalls()); f.Close();
 }
@@ -103,7 +104,7 @@ void InitialFailure(const fs::path& root, const fs::path& dll) {
         f.field = FindField(f.native->Toolbar()); f.wrapper = GetParent(f.field); const auto field = f.field;
         RECT before{}, after{}; CHECK(GetWindowRect(field, &before));
         CHECK(probe.failures == 1 && Caption(field).empty() && (GetWindowLongPtrW(field, GWL_STYLE) & ES_READONLY));
-        Queue q(f.edit.manager->Ui(), f.id, f.element); const auto state = q.Drain(q.Request(true));
+        Queue q(f); const auto state = q.Drain(q.Request(true));
         CHECK(state.status == MMS_UI_REFRESH_COMPLETED && state.completedKinds == MMS_UI_REFRESH_DATA && Caption(field) == L"5");
         CHECK(FindField(f.wrapper) == field && GetWindowRect(field, &after) && EqualRect(&before, &after) && !(GetWindowLongPtrW(field, GWL_STYLE) & ES_READONLY));
         f.Clean(0, 5, 0); Text(field, L"7"); Enter(field); f.Clean(1, 7, 1); f.Close();
@@ -120,7 +121,7 @@ void VectorRollback() {
         CHECK(f.ui.registerElement(f.ui.context, &element, &f.element) == MMS_OK); f.Bridges();
         NativeUi native(f.registry, window.value, {}); native.Refresh(); CHECK(native.Layout(10, 500, 180, true) > 0);
         CaptionFault fault; fault.x = FindField(native.Toolbar()); fault.y = FindField(native.Toolbar(), 0x7202); fault.failRestore = failRestore; fault.Hook();
-        f.value.value.vector[0] = 3; f.value.value.vector[1] = 4; Queue q(f.registry, f.owner.id, f.element);
+        f.value.value.vector[0] = 3; f.value.value.vector[1] = 4; Queue q(f.registry, f.owner, f.element);
         const auto state = q.Drain(q.Request());
         if (state.status != MMS_UI_REFRESH_FAILED || state.result != MMS_E_FAILED || !fault.applied || !fault.failed)
             std::cerr << "property DATA rollback diagnostic status=" << state.status << " result=" << state.result << " completed=" << state.completedKinds

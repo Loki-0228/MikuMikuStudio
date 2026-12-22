@@ -8,6 +8,7 @@
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "../src/plugins/scene_store.hpp"
+#include "../src/plugins/legacy_device_context.hpp"
 #include "btBulletDynamicsCommon.h"
 
 #include <cstdio>
@@ -313,6 +314,19 @@ int main() {
 
     BeginEffectObjectRegistration();
     Check(ExpGetCurrentObject() == 0, "Unregistered models must not reach MME draw hook");
+    legacy_mmd_plugin::DeviceClient client;
+    client.Bind(GetModuleHandleW(nullptr));
+    {
+        const legacy_mmd_plugin::DeviceCallbackScope device(client);
+        Check(ExpGetCurrentObject() == 2 && ExpGetPmdOrder(0) == 2, "Device client sees model order before registration");
+        {
+            const legacy_mmd_plugin::DeviceClient other;
+            const legacy_mmd_plugin::DeviceCallbackScope nested(other);
+            Check(!ExpGetCurrentObject(), "Device order did not seed another caller's registration");
+        }
+        Check(ExpGetCurrentObject() == 2, "Nested device context restored");
+    }
+    Check(!ExpGetCurrentObject(), "Device model query did not register an effect");
     Check(ExpGetPmdOrder(0) == 2 && ExpGetCurrentObject() == 2,
           "Registered model uses combined order");
     for (int i = 0; i < 1000; ++i)
@@ -332,6 +346,11 @@ int main() {
 
     app->state.activeRenderObject = accessory.get();
     Check(ExpGetCurrentObject() == 0, "Model registration must not register accessory");
+    {
+        const legacy_mmd_plugin::DeviceCallbackScope device(client);
+        Check(ExpGetCurrentObject() == -1 && ExpGetAcsOrder(0) == -1, "Device client sees signed accessory order");
+    }
+    Check(!ExpGetCurrentObject(), "Device accessory query did not register an effect");
     Check(ExpGetAcsOrder(0) == -1 && ExpGetCurrentObject() == -1,
           "Pre-model accessory order");
     app->state.accessoryRenderSplitOrder = 0;

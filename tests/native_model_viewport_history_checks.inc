@@ -381,9 +381,14 @@ void ModelViewportScaleMessageAndHistoryTails(){
                 "common history updates only its view mask and neither immediate nor deferred readout applies the selected model scale");
         }
     }
-    for(unsigned kind=0;kind<4;++kind){
+    // The ordinary editor refreshes pose only while scale is pending.
+    // A bound edit defers both fields until its protected operation ends.
+    for(unsigned kind=0;kind<5;++kind){
         NumpadFixture f;ModelViewportBranch(f,0);bone_scale::SetPose(f.first.raw(),kind==2?1:0,Scale(2));
-        if(kind==1)bone_scale::ApplyTransforms(f.first.raw());if(kind==3)f.first.m->selectedBone=-1;
+        std::unique_ptr<plugins::NativePoseTestBinding> binding;
+        if(kind==4)binding=std::make_unique<plugins::NativePoseTestBinding>(*f.app,f.history);
+        if(kind==1)bone_scale::ApplyTransforms(f.first.raw());
+        if(kind==3){f.first.m->selectedBone=-1;f.first.selected[0]=0;}
         const auto model=f.first.Digest();const auto scale=bone_scale::Capture(f.first.raw());const auto revision=bone_scale::Revision(f.first.raw());
         const bool applied=bone_scale::TransformsApplied(f.first.raw());
         SetWindowTextA(f.Edit(panel::kReadoutPosXEdit),"unchanged readout");
@@ -393,10 +398,14 @@ void ModelViewportScaleMessageAndHistoryTails(){
         Check(f.first.Digest()==model&&bone_scale::TransformsApplied(f.first.raw())==applied&&
             bone_scale::Revision(f.first.raw())==revision&&scaleSame(bone_scale::Capture(f.first.raw()),scale),
             "direct common readout is purely observational for pending applied identity and negative-bone cases");
-        Check(kind==0?(!std::strcmp(position,"unchanged readout")&&!std::strcmp(factor,"unchanged scale")):
+        char expected[64]{};
+        sprintf_s(expected,"%1.2f",double(mdl::Bones(f.first.raw())[0].trans[0]));
+        const bool valid=kind==0?(!std::strcmp(position,expected)&&!std::strcmp(factor,"unchanged scale")):
+            kind==4?(!std::strcmp(position,"unchanged readout")&&!std::strcmp(factor,"unchanged scale")):
             kind==3?(!std::strcmp(position,"-----")&&!std::strcmp(factor,"-----")):
-            (std::strcmp(position,"unchanged readout")&&std::strcmp(factor,"unchanged scale")),
-            "common readout skips pending selected scale while retaining applied identity and empty-selection UI updates");
+            (!std::strcmp(position,expected)&&!std::strcmp(factor,kind==1?"2.00":"1.00"));
+        if(!valid)std::printf("readout case %u position='%s' expected='%s' scale='%s'\n",kind,position,expected,factor);
+        Check(valid,"ordinary pose refresh and bound deferral preserve pending scale and report evaluated or empty selections");
     }
 }
 void NativeModelViewportHistoryChecks(){

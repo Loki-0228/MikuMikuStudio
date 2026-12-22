@@ -111,24 +111,77 @@ void OutlineModeSettingsChecks(MMDApp& probe,const fs::path& folder,bool migrati
     Check(!antialias::SelectOutlineMode(&probe,Mode(99),error)&&!error.empty()&&probe.antialiasing.outlineMode==Mode::Multisample&&
         system_settings::ReadSection("antialias",body)==system_settings::Result::Ok&&body==persisted,
         "an invalid public outline selection cannot change the current preference");
-    using Hull = antialias::OutlineHull;
-    Check(probe.antialiasing.outlineHull == Hull::Classic && probe.antialiasing.outlinePushBack == .25f,
-        "existing installations default to classic geometry");
-    Check(antialias::SetOutlineHull(&probe, Hull::Silhouette, 37), "save silhouette and proportional push-back");
-    antialias::ReloadUserSettings(restarted.get());
-    Check(restarted->antialiasing.outlineHull == Hull::Silhouette && restarted->antialiasing.outlinePushBack == .37f &&
-        !restarted->antialiasing.enabled && !probe.SceneModified(), "outline geometry reloads independently of AA and PMM");
-    Check(!antialias::SetOutlineHull(&probe, Hull(99), 10) && !antialias::SetOutlineHull(&probe, Hull::Classic, 101) &&
-        probe.antialiasing.outlineHull == Hull::Silhouette && probe.antialiasing.outlinePushBack == .37f,
-        "invalid changes preserve the active hull and ratio");
-    Check(system_settings::ReadSection("antialias", body) == system_settings::Result::Ok && body == persisted,
-        "saving hull preferences leaves the active project's AA settings out of the installation preferences");
-    Check(system_settings::WriteSection("outlineHull", R"({"mode":99,"pushBackPercent":-1})") == system_settings::Result::Ok,
-        "seed unsupported hull values");
-    antialias::ReloadUserSettings(restarted.get());
-    Check(restarted->antialiasing.outlineHull == Hull::Classic && restarted->antialiasing.outlinePushBack == .25f,
-        "unsupported hull settings use the classic defaults");
-    if(!migrationMode)Check(!fs::exists(folder/L"data"/L"antialias.ini"),"outline preference updates never create a separate production INI");
+    const auto matchesHull = [](const antialias::Settings& settings, bool fitted) {
+        return settings.silhouetteHullEnabled == fitted;
+    };
+    Check(matchesHull(probe.antialiasing, false), "new installations use original MMD outlines");
+    const auto reloadHull = [&](bool fitted) {
+        // Force a conflicting prior state to expose stale vector settings on reload.
+        restarted->antialiasing.silhouetteHullEnabled = !fitted;
+        antialias::ReloadUserSettings(restarted.get());
+        Check(matchesHull(restarted->antialiasing, fitted),
+            "only the fitted checkbox selects the outline after reload");
+    };
+
+    // WriteSection merges keys, so exercise mode-only files before adding the checkbox.
+    for (const auto* legacy : {R"({"mode":0})", R"({"mode":1})"}) {
+        Check(system_settings::WriteSection("outlineHull", legacy) == system_settings::Result::Ok,
+            "seed a mode-only outline preference");
+        reloadHull(false);
+        Check(system_settings::ReadSection("outlineHull", body) == system_settings::Result::Ok && body == legacy,
+            "loading a mode-only preference does not rewrite the installation");
+    }
+    Check(system_settings::WriteSection("outlineHull", R"({"pushBackPercent":-20,"subdivisions":32,"strokeStrength":200})")
+        == system_settings::Result::Ok, "seed retired outline geometry options");
+    for (unsigned mode : {0u, 1u}) {
+        for (bool fitted : {false, true}) {
+            const auto json = "{\"mode\":" + std::to_string(mode) +
+                ",\"silhouetteHull\":" + settings_json::Bool(fitted) + "}";
+            Check(system_settings::WriteSection("outlineHull", json) == system_settings::Result::Ok,
+                "seed a legacy outline mode and fitted flag");
+            reloadHull(fitted);
+        }
+    }
+    std::string savedHull;
+    for (bool fitted : {true, false}) {
+        Check(antialias::SetSilhouetteHull(&probe, fitted) && matchesHull(probe.antialiasing, fitted),
+            "the checkbox selects the outline style immediately");
+        Check(system_settings::ReadSection("outlineHull", savedHull) == system_settings::Result::Ok,
+            "read the saved outline section");
+        const auto section = settings_json::Object(savedHull);
+        Check(settings_json::UInt(section, "mode", 99) == 0 &&
+            settings_json::Bool(section, "silhouetteHull", !fitted) == fitted,
+            "the saved mode is classic for both checkbox states");
+        reloadHull(fitted);
+        Check(!restarted->antialiasing.enabled && restarted->antialiasing.algorithm == antialias::Algorithm::Fxaa,
+            "the outline checkbox leaves scene AA disabled on restart");
+    }
+    if(!migrationMode)Check(!fs::exists(folder/L"data"/L"antialias.ini"),"outline preferences never create a separate production INI");
+    const auto overridePath = folder / L"outline-override.ini";
+    Check(SetEnvironmentVariableW(L"MMS_ANTIALIAS_CONFIG",overridePath.c_str()),"enable isolated outline override");
+    for (const auto* mode : {L"Mode=0\0", L"Mode=1\0"}) {
+        Check(WritePrivateProfileSectionW(L"OutlineHull", mode, overridePath.c_str()), "seed a mode-only INI");
+        reloadHull(false);
+        for (bool fitted : {false, true}) {
+            Check(WritePrivateProfileStringW(L"OutlineHull", L"SilhouetteHull", fitted ? L"1" : L"0", overridePath.c_str()),
+                "seed the fitted flag in the legacy INI");
+            reloadHull(fitted);
+        }
+    }
+    for (bool fitted : {true, false}) {
+        Check(antialias::SetSilhouetteHull(&probe, fitted) && matchesHull(probe.antialiasing, fitted) &&
+            GetPrivateProfileIntW(L"OutlineHull", L"Mode", 99, overridePath.c_str()) == 0 &&
+            GetPrivateProfileIntW(L"OutlineHull", L"SilhouetteHull", 99, overridePath.c_str()) == unsigned(fitted),
+            "the isolated outline switch saves classic mode and the fitted flag");
+        reloadHull(fitted);
+    }
+    SetEnvironmentVariableW(L"MMS_ANTIALIAS_CONFIG", nullptr);
+    Check(system_settings::ReadSection("outlineHull", body) == system_settings::Result::Ok && body == savedHull,
+        "the INI override leaves the production outline preference intact");
+    Check(system_settings::ReadSection("antialias", body) == system_settings::Result::Ok && body == persisted &&
+        system_settings::ReadSection("autosave", body) == system_settings::Result::Ok && body == autosaveBefore &&
+        !probe.SceneModified() && probe.CurrentFrame() == 47 && probe.LastRegisteredFrame() == 91,
+        "outline changes preserve AA, autosave, transport and project state");
     antialias::Release(restarted.get());antialias::Release(&probe);
 }
 
@@ -215,6 +268,9 @@ void SettingsLocationChecks(const fs::path& executable,const std::wstring& mode)
         SetEnvironmentVariableW(L"MMS_ANTIALIAS_CONFIG",nullptr);
         auto probe=std::make_unique<MMDApp>();::new(static_cast<void*>(&probe->state)) MMDAppState{};
         wcscpy_s(probe->state.exeDir, folder.c_str());
+        constexpr bool fullProfile = !build_profile::original;
+        Check(!probe->AdaptiveShadowResolution() && probe->ShadowFilterEnhanced() == fullProfile,
+            "application shadow defaults match the build profile before UI setup");
         antialias::ReloadUserSettings(probe.get());
         if (migrationMode) {
             Check(!current.enabled && current.keepPrevious && current.numberedManualVersions && current.intervalMinutes==3 && current.maxBackups==9 &&
@@ -234,11 +290,11 @@ void SettingsLocationChecks(const fs::path& executable,const std::wstring& mode)
             Check(viewport_corner_settings::Current()==viewport_tool_layout::Corner::TopLeft,
                 "viewport corner imports local INI once");
             LoadShadowResolutionPreference(probe.get());
-            Check(probe->AdaptiveShadowResolution() && !probe->ShadowFilterEnhanced(),
-                "legacy numeric shadow precision does not enable enhanced filtering during first migration");
-            { std::ofstream out(folder/L"data"/L"adaptive_shadow.ini"); out << "0\nfilter_enhanced=1\n"; }
+            Check(probe->AdaptiveShadowResolution() == fullProfile && probe->ShadowFilterEnhanced() == fullProfile,
+                "legacy numeric precision leaves enhanced filtering at its default");
+            { std::ofstream out(folder/L"data"/L"adaptive_shadow.ini"); out << "0\nfilter_enhanced=0\n"; }
             LoadShadowResolutionPreference(probe.get());
-            Check(probe->AdaptiveShadowResolution() && !probe->ShadowFilterEnhanced(),
+            Check(probe->AdaptiveShadowResolution() == fullProfile && probe->ShadowFilterEnhanced() == fullProfile,
                 "central shadow settings take precedence over later legacy changes");
             { std::ofstream out(folder/L"data"/L"antialias.ini"); out << "[Antialias]\nAlgorithm=0\nEnabled=1\nOutlineMode=0\n"; }
             antialias::ReloadUserSettings(probe.get());
@@ -247,6 +303,9 @@ void SettingsLocationChecks(const fs::path& executable,const std::wstring& mode)
                 "central antialias settings take precedence over later legacy changes");
             RecentProjectsMigrationChecks(*probe,folder);
         } else {
+            LoadShadowResolutionPreference(probe.get());
+            Check(!probe->AdaptiveShadowResolution() && probe->ShadowFilterEnhanced() == fullProfile,
+                "fresh installation uses fixed precision and the profile's filter default");
             Check(probe->antialiasing.algorithm==antialias::Algorithm::MmdOriginal && probe->antialiasing.enabled,
                 "antialias initialization ignores another installation shared system profile");
             Check(system_settings::WriteSection("antialias", "{\"algorithm\":4,\"enabled\":false}")==system_settings::Result::Ok,
@@ -277,6 +336,8 @@ void SettingsLocationChecks(const fs::path& executable,const std::wstring& mode)
         auto restarted=std::make_unique<MMDApp>();::new(static_cast<void*>(&restarted->state)) MMDAppState{};
         antialias::ReloadUserSettings(restarted.get());
         std::string antialiasBody;
+        Check(!restarted->antialiasing.silhouetteHullEnabled,
+            "a later process keeps the original MMD outline after unchecking fitted outlines");
         Check(restarted->antialiasing.outlineMode==antialias::OutlineMode::FxaaAdaptive&&!restarted->antialiasing.enabled&&
             system_settings::ReadSection("antialias",antialiasBody)==system_settings::Result::Ok&&
             settings_json::UInt(settings_json::Object(antialiasBody),"outlineMode",99)==1,

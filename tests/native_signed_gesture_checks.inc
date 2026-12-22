@@ -66,6 +66,52 @@ void Globals() {
     Check(f.history.UndoCount()==1&&f.app->CameraKeys()[1].frame==15,"positive-only fresh app fell through gesture admission");
     nf::Reset(f.app.get());
 }
+void OverlappingSlots() {
+    global_key_delete_checks::Fixture f;
+    auto& app=*f.app;
+    plugins::NativePoseTestBinding binding(app,f.history);
+    f.ClearMarks();
+    const auto tracks=[&](auto visit){
+        visit(app.CameraKeys());visit(app.LightKeys());visit(app.ShadowKeys());visit(app.GravityKeys());
+        visit(app.AccessoryKeys(7));
+    };
+    for(unsigned i:{1u,2u})app.GravityKeys()[i].reserved1[0]=0;
+    tracks([](auto* keys){
+        std::swap(keys[1],keys[2]);
+        keys[0].next=2;keys[2].next=1;keys[1].previous=2;
+        keys[1].selected=keys[2].selected=1;
+    });
+    const auto original=[&]{
+        Check(!nf::Count(&app),"both keys belong to positive storage");
+        tracks([](const auto* keys){
+            Check(keys[0].next==2&&keys[2].frame==12&&!keys[2].previous&&keys[2].next==1&&
+                  keys[1].frame==31&&keys[1].previous==2&&!keys[1].next,"a returning key skips the reserved first slot");
+        });
+    };
+    const auto moved=[&]{
+        Check(nf::Count(&app)==5,"transfer one key from each track to negative storage");
+        tracks([](const auto* keys){
+            Check(keys[0].next==1&&keys[1].frame==12&&!keys[1].previous&&!keys[1].next&&!keys[2].frame,
+                  "the survivor keeps its own slot at the vacated frame");
+        });
+    };
+    // 12, 31 -> -7, 12 and back. On return the incoming key needs an
+    // empty slot before the positive survivor has been visited.
+    original();
+    nf::BeginDrag(&app);nf::Drag(&app,-19);
+    Check(nf::NativeDragOffset(&app)==-19,"preview an overlapping translation across zero");
+    original();
+    nf::EndDrag(&app);
+    moved();
+    nf::BeginDrag(&app);nf::Drag(&app,19);nf::EndDrag(&app);
+    Check(f.history.UndoCount()==2,"publish one history entry per overlapping translation");
+    original();
+    Check(f.history.History(false)==MMS_OK,"undo mixed-slot return");
+    moved();
+    Check(f.history.History(true)==MMS_OK,"replay signed slot preservation");
+    original();
+    nf::Reset(&app);
+}
 void LifetimeAndFailure() {
     for(unsigned reason=0;reason<3;++reason) {
         g::Fixture f;g::SeedMixed(f);f.ClearMarks();f.Mark(1);
@@ -143,5 +189,20 @@ void ModelPreviewMaps() {
     nf::CancelDrag(f.app.get());f.app->SelectionBoxDragging()=f.app->TimelineSelectionChanged()=0;
     f.app->Renderer()=oldRenderer;
 }
-void Run(){Models();Globals();LifetimeAndFailure();ModelPreviewMaps();}
+void RootOffsets() {
+    std::vector<int> offsets;
+    for(unsigned mask=0;mask<1024;++mask) {
+        offsets.clear();
+        for(int bit=0;bit<10;++bit)if(mask&(1u<<bit))offsets.push_back(bit<5?bit-5:bit-4);
+        for(int frame=-6;frame<=6;++frame) {
+            auto expected=frame;
+            while(std::binary_search(offsets.begin(),offsets.end(),expected))expected+=expected>0?-1:1;
+            Check(nf::SkipFixedRoot(offsets,frame)==expected,"skip consecutive zero-frame collisions toward the anchor");
+        }
+    }
+    offsets={1-INT32_MAX,2-INT32_MAX,INT32_MAX-2,INT32_MAX-1};
+    Check(nf::SkipFixedRoot(offsets,1-INT32_MAX)==3-INT32_MAX&&
+          nf::SkipFixedRoot(offsets,INT32_MAX-1)==INT32_MAX-3,"root collision runs at signed frame limits");
+}
+void Run(){RootOffsets();Models();Globals();OverlappingSlots();LifetimeAndFailure();ModelPreviewMaps();}
 }

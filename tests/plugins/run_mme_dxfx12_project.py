@@ -17,6 +17,7 @@ import time
 
 import psutil
 
+from legacy_mmd_cache import is_mme_generation
 from host_smoke import send, text, u, windows
 
 
@@ -60,7 +61,7 @@ def open_project(install, project, renderer, expected_models, trace):
         loaded = [Path(row.path) for row in psutil.Process(process.pid).memory_maps()]
         effect = [path for path in loaded if path.name.lower() == "mmeffect.dll"]
         native = [path for path in loaded if path.name.lower() == "dxfx12.dll"]
-        if len(effect) != 1 or not effect[0].is_relative_to(install / "cache/plugins/legacy_mme"):
+        if len(effect) != 1 or not is_mme_generation(install, effect[0].parent):
             raise RuntimeError(f"Expected one cached legacy MMEffect: {effect}")
         if native != [install / "PLUGINS/DXFX12.dll"]:
             raise RuntimeError(f"DXFX12 loaded from unexpected location: {native}")

@@ -50,6 +50,8 @@ void Check(bool okay, const char* label) {
 }
 struct Spy {
     HWND window = nullptr;
+    unsigned readouts = 0;
+    bool changeAfterRead = false, refuseText = false;
     unsigned setText = 0, replaceText = 0, textSelection = 0;
     unsigned resetCombo = 0, selectCombo = 0, setCheck = 0;
     unsigned trackPositions = 0, redrawTrackPositions = 0;
@@ -71,6 +73,7 @@ struct Spy {
         return true;
     }
     void Clear() {
+        readouts = 0;
         setText = replaceText = textSelection = resetCombo = selectCombo = setCheck = 0;
         trackPositions = redrawTrackPositions = 0; lastTrackPosition = 0;
     }
@@ -104,6 +107,18 @@ struct Spy {
             ++self.resetCombo;
             DestroyWindow(window);
             return CB_ERR;
+        }
+        if (message == WM_GETTEXT || message == BM_GETCHECK || message == TBM_GETPOS ||
+            message == TBM_GETRANGEMIN || message == TBM_GETRANGEMAX) ++self.readouts;
+        if (message == WM_GETTEXT && self.changeAfterRead) {
+            self.changeAfterRead = false;
+            const auto result = DefSubclassProc(window, message, wp, lp);
+            SetWindowTextW(window, L"nested");
+            return result;
+        }
+        if (message == WM_SETTEXT && self.refuseText) {
+            self.refuseText = false;
+            return FALSE;
         }
         if (message == WM_SETTEXT) ++self.setText;
         else if (message == EM_REPLACESEL) ++self.replaceText;
@@ -141,6 +156,8 @@ struct Fixture {
     std::unique_ptr<MMDApp> app = std::make_unique<MMDApp>();
     std::unique_ptr<mdl::ModelRecord> first = std::make_unique<mdl::ModelRecord>();
     std::unique_ptr<mdl::ModelRecord> second = std::make_unique<mdl::ModelRecord>();
+    std::unique_ptr<mdl::ModelRecord> row1 = std::make_unique<mdl::ModelRecord>();
+    std::unique_ptr<mdl::ModelRecord> row3 = std::make_unique<mdl::ModelRecord>();
     std::array<mdl::BoneRecord, 4> firstBones{}, secondBones{};
     mdl::AccessoryRecord accessory{};
     HWND window = nullptr;
@@ -186,6 +203,10 @@ struct Fixture {
             CBS_DROPDOWNLIST)), "observe actual accessory combos");
         first->boneCount = second->boneCount = 4;
         first->boneTable = firstBones.data(); second->boneTable = secondBones.data();
+        // The parent projection requires one live slot for every non-ground row.
+        row1->comboSelIndex = 1; row3->comboSelIndex = 3;
+        app->ModelSlot(1) = reinterpret_cast<unsigned char*>(row1.get());
+        app->ModelSlot(3) = reinterpret_cast<unsigned char*>(row3.get());
         first->comboSelIndex = 2; second->comboSelIndex = 4;
         for (unsigned bone = 0; bone < 4; ++bone) {
             sprintf_s(firstBones[bone].name, "first%u", bone);
@@ -300,6 +321,86 @@ void ShadowRangeReadout() {
             "repeated out-of-range or legal shadow readout sends no thumb, text or checkbox writes");
     }
 }
+void PlaybackParameterReadouts() {
+    Fixture f;
+    const auto addAnsi = [&](const char* type, int id) {
+        return CreateWindowExA(0, type, "", WS_CHILD, 0, 0, 160, 24, f.window,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleA(nullptr), nullptr);
+    };
+    const HWND fov = addAnsi("EDIT", panel::kFovEdit);
+    const HWND angle = addAnsi(TRACKBAR_CLASSA, panel::kFovSlider);
+    const HWND number = f.Add(L"EDIT", panel::kSelfShadowRangeEdit, WS_BORDER);
+    const HWND range = f.Add(TRACKBAR_CLASSW, panel::kSelfShadowRangeSlider, 0);
+    const HWND mode = f.Add(L"BUTTON", panel::kEditMode1Checkbox, BS_AUTOCHECKBOX);
+    const HWND controls[] = {fov, angle, number, range, mode,
+        f.Add(L"BUTTON", panel::kEditOffCheckbox, BS_AUTOCHECKBOX),
+        f.Add(L"BUTTON", panel::kEditMode2Checkbox, BS_AUTOCHECKBOX)};
+    std::array<Spy, 7> spies;
+    for (unsigned i = 0; i < spies.size(); ++i)
+        Check(spies[i].Watch(controls[i]), "observe playback parameter control");
+    SendMessageW(angle, TBM_SETRANGE, FALSE, MAKELPARAM(1, 125));
+    SendMessageW(range, TBM_SETRANGE, FALSE, MAKELPARAM(0, 9999));
+    f.app->PlaybackActive() = 1;
+    f.app->CameraFov() = 41.25f;
+    f.app->ShadowDistance() = -.125f;
+    f.app->SelfShadowMode() = 1;
+    auto refresh = [&] { SyncCameraFovControls(f.app.get()); SyncSelfShadowControls(f.app.get()); };
+    refresh(); refresh();
+    for (auto& spy : spies) spy.Clear();
+    for (unsigned i = 0; i < 10; ++i) refresh();
+    for (const auto& spy : spies)
+        Check(!spy.readouts && spy.NoWrites(), "stable playback skips validated reads and writes");
+
+    SendMessageW(angle, TBM_SETPOS, TRUE, 10);
+    SendMessageW(range, TBM_SETRANGEMAX, TRUE, 25000);
+    SendMessageW(mode, BM_SETCHECK, BST_UNCHECKED, 0);
+    SetWindowTextW(number, L"external");
+    SetWindowTextW(fov, L"41.25");
+    spies[0].changeAfterRead = true;
+    refresh();
+    Check(HasText(fov, "nested") && HasText(number, "22500") &&
+        SendMessageW(angle, TBM_GETPOS, 0, 0) == 41 && SendMessageW(range, TBM_GETPOS, 0, 0) == 22500 &&
+        SendMessageW(mode, BM_GETCHECK, 0, 0) == BST_CHECKED, "playback rechecks changed controls and range");
+    refresh();
+    Check(HasText(fov, "41.25"), "reentrant mutation during a read invalidates the returned match");
+    refresh();
+    spies[0].refuseText = true;
+    f.app->CameraFov() = 41.375f;
+    refresh();
+    Check(HasText(fov, "41.25"), "failed playback text write leaves the previous displayed value");
+    f.app->SelfShadowMode() = 2;
+    refresh();
+    Check(HasText(fov, "41.375") && SendMessageW(mode, BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
+        SendMessageW(controls[6], BM_GETCHECK, 0, 0) == BST_CHECKED,
+        "fractional angle and mode changes refresh even with a stable thumb");
+#if !MMD_ORIGINAL_PROFILE
+    plugins::StorageStore storage; plugins::SharedHistory history(storage);
+    plugins::NativePoseTestBinding binding(*f.app, history);
+    refresh();
+    for (const HWND edit : {fov, number}) {
+        SendMessageW(edit, EM_SETSEL, 0, -1);
+        SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"draft."));
+        SendMessageW(edit, EM_SETMODIFY, TRUE, 0);
+    }
+    refresh(); refresh();
+    Check(HasText(fov, "draft.") && HasText(number, "draft."), "bound playback preserves pending drafts");
+    for (const HWND edit : {fov, number}) SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
+    refresh();
+    Check(HasText(fov, "41.375") && HasText(number, "22500") && !history.UndoCount() && !history.RedoCount(),
+        "clearing pending edits restores evaluated values without history");
+#endif
+    refresh();
+    DestroyWindow(number);
+    refresh();
+    const HWND replacement = f.Add(L"EDIT", panel::kSelfShadowRangeEdit, WS_BORDER);
+    refresh();
+    Check(HasText(replacement, "22500"), "replacement control starts without a confirmed value");
+    f.app->PlaybackActive() = 0;
+    spies[0].Clear();
+    refresh();
+    Check(spies[0].readouts && spies[0].NoWrites() && !f.app->SceneModified() && f.app->CurrentFrame() == 17,
+        "stopped playback reads actual control state without changing the scene");
+}
 void AccessoryParentsAndContents() {
     Fixture f;
     SyncAccessoryEditPanel(f.app.get());
@@ -334,12 +435,15 @@ void AccessoryParentsAndContents() {
     SendMessageW(bones, CB_SETITEMDATA, 0, 99); f.Clear(); SyncAccessoryEditPanel(f.app.get());
     Check(f.boneSpy.resetCombo == 1 && SendMessageW(bones, CB_GETITEMDATA, 0, 0) == 0,
         "same labels with stale native bone identity are repaired");
-    f.second->comboSelIndex = 2;
-    f.app->ModelSlot(5) = reinterpret_cast<unsigned char*>(f.second.get());
+    auto replacement = std::make_unique<mdl::ModelRecord>();
+    replacement->comboSelIndex = 2;
+    replacement->boneTable = f.secondBones.data();
+    replacement->boneCount = f.second->boneCount;
+    f.app->ModelSlot(5) = reinterpret_cast<unsigned char*>(replacement.get());
     f.Clear(); SyncAccessoryEditPanel(f.app.get());
     Check(f.boneSpy.resetCombo == 1 && !f.parentSpy.selectCombo && ComboText(bones, 1, L"second2"),
         "replacement model in same slot and display row refreshes its bone list");
-    f.second->comboSelIndex = 4; f.accessory.parentModel = 8; f.Clear(); SyncAccessoryEditPanel(f.app.get());
+    f.accessory.parentModel = 8; f.Clear(); SyncAccessoryEditPanel(f.app.get());
     Check(f.boneSpy.resetCombo == 1 && f.parentSpy.selectCombo == 1 &&
         SendMessageW(parent, CB_GETCURSEL, 0, 0) == 4, "different actual parent updates row even with identical bone labels");
     f.accessory.parentBone = 0; f.Clear(); SyncAccessoryEditPanel(f.app.get());
@@ -387,6 +491,7 @@ void CheckRestoredReadout(Fixture& f) {
 void AllocationFailureReadout(bool slotEqualsRow) {
     Fixture f; StableParent(f);
     if (slotEqualsRow) {
+        f.app->ModelSlot(5) = nullptr;
         f.app->ModelSlot(2) = reinterpret_cast<unsigned char*>(f.first.get());
         f.accessory.parentModel = 2;
         SyncAccessoryEditPanel(f.app.get());
@@ -601,7 +706,7 @@ int main() {
     // class group as the retained native readout control regression.
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_BAR_CLASSES};
     Check(InitCommonControlsEx(&controls) != FALSE, "initialize native common controls");
-    OrdinaryPose(); ShadowRangeReadout(); AccessoryParentsAndContents();
+    OrdinaryPose(); ShadowRangeReadout(); PlaybackParameterReadouts(); AccessoryParentsAndContents();
     AllocationFailureReadout(false); AllocationFailureReadout(true);
     NativeListPublicationFailure(); CachedSourceAndNativeMutations();
     CachedListReentryAndLifetime(); LargeStableParentTiming();

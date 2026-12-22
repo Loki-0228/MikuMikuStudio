@@ -34,7 +34,7 @@ void ShadowAmbientHistoryChecks(){
     Check(ReadAmbient(*f.app)==before&&f.history.UndoCount()==0,"ambient drag back to start preserves unequal RGBA channels without undo");
     const auto pose=NumericCameraPose(*f.app);const auto keys=GlobalRegistrationKeys(f.app->CameraKeys());const auto ring=PoseRingDigest(f.first);const auto flags=ShadowDisplayValues(*f.app);
     f.Text("0.53");const TestAmbientValues after{.53f,.53f,.53f,.53f};
-    Check(ReadAmbient(*f.app)==after&&f.history.UndoCount()==1&&f.Tick()==int(after[0]*100.f)&&f.app->SceneModified(),"ambient text commits RGBA mirrors in one step using legacy float tick calculation");
+    Check(ReadAmbient(*f.app)==after&&f.history.UndoCount()==1&&f.Tick()==53&&f.app->SceneModified(),"ambient text commits RGBA mirrors at the typed hundredth in one step");
     SendMessageW(f.edit,WM_KILLFOCUS,reinterpret_cast<WPARAM>(f.dialog),0);SendMessageW(f.edit,WM_KEYDOWN,VK_RETURN,0);
     Check(f.history.UndoCount()==1&&ReadAmbient(*f.app)==after&&!SendMessageW(f.edit,EM_GETMODIFY,0,0),"Enter then focus loss does not double-submit rounded ambient text");
     f.Scroll(123);Check(f.history.UndoCount()==2&&ReadAmbient(*f.app)==TestAmbientValues{1.23f,1.23f,1.23f,1.23f},"live ambient slider adds its own common step");

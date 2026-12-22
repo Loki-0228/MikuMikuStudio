@@ -8,12 +8,39 @@
 #include <thread>
 #include <vector>
 #include <cstring>
+#include <type_traits>
 
 extern "C" __declspec(dllimport) void __cdecl MMSClearLegacyHookBinders();
 using mikumikustudio::plugins::LegacyImportRewrite;
 namespace {
 using Function = int(__cdecl*)(int);
 using Hook = mmp::WinAPIHooker<Function>;
+using StdcallFn = int(__stdcall*)(int, double);
+using ThiscallFn = int(__thiscall*)(void*, int);
+using VectorcallFn = float(__vectorcall*)(float, float);
+
+static_assert(std::is_same_v<mmp::detail::get_call_type::getArgTypeList<Function>, void(*)(int)>,
+              "get_call_type __cdecl");
+static_assert(std::is_same_v<mmp::detail::get_call_type::getArgTypeList<StdcallFn>, void(*)(int, double)>,
+              "get_call_type __stdcall");
+static_assert(std::is_same_v<mmp::detail::get_call_type::getArgTypeList<ThiscallFn>, void(*)(void*, int)>,
+              "get_call_type __thiscall");
+static_assert(std::is_same_v<mmp::detail::get_call_type::getArgTypeList<VectorcallFn>, void(*)(float, float)>,
+              "get_call_type __vectorcall");
+static_assert(std::is_same_v<Hook, mmp::detail::WinAPIHookerImpl<Function, void(*)(int)>>,
+              "WinAPIHooker alias");
+static_assert(std::is_same_v<Hook::Result, int>, "WinAPIHookerImpl::Result");
+static_assert(std::is_same_v<mmp::WinAPIHooker<VectorcallFn>::Result, float>,
+              "WinAPIHooker __vectorcall Result");
+static_assert(std::is_default_constructible_v<Hook>, "WinAPIHooker default constructible");
+static_assert(!std::is_copy_constructible_v<Hook>, "WinAPIHooker copy ctor deleted");
+static_assert(std::is_abstract_v<mmp::detail::IFuncBinderImpl>, "IFuncBinderImpl abstract");
+static_assert(std::has_virtual_destructor_v<mmp::detail::IFuncBinderImpl>, "IFuncBinderImpl virtual dtor");
+using TestFuncBinder = mmp::detail::FuncBinderImpl<int, Function, int>;
+static_assert(std::is_base_of_v<mmp::detail::IFuncBinderImpl, TestFuncBinder>,
+              "FuncBinderImpl inherits IFuncBinderImpl");
+static_assert(std::is_base_of_v<std::enable_shared_from_this<TestFuncBinder>, TestFuncBinder>,
+              "FuncBinderImpl inherits enable_shared_from_this");
 constexpr char dependency[] = "legacy_import_rewrite_dependency.dll";
 std::vector<std::unique_ptr<LegacyImportRewrite>> rewrites;
 std::unique_ptr<Hook> firstHook, secondHook;
@@ -73,6 +100,30 @@ void Single(Module& first, Module& second) {
     Check(requests == afterReset + 1 && failures == 0, "binder destructor repeats original rewrite");
     Drain();
     Check(first.Named()(1) == 11 && second.Named()(1) == 11, "single-hook test teardown");
+    // Unhooked default-constructed wrappers (including __vectorcall) must reset/destroy cleanly.
+    Hook idleHook;
+    idleHook.reset();
+    mmp::WinAPIHooker<VectorcallFn> idleVectorHook;
+    idleVectorHook.reset();
+    Check(requests == afterReset + 1, "unhooked wrapper reset/destroy must not issue rewrites");
+}
+void Rebind(Module& first, Module& second) {
+    firstHook = std::make_unique<Hook>();
+    firstHook->hook(dependency, "NamedValue", First);
+    Check(first.Named()(1) == 111 && second.Named()(1) == 111, "initial binding before reuse");
+    firstHook->reset();
+    const auto before = requests;
+    firstHook->hook(dependency, "NamedValue", First);
+    // The SDK assigns the new shared_ptr before destroying the previous
+    // binder. That destructor requests a second restore after registration.
+    Check(requests == before + 2 && first.Named()(1) == 11 && second.Named()(1) == 11,
+          "same wrapper rebind followed by old binder restore");
+    firstHook.reset();
+    firstHook = std::make_unique<Hook>();
+    firstHook->hook(dependency, "NamedValue", First);
+    Check(first.Named()(1) == 111 && second.Named()(1) == 111, "fresh wrapper installs after old binder destruction");
+    Drain();
+    std::cout << "PASS reference reset, same wrapper rebind, fresh binding\n";
 }
 void Chain(Module& first, Module& second, bool lowerFirst) {
     firstHook = std::make_unique<Hook>(); secondHook = std::make_unique<Hook>();
@@ -312,7 +363,8 @@ int wmain(int argc, wchar_t** argv) {
             Module first(argv[1]);
             {
                 Module second(argv[2]);
-                Single(first, second); Chain(first, second, false); Chain(first, second, true);
+                Single(first, second); Rebind(first, second);
+                Chain(first, second, false); Chain(first, second, true);
             }
             SnapshotLifetime(first, argv[2], argv[3]);
             ModuleChurn(first, argv[3]);

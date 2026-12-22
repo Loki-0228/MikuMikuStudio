@@ -14,6 +14,8 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/physics_bake.hpp"
+#include "mikumikustudio/native_mesh.hpp"
+#include "../src/window/bake_error_text.hpp"
 #include "../src/window/baking_menu_commands.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 #include <atomic>
@@ -23,6 +25,7 @@
 #include <cstring>
 #include <cwchar>
 #include <memory>
+#include <limits>
 #include <string>
 #include <thread>
 #include <utility>
@@ -549,6 +552,50 @@ std::vector<mdl::BoneReference> SelectorsOf(unsigned char* raw, int slot) {
 }
 
 // ---- model page: morph and 表示/IK ------------------------------------------
+void BakeErrorLanguages() {
+    auto model = std::make_unique<Model>();
+    auto app = std::make_unique<MMDApp>();
+    ResetAppState(*app);
+    app->ModelSlot(0) = model->raw();
+    app->SetSelectedModelSlot(0);
+    channel_bake::Request request;
+    request.scope = channel_bake::Scope::Model;
+    request.lastFrame = 10;
+    request.selection.Touch(channel_bake::Kind::Morph, 0, 1);
+    model->morphKeys[2].value = std::numeric_limits<float>::quiet_NaN();
+    const auto before = MorphPoolBytes(*model);
+    channel_bake::Plan plan;
+    std::wstring diagnostic, storage;
+    const wchar_t* morph[] = {L"モーフトラックに有限でない値があります。",
+        L"The morph track holds a non-finite value.", L"表情轨道包含非有限值。"};
+    const wchar_t* mesh[] = {L"レイヤーの出力にメッシュがありません。",
+        L"The layer output carries no mesh.", L"该层的输出不包含网格。"};
+    native_mesh::LayerObject empty{};
+    for (unsigned char language : {2, 1, 0, 2}) {
+        app->EnglishUI() = language;
+        Check(channel_bake::Prepare(*app, request, plan, diagnostic) == channel_bake::Error::Unavailable &&
+              diagnostic == morph[1] && !plan.Valid() && MorphPoolBytes(*model) == before,
+              "a rejected morph keeps its diagnostic and does not change the key pool");
+        Check(!std::wcscmp(bake::DisplayBakeError(language, diagnostic.c_str(), storage), morph[language]),
+              "morph diagnostic follows the UI language");
+        Check(bake::CheckLayerMeshIsNativeSkin(empty, empty, diagnostic) == bake::LayerError::InvalidData &&
+              diagnostic == mesh[1] && !std::wcscmp(bake::DisplayBakeError(language, diagnostic.c_str(), storage), mesh[language]),
+              "layer error reports the specific cause without changing the validator");
+    }
+    Check(!std::wcscmp(bake::DisplayBakeError(kUiJapanese,
+              L"焼き込めない値または容量です。 The native key capacity would be exceeded.", storage),
+              L"焼き込めない値または容量です。 ネイティブキーの保存上限を超えます。"),
+          "the translated channel heading is preserved while its detail is localized");
+    Check(!std::wcscmp(bake::DisplayBakeError(kUiChinese,
+              L"动作烘焙未完成。cannot create FBX staging file\n原文件保留在：D:\\模型😀\\invalid request.fbx", storage),
+              L"动作烘焙未完成。无法创建 FBX 临时文件。\n原文件保留在：D:\\模型😀\\invalid request.fbx"),
+          "motion diagnostic does not modify the Unicode recovery path");
+    Check(!std::wcscmp(bake::DisplayBakeError(kUiEnglish, L"相机烧录通道或范围无效。", storage),
+              L"Invalid camera bake channels or range."), "camera validation follows the English UI");
+    const wchar_t* unknown = L"plugin: invalid request";
+    Check(bake::DisplayBakeError(kUiChinese, unknown, storage) == unknown, "unknown errors are left intact");
+}
+
 void ModelBake() {
     auto first = std::make_unique<Model>();
     auto second = std::make_unique<Model>();
@@ -1537,6 +1584,11 @@ void Stage(const char* name) {
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::thread(Watchdog).detach();
+    if (argc == 2 && std::strcmp(argv[1], "--error-language") == 0) {
+        Stage("BakeErrorLanguages()"); BakeErrorLanguages();
+        std::printf("bake error languages: failures=%d\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--morph-capacity") == 0) {
         Stage("DenseMorphBake()"); DenseMorphBake();
         Stage("ModelTransactional()"); ModelTransactional();

@@ -164,9 +164,21 @@ int wmain() {
     if (!window) return 1;
     Check(WaitFor(logPath, "NEGOTIATION_PASS", 600), "real lifecycle plugin started");
 
+    // The message loop can yield a frame before it dispatches the posted project wake.
+    const auto boundaryOffset = ReadLog(logPath).size();
+    plugins::PluginNotifyProjectClosed(&app);
+    Check(CountLine(ReadRegion(logPath, boundaryOffset), "EVENT_PROJECT_CLOSED") == 0,
+        "project close stays queued until a safe boundary");
     plugins::PluginFrameBegin(&app);
+    const auto boundary = ReadRegion(logPath, boundaryOffset);
+    const auto begin = LinePosition(boundary, "FRAME_PHASE_BEGIN");
+    Check(begin != std::string::npos && LinePosition(boundary, "EVENT_PROJECT_CLOSED") < begin,
+        "pending project close reaches the plugin before its first frame callback");
     plugins::PluginFramePresented(&app);
     plugins::PluginFrameEnd(&app);
+    Pump();
+    Check(CountLine(ReadRegion(logPath, boundaryOffset), "EVENT_PROJECT_CLOSED") == 1,
+        "the posted wake does not dispatch the same project close twice");
     const wchar_t* pluginsRoot = _wgetenv(L"MMS_PLUGIN_TEST_DIR");
     const auto fixturePath = pluginsRoot ? std::filesystem::path(pluginsRoot) / L"test" / L"lifecycle.dll" : std::filesystem::path{};
     HMODULE fixture = fixturePath.empty() ? nullptr : GetModuleHandleW(fixturePath.c_str());

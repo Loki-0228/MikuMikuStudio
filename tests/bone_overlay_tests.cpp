@@ -9,6 +9,7 @@
 #include "mikumikustudio/bone_projection.hpp"
 #include "mikumikustudio/bone_scale_gizmo.hpp"
 #include "mikumikustudio/build_profile.hpp"
+#include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include <cmath>
 #include <cstdio>
@@ -53,7 +54,7 @@ DWORD ReadPixel(IDirect3DDevice9* device, IDirect3DSurface9* read, int x,
 
 // Issue #37: the bottom-right axis preview must originate at the same pixel
 // as the selected bone, including after its pose or the camera has moved.
-// Read the final yellow origin square, not just a separately computed matrix.
+// Read the final axis-colored origin square, not just a separately computed matrix.
 void CheckHudAxisOrigin() {
     constexpr int kWidth = 640;
     constexpr int kHeight = 480;
@@ -101,7 +102,8 @@ void CheckHudAxisOrigin() {
     fixture->ModelSlot(0) = reinterpret_cast<unsigned char*>(model.get());
     fixture->SetSelectedModelSlot(0);
     bone.type = mdl::BoneType::RotateMove;
-    bone.flags = mdl::kBoneFlagVisible;
+    // PMX validates the operation flags independently of the PMD type.
+    bone.flags = mdl::kBoneFlagVisible | mdl::kBoneFlagRotatable | mdl::kBoneFlagMovable;
     bone.position[0] = 0.35f;
     bone.position[1] = -0.2f;
     bone.position[2] = 2.0f;
@@ -187,7 +189,7 @@ void CheckHudAxisOrigin() {
                             DrawBoneOperationAxis(fixture.get(), reinterpret_cast<const float*>(&frame));
                             Check(SUCCEEDED(device->EndScene()), "finish the axis preview frame");
                             const DWORD pixel = ReadPixel(device, read, x, y) & 0xFFFFFFu;
-                            if (pixel != 0xFFE000u) {
+                            if (pixel != bone_multiselect_hud_tests::kAxisRgb[axis]) {
                                 std::fprintf(stderr,
                                     "FAIL: gizmo origin PMX=%d perspective=%d coordinate=%d kind=%d axis=%d drag=%d at (%d,%d) pixel=%06lX\n",
                                     pmx, perspective, coordinate, kind, axis, dragging, x, y, pixel);
@@ -274,6 +276,19 @@ int main() {
     IDirect3DSurface9 *back = nullptr, *read = nullptr;
     device->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back);
     Check(SUCCEEDED(device->CreateOffscreenPlainSurface(64,64,D3DFMT_A8R8G8B8,D3DPOOL_SYSTEMMEM,&read,nullptr)), "allocate readback");
+#if !MMD_ORIGINAL_PROFILE
+    auto* sprites = app->SpriteOverlayVertices();
+    app->SpriteOverlayVertices() = nullptr;
+    app->SpriteOverlayPrimitiveCount() = 6;
+    app->hudSprites.first = 2;
+    app->hudSprites.count = 4;
+    app->PlaybackActive() = 1;
+    PrepareFrameSpriteOverlay(app.get());
+    Check(!app->SpriteOverlayPrimitiveCount() && !app->hudSprites.first && !app->hudSprites.count,
+          "playback clears stale markers and tools without accessing the sprite buffer");
+    app->SpriteOverlayVertices() = sprites;
+    app->PlaybackActive() = 0;
+#endif
     PrepareFrameSpriteOverlay(app.get());
     Check(app->LineOverlayPrimitiveCount() == 4, "linked bone emits normal and selected direction Vs");
     Quad(app->OverlayVertices(), 2, 2); app->TextOverlayPrimitiveCount() = 2;
@@ -333,6 +348,7 @@ int main() {
     app->TextOverlayTexture()->Release(); app->OverlayTexture()->Release();
     app->OverlayVertices()->Release(); app->SpriteOverlayVertices()->Release();
     renderer->lineVertexBuffer->Release(); device->Release(); d3d->Release(); DestroyWindow(window);
+    viewport_corner_settings::PreviewGuideOpacity(100);
     CheckHudAxisOrigin();
     bone_multiselect_hud_tests::Run();
     std::puts("PASS bone direction GPU pixels, PMX endpoints, selection batch, and textured markers");

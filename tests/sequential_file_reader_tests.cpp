@@ -31,6 +31,64 @@ struct ObservedBytes {
         return true;
     }
 };
+struct CallbackProbe {
+    int descriptor;
+    unsigned reads = 0, closes = 0, requested = 0;
+    bool oversize = false;
+    static int Read(void* context, int fd, void* bytes, unsigned count) noexcept {
+        auto& probe = *static_cast<CallbackProbe*>(context);
+        Check(fd == probe.descriptor, "read uses the owned descriptor");
+        ++probe.reads;
+        probe.requested = count;
+        if (probe.oversize) return static_cast<int>(count) + 1;
+        const int result = _read(fd, bytes, (std::min)(count, 3u));
+        for (int i = 0; i < result; ++i) static_cast<unsigned char*>(bytes)[i] ^= 0x80;
+        return result;
+    }
+    static int Close(void* context, int fd) noexcept {
+        auto& probe = *static_cast<CallbackProbe*>(context);
+        Check(fd == probe.descriptor, "close uses the owned descriptor");
+        ++probe.closes;
+        return _close(fd);
+    }
+};
+void CheckCallbacks(FILE* file, const std::vector<unsigned char>& data, bool buffered) {
+    bufferedReads = buffered;
+    for (bool oversized : {false, true}) {
+        const int fd = _dup(_fileno(file));
+        Check(fd >= 0 && _setmode(fd, _O_BINARY) >= 0 && _lseeki64(fd, 3, SEEK_SET) == 3,
+            "open callback descriptor after parser prefix");
+        CallbackProbe probe{fd};
+        const DescriptorCallbacks callbacks{&probe, CallbackProbe::Read, CallbackProbe::Close};
+        {
+            SequentialFileReader reader(fd, &callbacks);
+            unsigned char bytes[5];
+            std::memset(bytes, 0xcd, sizeof(bytes));
+            if (oversized) {
+                probe.oversize = true;
+                ObservedBytes untouched{data.data(), 0};
+                Check(reader.BeginReadObservation(ObservedBytes::Add, &untouched), "observe invalid refill");
+                Check(reader.Read(bytes, 5) == -1 && errno == EIO && reader.Tell() == 3 &&
+                    !reader.FinishReadObservation() && !untouched.calls, "reject oversized callback result");
+                for (auto byte : bytes) Check(byte == 0xcd, "invalid refill must not publish bytes");
+                probe.oversize = false;
+            }
+            const int expected = buffered ? 5 : 3;
+            Check(reader.Read(bytes, 5) == expected && reader.Tell() == 3 + expected,
+                "short physical reads and logical offset");
+            Check(probe.requested == (buffered ? 65536u : 5u) &&
+                probe.reads == unsigned(oversized) + (buffered ? 2u : 1u), "callback refill size and count");
+            for (int i = 0; i < expected; ++i)
+                Check(bytes[i] == (data[3 + i] ^ 0x80), "callback controls the returned bytes");
+            for (int i = expected; i < 5; ++i) Check(bytes[i] == 0xcd, "short callback preserves tail");
+            if (!oversized) {
+                Check(reader.Close() == 0 && reader.Close() == 0 && probe.closes == 1, "explicit callback close");
+                Check(reader.Read(bytes, 1) == -1 && errno == EBADF, "closed callback descriptor");
+            }
+        }
+        Check(probe.closes == 1, "callback closes exactly once including scope exit");
+    }
+}
 int main(){
     FILE* file=nullptr;Check(tmpfile_s(&file)==0,"temporary file");
     std::vector<unsigned char> data(3*65536+37);
@@ -111,6 +169,7 @@ int main(){
         Check(reader.BeginReadObservation(ObservedBytes::Add, &rejected) &&
             reader.Close() == 0 && !reader.FinishReadObservation(), "close detaches without a callback");
     }
+    for (bool buffered : {false, true}) CheckCallbacks(file, data, buffered);
     bufferedReads=true;
     fclose(file);std::puts("PASS buffered binary reads, seek success/failure, ownership, boundaries and EOF");
 }

@@ -11,6 +11,11 @@
 #include "mikumikustudio/window_dpi_scope.hpp"
 #include "../src/plugins/native_global_key_delete.hpp"
 #include "../src/plugins/native_signed_key_delete.hpp"
+#include "../src/window/curve_publication.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "../src/window/interpolation_link_state.hpp"
+#include "../src/plugins/ui_curve_draft.hpp"
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -247,6 +252,15 @@ static void CheckCrossedCameraEndpoints() {
     Check(curve_host::Read(*app, curve_host::Kind::Camera, 0, channels, error), "reload crossed-X camera authoring");
     Check(channels[0].sample(channels[0], 44).value == 0.0 &&
           channels[0].sample(channels[0], 50).value == before, "PMM curve extension preserves native camera evaluation");
+    std::string detail;
+    const std::array<double,4> diagonal{40,40,107,107};
+    Check(animation_curve::SetMmdControls(channels[0].track,2,diagonal,detail),
+          "set an explicit diagonal control pair on the non-flat camera interval");
+    Check(curve_host::Write(*app,curve_host::Kind::Camera,0,channels,error),
+          "publish linear camera authoring after the crossed-X round trip");
+    for (unsigned i=0;i<4;++i)
+        Check(app->CameraKeys()[2].interpolation[i][0]==diagonal[i],
+              "linear camera authoring preserves explicitly supplied diagonal controls");
     curve_host::Reset(app.get()); app->CameraKeys() = nullptr;
 }
 static void CheckCameraRateAndValueCoexist() {
@@ -293,15 +307,157 @@ static void CheckCameraRateAndValueCoexist() {
     auto combo=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|CBS_DROPDOWNLIST,0,0,100,150,
         parent,reinterpret_cast<HMENU>(INT_PTR(comboId)),GetModuleHandleW(nullptr),nullptr);
     Check(combo!=nullptr,"create the native camera lane selector");
+    const auto makeLink=[&] {
+        return CreateWindowExW(0,L"BUTTON",L"",WS_CHILD|BS_AUTOCHECKBOX,0,0,20,20,
+            parent,reinterpret_cast<HMENU>(INT_PTR(530)),GetModuleHandleW(nullptr),nullptr);
+    };
+    auto link=makeLink();
+    Check(link!=nullptr,"create the adjacent control adapter");
+    SendMessageW(link,BM_SETCHECK,BST_CHECKED,0);
     EnsureInterpChannelCombo(app.get(),true);
     SendMessageW(combo,CB_SETCURSEL,1,0);
     curve_host::CreateControls(app.get(),parent);
+    app->WindowLayoutReady()=1;
     SendMessageW(parent,WM_COMMAND,curve_host::kMainValueInterpolationCommand,0);
     Check(!pmm_extension::Find(capture(),extension),"switching the left panel to Bézier preserves standard PMM");
+    const auto plotView=[&]{
+        const auto* view=interpolation_ui::Current(app.get());
+        Check(view&&view->valueMode&&view->axis==1,"publish concrete camera Y value axis");
+        return *view;
+    };
+    const auto first=plotView();
+    Check(first.xMin==0&&first.xMax==10&&first.selectedCount==0,"unselected value plot follows playhead");
+    const auto settings=[&] {
+        const auto* s=curve_host::Settings(*app);
+        Check(s&&s->value,"retain value mode independently of native children");
+        return *s;
+    };
+    Check(settings().channel==1&&settings().linked,"adopt the initial channel and adjacent option");
+    SendMessageW(link,BM_SETCHECK,BST_UNCHECKED,0);
+    Check(!settings().linked,"synchronize programmatic option changes without a button click");
+    SendMessageW(link,BM_SETCHECK,BST_CHECKED,0);
+    Check(DestroyWindow(combo)&&DestroyWindow(link),"release both native adapters");
+    Check(settings().channel==1&&settings().linked,"retiring controls preserves the logical settings");
+    app->CurveDC()=nullptr;
+    app->WindowLayoutReady()=0;
+    const auto logicalSettings=[&] {
+        MmsUiCurveSettingsV1 result{{sizeof(MmsUiCurveSettingsV1),1,0},1};
+        Check(interpolation_ui::ReadCurveSettings(*app,result)==MMS_OK&&result.settingsRevision&&
+              result.kind==MMS_TIMELINE_CAMERA,"read the editor without any selector or drawing surface");
+        return result;
+    };
+    const auto initialOptions=logicalSettings();
+    const MmsUiCurveOptionsV1 distance{MMS_UI_CURVE_VALUE,MMS_UI_CURVE_CHANNEL_CAMERA_DISTANCE,6,0};
+    Check(interpolation_ui::CommitCurveSettings(*app,initialOptions,distance)==MMS_OK&&
+          settings().channel==4&&settings().axis==6&&!curve_host::LinkAdjacent(parent)&&
+          !curve_host::LinkAdjacent(*app),"apply a complete detached choice without touching either control");
+    const auto detached=logicalSettings();
+    curve_host::SetLinkAdjacent(*app,true);
+    Check(curve_host::LinkAdjacent(parent)&&curve_host::LinkAdjacent(*app),
+          "the model-only registration path shares the preference even without the checkbox");
+    curve_host::SetLinkAdjacent(*app,false);
+    const auto toggled=logicalSettings();
+    Check(toggled.settingsRevision!=detached.settingsRevision&&
+          interpolation_ui::CommitCurveSettings(*app,detached,initialOptions.options)==MMS_E_STALE&&
+          interpolation_ui::CommitCurveSettings(*app,toggled,initialOptions.options)==MMS_OK,
+          "value mode link toggles retire a command independently of the plot");
+    Check(curve_host::LinkAdjacent(parent)&&settings().channel==1,"restore settings before recreating the views");
+    app->CurrentFrame()=11;
+    interpolation_ui::PublishSelection(*app);
+    const auto* logical=interpolation_ui::CurrentSelection(app.get());
+    Check(logical&&logical->channel==1&&logical->axis==1&&logical->xMin==10&&logical->xMax==20&&
+          logical->revision!=first.revision,"resolve the next interval without controls, paint or geometry");
+    const auto logicalRevision=logical->revision;
+    app->CurveDC()=dc;
+    app->WindowLayoutReady()=1;
+    Check(!interpolation_ui::Current(app.get())&&!interpolation_ui::OffersInput(app.get()),
+          "restoring the old bitmap cannot pick a fresh interval through stale pixels");
+    combo=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|CBS_DROPDOWNLIST,0,0,100,150,
+        parent,reinterpret_cast<HMENU>(INT_PTR(comboId)),GetModuleHandleW(nullptr),nullptr);
+    link=makeLink();
+    Check(combo&&link&&SendMessageW(combo,CB_GETCURSEL,0,0)==1&&SendMessageW(link,BM_GETCHECK,0,0)==BST_CHECKED,
+          "rebuilt native controls adopt the retained channel and link");
+    interpolation_ui::RefreshInterval(app.get());
+    Check(plotView().xMin==10&&plotView().revision==logicalRevision&&interpolation_ui::OffersInput(app.get()),
+          "one safe refresh paints the pending interval and enables hit tests");
+    const auto beforeRepair=logicalSettings();
+    const MmsUiCurveOptionsV1 rotateY{MMS_UI_CURVE_VALUE,MMS_UI_CURVE_CHANNEL_ROTATION,4,MMS_UI_CURVE_LINKED};
+    Check(SendMessageW(combo,CB_DELETESTRING,6,0)==6,"truncate the list without changing the selected lane");
+    Check(interpolation_ui::CommitCurveSettings(*app,beforeRepair,rotateY)==MMS_OK&&
+          settings().channel==3&&settings().axis==4&&SendMessageW(combo,CB_GETCOUNT,0,0)==7,
+          "repairing an incomplete channel list preserves the explicitly requested rotation axis");
+    const auto repaired=logicalSettings();
+    EnsureInterpChannelCombo(app.get(),true);
+    Check(logicalSettings().settingsRevision==repaired.settingsRevision&&settings().axis==4,
+          "rebuilding the same channel captions cannot clear an explicit axis or invalidate its snapshot");
+    const MmsUiCurveOptionsV1 all{MMS_UI_CURVE_VALUE,MMS_UI_CURVE_CHANNEL_CAMERA_ALL,7,MMS_UI_CURVE_LINKED};
+    Check(SendMessageW(combo,CB_DELETESTRING,6,0)==6&&
+          interpolation_ui::CommitCurveSettings(*app,repaired,all)==MMS_OK&&
+          settings().channel==6&&settings().axis==7&&SendMessageW(combo,CB_GETCURSEL,0,0)==6,
+          "a removed target item is restored before mirroring its channel");
+    SendMessageW(combo,CB_SETCURSEL,4,0);
+    app->CameraMode()=0;
+    EnsureInterpChannelCombo(app.get());
+    Check(settings().Valid(false)&&settings().channel==3&&SendMessageW(combo,CB_GETCURSEL,0,0)==3,
+          "model history refresh cannot interpret camera distance as bone scale");
+    app->CameraMode()=1;
+    EnsureInterpChannelCombo(app.get());
+    SendMessageW(combo,CB_SETCURSEL,4,0);
+    app->CameraMode()=0;
+    Check(!settings().Valid(false),"a camera distance index cannot select bone scale");
+    curve_host::EnterInterpolationMode(*app);
+    Check(settings().Valid(false)&&settings().channel==3&&SendMessageW(combo,CB_GETCURSEL,0,0)==3,
+          "entering model mode resets channel and selector to rotation");
+    SendMessageW(combo,CB_SETCURSEL,5,0);
+    app->CameraMode()=1;
+    curve_host::EnterInterpolationMode(*app);
+    Check(settings().Valid(true)&&settings().channel==3&&SendMessageW(combo,CB_GETCURSEL,0,0)==3,
+          "the model all-channels index never carries over to camera distance or FOV");
+    SendMessageW(combo,CB_SETCURSEL,4,0);
+    Check(DestroyWindow(combo)!=FALSE,"detach the selector before the next mode transition");
+    app->CameraMode()=0;
+    EnsureInterpChannelCombo(app.get());
+    Check(settings().Valid(false)&&settings().channel==3,"a detached selection cannot reinterpret distance as scale");
+    app->CameraMode()=1;
+    curve_host::EnterInterpolationMode(*app);
+    Check(settings().Valid(true)&&settings().channel==3,"restore camera rotation without a selector");
+    combo=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|CBS_DROPDOWNLIST,0,0,100,150,
+        parent,reinterpret_cast<HMENU>(INT_PTR(comboId)),GetModuleHandleW(nullptr),nullptr);
+    Check(combo&&SendMessageW(combo,CB_GETCURSEL,0,0)==3,"recreated selector follows the current owner");
+    SendMessageW(combo,CB_SETCURSEL,WPARAM(-1),0);
+    Check(!settings().Valid(true)&&!interpolation_ui::Current(app.get()),"invalid channel retires the painted view");
+    SendMessageW(combo,CB_SETCURSEL,1,0);
+    interpolation_ui::PublishSelection(*app);
+    Check(!interpolation_ui::Current(app.get())&&interpolation_ui::CurrentSelection(app.get())&&
+          interpolation_ui::CurrentSelection(app.get())->revision!=logicalRevision,
+          "channel changes without a paint cannot resurrect an earlier snapshot");
+    app->CurrentFrame()=2;
+    SelectionReeval(app.get());
+    const auto restoredView=plotView();
+    app->CurrentFrame()=10;
+    interpolation_ui::RefreshInterval(app.get());
+    Check(plotView().revision==restoredView.revision,"closed incoming endpoint stays in the first interval");
+    app->CurrentFrame()=11;
+    Check(!interpolation_ui::Current(app.get()),"do not expose an obsolete segment during a seek");
+    interpolation_ui::RefreshInterval(app.get());
+    const auto second=plotView();
+    Check(second.xMin==10&&second.xMax==20&&second.revision!=restoredView.revision,"seek publishes the next interval");
+    app->CurrentFrame()=2;
+    interpolation_ui::RefreshInterval(app.get());
+    Check(plotView().revision!=restoredView.revision,"seeking away and back does not revive a prior interval");
     RECT client{};GetClientRect(parent,&client);
     const RECT plot=BottomCurveRect(app.get(),client.bottom);
     const int x=plot.left+MulDiv(25,plot.right-plot.left-1,127);
     const int mouseY=plot.top+MulDiv(69,plot.bottom-plot.top-1,127);
+    SendMessageW(parent,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,mouseY));
+    SendMessageW(parent,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,mouseY+20));
+    Check(plotView().preview,"start a real Value preview before suspending the bitmap");
+    app->CurveDC()=nullptr;
+    SendMessageW(parent,WM_CANCELMODE,0,0);
+    app->CurveDC()=dc;
+    Check(!interpolation_ui::Current(app.get()),"a cancelled preview cannot be picked through restored pixels");
+    interpolation_ui::RefreshInterval(app.get());
+    Check(!plotView().preview&&!GetCapture(),"a cancelled drag cannot remain painted after the bitmap returns");
     SendMessageW(parent,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,mouseY));
     SendMessageW(parent,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,mouseY+25));
     SendMessageW(parent,WM_LBUTTONUP,0,MAKELPARAM(x,mouseY+25));
@@ -334,6 +490,8 @@ static void CheckCameraRateAndValueCoexist() {
     app->CurveDC()=nullptr;
     SelectObject(dc,oldBitmap);DeleteObject(bitmap);DeleteDC(dc);
     DestroyWindow(parent);app->Hwnd()=nullptr;
+    Check(!curve_host::Settings(*app)&&!interpolation_ui::CurrentSelection(app.get()),
+          "the editor session and logical publication end with the owner window");
 #endif
     curve_host::Reset(app.get());app->CameraKeys()=nullptr;
 }

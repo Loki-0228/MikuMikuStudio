@@ -31,7 +31,7 @@ struct Fake {
     MmsHandle next=100,lastHandle=0;
     uint64_t lastRevision=0;
     uint32_t lastIndex=0;
-    uint32_t requestedMinor=0,targetMount=MMS_LAYOUT_SESSION_TOOLBAR;
+    uint32_t targetMount=MMS_LAYOUT_SESSION_TOOLBAR;
     Op throwing=OpCount,malformed=OpCount;
     int exception=0,badRecord=0;
     bool zeroBegin=false;
@@ -47,20 +47,27 @@ struct Fake {
         table.h=H<MmsUiLayoutSessionApiV1>();table.context=this;
         table.queryCapabilities=[](void* context,MmsUiLayoutSessionCapsV1* out)->MmsResult{
             auto& f=*static_cast<Fake*>(context);f.Input(out);const auto result=f.Visit(Caps);
-            *out={H<MmsUiLayoutSessionCapsV1>(),7,f.table.h.minor?31u:15u,64,32,256,0};f.Corrupt(Caps,*out);
+            *out={H<MmsUiLayoutSessionCapsV1>(),15,31,64,32,256,0};f.Corrupt(Caps,*out);
             if(f.badRecord==1)out->reserved=1;return result;
         };
         table.queryTarget=[](void* context,MmsHandle element,MmsUiLayoutSessionTargetInfoV1* out)->MmsResult{
             auto& f=*static_cast<Fake*>(context);f.Input(out);f.lastHandle=element;const auto result=f.Visit(Target);
-            *out={H<MmsUiLayoutSessionTargetInfoV1>(),element,7,f.targetMount};f.Corrupt(Target,*out);
+            const auto fields=f.targetMount==MMS_LAYOUT_SESSION_WORKSPACE?7u:15u;
+            *out={H<MmsUiLayoutSessionTargetInfoV1>(),element,fields,f.targetMount};f.Corrupt(Target,*out);
+            if(f.badRecord==5)out->fields|=MMS_LAYOUT_SESSION_PARENT;
             if(f.badRecord==2)++out->element;return result;
         };
         table.begin=[](void* context,MmsSpan targets,MmsHandle* out)->MmsResult{
             auto& f=*static_cast<Fake*>(context);CHECK(out && !*out);const auto result=f.Visit(Begin);
             if(result){*out=99999;return result;}
-            if(!targets.data || !targets.count || targets.stride!=sizeof(MmsUiLayoutSessionTargetV1) || targets.recordVersion!=1)return MMS_E_ARGUMENT;
+            if(!targets.data || !targets.count || targets.stride!=sizeof(MmsUiLayoutSessionTargetV1))return MMS_E_ARGUMENT;
+            if(targets.recordVersion!=1)return MMS_E_VERSION;
             const auto* first=static_cast<const MmsUiLayoutSessionTargetV1*>(targets.data);
-            for(uint64_t i=0;i<targets.count;++i)CHECK(first[i].h.size==sizeof(*first) && first[i].h.major==1 && !first[i].h.minor && !first[i].reserved);
+            for(uint64_t i=0;i<targets.count;++i){
+                const auto& t=first[i];
+                CHECK(t.h.size==sizeof(t) && t.h.major==1 && !t.h.minor && !t.reserved);
+                CHECK(bool(t.fields&MMS_LAYOUT_SESSION_PARENT)==bool(t.parent));
+            }
             if(f.zeroBegin){*out=0;return MMS_OK;}
             Entry entry;entry.claims.assign(first,first+targets.count);const auto handle=++f.next;
             f.entries.emplace(handle,std::move(entry));*out=handle;return MMS_OK;
@@ -71,15 +78,20 @@ struct Fake {
             auto* entry=f.Find(handle);if(!entry)return MMS_E_NOT_FOUND;
             if(entry->state!=MMS_LAYOUT_SESSION_ACTIVE)return MMS_E_NOT_READY;
             if(entry->revision!=revision)return MMS_E_STALE;
-            if(!values.data || values.stride!=sizeof(MmsUiLayoutSessionValueV1) || values.recordVersion!=1)return MMS_E_ARGUMENT;
+            if(!values.data || !values.count || values.stride!=sizeof(MmsUiLayoutSessionValueV1))return MMS_E_ARGUMENT;
+            if(values.recordVersion!=1)return MMS_E_VERSION;
             const auto* first=static_cast<const MmsUiLayoutSessionValueV1*>(values.data);size_t index=0;
             for(const auto& target:entry->claims)if(target.fields){
                 if(index>=values.count || first[index].element!=target.element || first[index].fields!=target.fields)return MMS_E_ARGUMENT;
                 CHECK(first[index].h.size==sizeof(*first) && first[index].h.major==1 && !first[index].h.minor && !first[index].reserved);
+                CHECK(bool(first[index].fields&MMS_LAYOUT_SESSION_PARENT)==bool(first[index].parent));
                 ++index;
             }
             if(index!=values.count)return MMS_E_ARGUMENT;
-            entry->values.assign(first,first+values.count);entry->revision+=7;return MMS_OK;
+            entry->values.assign(first,first+values.count);
+            index=0;
+            for(auto& target:entry->claims)if(target.fields)target.parent=first[index++].parent;
+            entry->revision+=7;return MMS_OK;
         };
         table.query=[](void* context,MmsHandle handle,MmsUiLayoutSessionInfoV1* out)->MmsResult{
             auto& f=*static_cast<Fake*>(context);f.Input(out);f.lastHandle=handle;const auto result=f.Visit(Query);
@@ -104,6 +116,11 @@ struct Fake {
             if(entry->state==MMS_LAYOUT_SESSION_ACTIVE)return MMS_E_BUSY;
             f.entries.erase(handle);return MMS_OK;
         };
+        table.queryCapabilitiesEx=table.queryCapabilities;
+        table.queryTargetEx=table.queryTarget;
+        table.beginEx=table.begin;
+        table.applyEx=table.apply;
+        table.queryClaimEx=table.queryClaim;
     }
     MmsResult Finish(Op op,MmsHandle handle,uint64_t revision){
         lastHandle=handle;lastRevision=revision;if(const auto result=Visit(op))return result;
@@ -111,13 +128,13 @@ struct Fake {
         if(entry->state!=MMS_LAYOUT_SESSION_ACTIVE)return MMS_E_NOT_READY;
         if(entry->revision!=revision)return MMS_E_STALE;
         entry->state=op==Commit?MMS_LAYOUT_SESSION_COMMITTED:MMS_LAYOUT_SESSION_ROLLED_BACK;entry->revision+=7;
-        for(auto& target:entry->claims)target.fields=0;return MMS_OK;
+        for(auto& target:entry->claims){target.fields=0;target.parent=0;}return MMS_OK;
     }
     MmsHostV1 Host(){
         MmsHostV1 host{};host.h=H<MmsHostV1>();host.context=this;
         host.queryService=[](void* context,MmsString name,uint32_t major,uint32_t minor,uint32_t size,void* out)->MmsResult{
             auto& f=*static_cast<Fake*>(context);CHECK(name.bytes==21 && !std::memcmp(name.data,"mms.ui.layout.session",21));
-            CHECK(major==1 && minor==f.requestedMinor && size==sizeof(MmsUiLayoutSessionApiV1));
+            CHECK(major==1 && minor==0 && size==sizeof(MmsUiLayoutSessionApiV1));
             const auto result=f.Visit(Service);*static_cast<MmsUiLayoutSessionApiV1*>(out)=f.table;return result;
         };return host;
     }
@@ -146,40 +163,40 @@ void ServiceAndOutputChecks(){
         CHECK(LayoutSessionServices::Query(f.Host(),service)==MMS_E_UNSUPPORTED && service.api().apply==original.apply);
     }f.table=original;
     for(int kind=0;kind<3;++kind){f.throwing=Service;f.exception=kind;CHECK(LayoutSessionServices::Query(f.Host(),service)==(kind?MMS_E_MEMORY:MMS_E_FAILED));}f.throwing=OpCount;
-    CHECK(service.Capabilities(caps)==MMS_OK && caps.fields==7 && caps.maxTargets==64);
+    CHECK(service.Capabilities(caps)==MMS_OK && caps.fields==15 && caps.mounts==31 && caps.maxTargets==64);
     auto goodCaps=caps;f.errors[Caps]=MMS_E_BUSY;CHECK(service.Capabilities(caps)==MMS_E_BUSY && Same(caps,goodCaps));f.errors[Caps]=MMS_OK;
     f.malformed=Caps;CHECK(service.Capabilities(caps)==MMS_E_VERSION && Same(caps,goodCaps));f.malformed=OpCount;
     f.badRecord=1;CHECK(service.Capabilities(caps)==MMS_E_FAILED && Same(caps,goodCaps));f.badRecord=0;
-    MmsUiLayoutSessionTargetInfoV1 target{};CHECK(service.Target(23,target)==MMS_OK && target.element==23 && target.mount==1);auto targetBefore=target;
+    MmsUiLayoutSessionTargetInfoV1 target{};CHECK(service.Target(23,target)==MMS_OK && target.element==23 && target.mount==1 && target.fields==15);auto targetBefore=target;
     f.badRecord=2;CHECK(service.Target(23,target)==MMS_E_FAILED && Same(target,targetBefore));f.badRecord=0;
     f.malformed=Target;CHECK(service.Target(23,target)==MMS_E_VERSION && Same(target,targetBefore));f.malformed=OpCount;
     CHECK(empty.Close()==MMS_OK && empty.Release()==MMS_OK);
 }
 
 void WorkspaceVersionChecks(){
-    Fake f;auto legacy=f.Services();const auto before=legacy.api();
+    Fake f;auto workspace=f.Services();const auto before=workspace.api();
     const auto calls=f.calls[Service];
-    CHECK(LayoutSessionServices::Query(f.Host(),legacy,3)==MMS_E_VERSION && Same(before,legacy.api()) && f.calls[Service]==calls);
-    f.requestedMinor=1;f.errors[Service]=MMS_E_VERSION;
-    CHECK(LayoutSessionServices::Query(f.Host(),legacy,1)==MMS_E_VERSION && Same(before,legacy.api()));
-    f.errors[Service]=MMS_OK;f.table.h.minor=1;f.targetMount=16;
-    LayoutSessionServices workspace;
-    CHECK(LayoutSessionServices::Query(f.Host(),workspace,1)==MMS_OK && workspace.api().h.minor==1);
+    for(auto minor:{1u,2u,3u,UINT32_MAX})
+        CHECK(LayoutSessionServices::Query(f.Host(),workspace,minor)==MMS_E_VERSION &&
+              Same(before,workspace.api()) && f.calls[Service]==calls);
+    f.targetMount=MMS_LAYOUT_SESSION_WORKSPACE;
+    CHECK(workspace.extended_api()==&workspace.api() && workspace.api().h.minor==0);
     MmsUiLayoutSessionCapsV1 caps{};MmsUiLayoutSessionTargetInfoV1 target{};
-    CHECK(workspace.Capabilities(caps)==MMS_OK && caps.mounts==31 && !caps.h.minor);
-    CHECK(workspace.Target(72,target)==MMS_OK && target.mount==16 && !target.h.minor);
+    CHECK(workspace.Capabilities(caps)==MMS_OK && caps.fields==15 && caps.mounts==31 && !caps.h.minor);
+    CHECK(workspace.Target(72,target)==MMS_OK && target.mount==16 && target.fields==7 && !target.h.minor);
     auto targetBefore=target;
-    CHECK(legacy.Target(72,target)==MMS_E_FAILED && Same(target,targetBefore));
+    f.badRecord=5;
+    CHECK(workspace.Target(72,target)==MMS_E_FAILED && Same(target,targetBefore));
+    f.badRecord=0;
     LayoutSession session;CHECK(workspace.BeginVisibility(72,session)==MMS_OK);
     MmsUiLayoutSessionInfoV1 info{};CHECK(session.Query(info)==MMS_OK);
     auto value=LayoutSessionVisibility(72,false);CHECK(session.Apply(&value,1)==MMS_OK);
     CHECK(session.Query(info)==MMS_OK && session.Close()==MMS_OK);
     f.targetMount=32;CHECK(workspace.Target(72,target)==MMS_E_FAILED && Same(target,targetBefore));
     f.targetMount=17;CHECK(workspace.Target(72,target)==MMS_E_FAILED && Same(target,targetBefore));
-    // The caller explicitly chooses a 1.0 fallback; Query never does so silently.
-    f.requestedMinor=0;f.table.h.minor=0;
-    CHECK(LayoutSessionServices::Query(f.Host(),workspace)==MMS_OK && !workspace.api().h.minor);
-    CHECK(workspace.Capabilities(caps)==MMS_OK && caps.mounts==15);
+    CHECK(f.calls[Service]==calls);
+    CHECK(LayoutSessionServices::Query(f.Host(),workspace,0)==MMS_OK && Same(workspace.api(),before));
+    CHECK(workspace.CapabilitiesEx(caps)==MMS_OK && caps.fields==15 && caps.mounts==31);
 }
 
 void ClaimsAndRevisionChecks(){
@@ -228,7 +245,7 @@ void FailureAndReentryChecks(){
     MmsUiLayoutSessionTargetV1 claim{};CHECK(session.QueryClaim(0,claim)==MMS_OK);const auto oldClaim=claim;
     f.malformed=Claim;CHECK(session.QueryClaim(0,claim)==MMS_E_VERSION && Same(claim,oldClaim));f.malformed=OpCount;
     f.badRecord=4;CHECK(session.QueryClaim(0,claim)==MMS_E_FAILED && Same(claim,oldClaim));f.badRecord=0;
-    auto hidden=LayoutSessionVisibility(31,false);CHECK(!hidden.visible && !hidden.width && !hidden.height && !hidden.order && !hidden.reserved);
+    auto hidden=LayoutSessionVisibility(31,false);CHECK(!hidden.visible && !hidden.width && !hidden.height && !hidden.order && !hidden.reserved && !hidden.parent);
     f.errors[Apply]=MMS_E_BUSY;CHECK(session.Apply(&hidden,1)==MMS_E_BUSY && session.revision()==11 && f.entries.at(101).values.empty());f.errors[Apply]=MMS_OK;
     f.errors[Rollback]=MMS_E_BUSY;CHECK(session.Close()==MMS_E_BUSY && session.get()==101 && !session.terminal() && session.revision()==11);f.errors[Rollback]=MMS_OK;
     f.errors[Commit]=MMS_E_STALE;CHECK(session.Commit()==MMS_E_STALE && session.revision()==11 && !session.terminal());f.errors[Commit]=MMS_OK;

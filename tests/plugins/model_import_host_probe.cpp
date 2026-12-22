@@ -92,6 +92,14 @@ MmsResult InspectTexture(Probe& p, unsigned action, uint64_t channels) {
     if (objects.count != 1 || objects.stride != sizeof(MmsObjectV1) || !objects.data) return MMS_E_NOT_READY;
     const auto& model = *static_cast<const MmsObjectV1*>(objects.data);
     const auto object = model.object;
+    if (!retained) {
+        MmsSceneRevisionsV1 current{Header<MmsSceneRevisionsV1>()};
+        if (p.scene.queryRevisions(p.scene.context, object, model.kind, 0, &current) != MMS_OK ||
+            (current.observedChannels & channels) != channels || (current.dirtyChannels & channels) ||
+            current.materialRevision != model.materialRevision ||
+            ((channels & MMS_CHANNEL_TEXTURES) && !current.textureRevision))
+            return p.Fail("texture revision probe disagrees with fresh bind data");
+    }
     MmsId id = p.diffuseTexture;
     if (channels & MMS_CHANNEL_MATERIALS) {
         MmsSpan materials{};
@@ -395,6 +403,12 @@ MmsResult InspectScene(Probe& p, unsigned stage) {
     if (const auto r = p.scene.readChannel(p.scene.context, view.handle, model.object, MMS_CHANNEL_DRAW_ORDER, &order)) return r;
     if (!order.data || order.count != 1 || static_cast<const MmsDrawOrderV1*>(order.data)->slot != 0)
         return p.Fail("single model did not occupy the original slot");
+    MmsSceneRevisionsV1 current{Header<MmsSceneRevisionsV1>()};
+    if (p.scene.queryRevisions(p.scene.context, model.object, MMS_OBJECT_MODEL, 0, &current) != MMS_OK ||
+        (current.observedChannels & query.channels) != query.channels || (current.dirtyChannels & query.channels) ||
+        current.structureRevision != model.structureRevision || current.meshRevision != model.meshRevision ||
+        !current.topologyRevision || !current.vertexRevision)
+        return p.Fail("published model revision probe disagrees with snapshot");
     if (!second) {
         MmsSpan rigids{}, joints{};
         if (const auto r = p.scene.readChannel(p.scene.context, view.handle, model.object, MMS_CHANNEL_RIGIDS, &rigids)) return r;
@@ -510,12 +524,128 @@ MmsResult DropSource(HWND editor) {
     return MMS_E_FAILED;
 }
 
+// Compare the two cache-validation strategies on an already opened PMM.
+// The timed region stays on the UI thread and does not advance playback.
+MmsResult MeasureBindProbes(Probe& p, LPARAM slotPlusOne) {
+    if (slotPlusOne < 0 || slotPlusOne > 255) return MMS_E_ARGUMENT;
+    auto& api = p.scene;
+    constexpr uint64_t channels = MMS_CHANNEL_MESH | MMS_CHANNEL_BINDING | MMS_CHANNEL_BONES |
+        MMS_CHANNEL_MATERIALS | MMS_CHANNEL_RIGIDS | MMS_CHANNEL_DRAW_ORDER;
+    MmsObjectRef refs[255]{};
+    uint32_t slots[255]{};
+    MmsSceneRevisionsV1 baseline[255]{};
+    unsigned count = 0, target = 0;
+    enum class Capture { Discover, All, One, Order };
+    auto capture = [&](Capture mode) -> MmsResult {
+        const bool discover = mode == Capture::Discover;
+        const bool filtered = mode == Capture::One || mode == Capture::Order;
+        const unsigned first = filtered ? target : 0;
+        const unsigned wanted = filtered ? 1 : count;
+        MmsSceneQueryV1 query{Header<MmsSceneQueryV1>(), MMS_STAGE_BIND, MMS_SCENE_CURRENT_TIME,
+                              discover || mode == Capture::Order ? MMS_CHANNEL_DRAW_ORDER : channels};
+        if (!discover) query.objects = {refs + first, wanted, sizeof(*refs), 1};
+        MmsSnapshotV1 snap{};
+        if (auto r = api.acquire(api.context, &query, &snap)) return r;
+        struct Lease {
+            MmsSceneApiV1& api; MmsHandle handle;
+            ~Lease() { api.release(api.context, handle); }
+        } lease{api, snap.handle};
+        MmsSpan objects{};
+        if (auto r = api.objects(api.context, snap.handle, &objects)) return r;
+        if (objects.stride != sizeof(MmsObjectV1) || (objects.count && !objects.data) ||
+            (!discover && objects.count != wanted)) return MMS_E_FAILED;
+        const auto* rows = static_cast<const MmsObjectV1*>(objects.data);
+        for (size_t i = 0; i < objects.count; ++i) {
+            const auto& row = rows[i];
+            const auto index = first + i;
+            if (!discover) {
+                const auto& stamps = baseline[index];
+                if (row.kind != MMS_OBJECT_MODEL || !Same(refs[index], row.object) ||
+                    (stamps.meshRevision && (stamps.meshRevision != row.meshRevision ||
+                     stamps.structureRevision != row.structureRevision || stamps.poseRevision != row.poseRevision ||
+                     stamps.materialRevision != row.materialRevision))) return MMS_E_STALE;
+            }
+            if (discover || filtered) {
+                if (row.kind != MMS_OBJECT_MODEL) continue;
+                MmsSpan order{};
+                if (auto r = api.readChannel(api.context, snap.handle, row.object, MMS_CHANNEL_DRAW_ORDER, &order)) return r;
+                if (order.count != 1 || order.stride != sizeof(MmsDrawOrderV1) || !order.data) return MMS_E_FAILED;
+                const auto slot = static_cast<const MmsDrawOrderV1*>(order.data)->slot;
+                if (discover) {
+                    if (count == 255) return MMS_E_FAILED;
+                    refs[count] = row.object;
+                    slots[count++] = slot;
+                } else if (slot != slots[target]) return MMS_E_STALE;
+            }
+            if (mode == Capture::One) return ReadMesh(p, snap.handle, row.object);
+        }
+        return MMS_OK;
+    };
+    if (auto r = capture(Capture::Discover)) return r;
+    if (count < 2) return MMS_E_NOT_READY;
+    if (slotPlusOne) {
+        while (target < count && slots[target] != static_cast<uint32_t>(slotPlusOne - 1)) ++target;
+        if (target == count) return MMS_E_NOT_FOUND;
+    }
+    if (auto r = capture(Capture::All)) return r;
+    auto probe = [&](bool first) -> MmsResult {
+        for (unsigned i = 0; i < count; ++i) {
+            MmsSceneRevisionsV1 value{Header<MmsSceneRevisionsV1>()};
+            if (auto r = api.queryRevisions(api.context, refs[i], MMS_OBJECT_MODEL, slots[i], &value)) return r;
+            if ((value.observedChannels & channels) != channels || (value.dirtyChannels & channels)) return MMS_E_STALE;
+            if (first) baseline[i] = value;
+            else if (std::memcmp(&baseline[i], &value, sizeof(value))) return MMS_E_STALE;
+        }
+        return MMS_OK;
+    };
+    if (auto r = probe(true)) return r;
+    if (slotPlusOne) {
+        if (auto r = capture(Capture::One)) return r;
+        if (auto r = capture(Capture::Order)) return r;
+    }
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    constexpr unsigned repeats = 10000;
+    for (unsigned cycle = 0; cycle < 5; ++cycle) {
+        LARGE_INTEGER a{}, b{}, c{};
+        QueryPerformanceCounter(&a);
+        if (auto r = capture(Capture::All)) return r;
+        QueryPerformanceCounter(&b);
+        for (unsigned j = 0; j < repeats; ++j)
+            if (auto r = probe(false)) return r;
+        QueryPerformanceCounter(&c);
+        char line[192]{};
+        const int n = std::snprintf(line, sizeof(line), "BIND_PROBE models=%u repeats=%u capture_us=%.3f probe_us=%.6f",
+            count, repeats, (b.QuadPart - a.QuadPart) * 1e6 / frequency.QuadPart,
+            (c.QuadPart - b.QuadPart) * 1e6 / frequency.QuadPart / repeats);
+        if (n <= 0 || n >= int(sizeof(line))) return MMS_E_FAILED;
+        p.host.log(p.host.context, 1, {line, static_cast<uint64_t>(n)});
+        if (!slotPlusOne) continue;
+        constexpr unsigned orderRepeats = 20;
+        QueryPerformanceCounter(&a);
+        if (auto r = capture(Capture::One)) return r;
+        QueryPerformanceCounter(&b);
+        for (unsigned j = 0; j < orderRepeats; ++j)
+            if (auto r = capture(Capture::Order)) return r;
+        QueryPerformanceCounter(&c);
+        if (auto r = probe(false)) return r;
+        const int m = std::snprintf(line, sizeof(line),
+            "BIND_FILTER slot=%u order_repeats=%u filtered_us=%.3f order_us=%.6f",
+            slots[target], orderRepeats, (b.QuadPart - a.QuadPart) * 1e6 / frequency.QuadPart,
+            (c.QuadPart - b.QuadPart) * 1e6 / frequency.QuadPart / orderRepeats);
+        if (m <= 0 || m >= int(sizeof(line))) return MMS_E_FAILED;
+        p.host.log(p.host.context, 1, {line, static_cast<uint64_t>(m)});
+    }
+    return MMS_OK;
+}
+
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM action, LPARAM data) {
     if (message == WM_NCCREATE) SetWindowLongPtrW(window, GWLP_USERDATA,
         reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(data)->lpCreateParams));
     if (message != Inspect) return DefWindowProcW(window, message, action, data);
     auto& p = *reinterpret_cast<Probe*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     try {
+        if (action == 26) return MeasureBindProbes(p, data);
         if (action == 25) {
             struct { MmsSceneApiV1 api{}; uint64_t guard = 431; } table;
             const auto result = p.host.queryService(p.host.context, {"mms.scene", 9}, 1, 0, sizeof(table.api), &table.api);
@@ -583,7 +713,7 @@ MmsResult MMS_CALL Start(void* user) {
     struct Table { MmsSceneEditApiV1 api{}; uint64_t canary = 431; } table;
     if (query("mms.scene", 0, sizeof(p.scene), &p.scene) != MMS_OK ||
         p.scene.h.size != sizeof(p.scene) || p.scene.h.major != 1 || p.scene.h.minor != 0 ||
-        !p.scene.describeLiveObjects || !p.scene.readLiveObjects || !p.scene.readAccessoryAttachment ||
+        !p.scene.describeLiveObjects || !p.scene.readLiveObjects || !p.scene.readAccessoryAttachment || !p.scene.queryRevisions ||
         query(MMS_SCENE_EDIT_SERVICE, 0, sizeof(table.api), &table.api) != MMS_OK || table.canary != 431 ||
         table.api.h.major != 1 || table.api.h.minor != 0 || table.api.h.size != sizeof(table.api) ||
         !table.api.importModel || !table.api.removeModel || !table.api.importAccessory || !table.api.removeAccessory ||
@@ -623,7 +753,7 @@ MmsResult MMS_CALL Start(void* user) {
             return query("mms.scene", minor, bytes, &unchanged.api) == expected && unchanged.canary == 431 &&
                 std::memcmp(original, &unchanged, sizeof(unchanged)) == 0;
         };
-        if (!rejected(0, 64, MMS_E_ARGUMENT) ||
+        if (!rejected(0, 64, MMS_E_ARGUMENT) || !rejected(0, 104, MMS_E_ARGUMENT) ||
             !rejected(0, sizeof(MmsSceneApiV1) - 1, MMS_E_ARGUMENT))
             return p.Fail("scene prefix table query did not preserve output");
         for (unsigned minor = 1; minor <= 3; ++minor)

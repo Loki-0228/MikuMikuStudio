@@ -36,10 +36,18 @@
 #include "../src/plugins/scene_object_history.hpp"
 #include "../src/plugins/history_runtime.hpp"
 #include "../src/plugins/native_accessory_hud_history.hpp"
+#include "../src/plugins/native_curve_commands.hpp"
+#include "../src/plugins/ui_curve_draft.hpp"
+#include "../src/window/curve_publication.hpp"
+#include "../src/plugins/native_signed_key_delete.hpp"
+#include "../src/plugins/native_bone_registration.hpp"
+#include "../src/animation/negative_model_sampling.hpp"
+#include "mikumikustudio/bone_motion_snapshot.hpp"
 #include "../src/window/bottom_panel_control_paint.hpp"
 #include "../src/window/light_slider_paint_buffer.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
+#include <limits>
 #include <thread>
 #include <btBulletDynamicsCommon.h>
 #include "mikumikustudio/model.hpp"
@@ -66,6 +74,7 @@ void ApplyAccessorySettingsDialog(MMDApp*, int, HWND);
 void DisablePlaybackMenus(HWND);
 void RestorePlaybackMenus(MMDApp*);
 void DispatchLetterHotkeys(MMDApp*, HWND);
+void PumpEnterRegisterFrame(MMDApp*, HWND, bool);
 }
 namespace {
 bool expectExpressionPaste = false;
@@ -505,6 +514,10 @@ void CheckScalePopupInterruption(MMDApp* app) {
     for (bool escape : {true, false}) {
         Check(ui_scale_popup_fixture::Choose(owner, 137, false, [&](HWND dialog) {
             const HWND slider = GetDlgItem(dialog, ui_scale::kSlider);
+            SendMessageW(slider, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+            Check(SendMessageW(slider, TBM_GETPOS, 0, 0) == 137 &&
+                  GetDlgItemInt(dialog, ui_scale::kReadout, nullptr, FALSE) == 137,
+                  "wheel leaves the interface scale preview unchanged");
             const auto drain = [&] {
                 MSG pending{};
                 while (PeekMessageW(&pending, dialog, WM_APP, WM_APP + 0x71, PM_REMOVE))
@@ -517,7 +530,12 @@ void CheckScalePopupInterruption(MMDApp* app) {
             Check(channel.right > x + 10, "the thumb has room to move right");
             SendMessageW(slider, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
             Check(GetCapture() == slider, "the actual trackbar captures the thumb drag");
+            const auto number = GetDlgItem(dialog, ui_scale::kReadout);
+            InvalidateRect(number, nullptr, FALSE);
             SendMessageW(slider, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(channel.right - 5, y));
+            Check(GetDlgItemInt(dialog, ui_scale::kReadout, nullptr, FALSE) == SendMessageW(slider, TBM_GETPOS, 0, 0) &&
+                  (!IsWindowVisible(number) || !GetUpdateRect(number, nullptr, FALSE)),
+                  "the scale percentage follows the thumb before the layout preview is dispatched");
             drain();
             Check(ui_scale::Percent() > 137, "the captured drag has changed the live preview");
             if (escape) SetCapture(dialog);
@@ -1688,6 +1706,8 @@ void CheckForcePasteControls(MMDApp* app) {
     mdl::FrameGroup row{}; row.selected = 1;
     model->morphCount = model->facialFrameCount = 1;
     model->morphs = &morph; model->displayFrames = &row;
+    model->morphKeys = mdl::MorphKeyPoolCreate(4);
+    Check(model->morphKeys != nullptr, "allocate morph key pool for expression force paste fixture");
     mdl::MorphClipboardRecord record{}; record.value = .75f;
     const auto previousClipboard = app->MorphClipboard();
     app->MorphClipboard() = &record; app->EnglishUI() = 1;
@@ -1705,6 +1725,7 @@ void CheckForcePasteControls(MMDApp* app) {
     app->state.ctrlModifierState = previousCtrl; app->MorphClipboard() = previousClipboard;
     expectExpressionPaste = false;
     app->ModelSlot(0) = previousModel; app->SetSelectedModelSlot(previousSlot); app->CameraMode() = camera;
+    mdl::MorphKeyPoolDestroy(model->morphKeys);
     app->ClipboardCounts() = savedCounts;
     for (int lang : {0, 1, 2}) {
         app->EnglishUI() = lang; LocalizeUI(app);
@@ -1819,6 +1840,7 @@ void CheckShadowFilter(MMDApp* app) {
 }
 #include "plugins/scheduler_checks.inc"
 #include "plugins/scene_host_checks.inc"
+#include <mms/bone_motion_curve.h>
 #include "plugins/geometry_host_checks.inc"
 #include "../src/plugins/project_storage.hpp"
 #include "plugins/storage_host_checks.inc"
@@ -1867,14 +1889,25 @@ int main(int argc, char** argv) {
     const bool legacyUndoWrapOnly = argc >= 2 && std::string(argv[1]) == "--ordinary-legacy-undo-wrap-only";
     const bool pluginUndoOrderOnly = argc >= 2 && std::string(argv[1]) == "--ordinary-plugin-undo-order-only";
     const std::string mode = argc >= 2 ? argv[1] : "";
+    // The CPU packing and reuse contract can run without a D3D9 window.
+    if (argc == 2 && mode == "--viewport-bones-only") {
+        auto app = std::make_unique<MMDApp>();
+        std::memset(&app->state, 0, sizeof(app->state));
+        app->InitDefaults();
+        scheduler_checks::CheckViewportBonePreparation(app.get());
+        std::puts("PASS viewport bone preparation");
+        return 0;
+    }
     const bool layoutIntegration = mode == "--layout-integration-only";
-    const int caseArgc = layoutIntegration ? 3 : 2;
+    const bool layoutTakeover = mode == "--layout-takeover-only";
+    const int caseArgc = (layoutIntegration || layoutTakeover) ? 3 : 2;
     const bool poseReopen = mode == "--ordinary-pose-reopen-only";
     const bool rigidReplay = mode == "--ordinary-rigid-replay-only";
     const bool rigidReopen = mode == "--ordinary-rigid-reopen-only";
     const bool privateDesktopCase = poseReopen || rigidReplay || rigidReopen || geometryOnly || nativeRegistrationOnly || legacyUndoWrapOnly || pluginUndoOrderOnly ||
+        mode == "--ordinary-timeline-drag-only" || mode == "--ordinary-model-timeline-drag-only" || mode == "--ordinary-slider-pairs-only" ||
         mode == "--edit-history-only" || mode == "--global-registration-only" ||
-        mode == "--camera-interpolation-only" || layoutIntegration;
+        mode == "--camera-interpolation-only" || mode == "--scale-popup-interruption" || layoutIntegration || layoutTakeover;
     if (privateDesktopCase && argc != caseArgc) {
         constexpr char prefix[] = "--test-desktop=";
         Check(argc == caseArgc + 2 && std::string(argv[caseArgc]) == "--test-ui=isolated" &&
@@ -1883,16 +1916,16 @@ int main(int argc, char** argv) {
         const std::wstring desktop(name.begin(), name.end());
         Check(isolated_test_desktop::Start(desktop.c_str(), 0, nullptr).runHere, "host and worker on the requested non-input desktop");
         argc = caseArgc;
-    } else if (argc == 1) {
+    } else if (argc == 1 || (argc == 2 && mode == "--scheduler-only")) {
         const auto desktop = GetThreadDesktop(GetCurrentThreadId());
         BOOL receivesInput = TRUE;
         Check(GetUserObjectInformationW(desktop, UOI_IO, &receivesInput, sizeof(receivesInput), nullptr),
-              "read the default sidebar test desktop's input state");
+              "read the sidebar or scheduler test desktop's input state");
         if (!receivesInput) {
             wchar_t name[256]{};
             Check(GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), nullptr) &&
                   isolated_test_desktop::Start(name, 0, nullptr).runHere,
-                  "verify the inherited non-input desktop for the default sidebar test and its workers");
+                  "verify the inherited non-input desktop for the sidebar or scheduler test and its workers");
         }
     }
     const bool schedulerOnly=argc==2 && std::string(argv[1])=="--scheduler-only";
@@ -2109,6 +2142,7 @@ int main(int argc, char** argv) {
         using Case = edit_history_host_checks::Case;
         const std::pair<const char*, Case> ordinaryTimelineCases[] = {
             {"--ordinary-timeline-drag-only", Case::OrdinaryTimelineDrag},
+            {"--ordinary-slider-pairs-only", Case::OrdinarySliderPairs},
             {"--ordinary-model-timeline-drag-only", Case::OrdinaryModelTimelineDrag},
             {"--ordinary-cross-zero-light-only", Case::OrdinaryCrossZeroLight},
             {"--ordinary-cross-zero-environment-only", Case::OrdinaryCrossZeroEnvironment},

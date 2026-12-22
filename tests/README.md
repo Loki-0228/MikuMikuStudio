@@ -122,6 +122,7 @@ python tests/run_mme_save_pair.py --profile full --host build/cmake/tests/mme/Re
 | --- | --- |
 | `pmd_selection_render_tests.cpp`、`pmd_selection_fixtures.py` | 真实 PMD 加载与「选择」、模型、相机模式切换的贴图回读。生成器覆盖共享 toon 文件表重排、缺失 toon 回退、自定义与无 toon、背光面，并比较等价文件表的采样颜色。需 D3D9，显式运行；可放入隔离的 MME 或 MMV 插件。命令见下方「PMD 贴图选择模式回归」。 |
 | `optional_graphics_imports.py` | 检查正式 EXE 的普通与延迟导入表，防止可选 DX12、DXGI、编译器 DLL 再次成为启动依赖。只用 Python 标准库，注册 CTest。 |
+| `d3d12_skinning_signal_tests.cpp` | 私有 WARP 设备与调试层，注入蒙皮队列信号失败。检查未完成时禁止重用、跨槽旧票据、读回结果、延迟回收和适配器恢复。只拦截本进程的测试队列。启用 DX12 后运行 `d3d12_skinning_signal_checks`，标记为 hardware-manual。 |
 | `graphics_runtime_tests.cpp` | 隐藏 DX9 设备上注入可选 DLL 或入口缺失，验证 CPU 蒙皮回退、描边、Present 和像素回读。标记为 hardware-manual，需 DX9、DX12 硬件，逐场景注册 CTest。 |
 | `native_shadow_tests.cpp` | 隐藏 D3D9 设备上的原生 SM3 阴影回读，覆盖两种模式、接收面修正、斜边平滑、贴图边界与缩小采样。 |
 | `native_shadow_receiver_tests.cpp` | 独立 CPU 检查可见阴影接收范围的反投影、AA 偏移、仿射参考变换、无效输入、单角溢出及近景覆盖。固定旧拟合结果并核对远处投影物体的深度。移除对应拟合或以等效反例替代后再移除。 |
@@ -257,7 +258,7 @@ MikuMikuDance.exe <另一个新输出前缀> 1 --emm-default-off [素材PMM绝�
 
 `pmm_project_settings_tests --metadata-only` 单独检查保存兼容判定。`--pmx-boundary <新输出目录>` 使用真实 PMX 加载器核对骨骼与表情名称的 19 字节 CP932 截断、半字符边界、别名与碰撞反例，并检查 PMM `0002`／`0003` 选择及相机保存重载。两个入口均保留 ABI 的文本所有权和原有保存边界检查；后者需要 D3D9 设备。
 
-`negative_frame_tests` 是完整配置的负数关键帧核心回归：带符号解析与范围解释、负帧登记与到 0 帧的插值、独立扩展记录的捕获/载入、损坏载荷拒绝与状态清空。`negative_frame_host_tests`（完整配置）在隐藏生产窗口上运行真实注册后端、0 帧左右移动、负帧 XYZ 重置与撤销、真实 PMM 写出后重载、带符号播放端点、范围选择与复制/粘贴按钮、正负帧双向粘贴和从负帧开始播放，共 26 项检查；模型夹具只有骨骼，morph 路径由 `negative_frame_tests` 覆盖。
+`negative_frame_tests` 验证完整配置的带符号解析与范围解释、负帧登记与到 0 帧的插值、独立扩展记录的捕获和载入、损坏载荷拒绝与状态清空。`negative_frame_host_tests` 在隐藏生产窗口运行 30 项检查，覆盖真实登记、0 帧左右移动、负帧 XYZ 重置与撤销、PMM 重开、带符号播放端点、范围选择、正负帧双向复制粘贴和从负帧开始播放。夹具在本进程的共同历史中启用调整记录，核对重置只新增一次撤销且撤销后保留已登记键。产品默认设置保持原值。表情路径由 `negative_frame_tests` 覆盖。
 
 `plugin_abi_tests` 是 ABI 契约主套件：默认模式传 hello 探针目录、lifecycle DLL 与编辑探针路径，重建后 `PASS checks=44752`。过时的编号配对发布测试已删除（当前增量保存语义由 `project_save_export_tests --numbered-only` 和保留链测试覆盖）。
 

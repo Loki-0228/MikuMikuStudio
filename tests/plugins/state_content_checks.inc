@@ -12,7 +12,7 @@ struct Fixture {
     UiRegistry registry;
     UiClient owner{&registry,"example.content"}, foreign{&registry,"example.foreign"};
     UiRefreshQueue& queue = registry.Refresh();
-    RefreshClient client{&queue,owner.id};
+    RefreshClient client{&queue, owner.id, &owner};
     MmsUiApiV1 ui = registry.Api(owner);
     MmsUiRefreshApiV1 refresh = queue.Api(client);
     MmsUiRefreshStateContentApiV1 content = registry.StateContentApi(owner);

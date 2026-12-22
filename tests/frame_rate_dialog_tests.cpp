@@ -39,8 +39,7 @@
 //     lifted, the last change and the trailing note are present, and Copy report
 //     copies exactly that complete text.  Only the backend's own budget may omit
 //     entries, and its count is printed instead of silently dropping details,
-//   * Copy report: the report text reaches the clipboard (the original clipboard
-//     text is restored afterwards).
+//   * Copy report sends the whole report to a process-local clipboard.
 //
 // WM_PRINT limits, as everywhere in this port: edit and combo controls can print
 // incompletely while hidden, so the layout checks use control rectangles and
@@ -62,6 +61,8 @@
 
 namespace frc = mikumikustudio::frame_rate_correction;
 using mikumikustudio::MMDApp;
+
+std::wstring TakeCopiedReport(HWND owner);
 
 // ---------------------------------------------------------------------------
 // Stub backend.
@@ -703,47 +704,6 @@ std::wstring g_reportAtSaveAs;
 
 void HookOnSaveAs() { g_reportAtSaveAs = Text(g_hookReport); }
 
-// Reads the current clipboard text, empty when it holds no text.
-std::wstring ClipboardText(bool& readable) {
-    readable = false;
-    if (!OpenClipboard(nullptr)) return std::wstring();
-    std::wstring text;
-    if (HANDLE handle = GetClipboardData(CF_UNICODETEXT); handle != nullptr) {
-        if (const auto* data =
-                static_cast<const wchar_t*>(GlobalLock(handle));
-            data != nullptr) {
-            text = data;
-            GlobalUnlock(handle);
-        }
-        readable = true;
-    } else {
-        readable = true;  // readable, just not text
-    }
-    CloseClipboard();
-    return text;
-}
-
-bool PutClipboardText(const std::wstring& text) {
-    if (!OpenClipboard(nullptr)) return false;
-    bool ok = false;
-    if (EmptyClipboard()) {
-        const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if (memory != nullptr) {
-            if (void* target = GlobalLock(memory); target != nullptr) {
-                std::memcpy(target, text.c_str(), bytes);
-                GlobalUnlock(memory);
-                ok = SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
-                if (!ok) GlobalFree(memory);
-            } else {
-                GlobalFree(memory);
-            }
-        }
-    }
-    CloseClipboard();
-    return ok;
-}
-
 void CheckBackendBehaviour(HWND dialog, HWND owner, MMDApp& app) {
     // What the stub reports.  The detail list is as long as the counts claim,
     // with one ASCII and one non-ASCII channel name.
@@ -1023,25 +983,15 @@ void CheckBackendBehaviour(HWND dialog, HWND owner, MMDApp& app) {
     frc::g_report.detailsTruncated = false;
     frc::g_report.omittedDetailCount = 0;
 
-    // Copy report reaches the clipboard; the original text is put back.
-    bool clipboardReadable = false;
-    const std::wstring savedClipboard = ClipboardText(clipboardReadable);
     const std::wstring reportText = Text(report);
     ClickButton(dialog, copy);
-    bool verifyReadable = false;
-    const std::wstring copiedClipboard = ClipboardText(verifyReadable);
-    if (clipboardReadable && verifyReadable) {
-        Check(copiedClipboard == reportText,
-              "Copy report puts the whole report on the clipboard");
-        Check(copiedClipboard.find(L"Save As result") != std::wstring::npos,
-              "the copied report includes the end of the list");
-        Check(copiedClipboard.find(longChannel) != std::wstring::npos,
-              "the copied report keeps the long channel whole");
-    } else {
-        Note(L"clipboard unavailable; the Copy report content check was skipped");
-    }
-    if (clipboardReadable) Check(PutClipboardText(savedClipboard),
-                                 "the original clipboard text is restored");
+    const std::wstring copiedClipboard = TakeCopiedReport(dialog);
+    Check(copiedClipboard == reportText,
+          "Copy report puts the whole report on the clipboard");
+    Check(copiedClipboard.find(L"Save As result") != std::wstring::npos,
+          "the copied report includes the end of the list");
+    Check(copiedClipboard.find(longChannel) != std::wstring::npos,
+          "the copied report keeps the long channel whole");
 
     // A genuinely large report: the text is built before Apply, so the whole
     // list reaches the area and the Save As request still happens.

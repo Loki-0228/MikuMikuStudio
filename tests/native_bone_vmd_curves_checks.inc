@@ -91,6 +91,20 @@ void BoneVmdCurveParity(){
         const auto before=RegistrationKeys(f.first);const auto scale=bone_scale::AuthoringState::Capture(f.first.raw());auto author=bone_curve::AuthoringState::Capture(f.first.raw());
         auto change=f.Plan(source);Check(change&&f.first.Digest()==digest&&bone_scale::AuthoringState::Capture(f.first.raw()).Equals(scale)&&
             bone_curve::AuthoringState::Capture(f.first.raw())->Equals(*author),"bone author decoding planning and growth leave live state untouched");f.Oracle(source);f.Commit(change);
+        for(const auto& imported:imports){
+            const auto* pool=f.first.m->boneKeys;
+            const auto root=imported.first;
+            Check(pool[root].allocated==(offset==0?1:0),
+                "applying an author tail to the same frames keeps the standard import's zero-key selection");
+            auto slot=pool[root].next;
+            for(unsigned frame:{offset,offset+10,offset+20}){
+                if(!frame)continue;
+                Check(slot&&slot<mdl::BoneKeyCapacity(pool)&&pool[slot].frame==frame&&pool[slot].allocated==1,
+                      "all explicitly imported nonzero frames remain selected");
+                slot=pool[slot].next;
+            }
+            Check(!slot,"the author tail adds no other frames");
+        }
         Check(SameRegistrationKeys(f.first,RegistrationKeys(f.second))&&f.first.m->searchCursor==f.second.m->searchCursor&&f.first.m->maxFrame==f.second.m->maxFrame,
             "bone VMD first publication matches legacy native bytes selection maximum and search cursor");
         for(unsigned slot=0;slot<32;++slot)Check(bone_scale::Key(f.first.raw(),int(slot))==bone_scale::Key(f.second.raw(),int(slot))&&

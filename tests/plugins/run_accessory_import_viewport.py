@@ -17,6 +17,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from private_ui_desktop import gui_test_host, private_desktop
 
 
+def check_scene_timing(trace):
+    records = {'frame': {}, 'stages': {}, 'scene': {}}
+    for kind, fields in re.findall(r'dx12-gpu-(frame|stages|scene) ([^\r\n]+)', trace):
+        row = dict(re.findall(r'(\w+)=([^\s]+)', fields))
+        serial = int(row['serial'])
+        if serial in records[kind]:
+            raise AssertionError(('duplicate GPU record', kind, serial))
+        records[kind][serial] = row
+    frames = records['frame']
+    if not frames or any(rows.keys() != frames.keys() for rows in records.values()):
+        raise AssertionError('unpaired frame, stages or scene timestamps')
+    empty = 0
+    for serial, frame in frames.items():
+        stages = records['stages'][serial]
+        scene = records['scene'][serial]
+        for group, total, names in (
+                (scene, stages['scene_ms'], 'targets layers preprocess projected opaque transparent edges resolve finish'),
+                (stages, frame['render_ms'], 'geometry shadow scene viewport post hud')):
+            parts = [float(group[name+'_ms']) for name in names.split()]
+            # Each field, including the aggregate, is rounded to 0.0001 ms.
+            if not (min(parts) >= 0 and abs(sum(parts)-float(total)) < 0.0006):
+                raise AssertionError(('inconsistent GPU timing', serial, group, total))
+        if int(frame['vertices']) == 0:
+            empty += 1
+            if float(frame['skin_ms']) or float(frame['submit_gap_ms']):
+                raise AssertionError(('unexpected skinning on empty scene', serial))
+    if not 0 < empty < len(frames):
+        raise AssertionError('expected both empty and populated scene timings')
+    return {'frames': len(frames), 'empty': empty}
+
+
 def run(install, out):
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='accessory-import-', dir=out))
@@ -31,7 +62,7 @@ def run(install, out):
     invalid = work / 'invalid.vac'
     invalid.write_text('Missing mesh\nnot-present.x\n1\n0,0,0\n0,0,0\n', encoding='ascii')
     trace = work / 'mms.trace'
-    env = dict(isolated_env(work), MIKUMIKUSTUDIO_TRACE_FILE=str(trace), MMS_DX12_GPU_TIMING='1',
+    env = dict(isolated_env(work), MIKUMIKUSTUDIO_TRACE_FILE=str(trace), MMS_DX12_GPU_TIMING='3',
                MMS_TEST_DISABLE_IME='1')
     report = {'host': digest(exe), 'steps': [], 'passed': False}
 
@@ -102,6 +133,7 @@ def run(install, out):
                     pass
             if report.get('exit') != 0:
                 raise RuntimeError('MMS did not exit normally')
+            report['timing'] = check_scene_timing(log())
             report['passed'] = True
     except Exception as error:
         report['error'] = str(error)

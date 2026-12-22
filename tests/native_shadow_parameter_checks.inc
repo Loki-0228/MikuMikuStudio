@@ -118,6 +118,17 @@ void ShadowParameterOrdinaryChecks() {
     f.app->CameraMode() = 1;
     const float beforeDist = f.app->ShadowDistance();
     const int beforeMode = f.app->SelfShadowMode();
+    using Mode = plugins::SharedHistory::RecordingMode;
+    Check(history->Configure(Mode::ExplicitOnly, 32, 256ull * 1024 * 1024) == MMS_OK,
+        "configure explicit shadow commits independently of saved history preferences");
+    f.Mode(2);
+    Check(f.app->SelfShadowMode() == 2 && !history->UndoCount(),
+        "ordinary shadow mode changes live without history in explicit-only mode");
+    f.Mode(beforeMode);
+    Check(f.app->SelfShadowMode() == beforeMode && !history->UndoCount(),
+        "explicit-only return to the original mode does not record an adjustment");
+    Check(history->SetMode(Mode::AllOperations) == MMS_OK,
+        "record shadow adjustments with capacity for both undo steps");
     f.Mode(2);
     Check(f.app->SelfShadowMode() == 2 && history->UndoCount() == 1 &&
         history->NextKind(false) == plugins::HistoryKind::Global,

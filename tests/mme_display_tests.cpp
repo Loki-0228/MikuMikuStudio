@@ -1098,9 +1098,10 @@ void RunNativeAaIdleSequence(MMDApp* app) {
 void RunNativeShadowFilterIdle(MMDApp* app) {
     const HWND checkbox = GetDlgItem(app->MainWindow(), panel::kShadowFilterCheckbox);
     Check(checkbox && IsWindowEnabled(checkbox), "production enhanced shadow filter checkbox is enabled");
-    Check(app->ShadowMode() > 0 && !app->ShadowFilterEnhanced() &&
-          SendMessageW(checkbox, BM_GETCHECK, 0, 0) == BST_UNCHECKED,
-          "native self shadow starts with enhanced filtering off");
+    const bool initialFilter = app->ShadowFilterEnhanced();
+    Check(app->ShadowMode() > 0 &&
+          SendMessageW(checkbox, BM_GETCHECK, 0, 0) == (initialFilter ? BST_CHECKED : BST_UNCHECKED),
+          "native self-shadow checkbox reflects the startup filter preference");
     // A cold first draw can exceed the normal quiet observation interval.
     // Start the click test only after the production startup gate drains.
     const auto beforeStartup = app->frameRate.presentedFrames;
@@ -1111,11 +1112,11 @@ void RunNativeShadowFilterIdle(MMDApp* app) {
                    GetTickCount64() - startup.lastPresentMs >= kNativeAaIdleQuietMs;
         }, startup) && !startup.leftHidden && !startup.becameActive,
         "native viewport finishes its real startup presents before the first filter click");
-    ObserveNativeAaIdleStability(app, "shadow-filter-initial-off");
+    ObserveNativeAaIdleStability(app, initialFilter ? "shadow-filter-initial-on" : "shadow-filter-initial-off");
     const auto initial = shadow_filter::ReadNativeSamplingState(app);
-    Check(initial.texture && !initial.enhanced, "initial native receiver uses ordinary shadow sampling");
+    Check(initial.texture && initial.enhanced == initialFilter, "initial native sampling matches the checkbox");
 
-    for (const bool enabled : {true, false}) {
+    for (const bool enabled : {!initialFilter, initialFilter}) {
         const auto before = app->frameRate.presentedFrames;
         const char* stage = enabled ? "shadow-filter-enable" : "shadow-filter-disable";
         SendMessageW(checkbox, BM_CLICK, 0, 0);

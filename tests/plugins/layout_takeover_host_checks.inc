@@ -103,7 +103,7 @@ struct Fixture {
             sessions.queryCapabilities&&sessions.queryTarget&&sessions.begin&&sessions.apply&&sessions.query&&sessions.queryClaim&&
             sessions.rollback&&sessions.commit&&sessions.release,"negotiated public layout session table is complete");
         MmsUiLayoutSessionCapsV1 caps{};caps.h=Header<MmsUiLayoutSessionCapsV1>();
-        Check(sessions.queryCapabilities(sessions.context,&caps)==MMS_OK&&caps.fields==7&&caps.mounts==15&&caps.maxTargets&&
+        Check(sessions.queryCapabilities(sessions.context,&caps)==MMS_OK&&caps.fields==15&&caps.mounts==31&&caps.maxTargets&&
             caps.maxSessionsPerPlugin&&caps.maxSessionsGlobal&&!caps.reserved,"public capabilities expose supported fields and native mounts");
         uint32_t steps=0;Check(roundtrip(&steps)==MMS_OK&&steps==255,"DLL itself completes public begin apply query claim rollback and release");
         std::puts("PASS loaded DLL public layout session roundtrip steps=255");
@@ -111,8 +111,8 @@ struct Fixture {
             "loaded DLL SDK negotiates begins queries applies and closes the real public session");
         std::puts("PASS loaded DLL SDK layout session roundtrip steps=127");
         const auto workspaceVersion=reinterpret_cast<MmsResult(MMS_CALL*)()>(GetProcAddress(module,"ProbeLayoutWorkspaceVersion"));
-        Check(workspaceVersion&&workspaceVersion()==MMS_OK,"loaded DLL negotiates workspace 1.1 SDK and retains same 1.0 owner context");
-        std::puts("PASS loaded DLL SDK workspace layout version=1.1");
+        Check(workspaceVersion&&workspaceVersion()==MMS_OK,"loaded DLL negotiates workspace and parent fields in the complete 1.0 table");
+        std::puts("PASS loaded DLL SDK workspace layout version=1.0");
         using ParentObserver=MmsResult(MMS_CALL*)(void*,uint32_t,MmsHandle,MmsHandle,MmsHandle);
         const auto setParentObserver=reinterpret_cast<void(MMS_CALL*)(ParentObserver,void*)>(GetProcAddress(module,"ProbeSetLayoutParentObserver"));
         const auto parentRoundtrip=reinterpret_cast<MmsResult(MMS_CALL*)(uint32_t*)>(GetProcAddress(module,"ProbeLayoutParentRoundtrip"));
@@ -147,12 +147,12 @@ struct Fixture {
         },&parentState);
         struct ClearParentObserver{decltype(setParentObserver) clear;~ClearParentObserver(){clear(nullptr,nullptr);}} clearParentObserver{setParentObserver};
         steps=0;Check(parentRoundtrip(&steps)==MMS_OK&&steps==31&&parentState.phase==9,
-            "real DLL completes strict 1.2 negotiation C history roundtrip and SDK ownership on the same native object");
+            "real DLL completes strict 1.0 negotiation C history roundtrip and SDK ownership on the same native object");
         setParentObserver(nullptr,nullptr);Settle(app);
         Check(!registry.elements.count(owner->id+".parent.button")&&!registry.elements.count(owner->id+".parent.group.a")&&
             !registry.elements.count(owner->id+".parent.group.b")&&!IsWindow(parentState.window),
             "DLL parent roundtrip explicitly removes all its temporary registered objects and native button");
-        std::puts("PASS loaded DLL layout parent session version=1.2");
+        std::puts("PASS loaded DLL layout parent session version=1.0");
         const std::string commandId=owner->id+".takeover.command";
         MmsCommandDescV1 desc{};desc.info.h=Header<MmsCommandDescV1>();
         desc.info.id=Text(commandId);desc.info.ownerPlugin=Text(owner->id);desc.info.label=Text(commandId);
@@ -331,6 +331,41 @@ static void ExplicitLayoutFailureChecks(Fixture& f){
     baseline.Equal(f);f.ClosePreview(preview);for(unsigned i=0;i<4;++i)f.Unlocked(i);
     std::puts("PASS actual layout refresh followed by explicit-entry failure and recovery");
 }
+static void CrossMountTakeover(Fixture& f){
+    const auto groupId=f.owner->id+".takeover.destination";
+    MmsUiElementV1 group{};group.h=Header<MmsUiElementV1>();group.id=Text(groupId);group.ownerPlugin=Text(f.owner->id);
+    const std::string parent="mms.properties.main.extensions";
+    group.parentId=Text(parent);group.kind=MMS_UI_GROUP;group.capabilities=MMS_UI_CONTAINER|MMS_UI_LAYOUT|MMS_UI_RESIZE;
+    MmsHandle destination=0;
+    Check(f.api.registerElement(f.api.context,&group,&destination)==MMS_OK,"register a destination group in properties");
+    Settle(f.app);
+    const Geometry baseline(f);
+    const HWND toolbar=GetParent(f.windows[0]),properties=GetParent(f.windows[1]);
+    Check(toolbar&&properties&&toolbar!=properties,"the property strip and toolbar are independent mount windows");
+    const MmsUiLayoutSessionTargetV1 target{Header<MmsUiLayoutSessionTargetV1>(),f.buttons[0],MMS_LAYOUT_SESSION_PARENT,0,destination};
+    const MmsUiLayoutSessionValueV1 value{Header<MmsUiLayoutSessionValueV1>(),f.buttons[0],MMS_LAYOUT_SESSION_PARENT,0,0,0,0,0,destination};
+    const auto& api=f.sessions;
+    MmsHandle h=0;
+    Check(api.begin(api.context,{&target,1,sizeof(target),1},&h)==MMS_OK&&h&&
+          api.apply(api.context,h,f.Query(h).revision,{&value,1,sizeof(value),1})==MMS_OK,"apply public cross-mount preview");
+    Settle(f.app);
+    RECT actual{};
+    Check(GetParent(f.windows[0])==properties&&GetWindowRect(f.windows[0],&actual)&&
+          !EqualRect(&baseline.buttons[0],&actual)&&(GetWindowLongPtrW(f.windows[0],GWL_STYLE)&WS_VISIBLE),
+          "move the same mounted button from toolbar into the property strip");
+    int x=0,y=0;Begin(f,true,x,y);
+    const auto info=f.Query(h);
+    Check(info.state==MMS_LAYOUT_SESSION_REVOKED&&info.reasons==MMS_LAYOUT_SESSION_HOST_INTERACTION&&
+          GetParent(f.windows[0])==toolbar,"destination divider restores the original native button");
+    baseline.Equal(f);
+    MmsHandle refused=99;
+    Check(api.begin(api.context,{&target,1,sizeof(target),1},&refused)==MMS_E_BUSY&&refused==99,
+          "cannot move into the property strip during its native gesture");
+    End(f,WM_CANCELMODE,x,y);f.ClosePreview(h);
+    Check(f.api.unregisterItem(f.api.context,destination)==MMS_OK,"retire destination group");
+    Settle(f.app);
+    std::puts("PASS actual cross-mount layout takeover");
+}
 static void Run(MMDApp* app,bool bound){
     if(bound){plugins::Shutdown();Check(plugins::InitializeHistoryTestRuntime(app),"bind actual shared history for takeover");
         Check(plugins::NativeHistory(app)->SetMode(SharedHistory::RecordingMode::AllOperations)==MMS_OK,"all-operation history mode");}
@@ -347,6 +382,7 @@ static void Run(MMDApp* app,bool bound){
     uint64_t revision=0;Check(history->Revision(revision)==MMS_OK,"read initial common history revision");
     const auto settings=layout_refresh_host_checks::Settings();const auto preferences=f.registry.ExportPreferences();
     const int frame=app->CurrentFrame(),dirty=app->SceneModified();
+    CrossMountTakeover(f);
     for(bool bottom:{false,true})for(UINT ending:{WM_LBUTTONUP,WM_CANCELMODE,WM_CAPTURECHANGED,WM_KEYDOWN}){
         Settle(app);const Geometry baseline(f);const int width=app->SidebarWidth(),extra=app->bottomPanelSizing.extra[1];const float ratio=app->SidebarRatio();
         int effectiveExtra=0;for(const auto& span:BottomPanelSpans(app))if(span.id==1)effectiveExtra=span.extra;

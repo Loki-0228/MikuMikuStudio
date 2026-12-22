@@ -1,4 +1,4 @@
-// Evaluation 1.1: selected bone/morph channels share one immutable source.
+// Selected bone and morph channels share one immutable source.
 #include "evaluation_store.hpp"
 #include <array>
 #include <atomic>
@@ -31,6 +31,7 @@ static unsigned checks = 0;
 static constexpr uint32_t bones = MMS_EVALUATION_CAP_BONE_CHANNELS;
 static constexpr uint32_t morphs = MMS_EVALUATION_CAP_MORPH_WEIGHTS;
 static constexpr uint32_t both = bones | morphs;
+static constexpr uint32_t morphKinds = MMS_MORPH_IMPULSE + 1;
 static constexpr uint64_t MiB = 1024ull * 1024;
 static constexpr MmsHandle sentinel = 0x123456789abcdef0ull;
 static constexpr MmsObjectRef object{{100, 21}, 7};
@@ -59,7 +60,7 @@ static std::shared_ptr<EvaluationData> Data(const MmsEvaluationSourceQueryV1& qu
         data->sample = [origin](uint32_t index, double frame, auto& out) { out = BoneValue(origin, index, frame); return MMS_OK; };
     }
     if (channels & morphs) {
-        for (uint32_t i = 0; i < 9; ++i)
+        for (uint32_t i = 0; i < morphKinds; ++i)
             data->morphs.push_back({Header<MmsEvaluationMorphV1>(), MorphId(i), i,
                 ((i % 5) << MMS_MORPH_PANEL_SHIFT) | ((i % 2) ? 0u : MMS_MORPH_BASE)});
         data->sampleMorph = [origin](uint32_t index, double frame, auto& out) { out = MorphValue(origin, index, frame); return MMS_OK; };
@@ -96,7 +97,7 @@ static void ChannelSelectionAndLegacyPrefix() {
     for (uint32_t mask : {bones, morphs, both}) {
         expectedMask = mask; const auto source = Create(api, mask); const auto info = Describe(api, source);
         CHECK(Same(info.object, object) && info.flags == mask && info.boneCount == ((mask & bones) ? 1u : 0u));
-        CHECK(info.morphCount == ((mask & morphs) ? 9u : 0u) && info.hostRevision == 39 && info.captureId && info.retainedBytes >= 8192);
+        CHECK(info.morphCount == ((mask & morphs) ? morphKinds : 0u) && info.hostRevision == 39 && info.captureId && info.retainedBytes >= 8192);
         // The old entry writes exactly the old 64-byte structure, even on a
         // mixed source. Its existing fields keep their original offsets.
         struct Guard { MmsEvaluationSourceInfoV1 info; std::array<unsigned char, 24> tail; } guarded;
@@ -114,7 +115,7 @@ static void ChannelSelectionAndLegacyPrefix() {
             CHECK(api.boneAt(api.context, source, 0, &bone) == MMS_E_UNSUPPORTED && Unchanged(bone));
             CHECK(api.sampleBone(api.context, source, boneId, {0, 1}, &pose) == MMS_E_UNSUPPORTED && Unchanged(pose));
         }
-        for (uint32_t i = 0; i < ((mask & morphs) ? 9u : 1u); ++i) {
+        for (uint32_t i = 0; i < ((mask & morphs) ? morphKinds : 1u); ++i) {
             auto morph = Poison<MmsEvaluationMorphV1>(); auto weight = Poison<MmsMorphWeightV1>();
             if (mask & morphs) {
                 CHECK(api.morphAt(api.context, source, i, &morph) == MMS_OK && HeaderOk(morph) && sizeof(morph) == 32);
@@ -201,7 +202,7 @@ static void InvalidInputsAndOwnership() {
     MmsHandle retained = sentinel;
     CHECK(other.retain(other.context, source, &retained) == MMS_E_NOT_FOUND && retained == sentinel);
     CHECK(other.release(other.context, source) == MMS_E_NOT_FOUND);
-    CHECK(api.morphAt(api.context, source, 9, &morph) == MMS_E_NOT_FOUND && Unchanged(morph));
+    CHECK(api.morphAt(api.context, source, morphKinds, &morph) == MMS_E_NOT_FOUND && Unchanged(morph));
     CHECK(api.morphAt(api.context, source, UINT32_MAX, &morph) == MMS_E_NOT_FOUND && Unchanged(morph));
     for (MmsId bad : {MmsId{}, boneId, MmsId{999, 21}})
         CHECK(api.sampleMorph(api.context, source, bad, {0, 1}, &weight) == MMS_E_NOT_FOUND && Unchanged(weight));
@@ -229,7 +230,7 @@ static void MalformedCapturedData() {
         case 6: --data->morphs[0].h.size; break;
         case 7: data->morphs[0].h.major = 2; break;
         case 8: data->morphs[0].h.minor = 1; break;
-        case 9: data->morphs[0].kind = 9; break;
+        case 9: data->morphs[0].kind = morphKinds; break;
         case 10: data->morphs[0].flags = 2; break;
         case 11: data->morphs[0].flags = 5 << MMS_MORPH_PANEL_SHIFT; break;
         case 12: data->morphs[0].flags = 0x80000000u; break;
@@ -297,7 +298,7 @@ static void SharedBudgetAndAllocationFailures() {
     EvaluationStore store(EvaluationStore::CaptureChannels([&](const auto& query, uint32_t mask, uint64_t, auto& out) { out = Data(query, mask, reported); return MMS_OK; }));
     EvaluationStore::Client a, b, c; const auto api = Bind(store, a), other = Bind(store, b), third = Bind(store, c);
     const auto initial = Create(api); const auto info = Describe(api, initial);
-    CHECK(info.flags == both && info.boneCount == 1 && info.morphCount == 9 && info.retainedBytes >= reported);
+    CHECK(info.flags == both && info.boneCount == 1 && info.morphCount == morphKinds && info.retainedBytes >= reported);
     const auto overhead = info.retainedBytes - reported; CHECK(api.release(api.context, initial) == MMS_OK);
     auto query = Query(info.retainedBytes - 1); MmsHandle refused = sentinel;
     CHECK(api.createSourceChannels(api.context, &query, both, &refused) == MMS_E_MEMORY && refused == sentinel && !store.HasLeases(a));
@@ -323,7 +324,7 @@ static void SharedBudgetAndAllocationFailures() {
         MmsHandle source = sentinel; failAfter = limit;
         const auto result = api.createSourceChannels(api.context, &query, both, &source); failAfter = -1;
         if (result == MMS_OK) {
-            const auto completed = Describe(api, source); CHECK(completed.flags == both && completed.boneCount == 1 && completed.morphCount == 9);
+            const auto completed = Describe(api, source); CHECK(completed.flags == both && completed.boneCount == 1 && completed.morphCount == morphKinds);
             CHECK(api.release(api.context, source) == MMS_OK); success = true; break;
         }
         CHECK(result == MMS_E_MEMORY && source == sentinel && a.bytes == 0 && a.active == 0 && a.handles == 0 && !store.HasLeases(a)); ++failures;

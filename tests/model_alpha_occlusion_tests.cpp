@@ -94,6 +94,7 @@
 
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
+#include "embedded_model_effect.hpp"
 #include "mikumikustudio/d3dx_effect.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_alpha_pass.hpp"
@@ -3789,12 +3790,8 @@ int main(int argc, char** argv) {
             resource != 118)
             continue;
         if (resource != 0) {
-            void* errors = nullptr;
-            const HRESULT hr = api.createEffectFromResA(device, nullptr,
-                MAKEINTRESOURCEA(resource), nullptr, nullptr, 0, nullptr,
-                reinterpret_cast<void**>(&renderer->effect), &errors);
-            if (errors) reinterpret_cast<IUnknown*>(errors)->Release();
-            Check(SUCCEEDED(hr) && renderer->effect, "compile embedded model effect");
+            const HRESULT hr = test::LoadModelEffect(device, resource, reinterpret_cast<void**>(&renderer->effect));
+            Check(SUCCEEDED(hr) && renderer->effect, "load embedded model effect");
             renderer->shaderModel3 = resource == 118;
             renderer->hdrTexture = toonTexture;
         }

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <limits>
 
@@ -54,6 +55,7 @@ void CaptureDialog(HWND dialog, int language, const char* state) {
     Check(GetDIBits(dc,bitmap,0,height,pixels.data(),&info,DIB_RGB_COLORS)!=0,"dialog paint readback");
     BITMAPFILEHEADER file{};file.bfType=0x4d42;file.bfOffBits=sizeof(file)+sizeof(BITMAPINFOHEADER);
     file.bfSize=file.bfOffBits+DWORD(pixels.size());
+    std::filesystem::create_directories("build/tests");
     char path[200]{};sprintf_s(path,"build/tests/viewport-scale-ui-%d-%s.bmp",language,state);
     FILE* out=nullptr;fopen_s(&out,path,"wb");Check(out!=nullptr,"save dialog capture");
     fwrite(&file,sizeof(file),1,out);fwrite(&info.bmiHeader,sizeof(info.bmiHeader),1,out);fwrite(pixels.data(),pixels.size(),1,out);fclose(out);
@@ -127,6 +129,10 @@ void UiTests(MMDApp* app) {
         SendMessageW(dialog, WM_HSCROLL, TB_THUMBPOSITION, reinterpret_cast<LPARAM>(GetDlgItem(dialog, scale::Slider)));
         SendMessageW(dialog, WM_HSCROLL, TB_ENDTRACK, reinterpret_cast<LPARAM>(GetDlgItem(dialog, scale::Slider)));
         Check(app->viewportRender.percent == 50, "release commits");
+        SendDlgItemMessageW(dialog, scale::Slider, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+        Check(app->viewportRender.percent == 50 && Text(dialog, scale::Percent) == L"50" &&
+              SendDlgItemMessageW(dialog, scale::Slider, TBM_GETPOS, 0, 0) == 50,
+              "wheel cannot change render resolution");
         SetDlgItemTextW(dialog, scale::Percent, L"12.5");
         SendMessageW(dialog, WM_COMMAND, scale::Apply, 0);
         Check(app->viewportRender.percent == 12.5, "manual value below slider minimum applied");

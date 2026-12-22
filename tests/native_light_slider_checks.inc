@@ -27,7 +27,7 @@ void LightSliderParityChecks(){
             SendMessageW(oracle.Slider(field),TBM_SETPOS,TRUE,tick);
             const auto pos=SendMessageW(oracle.Slider(field),TBM_GETPOS,0,0);
             oracle.app->LightDirection()[field-3]=float(double(pos)/100.0);
-            char text[64]{};std::snprintf(text,sizeof(text),"%+3.1f",double(oracle.app->LightDirection()[field-3]));
+            char text[64]{};std::snprintf(text,sizeof(text),"%+.2f",double(pos)/100.);
             SetWindowTextA(oracle.Field(field),text);
         }
         const auto expected=LightTextPose(*oracle.app);
@@ -37,7 +37,7 @@ void LightSliderParityChecks(){
         Check(SendMessageW(f.Slider(field),TBM_GETPOS,0,0)==SendMessageW(oracle.Slider(field),TBM_GETPOS,0,0),
             "live light direction retains its original integer tick despite float roundtrip");
         char actual[64]{},legacy[64]{};GetWindowTextA(f.Field(field),actual,sizeof(actual));GetWindowTextA(oracle.Field(field),legacy,sizeof(legacy));
-        Check(std::strcmp(actual,legacy)==0,"light slider readout retains legacy RGB integer and signed direction precision");
+        Check(std::strcmp(actual,legacy)==0,"light slider shows RGB integers and every signed direction tick");
         for(unsigned code:{unsigned(TB_LINEUP),unsigned(TB_PAGEUP),unsigned(TB_THUMBPOSITION),unsigned(TB_ENDTRACK)}){
             f.app->SceneModified()=f.app->RecordedFrameCountByte1()=0;f.Scroll(field,tick,code);
             Check(f.history.UndoCount()==1&&!f.app->SceneModified()&&!f.app->RecordedFrameCountByte1(),

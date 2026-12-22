@@ -3,6 +3,7 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/gpu_model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,10 +16,68 @@ void Check(bool ok, const char* message) {
     if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
 }
 void Near(float actual, float expected, const char* message) {
-    if (std::abs(actual - expected) > 1e-7f) {
+    if (!std::isfinite(actual) || std::abs(actual - expected) > 1e-7f) {
         std::fprintf(stderr, "%s: actual=%.9g expected=%.9g\n", message, actual, expected);
         std::exit(1);
     }
+}
+
+void CheckCapturedViews(MMDApp& app, unsigned char* model, const float identity[16]) {
+    auto& record = *mdl::Mdl(model);
+    record.boneCount = 2;
+    record.edgeScale = .25f;
+    GpuOutlineAnchor anchor;
+    const GpuOutlineView a{3.f, 0.f, -12.f, 30.f};
+    const GpuOutlineView b{3.f, 4.f, 0.f, 60.f};
+    const GpuOutlineView ortho{99.f, 50.f, -20.f, 60.f, true};
+    float rotated[16]{};
+    rotated[1] = 2.f;
+    rotated[4] = -1.f;
+    rotated[10] = rotated[15] = 1.f;
+    rotated[12] = 4.f;
+    rotated[13] = -12.f;
+    {
+        display_preview::State preview;
+        preview.model = &record;
+        preview.visible = 1;
+        preview.bones.assign(record.boneTable, record.boneTable + 2);
+        auto& bone = preview.bones[1];
+        bone.position[0] = 1.f;
+        bone.position[1] = 2.f;
+        bone.matInit[0] = 2.f;
+        bone.matInit[5] = 3.f;
+        bone.matInit[12] = 4.f;
+        bone.matInit[13] = -2.f;
+        struct RestorePreview {
+            const display_preview::State* previous = display_preview::drawing;
+            ~RestorePreview() { display_preview::drawing = previous; }
+        } restore;
+        display_preview::drawing = &preview;
+        anchor = GpuOutlineAnchor::Capture(model);
+        const auto compare = [&](const float world[16], const GpuOutlineView& camera) {
+            app.ViewOffsetX() = camera.offsetX;
+            app.ViewOffsetY() = camera.offsetY;
+            app.CameraDistance() = camera.distance;
+            app.CameraFov() = camera.fovDegrees;
+            app.CameraPerspective() = camera.orthographic;
+            GpuModelInput input;
+            Check(PrepareGpuModelInput(&app, model, world, input, false), "pack display-pose material");
+            Check(anchor.Distance(world, camera) == input.materials[0].edgeDistance,
+                  "independent camera matches the single-camera batched distance");
+        };
+        compare(identity, a);
+        compare(rotated, b);
+        if (!build_profile::original) compare(identity, ortho);
+    }
+    // The posed point (6, 4, 0) maps to the origin in the second view.
+    // Neither the editor's current camera nor its current scale may leak in.
+    record.edgeScale = 0.f;
+    app.CameraFov() = 10.f;
+    Near(anchor.Distance(rotated, b), .00208125f, "second camera distance 5 after preview release");
+    Near(anchor.Distance(identity, a), .00277875f, "first camera distance 13 after a camera switch");
+    Near(anchor.Distance(rotated, ortho), .008325f, "orthographic width ignores pan and rotation");
+    Near(anchor.Distance(identity, ortho), .008325f, "orthographic width uses absolute camera distance");
+    Near(anchor.Distance(rotated, b), .00208125f, "repeat camera independent of read order");
 }
 }
 
@@ -67,6 +126,7 @@ int main() {
     for (bool isPmx : {false, true}) {
         model->physicsMode = isPmx ? 2 : 0;
         model->boneCount = 1;
+        pmd.position[1] = pmx.position[1] = 0;
         bones[0].position[1] = 0;
         auto verify = [&](float* world, float expected, bool enabled = true) {
             GpuModelInput input;
@@ -87,6 +147,9 @@ int main() {
         app->ViewOffsetX() = app->ViewOffsetY() = 0;
         verify(identity, .00171f);
         float shifted[16]; std::memcpy(shifted, identity, sizeof shifted);
+        // Move the sampled vertex with the camera target and the bone.
+        // Perspective extrusion uses the vertex's own distance to the eye.
+        pmd.position[1] = pmx.position[1] = 16;
         app->CameraPositionY() = bones[0].position[1] = 16;
         shifted[13] = -16;
         verify(shifted, .00171f);
@@ -114,8 +177,8 @@ int main() {
     }
     // Animate the material on the same PMX, with its body and bone pose fixed.
     // Both renderers must consume the new edge size and color on this frame.
-    app->antialiasing.outlineHull = antialias::OutlineHull::Silhouette;
-    model->boneCount = 1; bones[0].position[1] = 0; app->CameraDistance() = -2;
+    app->antialiasing.silhouetteHullEnabled = true;
+    model->boneCount = 1; bones[0].position[1] = pmx.position[1] = 0; app->CameraDistance() = -2;
     mdl::MaterialMorphPool base{}, add{}, mul{};
     base.channels.edgeSize = 3;
     base.channels.edgeColor[0] = 1; base.channels.edgeColor[2] = .5f; base.channels.edgeColor[3] = .25f;
@@ -147,7 +210,11 @@ int main() {
     pose(1, false, 0x7f007fff);
     pose(1, true, 0xff007fff);
     pose(0, false, 0x3fff007f);
+    for (bool isPmx : {false, true}) {
+        model->physicsMode = isPmx ? 2 : 0;
+        CheckCapturedViews(*app, bytes, identity);
+    }
     mainBuffer->Release(); edgeBuffer->Release(); device->Release(); d3d->Release();
     DestroyWindow(window);
-    std::puts("PASS PMD/PMX outline camera space, width controls and GPU inputs");
+    std::puts("PASS PMD/PMX outline camera space, captured views, width controls and GPU inputs");
 }

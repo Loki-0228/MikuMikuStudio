@@ -235,7 +235,8 @@ void LayoutAndRefresh(const fs::path& root, const fs::path& dll) {
     RECT first{}, second{}; CHECK(GetClientRect(f.wrapper, &first)); Bounds(f.wrapper);
     f.Refresh(310); CHECK(GetClientRect(f.wrapper, &second)); Bounds(f.wrapper); CHECK(first.right > second.right);
     CHECK(f.element == handle && f.edit.manager->Ui().elements.at(f.id + ".input").handle == handle && FindField(f.native->Toolbar()) == f.field);
-    RefreshClient owner{&f.edit.manager->Ui().Refresh(), f.id}; auto api = f.edit.manager->Ui().Refresh().Api(owner);
+    auto& registry = f.edit.manager->Ui();
+    RefreshClient owner{&registry.Refresh(), f.id, registry.elements.at(f.id + ".input").owner}; auto api = registry.Refresh().Api(owner);
     Text(f.field, L"7");
     for (const auto kinds : {MMS_UI_REFRESH_REPAINT, MMS_UI_REFRESH_LAYOUT}) for (const auto scope : {MMS_UI_REFRESH_SELF, MMS_UI_REFRESH_SUBTREE}) {
         MmsUiRefreshTargetV1 target{}; target.h = Header<MmsUiRefreshTargetV1>(); CHECK(api.getTarget(api.context, handle, &target) == MMS_OK);

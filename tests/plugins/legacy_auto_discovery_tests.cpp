@@ -1,4 +1,5 @@
 #include "manifest.hpp"
+#include "loader_win32.hpp"
 #include "json.hpp"
 #include "mikumikustudio/win32_file_path.hpp"
 
@@ -22,22 +23,58 @@ struct Installation {
 };
 unsigned Installation::serial = 0;
 
-void LongPackage(const fs::path& source, const fs::path& dependency) {
+void CheckLegacyEntryOrder() {
+    Discovery d;
+    d.packages.resize(3);
+    for (auto& package : d.packages) package.kind = Manifest::Kind::LegacyMmdPlugin;
+    auto& consumer = d.packages[0];
+    auto& provider = d.packages[1];
+    auto& other = d.packages[2];
+    consumer.id = "a"; consumer.entry = L"group/child.dll";
+    provider.id = "z"; provider.entry = L"group/Core.dll";
+    other.id = "b"; other.entry = L"other/core.dll";
+    consumer.nativeDependencies = {L"group/core.dll", L"group/ordinary.dll"};
+    Check(Resolve(d, {}) == std::vector<size_t>{1, 0, 2}, "start the matching library entry before its consumer");
+    d.config.disabled.insert(provider.id);
+    Check(Resolve(d, {}) == std::vector<size_t>{2}, "a disabled provider must not run via a consumer");
+    d.config.disabled.clear();
+    provider.nativeDependencies = {consumer.entry};
+    Check(Resolve(d, {}) == std::vector<size_t>{2}, "a dependency cycle cannot launch either participant");
+}
+
+void LongPackage(const fs::path& source, const fs::path& dependency, LegacyMmdVersion layout) {
     using mikumikustudio::win32_file_path::Extended;
     Installation install;
     const auto root = install.root / std::wstring(120, L'a') / std::wstring(120, L'b');
     const auto plugins = root / L"PLUGINS";
-    const auto package = plugins / L"LEGACY/third-party";
+    const auto package = plugins / (layout == LegacyMmdVersion::V926 ? L"legacy926" : L"legacy932") / L"third-party";
     const auto entry = package / source.filename();
     const auto adjacent = package / dependency.filename();
     const auto cache = root / L"cache/plugins/legacy-discovery.json";
     Check(entry.native().size() > MAX_PATH && cache.native().size() > MAX_PATH, "deep installation required");
     Check(fs::create_directories(Extended(package)), "create unique long package");
+    const auto generation = root / L"cache" / L"m" / std::wstring(52, L'a');
+    Check(LegacyLoadDirectory(generation) == generation, "never guess a short name for a missing directory");
+    Check(fs::create_directories(Extended(generation)), "create full cache digest directory");
+    const auto loadDirectory = LegacyLoadDirectory(generation);
+    Check(loadDirectory.is_absolute() && loadDirectory.native().size() <= generation.native().size() &&
+          fs::equivalent(Extended(loadDirectory), Extended(generation)), "loader directory keeps the full cache identity");
+    std::wstring spelling(32768, L'\0');
+    const DWORD length = GetShortPathNameW(Extended(generation).c_str(), spelling.data(), DWORD(spelling.size()));
+    if (length && length < spelling.size()) {
+        spelling.resize(length);
+        const auto alias = mikumikustudio::win32_file_path::Ordinary(spelling);
+        if (alias.native().size() < generation.native().size())
+            Check(SamePath(loadDirectory, alias), "use the verified shorter spelling when available");
+    } else {
+        Check(loadDirectory == generation, "preserve the full digest path without short names");
+    }
     fs::copy_file(source, Extended(entry));
     fs::copy_file(dependency, Extended(adjacent));
     for (bool warm : {false, true}) {
         const auto found = Discover(plugins);
         Check(found.errors.empty() && found.diagnostics.empty() && found.packages.size() == 1, "deep legacy plugin discovery");
+        Check(found.config.legacyMmdVersion == layout, "deep legacy plugin folder selects the expected MMD layout");
         const auto& m = found.packages.front();
         Check(m.entry == entry && m.package == package && m.legacyProfile == "mmd_plugin_auto" &&
             m.nativeDependencies == std::vector<fs::path>{adjacent}, "deep legacy entry/dependency identity");
@@ -92,6 +129,82 @@ Discovery DiscoverWhileCacheHeld(const fs::path& plugins, const fs::path& cache,
     return discovered;
 }
 
+void CheckLegacyMmdVersion(const fs::path& plugins, const std::string& id) {
+    // config.json no longer accepts legacyMmdVersion; layout comes from legacy926 / legacy932.
+    std::ofstream(plugins / L"config.json") << R"({"schemaVersion":1,"maxDepth":2,"disabledPlugins":[")"
+        << id << R"("],"enabledPlugins":["example.enabled"],"legacyMmdVersion":"9.32"})";
+    const auto found = Discover(plugins);
+    Check(found.packages.size() == 1 && found.inspectedDlls == 1 && found.cachedDlls == 0,
+        "folder layout discovery stays independent of discovery cache");
+    Check(found.config.legacyMmdVersion == LegacyMmdVersion::V926 && found.errors.empty(),
+        "LEGACY926 folder selects MMD 9.26 layout even if config.json has legacyMmdVersion");
+    Check(found.config.maxDepth == 2 && found.config.enabled.count("example.enabled") &&
+        found.config.disabled.count(id) && Resolve(found, {}).empty(), "keep activation settings");
+    fs::remove(plugins / L"config.json");
+    Check(Discover(plugins).config.legacyMmdVersion == LegacyMmdVersion::V926, "LEGACY926 layout applies without config.json");
+}
+
+void CheckMmeCallbacks(const fs::path& complete, const fs::path& incomplete) {
+    Installation install;
+    const auto plugins = install.root / L"PLUGINS";
+    const auto folder = plugins / L"LEGACY932";
+    const auto entry = folder / L"MMEffect.dll";
+    const auto cache = install.root / L"cache/plugins/legacy-discovery.json";
+    fs::create_directories(folder);
+    fs::copy_file(complete, entry);
+    const auto hash = Sha256(entry);
+    const auto valid = [&](const Discovery& d) {
+        Check(d.errors.empty() && d.packages.size() == 1, "recognize an independent callback build");
+        const auto& m = d.packages.front();
+        Check(m.kind == Manifest::Kind::LegacyMme && m.legacyEntrySha256 == hash &&
+              m.id == "org.mikumikustudio.legacy.mme" && m.legacyHack.empty() &&
+              m.version == Version{} && m.implicitManifest, "stable MME identity without inventing a version");
+    };
+    const auto cold = Discover(plugins);
+    valid(cold);
+    Check(cold.inspectedDlls == 1 && !cold.cachedDlls, "initial static MME recognition");
+    auto exports = InspectLegacyExports(entry);
+    for (const auto* name : LegacyMmeCallbacks) {
+        exports.erase(name);
+        const auto* missing = MissingMmeCallback(exports);
+        Check(missing && std::string_view(missing) == name, "all eleven MME callbacks are required");
+        exports.insert(name);
+    }
+    // Recreate the old negative result without changing the file stamp.
+    auto old = ReadFile(cache);
+    const auto replace = [&](std::string from, std::string to) {
+        const auto at = old.find(from);
+        Check(at != std::string::npos, "expected discovery cache field");
+        old.replace(at,from.size(),to);
+    };
+    replace("\"schemaVersion\":6", "\"schemaVersion\":5");
+    replace("\"profile\":\"mme_callbacks\"", "\"profile\":\"\"");
+    replace("\"error\":\"\"", "\"error\":\"unsupported MME build\"");
+    { std::ofstream out(cache); out << old; }
+    const auto rebuilt = Discover(plugins);
+    valid(rebuilt);
+    Check(rebuilt.inspectedDlls == 1 && !rebuilt.cachedDlls, "discard old rejection of the same DLL");
+    const auto warm = Discover(plugins);
+    valid(warm);
+    Check(!warm.inspectedDlls && warm.cachedDlls == 1, "reuse updated MME discovery cache");
+    std::ofstream(plugins / L"config.json") << R"({"schemaVersion":1,"maxDepth":3,"disabledPlugins":["org.mikumikustudio.legacy.mme"]})";
+    const auto disabled = Discover(plugins);
+    valid(disabled);
+    Check(disabled.config.disabled.count(cold.packages.front().id) && Resolve(disabled,{}).empty(),
+          "existing MME disable preference survives");
+    fs::remove(plugins / L"config.json");
+    fs::rename(entry,folder / L"Renderer.dll");
+    valid(Discover(plugins));
+    fs::copy_file(incomplete,entry);
+    const auto partial = Discover(plugins);
+    Check(partial.packages.size() == 1 && partial.errors.size() == 1 &&
+          partial.errors.front().find("legacy MME missing direct export OnResetDevice") != std::string::npos,
+          "an incomplete callback build reports the precise missing function");
+    Check(!GetModuleHandleW(L"MMEffect.dll") && !GetModuleHandleW(L"Renderer.dll") &&
+          Sha256(folder / L"Renderer.dll") == hash, "discovery leaves both candidates alone");
+    std::cout << "PASS MME callback discovery, cache migration, disable preferences and incomplete exports\n";
+}
+
 void ConcurrentCacheReadWrite(const fs::path& legacyDll) {
     Installation install;
     const auto plugins = install.root / L"PLUGINS";
@@ -125,8 +238,14 @@ void ConcurrentCacheReadWrite(const fs::path& legacyDll) {
 }
 int wmain(int argc, wchar_t** argv) {
     try {
+        CheckLegacyEntryOrder();
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--mme-callbacks") {
+            CheckMmeCallbacks(argv[2], argv[3]);
+            return 0;
+        }
         if (argc == 4 && std::wstring_view(argv[1]) == L"--long-package") {
-            LongPackage(argv[2], argv[3]);
+            LongPackage(argv[2], argv[3], LegacyMmdVersion::V932);
+            LongPackage(argv[2], argv[3], LegacyMmdVersion::V926);
             return 0;
         }
         if (argc == 3 && std::wstring_view(argv[1]) == L"--cache-contention-only") {
@@ -136,12 +255,13 @@ int wmain(int argc, wchar_t** argv) {
         Check(argc == 2, "expected legacy plugin dll");
         Installation install;
         const auto plugins = install.root / L"PLUGINS";
-        const auto folder = plugins / L"LEGACY" / L"group" / L"plugin";
+        const auto folder = plugins / L"LEGACY926" / L"group" / L"plugin";
         fs::create_directories(folder);
         fs::copy_file(argv[1], folder / L"LegacyFixture.dll");
         const auto discovered = Discover(plugins);
         Check(discovered.packages.size() == 1, "legacy DLL without a manifest was not discovered");
         Check(discovered.packages.front().legacyProfile == "mmd_plugin_auto", "wrong automatic legacy profile");
+        Check(discovered.config.legacyMmdVersion == LegacyMmdVersion::V926, "LEGACY926 selects MMD 9.26 layout automatically");
         Check(!fs::exists(folder / L"plugin.json"), "discovery must not write manifests into user packages");
         Check(!GetModuleHandleW(L"LegacyFixture.dll"), "discovery executed the plugin");
         Check(discovered.inspectedDlls == 1 && discovered.cachedDlls == 0, "cold recognition counters");
@@ -154,6 +274,8 @@ int wmain(int argc, wchar_t** argv) {
         Check(rebuilt.inspectedDlls == 1 && rebuilt.cachedDlls == 0 && rebuilt.packages.size() == 1 && fs::is_regular_file(cache),
             "missing cache is rebuilt without changing plugin discovery");
         const auto id = discovered.packages.front().id;
+        Check(fs::remove(cache), "start version selection with a cold discovery cache");
+        CheckLegacyMmdVersion(plugins, id);
         std::ofstream(plugins / L"config.json") << "{\"schemaVersion\":1,\"maxDepth\":2,\"disabledPlugins\":[\"" << id << "\"]}";
         auto disabled = Discover(plugins);
         Check(Resolve(disabled, {}).empty() && disabled.cachedDlls == 1, "blacklist must apply without reinspection");
@@ -190,8 +312,11 @@ int wmain(int argc, wchar_t** argv) {
         fs::create_directory(plugins / L"ordinary");
         fs::copy_file(argv[1], plugins / L"ordinary/LegacyFixture.dll");
         const auto bounded = Discover(plugins);
-        Check(bounded.packages.size() == 2 && bounded.cachedDlls == 2 && bounded.inspectedDlls == 1 && Resolve(bounded, {}).empty(),
-            "ordinary plugin folders are scanned and duplicate IDs are not activated");
+        std::vector<std::string> duplicates;
+        const auto resolved = Resolve(bounded, {}, &duplicates);
+        Check(bounded.packages.size() == 2 && bounded.cachedDlls == 2 && bounded.inspectedDlls == 1 &&
+              resolved.size() == 1 && resolved.front() == 0 && duplicates == std::vector<std::string>{id},
+            "ordinary plugin folders are scanned, duplicate IDs keep first copy and report duplicate");
         ConcurrentCacheReadWrite(argv[1]);
         std::cout << "PASS automatic legacy discovery, cache, invalidation and ordinary plugin folders\n";
         return 0;

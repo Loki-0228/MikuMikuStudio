@@ -67,7 +67,8 @@ void Worker(Fixture& a, Fixture& b, HWND window) {
     ownerB.Bind(&contextB, {b.module}, window, wakeB);
     auto request = Owner::Acquire(reinterpret_cast<void*>(a.probe));
     auto target = Owner::Capture(request, reinterpret_cast<void*>(b.body));
-    Check(bool(target), "cross-package replacement capture");
+    Check(target && target.Uses(&contextA) && target.Uses(&contextB) && !target.Uses(nullptr),
+          "both owning packages must be able to withdraw a cross-package endpoint");
     Event entered, released;
     std::atomic<DWORD> result{0};
     std::thread worker([copy = target, &result, &entered, &released]() mutable {

@@ -55,7 +55,7 @@ struct Fixture {
     UiClient owner{&registry,"example.panelpreview"};
     MmsUiApiV1 ui=registry.Api(owner);
     MmsUiSurfaceApiV1 surfaces=registry.SurfaceApi(owner);
-    MmsUiLayoutSessionApiV1 api=registry.LayoutSessionApi(owner,1);
+    MmsUiLayoutSessionApiV1 api=registry.LayoutSessionApi(owner);
     MmsUiLayoutApiV1 history=registry.LayoutApi(owner);
     std::array<Factory,3> factories;
     std::array<MmsHandle,3> panel{},surface{};
@@ -124,11 +124,23 @@ struct Fixture {
 void CapabilityAndCombination(){
     Fixture f;auto old=f.Views();const auto history=f.History();const auto focus=f.Focuses();
     MmsUiLayoutSessionCapsV1 caps{};caps.h=Header<MmsUiLayoutSessionCapsV1>();
-    CHECK(f.api.h.major==1&&f.api.h.minor==1);CHECK(f.api.queryCapabilities(f.api.context,&caps)==MMS_OK&&(caps.mounts&16u));
-    auto legacy=f.registry.LayoutSessionApi(f.owner);MmsUiLayoutSessionTargetInfoV1 target{};target.h=Header<MmsUiLayoutSessionTargetInfoV1>();
-    CHECK(legacy.queryTarget(legacy.context,f.panel[0],&target)==MMS_E_UNSUPPORTED);
-    CHECK(f.api.queryTarget(f.api.context,f.panel[0],&target)==MMS_OK&&target.mount==16&&target.fields==7);
+    CHECK(f.api.h.size==sizeof(f.api)&&f.api.h.major==1&&!f.api.h.minor);
+    CHECK(f.api.queryCapabilities(f.api.context,&caps)==MMS_OK&&caps.fields==15&&caps.mounts==31);
+    auto alias=f.registry.LayoutSessionApi(f.owner);
+    MmsUiLayoutSessionTargetInfoV1 target{};target.h=Header<MmsUiLayoutSessionTargetInfoV1>();
+    target.h.minor=1;target.element=919;
+    CHECK(alias.queryTargetEx(alias.context,f.panel[0],&target)==MMS_E_VERSION&&target.element==919&&target.h.minor==1);
+    target.h.minor=0;
+    CHECK(f.api.queryTarget(f.api.context,f.panel[0],&target)==MMS_OK&&target.mount==MMS_LAYOUT_SESSION_WORKSPACE&&target.fields==7);
+    CHECK(alias.queryTargetEx(alias.context,f.panel[0],&target)==MMS_OK&&target.element==f.panel[0]&&
+          target.mount==MMS_LAYOUT_SESSION_WORKSPACE&&target.fields==7);
+    auto move=Target(f.panel[0],MMS_LAYOUT_SESSION_PARENT);move.parent=f.panel[1];
+    MmsHandle untouched=919;
+    CHECK(alias.beginEx(alias.context,Span(&move,1),&untouched)==MMS_E_UNSUPPORTED&&untouched==919);
     const auto h=f.Begin({Target(f.panel[0],7),Target(f.panel[1],4)});
+    auto claim=Target(0,0);
+    CHECK(alias.queryClaimEx(alias.context,h,f.Info(h).revision,0,&claim)==MMS_OK&&
+          claim.element==f.panel[0]&&claim.fields==7&&!claim.parent);
     const auto lastOrder=*std::max_element(f.initialOrder.begin(),f.initialOrder.end())+100;
     f.Apply(h,{Value(f.panel[0],7,true,620,240,lastOrder),Value(f.panel[1],4,false,0,0,-10)});f.Refresh();
     CHECK(f.Label(0)==L"Panel B"&&f.Label(1)==L"Panel C"&&f.Label(2)==L"Panel A"&&f.Selected()==L"Panel A");

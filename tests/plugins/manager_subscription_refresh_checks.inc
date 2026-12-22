@@ -99,7 +99,8 @@ static void Run(const fs::path& root, const fs::path& library, bool oldSnapshot)
     CHECK(begun == MMS_OK);
     auto state = probe.Read();
     CHECK(state.capabilities.h.size == sizeof(MmsUiRefreshSubscriptionCapabilitiesV1) && state.capabilities.h.major == 1 &&
-        state.capabilities.maxSubscriptionsPerPlugin == 128 && state.capabilities.supportedKinds == 15 && state.capabilities.supportedScopes == MMS_UI_REFRESH_SELF);
+        !state.capabilities.h.minor && state.capabilities.maxSubscriptionsPerPlugin == 128 && state.capabilities.supportedKinds == 15 &&
+        state.capabilities.supportedScopes == (MMS_UI_REFRESH_SELF | MMS_UI_REFRESH_SUBTREE | MMS_UI_REFRESH_DEPENDENTS));
     CHECK(!state.capabilities.flags && !state.capabilities.reserved[0] && !state.capabilities.reserved[1]);
     CHECK(state.editAvailable && state.editExpectedRevision == historyRevision && !state.prepareCount && !state.explicitRequests && !state.ticket);
     const auto registryRevision = manager.Ui().Revision(), preferences = manager.Ui().PreferencesRevision();

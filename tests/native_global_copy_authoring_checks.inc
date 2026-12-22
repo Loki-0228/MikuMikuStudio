@@ -419,11 +419,17 @@ void NativeCameraEditorMetadataHistory() {
     const Targets target{{ch::Kind::Camera,0}};
     const auto native = f.Native(0);
     auto channels = f.Channels(0,false);
+    Check(channels[0].selected, "camera lane starts visible");
     channels[0].selected = false;
-    f.Commit(f.Plan(0,channels));
+    Check(!f.Plan(0,channels) && !f.history.UndoCount() && Capture(f,target).empty() && f.Native(0)==native,
+        "changing camera lane visibility alone does not create an authored edit");
+    channels[1].collections.push_back({"retained",L"retained metadata"});
+    auto change = f.Plan(0,channels);
+    Check(change != nullptr, "camera collection edit produces a history candidate");
+    f.Commit(change);
     auto copied = Capture(f,target);
-    Check(copied.size()==1 && Same(copied[0].channels,channels),
-        "selection-only camera authoring stays attached to native timing");
+    Check(f.history.UndoCount()==1 && copied.size()==1 && Same(copied[0].channels,channels),
+        "camera collection edit retains lane visibility with native timing");
     Check(!ch::HasCameraPlaybackOverride(f.app.get()), "editor metadata does not replace native camera playback");
     f.app->CameraPositionX() = 123.f;
     ch::Apply(f.app.get(), ch::Kind::Camera, 17);

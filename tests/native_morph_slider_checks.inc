@@ -96,6 +96,31 @@ void MorphSliderFailureChecks(){
     }
 }
 void MorphSliderGuardChecks(){
+    for(int change=0;change<6;++change){
+        MorphSliderFixture gesture;
+        plugins::NativePoseTestBinding binding(*gesture.app,gesture.history);
+        const auto first=gesture.firstMorphs,second=gesture.secondMorphs;
+        gesture.Scroll(1,53,TB_THUMBTRACK);
+        Check(gesture.firstMorphs[1].value==.53f&&!gesture.history.UndoCount(),"preview belongs to the initial morph");
+        if(change==0 || change==3)gesture.first.m->selectedMorphs[1]=2;
+        if(change==1)gesture.app->SelectedModelSlot()=1;
+        if(change==2)gesture.first.m->selectedMorphs[1]=-1;
+        if(change==4)gesture.firstMorphs[1].value=.875f;
+        if(change==5){gesture.app->CurrentFrame()=9;gesture.firstMorphs[1].value=.92f;}
+        if(change==3)gesture.Scroll(1,68,TB_THUMBTRACK);
+        if(change!=2)gesture.Scroll(1,72,TB_THUMBPOSITION);
+        gesture.Scroll(1,72,TB_ENDTRACK);
+        const float expected=change==4?.875f:change==5?.92f:first[1].value;
+        Check(gesture.firstMorphs[1].value==expected && gesture.firstMorphs[2].value==first[2].value &&
+              gesture.secondMorphs[1].value==second[1].value && !gesture.history.UndoCount(),
+              "invalidated morph drag never commits to the replacement or overwrites a later evaluation");
+        if(change==2)gesture.first.m->selectedMorphs[1]=1;
+        gesture.Scroll(1,64,TB_THUMBTRACK);
+        gesture.Scroll(1,65,TB_THUMBPOSITION);
+        gesture.Scroll(1,65,TB_ENDTRACK);
+        Check(gesture.history.UndoCount()==1 && gesture.history.History(false)==MMS_OK,
+              "a fresh drag after cancellation commits one undoable edit");
+    }
     MorphSliderFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);const auto before=f.firstMorphs;
     for(int gate=0;gate<9;++gate){
         if(gate==0)f.app->PlaybackActive()=1;if(gate==1)f.app->FrameStepPlayback()=1;if(gate==2)f.app->CameraMode()=1;

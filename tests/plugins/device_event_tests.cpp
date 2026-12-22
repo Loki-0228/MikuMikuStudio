@@ -12,6 +12,8 @@
 #include <stdexcept>
 #include <string>
 
+namespace mikumikustudio { bool D3D12NativeAvailable() { return false; } }
+
 static thread_local bool failAllocation=false;
 static thread_local unsigned allocationHits=0;
 void* operator new(std::size_t n) {

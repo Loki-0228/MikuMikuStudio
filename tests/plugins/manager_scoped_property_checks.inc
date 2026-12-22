@@ -66,7 +66,8 @@ HWND Field(HWND root, const wchar_t* label) {
     CHECK(search.found && IsWindowVisible(search.found)); return search.found;
 }
 void Negotiation(const ScopedPropertyProbeState& s) {
-    CHECK(s.oldSize == 64 && !s.oldMinor && s.newSize == 88 && s.newMinor == 1 && s.shortQuery == MMS_E_ARGUMENT && s.negotiationPreserved);
+    CHECK(s.oldSize == sizeof(MmsUiPropertyRefreshApiV1) && s.newSize == s.oldSize && !s.oldMinor && !s.newMinor);
+    CHECK(s.shortQuery == MMS_E_ARGUMENT && s.negotiationPreserved);
     CHECK(s.oldCaps.h.size == 32 && s.capabilities.h.size == 40 && s.capabilities.supportedScopes ==
         (MMS_UI_REFRESH_SELF | MMS_UI_REFRESH_SUBTREE | MMS_UI_REFRESH_DEPENDENTS));
     CHECK(s.oldCaps.supportedKinds == s.capabilities.supportedKinds && s.oldCaps.supportedFlags == s.capabilities.supportedFlags &&
@@ -179,8 +180,8 @@ void Draft(Manager& manager, SharedHistory& history, unsigned& rejectedEdits, co
 }
 // lifecycle: 0 ordinary pending stop; 1 original seed removal; 2 trigger
 // PropertyRecord replacement; 3 the actual queue project epoch transition.
-void Run(const fs::path& root, const fs::path& library, uint32_t scope, unsigned lifecycle = 0, bool draft = false, bool legacy = false) {
-    const std::string suffix = draft ? "draft" : legacy ? "legacy-self" : lifecycle ? "retire-" + std::to_string(lifecycle) :
+void Run(const fs::path& root, const fs::path& library, uint32_t scope, unsigned lifecycle = 0, bool draft = false, bool basicSelf = false) {
+    const std::string suffix = draft ? "draft" : basicSelf ? "basic-self" : lifecycle ? "retire-" + std::to_string(lifecycle) :
         scope == MMS_UI_REFRESH_SELF ? "self" : scope == MMS_UI_REFRESH_SUBTREE ? "subtree" : "dependents";
     const auto id = "org.example.scoped-property-" + suffix;
     const auto directory = root / ("scoped-property-manager-" + suffix), package = directory / "PLUGINS" / "fixture";
@@ -207,7 +208,9 @@ void Run(const fs::path& root, const fs::path& library, uint32_t scope, unsigned
     CHECK(GetParent(a) != GetParent(b) && Caption(a) == L"11" && Caption(b) == L"12" && (GetWindowLongPtrW(b, GWL_STYLE) & ES_READONLY));
     if (!draft) CHECK(GetWindowLongPtrW(a, GWL_STYLE) & ES_READONLY);
     const auto registry = manager.Ui().Revision(), preferences = manager.Ui().PreferencesRevision();
-    CHECK(probe.begin(scope, 0, 0) == MMS_OK); auto s = probe.Read(); CHECK(!Reads(s) && !s.prepares[0] && !s.prepares[2] && s.subscriptionState.pending);
+    CHECK(probe.begin(basicSelf ? 0u : scope, 0, 0) == MMS_OK); auto s = probe.Read();
+    CHECK(s.legacySelf == static_cast<uint32_t>(basicSelf) && s.scope == scope);
+    CHECK(!Reads(s) && !s.prepares[0] && !s.prepares[2] && s.subscriptionState.pending);
     auto sequence = s.subscriptionState.latestSequence; CHECK(sequence);
     if (scope == MMS_UI_REFRESH_DEPENDENTS) { s = probe.Waiting(manager, MMS_UI_PROPERTY_REFRESH_WAIT_GRAPH); CHECK(!Reads(s) && !s.events);
         const auto work = s.subscriptionState.workGeneration; CHECK(probe.graph(3) == MMS_OK); s = probe.Complete(manager, sequence, work + 1);

@@ -274,10 +274,12 @@ void VertexExportIsolation() {
     auto* raw = reinterpret_cast<unsigned char*>(f.model.get());
     struct CacheCleanup { unsigned char* model; ~CacheCleanup() { model_vertex_cache::Forget(model); } } cleanup{raw};
     model_vertex_cache::SetEnabledForTests(true);
-    Check(!model_vertex_cache::Reuse(f.app.get(), raw, 1.f) &&
-          !model_vertex_cache::Reuse(f.app.get(), raw, 1.f), "prime the actual CPU cache with two stable input descriptions");
-    model_vertex_cache::Remember(f.app.get(), raw, 1.f);
-    Check(model_vertex_cache::Reuse(f.app.get(), raw, 1.f), "CPU cache is reusable before export");
+    model_vertex_cache::OutlineCamera camera{};
+    camera.fallbackDistance = 1.f;
+    Check(!model_vertex_cache::Reuse(f.app.get(), raw, camera) &&
+          !model_vertex_cache::Reuse(f.app.get(), raw, camera), "prime the actual CPU cache with two stable input descriptions");
+    model_vertex_cache::Remember(f.app.get(), raw, camera);
+    Check(model_vertex_cache::Reuse(f.app.get(), raw, camera), "CPU cache is reusable before export");
     const AuthoredSnapshot authored(f); const auto originalEntries = entries; const auto originalMorphs = morphs;
     const auto unchanged = [&] {
         authored.Unchanged(files.path.c_str());
@@ -285,7 +287,7 @@ void VertexExportIsolation() {
               !std::memcmp(morphs.data(), originalMorphs.data(), sizeof morphs),
               "full export preserves morph-0 definitions and their identities");
         const auto before = model_vertex_cache::GetStats();
-        const auto hit = model_vertex_cache::Reuse(f.app.get(), raw, 1.f);
+        const auto hit = model_vertex_cache::Reuse(f.app.get(), raw, camera);
         const auto after = model_vertex_cache::GetStats();
         Check(hit && after.hits == before.hits + 1 && after.misses == before.misses && after.stores == before.stores,
               "full export does not invalidate or rebuild an already completed CPU cache");

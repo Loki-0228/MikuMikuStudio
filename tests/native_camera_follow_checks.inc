@@ -327,7 +327,7 @@ void FollowProgrammaticReadoutChecks(){
     f.app->ApplyTimelineLightState();plugins::RefreshBoundGlobalReadout(*f.app);
     for(unsigned field=0;field<6;++field){char expected[64]{},actual[64]{};
         if(field<3)std::snprintf(expected,sizeof(expected),"%3d",int(double(f.app->LightColor()[field])*256.0));
-        else std::snprintf(expected,sizeof(expected),"%+.1f",double(f.app->LightDirection()[field-3]));
+        else std::snprintf(expected,sizeof(expected),"%+.2f",double(f.app->LightDirection()[field-3]));
         GetWindowTextA(f.Field(field),actual,sizeof(actual));
         Check(!std::strcmp(actual,expected)&&!SendMessageW(f.Field(field),EM_GETMODIFY,0,0),
             "binding after actual unbound light refresh permits new live readouts instead of freezing startup output as a draft");}
@@ -437,6 +437,8 @@ void FollowOrdinaryChecks() {
     auto* history = plugins::NativeHistory(f.app.get());
     Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
         "ordinary camera follow runs with unbound NativeHistory");
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+        "record camera adjustments independently of the local recording preference");
     f.app->CameraMode() = 1;
     f.app->state.followCameraEnabled = 0;
     f.Legacy(true, 0);

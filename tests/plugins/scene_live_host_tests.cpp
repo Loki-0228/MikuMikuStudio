@@ -1,11 +1,15 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
+#include "mikumikustudio/pmm_extension.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/scene_metadata_read.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "scene_store.hpp"
+#include "scene_geometry.hpp"
+#include "scene_history.hpp"
+#include "mikumikustudio/texture_lookup.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -958,6 +962,457 @@ void ScopedStableMetadataReadsDuringFullMutation() {
     otherClient.store.store(nullptr); otherStore.reset();
 }
 
+void BindProbe() {
+    Scene scene;
+    auto& api = scene.api;
+    Check(api.queryRevisions != nullptr, "missing revision query");
+    auto* model = scene.modelA.get();
+    const auto object = SceneObjectIdentity(model);
+    const auto sibling = SceneObjectIdentity(scene.modelB.get());
+    const auto accessory = SceneObjectIdentity(&scene.accessoryA);
+    mdl::PmdVertex vertices[3]{};
+    uint16_t indices[6]{0, 0, 1, 0, 2, 0};
+    mdl::ModelMaterialRecord material{};
+    material.faceVertexCount = 3;
+    model->vertexCount = 3; model->rawVertices = vertices;
+    model->indexCount = 3; model->indices = indices;
+    model->materialCount = 1; model->materials = &material;
+    constexpr uint64_t channels = MMS_CHANNEL_MESH | MMS_CHANNEL_BINDING | MMS_CHANNEL_MATERIALS |
+        MMS_CHANNEL_TEXTURES | MMS_CHANNEL_BONES | MMS_CHANNEL_DRAW_ORDER;
+    const auto acquire = [&](MmsObjectRef selected, uint64_t mask, MmsResult expected = MMS_OK) {
+        MmsSceneQueryV1 query{Header<MmsSceneQueryV1>()};
+        query.flags = MMS_SCENE_CURRENT_TIME;
+        query.channels = mask;
+        query.objects = {&selected, 1, sizeof(selected), 1};
+        MmsSnapshotV1 snapshot{};
+        Check(api.acquire(api.context, &query, &snapshot) == expected, "unexpected probe baseline status");
+        if (!expected) api.release(api.context, snapshot.handle);
+    };
+    const auto probe = [&](MmsObjectRef ref, uint32_t slot, MmsResult expected = MMS_OK,
+                           uint32_t kind = MMS_OBJECT_MODEL) {
+        auto value = Sentinel<MmsSceneRevisionsV1>();
+        const auto before = value;
+        MmsResult result;
+        {
+            AllocationFault noAllocation(0);
+            result = api.queryRevisions(api.context, ref, kind, slot, &value);
+        }
+        Check(result == expected && (!result || BytesEqual(value, before)), "revision probe modified failure output or allocated");
+        return value;
+    };
+    probe(object, 2, MMS_E_NOT_READY);
+    acquire(object, MMS_CHANNEL_BONES);
+    const auto metadata = probe(object, 2);
+    Check(!(metadata.observedChannels & MMS_CHANNEL_MESH) && !metadata.vertexRevision &&
+          !metadata.topologyRevision && !metadata.textureRevision, "unread geometry advertised as captured");
+    acquire(object, channels);
+    const auto initial = probe(object, 2);
+    Check((initial.observedChannels & channels) == channels && !initial.dirtyChannels &&
+          initial.vertexRevision && initial.topologyRevision && initial.bindingRevision && initial.textureRevision &&
+          initial.meshRevision == metadata.meshRevision, "first geometry observation missed detail keys");
+    const auto other = probe(sibling, 7);
+    probe(object, 7, MMS_E_STALE);
+    probe(accessory, 1, MMS_OK, MMS_OBJECT_ACCESSORY);
+    scene.accessoryA.visible ^= 1;
+    Check(probe(accessory, 1, MMS_OK, MMS_OBJECT_ACCESSORY).dirtyChannels == MMS_CHANNEL_DRAW_ORDER,
+          "live accessory visibility did not invalidate metadata");
+    scene.app->sceneRecoveryPending = true;
+    probe(object, 2, MMS_E_NOT_READY);
+    scene.app->sceneRecoveryPending = false;
+
+    // The query must not walk independent model storage, even when a full capture would fail.
+    scene.modelB->boneTable = nullptr;
+    Check(BytesEqual(initial, probe(object, 2)), "unrelated broken bone table affected a single-slot probe");
+    scene.modelB->boneTable = scene.bonesB.data();
+    vertices[0].position[2] = 3;
+    InvalidateSceneBind(model, MMS_CHANNEL_MESH);
+    Check(probe(object, 2).dirtyChannels == MMS_CHANNEL_MESH && BytesEqual(other, probe(sibling, 7)),
+          "source write did not isolate dirty mask");
+    auto stale = object; ++stale.generation;
+    acquire(stale, channels, MMS_E_STALE);
+    acquire(sibling, MMS_CHANNEL_BONES);
+    model->rawVertices = nullptr;
+    acquire(object, channels, MMS_E_NOT_READY);
+    model->rawVertices = vertices;
+    Check(probe(object, 2).dirtyChannels == MMS_CHANNEL_MESH, "partial or rejected capture acknowledged a pending write");
+    acquire(object, channels);
+    const auto moved = probe(object, 2);
+    Check(!moved.dirtyChannels && moved.vertexRevision > initial.vertexRevision &&
+          moved.topologyRevision == initial.topologyRevision && moved.bindingRevision == initial.bindingRevision,
+          "vertex change advanced topology or bindings");
+    std::swap(indices[0], indices[2]);
+    acquire(object, channels);
+    const auto flipped = probe(object, 2);
+    Check(flipped.topologyRevision > moved.topologyRevision && flipped.vertexRevision == moved.vertexRevision,
+          "index-only edit did not isolate topology");
+    vertices[0].weightPercent = 25;
+    InvalidateSceneBind(model, MMS_CHANNEL_BINDING);
+    acquire(object, MMS_CHANNEL_MESH);
+    Check(probe(object, 2).dirtyChannels == MMS_CHANNEL_BINDING, "mesh-only refresh swallowed a weight edit");
+    acquire(object, MMS_CHANNEL_BINDING);
+    const auto bound = probe(object, 2);
+    Check(!bound.dirtyChannels && bound.bindingRevision > flipped.bindingRevision && bound.meshRevision > flipped.meshRevision &&
+          bound.topologyRevision == flipped.topologyRevision && bound.vertexRevision == flipped.vertexRevision,
+          "binding-only edit confused mesh detail keys");
+    InvalidateTextureLookup();
+    Check(probe(object, 2).dirtyChannels == MMS_CHANNEL_TEXTURES, "texture generation not visible without acquire");
+    acquire(object, MMS_CHANNEL_MATERIALS);
+    Check(probe(object, 2).dirtyChannels == MMS_CHANNEL_TEXTURES, "material read swallowed a cache invalidation");
+    acquire(object, MMS_CHANNEL_TEXTURES);
+    Check(!probe(object, 2).dirtyChannels, "texture refresh left cache dirty");
+
+    mdl::PmdVertex newVertices[3];
+    std::copy_n(vertices, 3, newVertices);
+    newVertices[0].weightPercent = 75;
+    model->rawVertices = newVertices;
+    acquire(object, MMS_CHANNEL_MESH);
+    Check(probe(object, 2).dirtyChannels == MMS_CHANNEL_BINDING,
+          "mesh refresh swallowed a binding change from a replaced vertex buffer");
+    acquire(object, MMS_CHANNEL_BINDING);
+    Check(probe(object, 2).bindingRevision > bound.bindingRevision && !probe(object, 2).dirtyChannels,
+          "replacement weight was not observed");
+
+    model->boneTable = scene.changedBones.data();
+    acquire(object, MMS_CHANNEL_BONES);
+    Check(probe(object, 2).dirtyChannels == MMS_CHANNEL_BINDING,
+          "bone refresh swallowed a binding dependency on the previous bone table");
+    acquire(object, MMS_CHANNEL_BINDING);
+    mdl::ModelMaterialRecord newMaterial = material;
+    model->materials = &newMaterial;
+    acquire(object, MMS_CHANNEL_MATERIALS);
+    Check(probe(object, 2).dirtyChannels == (MMS_CHANNEL_MESH | MMS_CHANNEL_TEXTURES),
+          "material refresh swallowed triangle and texture dependencies");
+    acquire(object, MMS_CHANNEL_MESH);
+    Check(probe(object, 2).dirtyChannels == MMS_CHANNEL_TEXTURES, "triangle refresh cleared texture dependency");
+    acquire(object, MMS_CHANNEL_TEXTURES);
+    Check(!probe(object, 2).dirtyChannels, "refresh did not consume pending table changes");
+
+    const auto before = probe(object, 2);
+    { auto cancelled = PrepareObjectPresence(model, object.id, false); }
+    Check(BytesEqual(before, probe(object, 2)), "cancelled deletion invalidated a published revision");
+    PrepareObjectPresence(model, object.id, false)->Publish();
+    probe(object, 2, MMS_E_STALE);
+    PrepareObjectPresence(model, object.id, true)->Publish();
+    probe(object, 2, MMS_E_STALE);
+    const auto restored = SceneObjectIdentity(model);
+    acquire(restored, channels);
+    Check(probe(restored, 2).meshRevision > before.meshRevision, "restored generation reused retired stamps");
+    scene.app->ModelSlot(2) = reinterpret_cast<unsigned char*>(scene.replacementModel.get());
+    probe(restored, 2, MMS_E_STALE);
+    scene.app->ModelSlot(2) = reinterpret_cast<unsigned char*>(model);
+    ForgetSceneObject(model);
+    probe(restored, 2, MMS_E_NOT_READY);
+    const auto replacement = SceneObjectIdentity(model);
+    acquire(replacement, channels);
+    probe(restored, 2, MMS_E_STALE);
+    scene.app->AdvanceSceneGeneration();
+    probe(replacement, 2, MMS_E_NOT_READY);
+    Check(!scene.store->HasLeases(scene.client), "probe retained a lease");
+}
+
+void SparseVertexIdentities() {
+    auto model = std::make_unique<mdl::ModelRecord>();
+    mdl::PmdVertex input[5]{};
+    model->boneCount = 1;
+    model->vertexCount = uint32_t(std::size(input));
+    model->rawVertices = input;
+    SceneIdentity ids;
+    const auto odd = ids.Element(model.get(), MMS_CHANNEL_MESH, 1);
+    const auto last = ids.Element(model.get(), MMS_CHANNEL_MESH, 4);
+    ids.Element(model.get(), MMS_CHANNEL_MATERIALS, 0);
+    const auto capture = [&] {
+        SceneData data;
+        SceneData::Channels record;
+        GeometryDigests digests;
+        Check(CaptureBindGeometry(ids, data, record, model.get(), MMS_OBJECT_MODEL, MMS_CHANNEL_MESH, digests) == MMS_OK,
+              "capture mesh with holes in its vertex identity table");
+        const auto& span = record.values.at(MMS_CHANNEL_MESH);
+        const auto& mesh = *static_cast<const MmsMeshV1*>(span.data);
+        Check(mesh.vertices.count == std::size(input), "wrong sparse mesh size");
+        const auto* vertices = static_cast<const MmsVertexV1*>(mesh.vertices.data);
+        std::array<MmsId, std::size(input)> result{};
+        for (uint32_t i = 0; i < result.size(); ++i) {
+            result[i] = vertices[i].sourceVertex;
+            Check(!Empty(result[i]) && Same(result[i], ids.Element(model.get(), MMS_CHANNEL_MESH, i)),
+                  "sparse traversal returned an adjacent vertex ID");
+        }
+        return result;
+    };
+    const auto first = capture();
+    Check(Same(odd, first[1]) && Same(last, first[4]) && BytesEqual(first, capture()),
+          "filling missing vertex IDs replaced existing IDs");
+}
+
+void BindOrderAcrossKinds() {
+    Scene scene;
+    auto& api = scene.api;
+    scene.modelA->comboSelIndex = 1;
+    scene.modelB->comboSelIndex = 2;
+    scene.modelB->boneTable = nullptr; // DRAW_ORDER must not need even selected bones.
+    scene.accessoryA.order = 0;
+    scene.accessoryB.order = 1;
+    scene.app->AccessoryRenderSplitOrder() = 2;
+    const auto a = SceneObjectIdentity(scene.modelA.get());
+    const auto b = SceneObjectIdentity(scene.modelB.get());
+    const auto x = SceneObjectIdentity(&scene.accessoryA);
+    const auto capture = [&](const MmsObjectRef* filter = nullptr) {
+        MmsSceneQueryV1 query{Header<MmsSceneQueryV1>()};
+        query.flags = MMS_SCENE_CURRENT_TIME;
+        query.channels = MMS_CHANNEL_DRAW_ORDER;
+        if (filter) query.objects = {filter, 1, sizeof(*filter), 1};
+        MmsSnapshotV1 snapshot{};
+        Check(api.acquire(api.context, &query, &snapshot) == MMS_OK, "capture draw order without bones");
+        return snapshot.handle;
+    };
+    const auto rank = [&](MmsHandle handle, MmsObjectRef object) {
+        MmsSpan span{};
+        Check(api.readChannel(api.context, handle, object, MMS_CHANNEL_DRAW_ORDER, &span) == MMS_OK &&
+              span.count == 1 && span.stride == sizeof(MmsDrawOrderV1), "read draw order row");
+        return static_cast<const MmsDrawOrderV1*>(span.data)->rank;
+    };
+    const auto probe = [&](MmsObjectRef object, uint32_t kind, uint32_t slot) {
+        MmsSceneRevisionsV1 result{Header<MmsSceneRevisionsV1>()};
+        Check(api.queryRevisions(api.context, object, kind, slot, &result) == MMS_OK &&
+              result.observedChannels == MMS_CHANNEL_DRAW_ORDER, "draw-only query claimed other channels");
+        return result;
+    };
+    const auto held = capture();
+    const auto initial = probe(a, MMS_OBJECT_MODEL, 2);
+    Check(rank(held, a) == 3 && rank(held, x) == 1 && !initial.dirtyChannels, "initial order");
+    scene.app->AccessorySlot(9) = nullptr;
+    RefreshSceneBindCounts(*scene.app);
+    Check(probe(a, MMS_OBJECT_MODEL, 2).dirtyChannels == MMS_CHANNEL_DRAW_ORDER &&
+          !probe(x, MMS_OBJECT_ACCESSORY, 1).dirtyChannels, "accessory removal missed model rank");
+    api.release(api.context, capture(&b));
+    Check(probe(a, MMS_OBJECT_MODEL, 2).dirtyChannels == MMS_CHANNEL_DRAW_ORDER,
+          "sibling capture cleared a pending rank");
+    auto handle = capture(&a);
+    const auto current = probe(a, MMS_OBJECT_MODEL, 2);
+    Check(rank(handle, a) == 2 && !current.dirtyChannels &&
+          current.structureRevision > initial.structureRevision, "model rank was not refreshed");
+    api.release(api.context, handle);
+
+    scene.app->AccessoryRenderSplitOrder() = 0;
+    handle = capture();
+    Check(rank(handle, x) == 3, "accessory not ordered after both models");
+    scene.app->ModelSlot(7) = nullptr;
+    RefreshSceneBindCounts(*scene.app);
+    Check(probe(x, MMS_OBJECT_ACCESSORY, 1).dirtyChannels == MMS_CHANNEL_DRAW_ORDER &&
+          !probe(a, MMS_OBJECT_MODEL, 2).dirtyChannels, "model removal missed accessory rank");
+    const auto updated = capture(&x);
+    Check(rank(updated, x) == 2 && !probe(x, MMS_OBJECT_ACCESSORY, 1).dirtyChannels &&
+          rank(handle, x) == 3 && rank(held, a) == 3 && rank(held, x) == 1, "cross-kind refresh changed a lease");
+    api.release(api.context, updated);
+    api.release(api.context, handle);
+    api.release(api.context, held);
+}
+
+void FilteredBindSnapshots() {
+    Scene scene;
+    auto& api = scene.api;
+    const auto a = SceneObjectIdentity(scene.modelA.get());
+    const auto b = SceneObjectIdentity(scene.modelB.get());
+    const auto accessory = SceneObjectIdentity(&scene.accessoryA);
+    const MmsSpan onlyA{&a, 1, sizeof(a), 1};
+    const auto acquire = [&](MmsSpan filter, uint64_t channels, MmsSnapshotV1& snapshot) {
+        MmsSceneQueryV1 query{Header<MmsSceneQueryV1>()};
+        query.flags = MMS_SCENE_CURRENT_TIME;
+        query.channels = channels;
+        query.objects = filter;
+        return api.acquire(api.context, &query, &snapshot);
+    };
+    const auto probe = [&](MmsObjectRef object, uint32_t slot) {
+        MmsSceneRevisionsV1 stamps{Header<MmsSceneRevisionsV1>()};
+        Check(api.queryRevisions(api.context, object, MMS_OBJECT_MODEL, slot, &stamps) == MMS_OK,
+              "filtered capture lost the published model baseline");
+        return stamps;
+    };
+    const auto reject = [&](MmsObjectRef ref, MmsResult expected) {
+        auto snapshot = Sentinel<MmsSnapshotV1>();
+        const auto before = snapshot;
+        Check(acquire({&ref, 1, sizeof(ref), 1}, MMS_CHANNEL_BONES, snapshot) == expected &&
+              BytesEqual(snapshot, before), "rejected filtered capture changed the output or returned the wrong error");
+    };
+    // Saving normally registers every bone. Hide B's bone count only while
+    // inspecting the persisted IDs so the inspection cannot populate B.
+    const auto registered = [&] {
+        const auto count = scene.modelB->boneCount;
+        scene.modelB->boneCount = 0;
+        pmm_extension::Document document;
+        SaveSceneIdentity(*scene.app, document);
+        scene.modelB->boneCount = count;
+        Check(document.records.size() == 1, "missing identity record for filter check");
+        return document.records.front().value;
+    };
+    const auto initialIds = registered();
+    scene.modelB->boneTable = nullptr;
+    std::memset(scene.accessoryA.name, 'x', sizeof(scene.accessoryA.name));
+    MmsSnapshotV1 held{};
+    Check(acquire(onlyA, MMS_CHANNEL_BONES | MMS_CHANNEL_DRAW_ORDER, held) == MMS_OK,
+          "cold filter touched unavailable sibling bones or invalid accessory text");
+    MmsSpan objects{}, bones{};
+    Check(api.objects(api.context, held.handle, &objects) == MMS_OK && objects.count == 1 &&
+          objects.stride == sizeof(MmsObjectV1) && Same(static_cast<const MmsObjectV1*>(objects.data)->object, a),
+          "single-object filter exposed other rows");
+    Check(api.readChannel(api.context, held.handle, a, MMS_CHANNEL_BONES, &bones) == MMS_OK &&
+          bones.count == 1 && bones.stride == sizeof(MmsBoneV1), "missing selected bone in cold snapshot");
+    const auto* original = static_cast<const MmsBoneV1*>(bones.data);
+    const auto originalId = original->id;
+    MmsSpan denied{};
+    Check(api.readChannel(api.context, held.handle, b, MMS_CHANNEL_BONES, &denied) == MMS_E_NOT_FOUND &&
+          api.readChannel(api.context, held.handle, accessory, MMS_CHANNEL_DRAW_ORDER, &denied) == MMS_E_NOT_FOUND,
+          "filtered snapshot leaked an unselected channel");
+    Check(registered() == initialIds, "filtered capture implicitly registered sibling bone identities");
+    reject(b, MMS_E_NOT_READY);
+    reject(accessory, MMS_E_NOT_READY);
+    scene.modelB->boneTable = scene.bonesB.data();
+    scene.accessoryA.name[0] = 0;
+
+    struct Padded { MmsObjectRef object; uint64_t padding; };
+    const Padded reverse[]{{b, UINT64_MAX}, {a, UINT64_MAX}};
+    MmsSnapshotV1 pair{};
+    Check(acquire({reverse, 2, sizeof(Padded), 1}, MMS_CHANNEL_BONES, pair) == MMS_OK &&
+          api.objects(api.context, pair.handle, &objects) == MMS_OK && objects.count == 2 &&
+          objects.stride == sizeof(MmsObjectV1), "padded object selection failed");
+    const auto* rows = static_cast<const MmsObjectV1*>(objects.data);
+    Check(Same(rows[0].object, a) && Same(rows[1].object, b), "filter order replaced native scene order");
+    api.release(api.context, pair.handle);
+
+    scene.bonesB[0].position[2] = 11.f;
+    InvalidateSceneBind(scene.modelB.get(), MMS_CHANNEL_BONES);
+    const auto pending = probe(b, 7);
+    Check((pending.observedChannels & pending.dirtyChannels & MMS_CHANNEL_BONES) != 0,
+          "sibling bone edit was not pending");
+    scene.modelB->boneTable = nullptr;
+    std::memset(scene.accessoryA.name, 'y', sizeof(scene.accessoryA.name));
+    MmsSnapshotV1 warm{};
+    Check(acquire(onlyA, MMS_CHANNEL_DRAW_ORDER, warm) == MMS_OK,
+          "warm draw-order filter revisited invalid sibling metadata");
+    api.release(api.context, warm.handle);
+    scene.modelB->boneTable = scene.bonesB.data();
+    scene.accessoryA.name[0] = 0;
+    Check(BytesEqual(pending, probe(b, 7)), "unrelated filter consumed a pending sibling edit");
+
+    const auto priorA = probe(a, 2);
+    auto rejected = Sentinel<MmsSnapshotV1>();
+    const auto before = rejected;
+    scene.app->ModelSlot(4) = scene.app->ModelSlot(2);
+    const auto duplicate = acquire(onlyA, MMS_CHANNEL_BONES, rejected);
+    scene.app->ModelSlot(4) = nullptr;
+    Check(duplicate != MMS_OK && BytesEqual(rejected, before) && BytesEqual(priorA, probe(a, 2)) &&
+          BytesEqual(pending, probe(b, 7)), "duplicate native token published a partial baseline");
+    scene.bonesA[0].position[0] = 17.f;
+    Check(acquire({}, MMS_CHANNEL_BONES, warm) == MMS_OK, "full capture failed after duplicate removal");
+    const auto refreshed = probe(b, 7);
+    Check(!(refreshed.dirtyChannels & MMS_CHANNEL_BONES) && refreshed.structureRevision > pending.structureRevision &&
+          probe(a, 2).structureRevision > priorA.structureRevision, "full capture missed deferred bone edits");
+    Check(Same(original->id, originalId) && original->world[12] == 0.f, "filtered lease changed after full refresh");
+    api.release(api.context, warm.handle);
+    api.release(api.context, held.handle);
+    Check(!scene.store->HasLeases(scene.client), "filtered capture retained a lease");
+}
+
+void BindChannelRevisions() {
+    mdl::PmdVertex vertices[2]{};
+    mdl::ModelMaterialRecord materials[2]{};
+    Scene scene;
+    scene.app->AccessorySlot(1) = scene.app->AccessorySlot(9) = nullptr;
+    unsigned i = 0;
+    for (auto* model : {scene.modelA.get(), scene.modelB.get()}) {
+        model->vertexCount = model->materialCount = 1;
+        model->indexCount = 0;
+        model->loadComplete = 1;
+        model->rawVertices = &vertices[i];
+        model->materials = &materials[i++];
+    }
+    auto& api = scene.api;
+    constexpr uint64_t channels = MMS_CHANNEL_MESH | MMS_CHANNEL_BINDING | MMS_CHANNEL_MATERIALS |
+                                  MMS_CHANNEL_TEXTURES | MMS_CHANNEL_DRAW_ORDER;
+    MmsSceneQueryV1 query{Header<MmsSceneQueryV1>()};
+    query.stage = MMS_STAGE_BIND; query.flags = MMS_SCENE_CURRENT_TIME;
+    const auto read = [&](MmsHandle handle, size_t count) {
+        MmsSpan objects{};
+        Check(api.objects(api.context, handle, &objects) == MMS_OK && objects.count == count &&
+              objects.stride == sizeof(MmsObjectV1), "read bind revision rows");
+        return static_cast<const MmsObjectV1*>(objects.data);
+    };
+    using Stamps = std::array<uint64_t, 4>;
+    const auto stamps = [](const MmsObjectV1& row) -> Stamps {
+        return {row.structureRevision, row.meshRevision, row.materialRevision, row.poseRevision};
+    };
+    const auto capture = [&](uint64_t mask, const MmsObjectRef* only = nullptr) {
+        query.channels = mask;
+        query.objects = only ? MmsSpan{only, 1, sizeof(*only), 1} : MmsSpan{};
+        MmsSnapshotV1 snapshot{Header<MmsSnapshotV1>()};
+        Check(api.acquire(api.context, &query, &snapshot) == MMS_OK, "acquire bind revision snapshot");
+        const auto* rows = read(snapshot.handle, only ? 1 : 2);
+        if (only) Check(Same(rows[0].object, *only), "filtered bind snapshot changed identity");
+        std::array<Stamps, 2> result{stamps(rows[0]), only ? Stamps{} : stamps(rows[1])};
+        api.release(api.context, snapshot.handle);
+        return result;
+    };
+
+    query.channels = MMS_CHANNEL_BONES;
+    MmsSnapshotV1 held{Header<MmsSnapshotV1>()};
+    Check(api.acquire(api.context, &query, &held) == MMS_OK, "hold metadata-only bind snapshot");
+    const auto* initial = read(held.handle, 2);
+    const auto a = initial[0].object, b = initial[1].object;
+    auto expected = capture(channels);
+    Check(stamps(initial[0]) == expected[0] && stamps(initial[1]) == expected[1],
+          "first observation of extra channels changed bind revisions");
+    const auto changed = [&](size_t channel, const char* message) {
+        const auto next = capture(channels);
+        Check(next[0][channel] > expected[0][channel], message);
+        expected[0][channel] = next[0][channel];
+        Check(next == expected, message);
+    };
+    vertices[0].position[0] = 3.f;
+    Check(capture(channels, &b)[0] == expected[1], "filtered sibling invalidated by an unobserved vertex");
+    changed(1, "a vertex edit must advance only the edited model's mesh revision");
+    materials[0].diffuse[0] = .75f;
+    Check(capture(MMS_CHANNEL_MESH, &a)[0] == expected[0], "mesh query lost the material baseline");
+    changed(2, "a material edit must advance only the edited model's material revision");
+    strcpy_s(scene.modelA->name, "renamed");
+    changed(0, "model rename changed unrelated revisions");
+    scene.modelA->loadComplete = 0;
+    changed(0, "visibility change altered unrelated revisions");
+    scene.bonesA[0].position[1] = 2.f;
+    changed(0, "bind bone change altered unrelated revisions");
+    ++scene.modelA->comboSelIndex;
+    changed(0, "draw order change altered unrelated revisions");
+
+    // Reject B after A's candidate has already been captured, then revert A.
+    vertices[0].position[0] = 9.f;
+    scene.modelB->rawVertices = nullptr;
+    auto rejected = Sentinel<MmsSnapshotV1>(); const auto before = rejected;
+    Check(api.acquire(api.context, &query, &rejected) == MMS_E_NOT_READY && BytesEqual(rejected, before),
+          "invalid sibling mesh published a partial snapshot");
+    scene.modelB->rawVertices = &vertices[1];
+    vertices[0].position[0] = 3.f;
+    Check(capture(channels) == expected, "failed acquisition changed a channel baseline");
+
+    // This rejection happens in the store after the host captured both rows.
+    MmsObjectRef filter[] = {a, b};
+    ++filter[1].generation;
+    query.objects = {filter, 2, sizeof(MmsObjectRef), 1};
+    materials[0].diffuse[0] = .25f;
+    Check(api.acquire(api.context, &query, &rejected) == MMS_E_STALE && BytesEqual(rejected, before),
+          "stale selection exposed a partial snapshot");
+    materials[0].diffuse[0] = .75f;
+    Check(capture(channels) == expected, "rejected selection committed a material baseline");
+
+    ForgetSceneObject(scene.modelA.get());
+    const auto replacement = SceneObjectIdentity(scene.modelA.get());
+    const auto reused = capture(channels);
+    Check(!Same(a, replacement) && reused[0][1] != expected[0][1] && reused[1] == expected[1],
+          "a reused native address inherited revisions or invalidated its sibling");
+    const auto* old = read(held.handle, 2);
+    Check(Same(old[0].object, a) && old[0].meshRevision < expected[0][1] &&
+          old[0].materialRevision < expected[0][2] && stamps(old[1]) == expected[1],
+          "later captures rewrote a held bind snapshot");
+    api.release(api.context, held.handle);
+}
+
 void NamesWithoutPriorLiveEnumeration() {
     NamePreferences preferences;
     {
@@ -1028,6 +1483,11 @@ int main() {
         SourcePathsUseNativeIdentityAndLiveMetadata();
         ScopedStableMetadataReadsDuringFullMutation();
         NamesWithoutPriorLiveEnumeration();
+        BindChannelRevisions();
+        BindProbe();
+        SparseVertexIdentities();
+        BindOrderAcrossKinds();
+        FilteredBindSnapshots();
         std::cout << "scene live host tests passed\n";
         return 0;
     } catch (const std::exception& error) {

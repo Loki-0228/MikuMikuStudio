@@ -1,5 +1,6 @@
 // Reuse the real 1.4-1.6 fake tables, then add a 1.7 source-only table.
 #include <algorithm>
+#include <mms/cpp/bone_motion_curve.hpp>
 #define main existing_evaluation_sdk_main
 #include "evaluation_cpp_sdk_tests.cpp"
 #undef main
@@ -722,6 +723,236 @@ void BoneMotion(){
         CHECK(service.Capture(automatic)==MMS_OK && fake.Live()==1);
     }
     CHECK(fake.Live()==0);
+}
+void SignedBoneValuesSdk() {
+    stage = "signed bone value curves SDK";
+    struct CurveHost : BoneMotionFake {
+        MmsSignedBoneValuesV1 response{};
+        static MmsResult MMS_CALL Values(void* context, MmsHandle handle, uint32_t index,
+                                         MmsString id, void* buffer, uint32_t bytes) {
+            auto& fake = *static_cast<CurveHost*>(context);
+            constexpr char name[] = MMS_EVALUATION_DATA_SIGNED_BONE_VALUES;
+            if (!fake.Find(handle)) return MMS_E_NOT_FOUND;
+            if (!id.data || id.bytes != sizeof(name) - 1 || std::memcmp(id.data, name, id.bytes))
+                return MMS_E_UNSUPPORTED;
+            if (!buffer || bytes != sizeof(fake.response)) return MMS_E_ARGUMENT;
+            auto& out = *static_cast<MmsSignedBoneValuesV1*>(buffer);
+            if (!Same(out.h, H<MmsSignedBoneValuesV1>())) return MMS_E_VERSION;
+            if (index == 1) return MMS_E_UNSUPPORTED;
+            if (index > 1) return MMS_E_NOT_FOUND;
+            out = fake.response;
+            return fake.Touch(Read);
+        }
+    } fake;
+    sdk::EvaluationBoneMotionServices service;
+    sdk::EvaluationBoneMotionSource source, held;
+    auto out = Poison<MmsSignedBoneValuesV1>();
+    static_assert(noexcept(sdk::ReadSignedBoneValues(source, 0, out)));
+    CHECK(sdk::ReadSignedBoneValues(source, 0, out) == MMS_E_NOT_READY && Unchanged(out));
+    fake.motion.queryData = nullptr;
+    CHECK(sdk::EvaluationBoneMotionServices::Query(fake.MotionHost(), service) == MMS_OK);
+    CHECK(service.Capture(source) == MMS_OK);
+    CHECK(sdk::ReadSignedBoneValues(source, 0, out) == MMS_E_UNSUPPORTED && Unchanged(out));
+    CHECK(source.Release() == MMS_OK);
+
+    fake.motion.queryData = CurveHost::Values;
+    CHECK(sdk::EvaluationBoneMotionServices::Query(fake.MotionHost(), service) == MMS_OK);
+    CHECK(fake.queriedName && fake.queryMajor == 1 && fake.queryMinor == 0 && fake.queryBytes == sizeof(fake.motion));
+    CHECK(service.Capture(source) == MMS_OK);
+    // X ends at this key. Z is stored but its original segment no longer ends here.
+    const MmsSignedBoneValuesV1 valid{H<MmsSignedBoneValuesV1>(), {33, 44}, 0, -7,
+        MMS_SIGNED_BONE_VALUE_X | MMS_SIGNED_BONE_VALUE_Z, MMS_SIGNED_BONE_VALUE_X, {
+        {-18, -7, 2.125, 8.5, 0.25, -1.5, 0.375, 2.75},
+        {},
+        {-21, -9, 3.25, -1.0, 0.125, 4.5, 0.25, -0.75}
+    }};
+    fake.response = valid;
+    CHECK(sdk::ReadSignedBoneValues(source, 1, out) == MMS_E_UNSUPPORTED && Unchanged(out));
+    CHECK(sdk::ReadSignedBoneValues(source, 2, out) == MMS_E_NOT_FOUND && Unchanged(out));
+    CHECK(sdk::ReadSignedBoneValues(source, 0, out) == MMS_OK && Same(out, valid));
+    fake.response.axes[0].outSlope = 12;
+    fake.results[Read] = MMS_E_STALE;
+    CHECK(sdk::ReadSignedBoneValues(source, 0, out) == MMS_E_STALE && Same(out, valid));
+    fake.results[Read] = MMS_OK;
+    for (int fault : {1, 2, 3, 7}) {
+        fake.response = valid;
+        fake.bad[Read] = fault;
+        fake.HeaderFault(Read, fake.response);
+        CHECK(sdk::ReadSignedBoneValues(source, 0, out) == MMS_E_VERSION && Same(out, valid));
+    }
+    fake.bad[Read] = 0;
+    const auto reject = [&](auto corrupt) {
+        fake.response = valid;
+        corrupt(fake.response);
+        CHECK(sdk::ReadSignedBoneValues(source, 0, out) == MMS_E_FAILED && Same(out, valid));
+    };
+    reject([](auto& v) { v.bone = {}; });
+    reject([](auto& v) { ++v.keyIndex; });
+    reject([](auto& v) { v.frame = 0; });
+    reject([](auto& v) { v.storedAxes |= 8; });
+    reject([](auto& v) { v.activeAxes |= MMS_SIGNED_BONE_VALUE_Y; });
+    reject([](auto& v) { v.activeAxes |= MMS_SIGNED_BONE_VALUE_Z; });
+    reject([](auto& v) { v.activeAxes |= MMS_SIGNED_BONE_VALUE_Z; v.axes[2].lastFrame = v.frame; });
+    reject([](auto& v) { v.axes[0].firstFrame = v.frame; });
+    reject([](auto& v) { v.axes[0].outWeight = 0; });
+    reject([](auto& v) { v.axes[0].inWeight = 0.75; });
+    reject([](auto& v) { v.axes[0].outSlope = std::numeric_limits<double>::infinity(); });
+    reject([](auto& v) { v.axes[1].startValue = 1; });
+    reject([](auto& v) { v.axes[2].inWeight = std::numeric_limits<double>::quiet_NaN(); });
+
+    fake.response = valid;
+    fake.response.storedAxes = fake.response.activeAxes = 0;
+    fake.response.axes[0] = fake.response.axes[2] = {};
+    CHECK(source.Retain(held) == MMS_OK && source.Release() == MMS_OK);
+    CHECK(sdk::ReadSignedBoneValues(source, 0, out) == MMS_E_NOT_READY && Same(out, valid));
+    MmsResult result = MMS_E_FAILED;
+    std::thread reader([&] { result = sdk::ReadSignedBoneValues(held, 0, out); });
+    reader.join();
+    CHECK(result == MMS_OK && Same(out, fake.response));
+    CHECK(held.Release() == MMS_OK && !fake.Live());
+}
+void BoneCurveSdk() {
+    stage = "independent bone curve tracks SDK";
+    struct CurveHost : Fake {
+        MmsBoneCurveInfoV1 info{};
+        MmsBoneCurvePageV1 page{};
+        uint32_t first = 0;
+        static MmsResult MMS_CALL QueryCurve(void* context, MmsHandle handle, uint32_t index,
+                                              MmsString id, void* buffer, uint32_t bytes) {
+            auto& f = *static_cast<CurveHost*>(context);
+            if (!f.Find(handle) || index != 7) return MMS_E_NOT_FOUND;
+            const auto named = [&](const auto& name) {
+                return id.data && id.bytes == sizeof(name) - 1 && !std::memcmp(id.data, name, id.bytes);
+            };
+            if (named(MMS_EVALUATION_DATA_BONE_CURVES)) {
+                CHECK(buffer && bytes == sizeof(f.info));
+                auto& out = *static_cast<MmsBoneCurveInfoV1*>(buffer);
+                CHECK(Same(out.h, H<MmsBoneCurveInfoV1>()));
+                out = f.info;
+                f.HeaderFault(Read, out);
+            } else if (named(MMS_EVALUATION_DATA_BONE_CURVE_KEYS)) {
+                CHECK(buffer && bytes == sizeof(f.page));
+                auto& out = *static_cast<MmsBoneCurvePageV1*>(buffer);
+                CHECK(Same(out.h, H<MmsBoneCurvePageV1>()) && Same(out.bone, f.info.bone));
+                CHECK(out.axis == 4 && out.firstKey == f.first);
+                out = f.page;
+                f.HeaderFault(Read, out);
+            } else return MMS_E_UNSUPPORTED;
+            return f.Touch(Read);
+        }
+    } host;
+    auto& api = host.table;
+    const auto source = host.Issue({0, false, 37});
+    const MmsId bone{33, 44};
+    auto info = Poison<MmsBoneCurveInfoV1>();
+    auto page = Poison<MmsBoneCurvePageV1>();
+    static_assert(noexcept(sdk::ReadBoneCurveInfo(api, source, 7, info)));
+    static_assert(noexcept(sdk::ReadBoneCurvePage(api, source, 7, bone, 4, 0, page)));
+    const auto describe = [&] { return sdk::ReadBoneCurveInfo(api, source, 7, info); };
+    const auto read = [&] { return sdk::ReadBoneCurvePage(api, source, 7, bone, 4, host.first, page); };
+    CHECK(describe() == MMS_E_UNSUPPORTED && read() == MMS_E_UNSUPPORTED);
+    api.queryData = CurveHost::QueryCurve;
+    for (int fault : {1, 2, 3, 7}) {
+        host.bad[Query] = fault;
+        host.HeaderFault(Query, api);
+        CHECK(describe() == MMS_E_VERSION && read() == MMS_E_VERSION);
+        api.h = H<MmsEvaluationApiV1>();
+    }
+    host.bad[Query] = 0;
+    CHECK(sdk::ReadBoneCurveInfo(api, 0, 7, info) == MMS_E_NOT_READY);
+    CHECK(sdk::ReadBoneCurvePage(api, 0, 7, bone, 4, 0, page) == MMS_E_NOT_READY);
+    CHECK(sdk::ReadBoneCurvePage(api, source, 7, {}, 4, 0, page) == MMS_E_ARGUMENT);
+    CHECK(sdk::ReadBoneCurvePage(api, source, 7, bone, 9, 0, page) == MMS_E_ARGUMENT);
+    CHECK(!host.calls[Read] && Unchanged(page) && Unchanged(info));
+
+    host.info = {H<MmsBoneCurveInfoV1>(), bone};
+    CHECK(describe() == MMS_OK && Same(info, host.info));
+    const MmsBoneCurveInfoV1 authored{H<MmsBoneCurveInfoV1>(), bone,
+        MMS_BONE_CURVE_AUTHORED | MMS_BONE_CURVE_QUATERNION, {1, 2, 1, 3, 34, 6, 1, 1, 2}};
+    host.info = authored;
+    CHECK(describe() == MMS_OK && Same(info, authored));
+    const auto badInfo = [&](auto corrupt) {
+        host.info = authored;
+        corrupt(host.info);
+        CHECK(describe() == MMS_E_FAILED && Same(info, authored));
+    };
+    badInfo([](auto& v) { v.bone = {}; });
+    badInfo([](auto& v) { v.flags |= 4; });
+    badInfo([](auto& v) { v.flags = MMS_BONE_CURVE_QUATERNION; });
+    badInfo([](auto& v) { v.flags = 0; });
+    badInfo([](auto& v) { v.keyCounts[8] = 0; });
+    badInfo([](auto& v) { v.keyCounts[0] = UINT32_MAX; });
+    host.info = authored;
+
+    MmsBoneCurvePageV1 full{H<MmsBoneCurvePageV1>(), bone, 4, 0, 32, 34};
+    for (uint32_t i = 0; i < full.keyCount; ++i) {
+        // Do not wrap Euler turns or recompute stored slopes on automatic keys.
+        full.keys[i] = {int32_t(i * 3), i % 3, i % 5, 0, 719.987654321 + i,
+            .012345678901, -.987654321012, .125000000001, .375000000002};
+    }
+    host.page = full;
+    failAfter = 0;
+    const auto result = read();
+    failAfter = -1;
+    CHECK(result == MMS_OK && Same(page, full));
+    for (int fault : {1, 2, 3, 7}) {
+        host.bad[Read] = fault;
+        CHECK(describe() == MMS_E_VERSION && Same(info, authored));
+        CHECK(read() == MMS_E_VERSION && Same(page, full));
+    }
+    host.bad[Read] = 0;
+    const auto badPage = [&](auto corrupt) {
+        host.page = full;
+        corrupt(host.page);
+        CHECK(read() == MMS_E_FAILED && Same(page, full));
+    };
+    badPage([](auto& v) { ++v.bone.hi; });
+    badPage([](auto& v) { ++v.axis; });
+    badPage([](auto& v) { ++v.firstKey; });
+    badPage([](auto& v) { --v.keyCount; });
+    badPage([](auto& v) { v.keyCount = UINT32_MAX; });
+    badPage([](auto& v) { v.totalKeys = 31; });
+    badPage([](auto& v) { v.totalKeys = UINT32_MAX; });
+    badPage([](auto& v) { v.keys[0].frame = 1; });
+    badPage([](auto& v) { v.keys[0].frame = -1; });
+    badPage([](auto& v) { v.keys[31].frame = v.keys[30].frame; });
+    badPage([](auto& v) { v.keys[31].frame = INT32_MAX; });
+    badPage([](auto& v) { v.keys[31].reserved = 1; });
+    badPage([](auto& v) { v.keys[31].interpolation = 3; });
+    badPage([](auto& v) { v.keys[31].tangent = 5; });
+    badPage([](auto& v) { v.keys[31].value = std::numeric_limits<double>::quiet_NaN(); });
+    badPage([](auto& v) { v.keys[31].inSlope = std::numeric_limits<double>::infinity(); });
+    badPage([](auto& v) { v.keys[31].outSlope = -std::numeric_limits<double>::infinity(); });
+    badPage([](auto& v) { v.keys[31].inWeight = 0; });
+    badPage([](auto& v) { v.keys[31].inWeight = .625; });
+    badPage([](auto& v) { v.keys[31].outWeight = std::numeric_limits<double>::quiet_NaN(); });
+
+    host.first = 32;
+    host.page = {H<MmsBoneCurvePageV1>(), bone, 4, 32, 2, 34};
+    host.page.keys[0] = full.keys[0];
+    host.page.keys[1] = full.keys[1];
+    host.page.keys[0].frame = 96;
+    host.page.keys[1].frame = 101;
+    host.results[Read] = MMS_E_STALE;
+    host.info.flags = MMS_BONE_CURVE_AUTHORED;
+    CHECK(describe() == MMS_E_STALE && Same(info, authored));
+    CHECK(read() == MMS_E_STALE && Same(page, full));
+    host.results[Read] = MMS_OK;
+    host.throws[Read] = 1;
+    CHECK(read() == MMS_E_MEMORY && Same(page, full));
+    host.throws[Read] = 0;
+    CHECK(describe() == MMS_OK && Same(info, host.info));
+    CHECK(read() == MMS_OK && Same(page, host.page));
+    const auto tail = page;
+    host.page.keys[0].frame = 0;
+    CHECK(read() == MMS_E_FAILED && Same(page, tail));
+    host.first = 34;
+    host.page = {H<MmsBoneCurvePageV1>(), bone, 4, 34, 0, 33};
+    CHECK(read() == MMS_E_FAILED && Same(page, tail));
+    host.page = {H<MmsBoneCurvePageV1>(), bone, 4, 34, 0, 34};
+    CHECK(read() == MMS_OK && Same(page, host.page));
+    CHECK(api.release(api.context, source) == MMS_OK && !host.Live());
+    CHECK(read() == MMS_E_NOT_FOUND && Same(page, host.page));
 }
 void CameraMotionSdk() {
     stage = "camera motion sampling and editing SDK";
@@ -1471,5 +1702,5 @@ void AccessoryMotionSdk() {
     CHECK(tailWriter.Release() == MMS_OK && !fake.Live());
 }
 }
-int main(){try{References();PrefixViews();CompatibleQueries();InternalLeasePrefix();SignedSceneSdk();EnvironmentMotionSdk();BoneMotion();CameraMotionSdk();AccessoryMotionSdk();}catch(...){std::fprintf(stderr,"exception in %s\n",stage);return 1;}
+int main(){try{References();PrefixViews();CompatibleQueries();InternalLeasePrefix();SignedSceneSdk();EnvironmentMotionSdk();BoneMotion();SignedBoneValuesSdk();BoneCurveSdk();CameraMotionSdk();AccessoryMotionSdk();}catch(...){std::fprintf(stderr,"exception in %s\n",stage);return 1;}
     std::printf("evaluation_reference_cpp_tests: %u checks passed\n",checks);return 0;}

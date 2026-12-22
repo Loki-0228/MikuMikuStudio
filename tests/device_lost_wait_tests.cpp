@@ -9,6 +9,8 @@
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/image_sequence_export.hpp"
+#include "mikumikustudio/keyboard_input.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
 #include "../src/app/device_lost_wait.hpp"
 #include <MinHook.h>
@@ -63,11 +65,11 @@ void Require(bool value, const char* label) {
     Check(value, label);
     if (!value) std::exit(2);
 }
-// Only the self-contained reset-tail case needs this generated scene. Keep
-// its source alive through device reset and remove only our two owned paths.
-struct ResetTailScene {
+// The default effect is compiled only for a shadow-casting scene. Keep its
+// source alive through reset, including when no external model was supplied.
+struct RecoveryScene {
     std::filesystem::path directory,mesh;
-    ResetTailScene(){
+    RecoveryScene(){
         wchar_t temporary[MAX_PATH]{},unique[MAX_PATH]{};
         const DWORD length=GetTempPathW(MAX_PATH,temporary);
         Require(length&&length<MAX_PATH&&GetTempFileNameW(temporary,L"MMS",0,unique),
@@ -86,7 +88,7 @@ struct ResetTailScene {
         Require(app->ObjectSlot(0)!=nullptr,"real imported accessory satisfies the default-effect scene-object prerequisite");
         app->state.selfShadowEnabled=1;app->SelfShadowMode()=2;
     }
-    ~ResetTailScene(){std::error_code error;std::filesystem::remove(mesh,error);std::filesystem::remove(directory,error);}
+    ~RecoveryScene(){std::error_code error;std::filesystem::remove(mesh,error);std::filesystem::remove(directory,error);}
 };
 int WINAPI UnexpectedA(HWND, LPCSTR text, LPCSTR, UINT) {
     std::printf("FAIL unexpected dialog: %s\n", text); std::exit(2);
@@ -197,6 +199,7 @@ void ObserveCall(const char* api, bool rendering, const void* caller) {
 }
 
 using Present = HRESULT(WINAPI*)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
+using ChainPresent = HRESULT(WINAPI*)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
 using Cooperative = HRESULT(WINAPI*)(IDirect3DDevice9*);
 using Reset = HRESULT(WINAPI*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
 using BeginScene = HRESULT(WINAPI*)(IDirect3DDevice9*);
@@ -214,6 +217,7 @@ using CreateTexture = HRESULT(WINAPI*)(IDirect3DDevice9*, UINT, UINT, UINT, DWOR
 using CreateOffscreen = HRESULT(WINAPI*)(IDirect3DDevice9*, UINT, UINT, D3DFORMAT,
     D3DPOOL, IDirect3DSurface9**, HANDLE*);
 Present originalPresent = nullptr;
+ChainPresent originalChainPresent = nullptr;
 Cooperative originalCooperative = nullptr;
 Reset originalReset = nullptr;
 BeginScene originalBeginScene = nullptr;
@@ -232,10 +236,8 @@ bool UsesAction() {
         scenario == "replace-device" || scenario == "replace-slot" ||
         scenario == "invalidate-surfaces" || scenario == "reenter" || scenario == "message-reset-fail";
 }
-HRESULT WINAPI OnPresent(IDirect3DDevice9* value, const RECT* source,
-    const RECT* target, HWND window, const RGNDATA* dirty) {
-    if (!Observed(value)) return originalPresent(value, source, target, window, dirty);
-    ObserveCall("Present", true, _ReturnAddress());
+bool InjectPresentLoss(const void* caller) {
+    ObserveCall("Present", true, caller);
     ++presents;
     if (!InFrameCase() && scenario != "ok" && scenario != "direct-reset-ok" && scenario != "direct-reset-fail" &&
         scenario != "reset-tail-lost" && presents == 1) {
@@ -243,12 +245,32 @@ HRESULT WINAPI OnPresent(IDirect3DDevice9* value, const RECT* source,
         if (scenario == "quit") PostQuitMessage(37);
         if (UsesAction()) Require(PostMessageW(app->MainWindow(), kAction, 0, 0) != FALSE,
                                  "queue action from failing Present");
-        return D3DERR_DEVICELOST;
+        return true;
     }
+    return false;
+}
+HRESULT WINAPI OnPresent(IDirect3DDevice9* value, const RECT* source,
+    const RECT* target, HWND window, const RGNDATA* dirty) {
+    if (Observed(value) && InjectPresentLoss(_ReturnAddress())) return D3DERR_DEVICELOST;
     return originalPresent(value, source, target, window, dirty);
+}
+HRESULT WINAPI OnChainPresent(IDirect3DSwapChain9* chain, const RECT* source,
+    const RECT* target, HWND window, const RGNDATA* dirty, DWORD flags) {
+    if (InputObserved()) {
+        IDirect3DDevice9* owner = nullptr;
+        if (SUCCEEDED(chain->GetDevice(&owner)) && owner) {
+            const bool observed = Observed(owner);
+            owner->Release();
+            if (observed && InjectPresentLoss(_ReturnAddress())) return D3DERR_DEVICELOST;
+        }
+    }
+    return originalChainPresent(chain, source, target, window, dirty, flags);
 }
 HRESULT WINAPI OnCooperative(IDirect3DDevice9* value) {
     if (!Observed(value)) return originalCooperative(value);
+    // D3DX checks the device before encoding the still. The scripted loss
+    // starts at the subsequent restore-size Reset, after the file is saved.
+    if (scenario == "in-frame-timeline-reset-fail" && !resets) return originalCooperative(value);
     const void* caller = _ReturnAddress();
     const bool driverInternal = insideOriginalReset != 0 && deviceModule != nullptr &&
                                 AddressModule(caller) == deviceModule;
@@ -589,16 +611,21 @@ int main(int argc, char** argv) {
     app->InitDefaults();
     Require(InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE), "initialize actual production host");
     Require(!IsWindowVisible(app->MainWindow()), "host stays hidden");
-    std::unique_ptr<ResetTailScene> resetTailScene;
+    std::unique_ptr<RecoveryScene> recoveryScene;
+    // The optional shadow filter polls TestCooperativeLevel independently
+    // of recovery. Keep the real shadow pass and isolate the scripted calls.
+    app->ShadowFilterEnhanced() = false;
     const auto* model = _wgetenv(L"MMS_DEVICE_TEST_MODEL");
     if (model&&*model) {
         LoadModelFile(app, model, false);
         Require(app->ModelSlot(0) != nullptr, "load deterministic effect-bearing model fixture");
         app->state.selfShadowEnabled = 1; app->SelfShadowMode() = 2;
-    }else if(scenario=="reset-tail-lost"){
-        resetTailScene=std::make_unique<ResetTailScene>();
+    } else {
+        recoveryScene=std::make_unique<RecoveryScene>();
     }
     app->DeltaTime() = 1.f / 30;
+    HandleWindowSize(app);
+    Require(FrameViewportRenderable(app), "hidden host publishes its initial viewport");
     app->state.messageSeen = 1;
     FrameDriver(app);
     DrainMessages();
@@ -633,6 +660,13 @@ int main(int argc, char** argv) {
     Hook(reinterpret_cast<Cooperative>(vtable[3]), &OnCooperative, &originalCooperative);
     Hook(reinterpret_cast<Reset>(vtable[16]), &OnReset, &originalReset);
     Hook(reinterpret_cast<Present>(vtable[17]), &OnPresent, &originalPresent);
+    // Windowed frames can present a cropped copy chain. Never hold a chain
+    // reference across Reset, which also replaces the underlying backbuffer.
+    IDirect3DSwapChain9* swap = nullptr;
+    Require(SUCCEEDED(device->GetSwapChain(0, &swap)) && swap, "locate editor swap chain");
+    const auto present = reinterpret_cast<ChainPresent>((*reinterpret_cast<void***>(swap))[3]);
+    swap->Release();
+    Hook(present, &OnChainPresent, &originalChainPresent);
     Hook(reinterpret_cast<CreateTarget>(vtable[28]), &OnCreateTarget, &originalCreateTarget);
     Hook(reinterpret_cast<Readback>(vtable[32]), &OnReadback, &originalReadback);
     Hook(reinterpret_cast<Copy>(vtable[34]), &OnCopy, &originalCopy);
@@ -665,6 +699,9 @@ int main(int argc, char** argv) {
     if (InFrameCase()) {
         app->RenderWidth() = 64; app->RenderHeight() = 64;
         app->state.escKeyState = 0;
+        // A key held on the first foreground poll is suppressed. Model a
+        // focused window for one idle poll before injecting the ESC edge.
+        if (EscPressed()) AdvancePollKeyEligibility(app, true);
         Require(renderer->screenWidth > 64 && renderer->screenHeight > 64, "fixture has room for a restore-size Reset");
         app->state.recRTW = renderer->screenWidth - 1;
         app->state.recRTH = renderer->screenHeight - 1;
@@ -675,8 +712,21 @@ int main(int argc, char** argv) {
             app->state.recRTH = renderer->screenHeight;
         }
         if (scenario == "in-frame-timeline-reset-fail") {
-            app->state.timelineAdvanceDue = 1;
-            wcscpy_s(app->CaptureSavePath(), 256, L"device-lost-timeline.bmp");
+            const auto file = std::filesystem::absolute(L"device-lost-timeline-" +
+                std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".bmp");
+            Require(!std::filesystem::exists(file) && file.native().size() < 256, "fresh still output path");
+            wcscpy_s(app->CaptureSavePath(), 256, file.c_str());
+            image_sequence::BeginStill(app, image_sequence::FormatFromPath(file.c_str()), std::nullopt);
+            app->RecordingWindow() = CreateWindowExW(0, L"STATIC", L"", WS_POPUP,
+                0, 0, 64, 64, app->MainWindow(), nullptr, GetModuleHandleW(nullptr), nullptr);
+            Require(app->RecordingWindow() != nullptr, "hidden still preview window");
+            Require(renderer->multisampleAvailable || EnsureCaptureRenderTarget(app, true),
+                    "still capture render target is available");
+            RefreshMainWindowViewport(app);
+            app->state.timelineAdvanceRequested = 1;
+            Invoke();
+            Require(app->state.timelineAdvanceDue && image_sequence::StillFrameReady(app),
+                    "first still frame renders before the capture and restore-size Reset");
         }
         if (scenario == "in-frame-record-end-reset-fail") {
             app->AviRecordEndFrame() = 7;
@@ -740,7 +790,9 @@ int main(int argc, char** argv) {
                                           "failed Reset preserves the video source and defers GPU texture recreation");
         }
         if (scenario == "in-frame-timeline-reset-fail")
-            Check(app->state.timelineAdvanceDue == 0 && copies != 0, "capture completes once and clears its pending flag");
+            Check(app->state.timelineAdvanceDue == 0 && copies != 0 && !image_sequence::StillActive(app) &&
+                  !app->RecordingWindow() && std::filesystem::is_regular_file(app->CaptureSavePath()) &&
+                  std::filesystem::file_size(app->CaptureSavePath()) > 54, "capture completes once and clears its pending flag");
         const unsigned firstStates = stateCalls;
         Invoke();
         Check(resets == 2 && presents == firstPresents && beginScenes == firstBegins &&

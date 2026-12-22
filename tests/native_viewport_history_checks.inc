@@ -135,6 +135,11 @@ void ViewportPendingLifecycle(){
 }
 void ViewportWheelLegacyMath(){
     const auto savedBlock=g_Block;
+    // Exercise the actual floating wheel handler at a valid client hit.
+    const auto window=CreateWindowExW(0,L"STATIC",L"Floating wheel",WS_POPUP,60,60,180,100,
+                                     nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    POINT inside{20,20};
+    Check(window&&ClientToScreen(window,&inside),"locate a wheel target inside the detached client");
     for(bool floating:{false,true})for(int parent:{-1,0})for(short delta:{short(-32768),short(-120),short(-37),short(-1),short(0),short(1),short(37),short(120),short(32767)}){
         GlobalRegistrationFixture f,oracle;
         f.app->CameraParentModel()=oracle.app->CameraParentModel()=parent;
@@ -142,7 +147,7 @@ void ViewportWheelLegacyMath(){
         oracle.app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
         const auto before=ViewportRead(*f.app);const auto keys=GlobalRegistrationKeys(f.app->CameraKeys());const auto frame=f.app->CurrentFrame();
         g_Block=oracle.app.get();
-        if(floating)MicWndProc(nullptr,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(delta)),0);
+        if(floating)MicWndProc(window,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(delta)),MAKELPARAM(inside.x,inside.y));
         else HandleMouseWheel(delta);
         g_Block=savedBlock;
         bool changed=false;
@@ -164,6 +169,7 @@ void ViewportWheelLegacyMath(){
                 GlobalRegistrationSame(f.app->CameraKeys(),keys),"wheel redo owns exact result without seeking or touching keys");
         }else Check(!f.history.UndoCount()&&!f.history.RetainedBytes(),"zero wheel delta does not reserve a journal node");
     }
+    DestroyWindow(window);
     g_Block=savedBlock;
 }
 void ViewportWheelModesAndPreflight(){

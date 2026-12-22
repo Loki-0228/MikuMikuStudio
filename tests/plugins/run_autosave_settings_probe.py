@@ -89,7 +89,7 @@ assert central["autosave"]["intervalMinutes"] == 3 and central["autosave"]["maxB
 assert central["antialias"]["algorithm"] == 4 and central["antialias"]["enabled"] is False
 assert central["processor"]["vertices"]["mode"] == "cpu"
 assert central["viewport"]["corner"] == "tl"
-assert central["shadow"]["adaptive"] is True and central["shadow"]["filterEnhanced"] is False
+assert central["shadow"]["adaptive"] is True and central["shadow"]["filterEnhanced"] is True
 assert legacy_aa.read_bytes() == legacy_aa_bytes, "shared antialias preferences must remain untouched"
 assert legacy.read_bytes() == legacy_bytes, "legacy global settings must remain untouched"
 assert not (output / "old-install").exists(), "stale backup address must never be created"

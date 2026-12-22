@@ -92,10 +92,20 @@ LRESULT CALLBACK ObserveMissingBoundPaste(int code, WPARAM wp, LPARAM lp) {
             if (window == missingBoundPasteWarning) return CallNextHookEx(nullptr, code, wp, lp);
             wchar_t title[64]{};
             GetWindowTextW(window, title, std::size(title));
-            Check(!missingBoundPasteWarning && std::wcscmp(title, L"Paste keyframes") == 0 &&
-                  GetDlgItem(window, IDOK), "bound missing target opens one localized warning");
+            // ConfirmMissingTracks lists the unresolved names and asks
+            // whether to skip them. Verify the actual prompt and decline it.
+            bool matched=false;
+            for(HWND child=nullptr;(child=FindWindowExW(window,child,L"Static",nullptr))!=nullptr;){
+                wchar_t body[1024]{};
+                GetWindowTextW(child,body,std::size(body));
+                if(std::wcsstr(body,L"same-bone")&&
+                   std::wcsstr(body,L"Skip missing tracks and paste the remaining keyframes?"))matched=true;
+            }
+            Check(!missingBoundPasteWarning && std::wcscmp(title, L"MMS") == 0 && matched &&
+                  GetDlgItem(window, IDOK) && GetDlgItem(window, IDCANCEL),
+                  "bound missing target lists the missing track and asks before skipping");
             missingBoundPasteWarning = window;
-            Check(PostMessageW(window, WM_CLOSE, 0, 0) != FALSE, "dismiss the bound paste warning");
+            Check(PostMessageW(window, WM_COMMAND, IDCANCEL, 0) != FALSE, "decline the bound paste prompt");
         }
     }
     return CallNextHookEx(nullptr, code, wp, lp);

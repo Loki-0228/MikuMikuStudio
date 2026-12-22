@@ -1,5 +1,5 @@
 // Hidden production-host acceptance test; run each invocation in its own directory.
-// Entry: MikuMikuDance.exe <model-without-FX.pmx> <new-output-directory> --mme 0|1
+// Entry: MikuMikuDance.exe <model-without-FX.pmx> <new-output-directory> --mme 0|1 [--fixed-model-only]
 // Link like mme_shadow_filter_tests: mikumikustudio_core, MinHook, winmm,
 // dsound, generated resources, res/MMD.rc and exports/MikuMikuDance.def.
 // Keep OUTPUT_NAME=MikuMikuDance and ENABLE_EXPORTS=ON for the real MME case.
@@ -278,15 +278,18 @@ void CheckSize(UINT sample,UINT coarse) {
     Check(size[0]==float(sample)&&size[1]==float(sample)&&
           size[2]==float(coarse)&&size[3]==float(coarse), "effect dimensions match actual textures and fallback mode");
 }
+bool EffectFlag(const char* name) {
+    BOOL value=FALSE;
+    using GetBool=HRESULT(WINAPI*)(void*,const char*,BOOL*);
+    Hr(EffectMethod<GetBool,25>(host->Renderer()->effect)(host->Renderer()->effect,
+        name,&value), name);
+    return value!=FALSE;
+}
 bool EffectEnabled() {
     sf::ConfigureEffect(host,host->Renderer()->effect);
     // Match a real receiving draw after the frame-wide neutral setup.
     sf::ConfigureDetailReceiver(host,host->Renderer()->effect,true);
-    BOOL value=FALSE;
-    using GetBool=HRESULT(WINAPI*)(void*,const char*,BOOL*);
-    Hr(EffectMethod<GetBool,25>(host->Renderer()->effect)(host->Renderer()->effect,
-        "MdsShadowFilterEnhanced",&value), "read effective enhancement switch");
-    return value!=FALSE;
+    return EffectFlag("MdsShadowFilterEnhanced");
 }
 void ClearFine(sf::FineDepthTarget* fine) {
     sf::TargetScope scope;
@@ -348,7 +351,7 @@ void FixedModelTests() {
     const auto binding=[&](unsigned char* model,bool receives) {
         sf::ConfigureDetailReceiver(host,renderer->effect,receives,model);
         ComPtr<IDirect3DBaseTexture9> texture;
-        Hr(ownedDevice->GetTexture(3,&texture),"read fixed receiver binding");
+        Hr(ownedDevice->GetTexture(3,&texture),"read detail receiver binding");
         return texture;
     };
     sf::Invalidate(host);plan();
@@ -372,6 +375,34 @@ void FixedModelTests() {
     host->AdaptiveShadowResolution()=true;sf::Invalidate(host);
     Check(died->load()&&!sf::ReadModelInfo(host,&owner).valid,"dynamic mode releases fixed maps and bindings");
     plan();Check(!sf::PrepareModel(host,&owner,true,result),"dynamic mode rejects fixed map planning");
+    const auto rawCoverage=[&] {
+        ComPtr<IDirect3DBaseTexture9> texture;
+        Hr(ownedDevice->GetTexture(6,&texture),"read private coverage binding");
+        return texture;
+    };
+    // Reuse one effect across receivers. A frame-wide refresh between every
+    // change would mask stale per-material filter flags.
+    sf::ConfigureEffect(host,renderer->effect);
+    const auto beforeDynamic=allocationAttempts;
+    for(bool enhanced:{true,false,true}) {
+        host->ShadowFilterEnhanced()=enhanced;
+        sf::Invalidate(host);
+        Check(!rawCoverage(),"invalidation unbinds raw coverage while dynamic precision stays on");
+        sf::PlanDetail(host,projection,coverage,coverage.data(),10.f,1024);
+        auto* layer=sf::PrepareDetail(host,true,result);
+        Check(layer&&result==projection&&allocationAttempts==beforeDynamic+1,
+            "filter toggles retain the dynamic layer allocation and projection");
+        sf::MarkDetailRendered(host,true);
+        Check(!binding(&owner,false)&&!rawCoverage()&&!EffectFlag("MdsShadowFilterEnhanced")&&
+              !EffectFlag("MdsLayerFilterEnhanced"),"non-receivers clear both enhancement switches");
+        Check(SameObject(binding(&owner,true).Get(),layer->Texture())&&EffectFlag("MdsDetailEnabled"),
+            "dynamic precision supplies the detail map with either filter setting");
+        Check(!EffectFlag("MdsProgressiveBridge"),"dynamic precision never enables virtual-grid filtering");
+        Check(SameObject(rawCoverage().Get(),enhanced?renderer->hdrTexture:nullptr)&&
+              EffectFlag("MdsShadowFilterEnhanced")==enhanced&&EffectFlag("MdsLayerFilterEnhanced")==enhanced,
+            "each receiver synchronizes coverage and layer filters with its private sampler");
+    }
+    host->ShadowFilterEnhanced()=false;
     host->AdaptiveShadowResolution()=false;sf::Invalidate(host);plan();
     target=sf::PrepareModel(host,&owner,true,result);Check(target!=nullptr,"fixed mode restores allocation");
     died=Life(target->Texture());sf::Invalidate(host);
@@ -700,7 +731,7 @@ int wmain(int argc,wchar_t** argv) {
     const bool fixedOnly=argc==6&&std::wcscmp(argv[5],L"--fixed-model-only")==0;
     if((argc!=5&&!fixedOnly)||std::wcscmp(argv[3],L"--mme")!=0||
        (std::wcscmp(argv[4],L"0")!=0&&std::wcscmp(argv[4],L"1")!=0)) {
-        std::fwprintf(stderr,L"Usage: MikuMikuDance.exe model-without-FX.pmx new-output-directory --mme 0|1\n");return 64;
+        std::fwprintf(stderr,L"Usage: MikuMikuDance.exe model-without-FX.pmx new-output-directory --mme 0|1 [--fixed-model-only]\n");return 64;
     }
     HHOOK guard=nullptr;HMODULE systemD3d=nullptr;
     ComPtr<IDirect3D9> raw;ComPtr<IDirect3DDevice9> dummy;

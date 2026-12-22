@@ -101,6 +101,8 @@ void AccessoryTextOrdinaryChecks() {
     auto* history = plugins::NativeHistory(f.app.get());
     Check(history != nullptr && plugins::BoundNativePoseHistory(f.app.get()) == nullptr,
         "ordinary accessory text check runs with unbound NativeHistory");
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+          "record ordinary accessory adjustments independently of user preferences");
     f.app->CameraMode() = 1;
     f.app->SelectedAccessorySlot() = 7;
     const auto before = AccessoryTextPose(f.accessory);

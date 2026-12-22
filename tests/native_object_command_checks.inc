@@ -27,7 +27,10 @@ struct ObjectCommandFixture {
     }
     static LRESULT CALLBACK InsertFault(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
         auto& self = *reinterpret_cast<ObjectCommandFixture*>(data);
-        if (message == CB_GETCOUNT && GetDlgCtrlID(window) == 436 && self.failCountReads > 0 && --self.failCountReads == 0)
+        // Preflight also reads this combo to validate the selected model.
+        // Inject the fault only after the removal has actually published.
+        if (message == CB_GETCOUNT && GetDlgCtrlID(window) == 436 && self.failCountReads > 0 &&
+            !self.app->ModelSlot(0) && --self.failCountReads == 0)
             return CB_ERR;
         if (message == CB_INSERTSTRING && self.failInsert == GetDlgCtrlID(window)) {
             self.failInsert = 0; return CB_ERRSPACE;

@@ -33,12 +33,13 @@ bool PublicMatches(const MmsEvaluationMaterialV1& a,const MeshSceneMaterial& b,M
         SameArray(b.sphereAdd,a.sphereAdd)&&SameArray(b.sphereMultiply,a.sphereMultiply)&&
         SameArray(b.toonAdd,a.toonAdd)&&SameArray(b.toonMultiply,a.toonMultiply);
 }
-MmsEvaluationApiV1 PluginApi(bool required) {
+MmsEvaluationApiV1 PluginApi() {
     using Getter=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     const auto module=GetModuleHandleW(L"mms_evaluation_host_probe.dll");
-    const auto getter=module?reinterpret_cast<Getter>(GetProcAddress(module,"MmsEvaluationHostGetApi16")):nullptr;
+    const auto getter=module?reinterpret_cast<Getter>(GetProcAddress(module,"MmsEvaluationHostGetApi")):nullptr;
     MmsEvaluationApiV1 api{};
-    if(required || module) Check(getter&&getter(&api)==MMS_OK&&api.h.major==1&&api.h.minor==6,"real plugin negotiates material 1.6 through manager");
+    if(module) Check(getter&&getter(&api)==MMS_OK&&api.h.size==sizeof(api)&&api.h.major==1&&!api.h.minor&&
+        api.getMaterialCapabilities&&api.createMaterialSceneSource&&api.createMeshSceneSource,"real plugin negotiates evaluation 1.0 with material support");
     return api;
 }
 struct ReferenceEvidence {
@@ -55,27 +56,26 @@ template<std::size_t N> bool SamePath(const uint16_t (&captured)[N],const wchar_
     }
     return false;
 }
-ReferenceEvidence CaptureReferences(MMDApp* app,unsigned char* raw,const std::vector<MmsId>& ids) {
+ReferenceEvidence CaptureReferences(MMDApp* app,unsigned char* raw,const std::vector<MmsId>& ids,const MmsEvaluationApiV1& api) {
     ReferenceEvidence evidence;
-    using Getter=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
     using SdkRead=MmsResult(MMS_CALL*)(MmsEvaluationMaterialReferencesV1*,MmsEvaluationToonTableV1*);
     const auto module=GetModuleHandleW(L"mms_evaluation_host_probe.dll");
-    const auto getter=module?reinterpret_cast<Getter>(GetProcAddress(module,"MmsEvaluationHostGetApi17")):nullptr;
     const auto sdkRead=module?reinterpret_cast<SdkRead>(GetProcAddress(module,"MmsEvaluationHostSdkReferences")):nullptr;
     if(!module)return evidence;
-    Check(getter&&getter(&evidence.api)==MMS_OK&&evidence.api.h.major==1&&evidence.api.h.minor==7,
-          "real plugin negotiates references 1.7 through manager");
-    auto& api=evidence.api;const auto& model=*mdl::Mdl(raw);
+    evidence.api=api;
+    Check(api.getReferenceCapabilities&&api.createReferenceSceneSource&&api.readMaterialReferences&&api.readToonTable,
+          "evaluation 1.0 provides material references");
+    const auto& model=*mdl::Mdl(raw);
     const auto* materials=static_cast<const mdl::ModelMaterialRecord*>(model.materials);
     MmsEvaluationReferenceCapsV1 caps{};
     Check(api.getReferenceCapabilities(api.context,&caps)==MMS_OK&&
         (caps.flags&MMS_EVALUATION_REFERENCE_CAP_RUNTIME_FIELDS),"production reference capability available");
     MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();
-    MmsHandle old=0;Check(api.createMaterialSceneSource(api.context,&query,&old)==MMS_OK,"capture prior 1.6 source");
+    MmsHandle old=0;Check(api.createMaterialSceneSource(api.context,&query,&old)==MMS_OK,"capture material-only source");
     MmsEvaluationMaterialReferencesV1 untouched{};untouched.index=73;
     Check(api.readMaterialReferences(api.context,old,0,0,&untouched)==MMS_E_UNSUPPORTED&&untouched.index==73,
-          "1.6 source rejects 1.7 references without modifying output");
-    Check(api.release(api.context,old)==MMS_OK,"release prior material source");
+          "material-only source rejects references without modifying output");
+    Check(api.release(api.context,old)==MMS_OK,"release material-only source");
     const mesh_definition_probe::Proof proof(app,raw);
     Check(api.createReferenceSceneSource(api.context,&query,&evidence.source)==MMS_OK&&evidence.source,
           "capture public reference scene");
@@ -188,10 +188,10 @@ void Run(MMDApp* app) {
     Check(length&&length<32768,"material scene fixture supplied");LoadModelFile(app,path,false);
     auto* raw=app->ModelSlot(0);Check(raw&&!app->ModelSlot(1),"load actual material scene model");
     auto& model=*mdl::Mdl(raw);
-    const auto api=PluginApi(false);
+    const auto api=PluginApi();
     const auto referenceIds=api.context?BindMaterialIds(app,2):std::vector<MmsId>{};
-    auto references=CaptureReferences(app,raw,referenceIds);
-    if(model.physicsMode!=2){Check(api.context,"PMD public probe requires a loaded 1.6 plugin");Pmd(app,raw,api,references);return;}
+    auto references=CaptureReferences(app,raw,referenceIds,api);
+    if(model.physicsMode!=2){Check(api.context,"PMD public probe requires a loaded evaluation plugin");Pmd(app,raw,api,references);return;}
     Check(model.physicsMode==2&&model.materialCount==2&&model.morphCount==3,"fixture has two PMX materials and group/add/multiply morphs");
     Check(model.morphs[0].type==0&&model.morphs[1].type==8&&model.morphs[2].type==8,"real file loads group and two material morphs");
     Check(mdl::MorphKeyPoolEnsure(model,model.morphCount),"reserve registered material weights");
@@ -212,16 +212,13 @@ void Run(MMDApp* app) {
         MmsEvaluationMaterialCapsV1 caps{};Check(api.getMaterialCapabilities(api.context,&caps)==MMS_OK&&
             (caps.flags&(MMS_EVALUATION_MATERIAL_CAP_CPU_VALUES|MMS_EVALUATION_MATERIAL_CAP_PMD|MMS_EVALUATION_MATERIAL_CAP_PMX))==
             (MMS_EVALUATION_MATERIAL_CAP_CPU_VALUES|MMS_EVALUATION_MATERIAL_CAP_PMD|MMS_EVALUATION_MATERIAL_CAP_PMX)&&caps.maxItemsPerRead>=2,"production material capabilities include PMD and PMX");
-        using Getter15=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);const auto module=GetModuleHandleW(L"mms_evaluation_host_probe.dll");
-        const auto get15=reinterpret_cast<Getter15>(GetProcAddress(module,"MmsEvaluationHostGetApi15"));MmsEvaluationApiV1 previous{};
-        Check(get15&&get15(&previous)==MMS_OK&&std::memcmp(&previous.context,&api.context,sizeof(previous)-offsetof(MmsEvaluationApiV1,context))==0,"1.6 table preserves actual 1.5 prefix");
         auto& vertex=model.pmxVertices[0];const auto previousType=vertex.weightType;MmsHandle rejected=0x123456;MmsEvaluationSceneQueryV1 query{};query.h=Header<MmsEvaluationSceneQueryV1>();
         MmsResult status=MMS_E_FAILED;try{vertex.weightType=static_cast<mdl::PmxWeightType>(197);status=api.createMaterialSceneSource(api.context,&query,&rejected);}catch(...){vertex.weightType=previousType;throw;}
         vertex.weightType=previousType;Check(status==MMS_E_UNSUPPORTED&&rejected==0x123456,"unknown weight type rejects material source without publishing");
         ids=BindMaterialIds(app,2);const mesh_definition_probe::Proof proof(app,raw);publicSource=CaptureMaterial(api,ids);publicFrame=EvaluateMaterial(api,publicSource);
-        MmsHandle legacy=0;Check(api.createMeshSceneSource(api.context,&query,&legacy)==MMS_OK,"capture legacy 1.5 mesh source");MmsEvaluationMaterialIdV1 absent{};absent.index=123;
-        Check(api.materialAt(api.context,legacy,0,0,&absent)==MMS_E_UNSUPPORTED&&absent.index==123,"1.5 mesh source does not expose 1.6 materials");
-        Check(api.release(api.context,legacy)==MMS_OK,"release legacy mesh source");proof.Verify();
+        MmsHandle legacy=0;Check(api.createMeshSceneSource(api.context,&query,&legacy)==MMS_OK,"capture mesh-only source");MmsEvaluationMaterialIdV1 absent{};absent.index=123;
+        Check(api.materialAt(api.context,legacy,0,0,&absent)==MMS_E_UNSUPPORTED&&absent.index==123,"mesh-only source does not expose materials");
+        Check(api.release(api.context,legacy)==MMS_OK,"release mesh-only source");proof.Verify();
     }
     const auto groupWeight=model.morphKeys[0].value;model.morphKeys[0].value=0;
     std::unique_ptr<MeshSceneFrame> noGroup;

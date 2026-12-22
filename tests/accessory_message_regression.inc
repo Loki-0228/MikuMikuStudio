@@ -50,12 +50,15 @@ bool AccessoryLoadMessageRegression(MMDApp* app, HWND owner) {
     bool passed = true;
     for (unsigned char language : {0, 1, 2}) {
         app->EnglishUI() = language;
-        const bool english = language != 0;
-        const auto title = english ? L"load accessory" : L"アクセサリ読込";
+        const bool english = language == 1;
+        const bool chinese = language == 2;
+        const auto title = chinese ? L"加载配件" : english ? L"load accessory" : L"アクセサリ読込";
         accessoryMessages = {
-            {title, english ? L"Cannot find xfile!!\n\nIf Japanese font is included in the filename,please rewrite it in English font."
+            {title, chinese ? L"找不到 X 配件文件。\n\n如果文件名包含无法识别的字符，请尝试重命名后重试。"
+                   : english ? L"Cannot find xfile!!\n\nIf Japanese font is included in the filename,please rewrite it in English font."
                             : L"xファイルが見つかりません"},
-            {title, english ? L"This is not x_file.\n\nIf Japanese font is included in the filename,please rewrite it in English font."
+            {title, chinese ? L"此文件不是有效的 X 配件文件。\n\n如果文件名包含无法识别的字符，请尝试重命名后重试。"
+                   : english ? L"This is not x_file.\n\nIf Japanese font is included in the filename,please rewrite it in English font."
                             : L"正しいｘファイルではありません"}
         };
         accessoryMessagesSeen = 0; accessoryMessagesCorrect = true;
@@ -63,7 +66,8 @@ bool AccessoryLoadMessageRegression(MMDApp* app, HWND owner) {
         passed = passed && accessoryMessagesCorrect && accessoryMessagesSeen == 2 && app->AccessorySlot(0) == nullptr;
         // No mesh is needed to reach the 255-slot limit.
         for (int slot = 0; slot < 255; ++slot) app->AccessorySlot(slot) = &occupied;
-        accessoryMessages = {{title, english ? L"You cannot add accessory over 255" : L"追加できるアクセサリの最大数は255個までです"}};
+        accessoryMessages = {{title, chinese ? L"最多只能添加 255 个配件。" :
+            english ? L"You cannot add accessory over 255" : L"アクセサリは 255 個までしか追加できません。"}};
         accessoryMessagesSeen = 0; accessoryMessagesCorrect = true;
         LoadAccessoryFile(missing);
         passed = passed && accessoryMessagesCorrect && accessoryMessagesSeen == 1;

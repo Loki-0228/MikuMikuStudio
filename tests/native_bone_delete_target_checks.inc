@@ -224,9 +224,31 @@ void FreshnessAndFailures() {
     {
         PoseNumericFixture f;Seed(f,false,false);f.app->CurrentFrame()=-17;
         f.first.bones[0].hasRigidBody=1;f.first.bones[0].physicsDisabled=1;f.app->PlaybackPhysicsMode()=2;f.first.dirty[0]=1;
-        auto change=Plan(f);std::unique_ptr<Prepared> candidate;const auto digest=f.first.Digest();
-        Check(change->PrepareSigned(true,nullptr,candidate)==MMS_E_NOT_READY&&!candidate&&f.first.Digest()==digest,
-            "dirty live pose cannot bypass signed zero-sample physics transition refusal");
+        f.first.m->boneKeys[f.first.m->boneKeys[0].next].physicsDisabled=1;
+        auto change=Plan(f);EvaluationSource source(f.first);const auto digest=f.first.Digest();
+        plugins::BoneEvaluationSample sampled;sampled.position={17,18,19};const auto saved=sampled;
+        Check(plugins::SampleBoneEvaluation(f.first.bones[0],0,f.first.m->boneCount,
+            f.app->PlaybackPhysicsMode(),0,source.View(),sampled)==MMS_E_NOT_READY&&
+            SameEvaluationSample(sampled,saved)&&f.first.Digest()==digest,
+            "dirty live pose cannot authorize a zero-sample physics transition without a physics source");
+        // Signed deletion supplies the directional key view. Only the enclosing
+        // negative-frame transaction can publish a rigid switch or a live pose.
+        const auto live=f.first.bones;const auto flags=f.first.dirty;
+        const auto scales=bone_scale::PoseValues(f.first.raw());
+        for(bool forward:{true,false,true}) {
+            std::unique_ptr<Prepared> candidate;const auto before=f.first.Digest();
+            Check(change->PrepareSigned(forward,nullptr,candidate)==MMS_OK&&candidate&&candidate->IsCurrent()&&
+                f.first.Digest()==before,"signed deletion prepares the rigid zero sample without touching the source");
+            const auto& rows=candidate->ZeroTargets();
+            const auto target=std::find_if(rows.begin(),rows.end(),[](const auto& row){return row.bone==0;});
+            Check(target!=rows.end()&&target->zeroPose.writePose&&target->zeroPose.position[0]==4&&
+                target->zeroPhysics==0&&target->nextDisablesPhysics==!forward,
+                "signed deletion retains the registered zero mode and the directional successor mode");
+            Publish(*candidate);
+            Check(!std::memcmp(live.data(),f.first.bones.data(),sizeof(live))&&flags==f.first.dirty&&
+                bone_scale::PoseValuesEqual(f.first.raw(),scales)&&f.app->CurrentFrame()==-17&&
+                f.app->PlaybackPhysicsMode()==2,"detached signed deletion preserves dirty pose and live physics");
+        }
     }
     {
         BoneRegistrationFixture f;Seed(f,false,false);auto registration=RegistrationPlan(f,0,15);

@@ -939,6 +939,22 @@ void TestSideEditing() {
     Check(ac::SideIsStraight(track, 1, false) && !ac::SideIsStraight(track, 1, true),
           "ease out curves the out side only");
     Check(ac::Validate(track, error), "eased track validates: " + error);
+    auto uneven = track;
+    uneven.keys = {MakeKey(0,0),MakeKey(10,10),MakeKey(40,-20)};
+    uneven.keys[0].outWeight = .08;
+    uneven.keys[1].inWeight = .75;
+    uneven.keys[1].outWeight = .05;
+    uneven.keys[2].inWeight = .75;
+    ac::ApplyEase(uneven,1,true);
+    CheckNear(ac::Evaluate(uneven,25).value,-5,1e-9,"ease in straightens the entire descending exit");
+    CheckNear(ac::Evaluate(uneven,5).value,6.25,1e-9,"ease in replaces old weights and the opposite slope");
+    ac::ApplyEase(uneven,1,false);
+    CheckNear(ac::Evaluate(uneven,5).value,5,1e-9,"ease out straightens the entire entry");
+    CheckNear(ac::Evaluate(uneven,25).value,-1.25,1e-9,"ease out uses the duration and sign of the descending exit");
+    uneven.keys[2].interpolation=ac::Interpolation::Linear;
+    std::array<double,4> diagonal{};
+    Check(ac::GetMmdControls(uneven,2,diagonal) && diagonal[0]==diagonal[1] && diagonal[2]==diagonal[3],
+          "linear interpolation exports diagonal controls even with previous eased slopes");
 
     ac::MakeKeyLinear(track, 1);
     Check(ac::KeyIsLinear(track, 1), "MakeKeyLinear straightens every side");

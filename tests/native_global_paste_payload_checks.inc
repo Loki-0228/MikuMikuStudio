@@ -224,12 +224,19 @@ void LegacyAdmission() {
 void LegacyPositivePlanning() {
     for(int frame:{0,7}) {
         ClipboardFixture f,oracle;f.app->CurrentFrame()=oracle.app->CurrentFrame()=frame;
+        // Accessory publication and replay require the active app's journal.
+        plugins::NativePoseTestBinding primary(*f.app,f.history);
         auto expected=Expected(oracle);expected.frameOffset=unsigned(frame);
         const auto before=LiveDigest(f),oracleBefore=LiveDigest(oracle);const GlobalPasteKeys original(*f.app);
         auto change=GlobalPastePlan(f);std::shared_ptr<plugins::HistoryChange> explicitChange;
         Check(plugins::PlanGlobalKeyPaste(*oracle.app,expected,explicitChange)==MMS_OK&&change&&explicitChange&&
             LiveDigest(f)==before&&LiveDigest(oracle)==oracleBefore,"legacy wrapper and existing source planner remain private at zero and positive origins");
-        GlobalPasteCommit(f,change);GlobalPasteCommit(oracle,explicitChange);const GlobalPasteKeys pasted(*oracle.app);
+        GlobalPasteCommit(f,change);
+        {
+            plugins::NativePoseTestBinding other(*oracle.app,oracle.history);
+            GlobalPasteCommit(oracle,explicitChange);
+        }
+        const GlobalPasteKeys pasted(*oracle.app);
         Check(pasted.Same(*f.app)&&f.app->CurrentFrame()==frame&&f.app->LastRegisteredFrame()==unsigned(frame)+34&&
             f.app->LastRegisteredFrame()==oracle.app->LastRegisteredFrame()&&f.history.UndoCount()==1,
             "legacy mixed positive planning keeps source planner output shared offset and one history step");

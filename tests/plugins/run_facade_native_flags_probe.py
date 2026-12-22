@@ -23,6 +23,7 @@ import psutil
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
+from legacy_mmd_cache import is_mme_generation
 from private_ui_desktop import gui_test_host, private_desktop, thread_desktop_name
 
 u = c.WinDLL("user32", use_last_error=True)
@@ -169,7 +170,7 @@ def expected_mme_image(source):
                 break
             low, high = value & 0xffffffff, value >> 32
             if high:
-                if high != 0x80000000 or not 1 <= low <= 25:
+                if high != 0x80000000 or not 1 <= low <= 25 or low == 23:
                     raise RuntimeError("MME contains an unsupported MMHack ordinal")
                 replacement = struct.pack("<I", low + 100)
                 patch(source_at, replacement, "MMHack lookup ordinal +100")
@@ -404,7 +405,7 @@ def mapped_modules(process, install, inputs, mme):
         checks[name] = dict(path=str(paths[0]), sha256=value)
     if mme:
         paths = [Path(path) for path in mapped if Path(path).name.casefold() == "mmeffect.dll"]
-        if len(paths) != 1 or not paths[0].is_relative_to(install / "cache/plugins/legacy_mme"):
+        if len(paths) != 1 or not is_mme_generation(install, paths[0].parent):
             raise RuntimeError(f"Original MME was not mapped from the fixture cache: {paths}")
         if inputs["MMEffect.dll"]["sha256"] != ORIGINAL_MME_SHA256:
             raise RuntimeError("MME source hash differs from the pinned original")

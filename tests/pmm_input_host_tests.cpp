@@ -91,6 +91,12 @@ struct RelocationDialogs {
     project_relocation::Ticket ticket;
 };
 RelocationDialogs* relocationDialogs = nullptr;
+struct UnslottedModelProbe {
+    fs::path inspected, replacement;
+    unsigned redirects = 0, disposals = 0;
+};
+UnslottedModelProbe* unslottedProbe = nullptr;
+decltype(&ModelDispose) realModelDispose = nullptr;
 struct V2RelocationReply {
     ProjectModelIssue issue;
     const wchar_t* label;
@@ -598,7 +604,25 @@ LRESULT CALLBACK NoActivation(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_ACTIVATE) return 1;
     return CallNextHookEx(nullptr, code, wp, lp);
 }
+void ObserveModelDispose(unsigned char* model) {
+    if (unslottedProbe && model && unslottedProbe->inspected.native() == mdl::Mdl(model)->path) {
+        Check(monitor && inputOpen && ++unslottedProbe->disposals == 1 &&
+              mdl::Mdl(model)->boneCount == (unslottedProbe->replacement.empty() ? 1u : 2u),
+              "the actual out-of-range model is disposed once before project input closes");
+        for (int slot = 0; slot < kModelSlotCount; ++slot)
+            Check(app->ModelSlot(slot) != model, "a temporary V1 model never reaches the scene slots");
+    }
+    realModelDispose(model);
+}
 errno_t __cdecl ObserveOpen(int* descriptor, const wchar_t* path, int flags, int sharing, int mode) {
+    if (unslottedProbe && !unslottedProbe->replacement.empty() && monitor && inputOpen &&
+        app->SceneGeneration() != generationAtOpen && path && unslottedProbe->inspected.native() == path &&
+        flags == _O_BINARY && sharing == _SH_DENYNO && mode == _S_IREAD) {
+        // Simulate a changed provider only after the original model passed preflight.
+        Check(++unslottedProbe->redirects == 1, "redirect only the formal V1 model open");
+        faultThrown = true;
+        return realOpen(descriptor, unslottedProbe->replacement.c_str(), flags, sharing, mode);
+    }
     if (v2Relocation && !v2Relocation->disappearingCandidate.empty() && path &&
         v2Relocation->disappearingCandidate.native() == path && flags == _O_BINARY &&
         sharing == _SH_DENYNO && mode == _S_IREAD) {
@@ -710,6 +734,20 @@ const wchar_t* expectedMotionSaveNotice = nullptr;
 std::function<int(UiMessage, const wchar_t*)> scopedProjectOpenNotice;
 bool CacheSaveFailureMessage(HWND, LPCWSTR, LPCWSTR, UINT);
 int WINAPI ErrorW(HWND window, LPCWSTR text, LPCWSTR caption, UINT flags) {
+    if (relocationDialogs && relocationDialogs->expectBadModel && !relocationDialogs->sawBadModel &&
+        relocationDialogs->prompts == 1 && relocationDialogs->picks == 1 && monitor && inputOpen &&
+        fault == Fault::None && window == app->MainWindow() && flags == MB_OK && text && caption &&
+        !std::wcscmp(caption, L"open file") && !std::wcscmp(text, L"This file is not for Ploygon Movie Maker !!")) {
+        relocationDialogs->sawBadModel = true;
+        return IDOK;
+    }
+    if (v2Relocation && v2Relocation->expectBadModel && !v2Relocation->sawBadModel &&
+        v2Relocation->next == v2Relocation->replies.size() && !v2Relocation->awaitingPicker &&
+        monitor && inputOpen && window == app->MainWindow() && flags == MB_OK && text && caption &&
+        !std::wcscmp(caption, L"open file") && !std::wcscmp(text, L"This file is not for Ploygon Movie Maker !!")) {
+        v2Relocation->sawBadModel = true;
+        return IDOK;
+    }
     if (motionDialogAction != MotionDialogAction::None && caption && !std::wcscmp(caption, L"VMD")) {
         if ((flags & MB_TYPEMASK) == MB_YESNO) {
             Check(window == app->MainWindow() && (flags & MB_DEFMASK) == MB_DEFBUTTON2 &&
@@ -870,20 +908,6 @@ int WINAPI ErrorW(HWND window, LPCWSTR text, LPCWSTR caption, UINT flags) {
     return IDOK;
 }
 int WINAPI ErrorA(HWND window, LPCSTR text, LPCSTR caption, UINT flags) {
-    if (relocationDialogs && relocationDialogs->expectBadModel && !relocationDialogs->sawBadModel &&
-        relocationDialogs->prompts == 1 && relocationDialogs->picks == 1 && monitor && inputOpen &&
-        fault == Fault::None && window == app->MainWindow() && flags == MB_OK && text && caption &&
-        !std::strcmp(caption, "open file") && !std::strcmp(text, "This file is not for Ploygon Movie Maker !!")) {
-        relocationDialogs->sawBadModel = true;
-        return IDOK;
-    }
-    if (v2Relocation && v2Relocation->expectBadModel && !v2Relocation->sawBadModel &&
-        v2Relocation->next == v2Relocation->replies.size() && !v2Relocation->awaitingPicker &&
-        monitor && inputOpen && window == app->MainWindow() && flags == MB_OK && text && caption &&
-        !std::strcmp(caption, "open file") && !std::strcmp(text, "This file is not for Ploygon Movie Maker !!")) {
-        v2Relocation->sawBadModel = true;
-        return IDOK;
-    }
     if (expectedPictureError) { ++messages; return IDOK; }
     std::fprintf(stderr, "Unexpected PMM ANSI modal: %s / %s\n", caption ? caption : "", text ? text : "");
     Check(false, "no unexpected native ANSI dialog blocks the hidden fixture"); return IDOK;
@@ -3050,6 +3074,57 @@ void FinishPreflightRefusal(const fs::path& path) {
     Released(path);
 }
 
+void UnslottedV1ModelCases(const fs::path& emptyV1, const mdl::CameraKey& camera, const mdl::LightKey& light) {
+    const auto source = directory / L"unslotted.pmd", changed = directory / L"changed-layout.pmd";
+    const auto project = directory / L"unslotted.pmm";
+    auto fixture = geometry_test_reference::Pmd(3, true);
+    auto& bytes = fixture.bytes;
+    Wire{bytes}.Write(source);
+    const auto count = static_cast<size_t>(fixture.indexEnd) + 4 + 70; // one material
+    Check(bytes.at(count) == 1 && bytes.at(count + 1) == 0, "one PMD bone before replacement");
+    bytes[count] = 2;
+    auto second = bytes.begin() + count + 2;
+    std::vector<unsigned char> bone(second, second + 39);
+    bone[0] = 'b';
+    bytes.insert(second + 39, bone.begin(), bone.end());
+    Wire{bytes}.Write(changed);
+    WriteV1ModelProject(project, emptyV1, {source});
+    Wire wire{Bytes(project)};
+    constexpr size_t slot = 30 + 16 + 6 + 2 + 20;
+    Check(wire.bytes.at(slot) == 0, "V1 fixture starts with a slot-zero model");
+    wire.bytes[slot] = 255;
+    wire.Write(project);
+
+    UnslottedModelProbe normal{source};
+    unslottedProbe = &normal;
+    Normal(project, camera, light);
+    unslottedProbe = nullptr;
+    Check(normal.disposals == 1, "successful V1 parsing releases the unregistered model");
+
+    for (bool buffered : {false, true}) {
+        pmm_io::bufferedReads = buffered;
+        UnslottedModelProbe mismatch{source, changed};
+        unslottedProbe = &mismatch;
+        unsigned notices = 0;
+        scopedProjectOpenNotice = [&](UiMessage message, const wchar_t* detail) {
+            Check(message == UiMessage::InvalidProjectFile && detail && project.native() == detail &&
+                  !inputOpen && mismatch.disposals == 1 && ++notices == 1,
+                  "layout rejection reports the project after unwinding the unregistered model");
+            return IDOK;
+        };
+        Arm(project, Fault::None, false);
+        const bool loaded = LoadSceneFile(project.c_str());
+        scopedProjectOpenNotice = nullptr;
+        unslottedProbe = nullptr;
+        Finish(loaded, false);
+        Check(mismatch.redirects == 1 && mismatch.disposals == 1 && notices == 1 &&
+              !tailObserved && !app->sceneRecoveryPending && Bytes(project) == wire.bytes,
+              "changed V1 layout triggers normal failure cleanup without publishing a slot");
+    }
+    Normal(emptyV1, camera, light);
+    std::puts("PASS unslotted V1 model released on success and on changed layout in direct and buffered input");
+}
+
 void SplitRootRelocationCases(const fs::path& emptyV1, const mdl::CameraKey& camera, const mdl::LightKey& light) {
     const auto root = directory / L"split-roots";
     Check(fs::create_directory(root), "create a fresh split-root model fixture");
@@ -5020,7 +5095,9 @@ int wmain(int argc, wchar_t** argv) {
         } else argv[kept++] = argv[index];
     }
     argc = kept; argv[kept] = nullptr;
-    if (desktop) {
+    // The recovered-window paint assertion requires an actual visible
+    // update region. Only the verified non-input child may show the window.
+    if (desktop || (!MMD_ORIGINAL_PROFILE && argc == 1)) {
         const auto selected = mikumikustudio::isolated_test_desktop::Start(desktop, argc, argv);
         if (!selected.runHere) return static_cast<int>(selected.exitCode);
         std::printf("PMM_HOST verified private-desktop=%ls isolated-device-backend=1\n", desktop);
@@ -5160,6 +5237,8 @@ int wmain(int argc, wchar_t** argv) {
     Hook(&PostMessageW, &ObservePostMessageW, reinterpret_cast<void**>(&realPostMessageW));
 #endif
     Hook(&ShowProjectModelDialog, &MissingModel);
+    if (splitRootRelocation)
+        Hook(&ModelDispose, &ObserveModelDispose, reinterpret_cast<void**>(&realModelDispose));
     Hook(&_wsopen_s, &ObserveOpen, reinterpret_cast<void**>(&realOpen));
     Hook(&_close, &ObserveClose, reinterpret_cast<void**>(&realClose));
     Hook(&_read, &ObserveRead, reinterpret_cast<void**>(&realRead));
@@ -5400,6 +5479,7 @@ int wmain(int argc, wchar_t** argv) {
     WriteV1(v1);
     if (splitRootRelocation) {
         SplitRootRelocationCases(v1, camera, light);
+        UnslottedV1ModelCases(v1, camera, light);
         ShutdownCleanup(app);
         g_Block = nullptr;
         UnhookWindowsHookEx(hide);

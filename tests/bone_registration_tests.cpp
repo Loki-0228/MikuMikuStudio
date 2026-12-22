@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -232,6 +233,87 @@ void FreshModelRegistration() {
     f.CheckTracks();
     Check(f.keys[Fixture::kShoulder].rotation[2] == .5f &&
           f.keys[f.keys[shoulderKey].next].frame == 15, "frame zero and insertion preserve the shoulder track");
+}
+
+bool RegisterDirectBone(Fixture& f, bool pose, int frame) {
+    if (!BeginModelFramePasteUndo(f.Raw(), frame, 1, false, false)) return false;
+    if (pose) return RegisterBonePoseAtFrame(f.Raw(), Fixture::kShoulder, frame, 0) == frame;
+    mdl::BoneClipboardRecord record{};
+    record.frame = frame;
+    record.rotation[3] = 1.f;
+    return RegisterBoneKeyAtIndex(f.Raw(), reinterpret_cast<unsigned char*>(&record), 0, Fixture::kShoulder);
+}
+
+void DirectBoneCursorChecks() {
+    // Both hints are in bounds but point at a different bone's frame-zero
+    // head. Exercise both registrars without dereferencing an invalid index.
+    bool preserved = true;
+    for (bool pose : {false, true}) {
+        Fixture f;
+        if (pose) ResetMorphKeyCursor(f.Raw());
+        else ResetDisplayKeyCursor(f.Raw());
+        Check(f.model->searchCursor == 1, "prepare a shared hint inside the bone heads");
+        f.keys[1].position[0] = 17.f;
+        const auto other = f.keys[1];
+        Check(RegisterDirectBone(f, pose, 10), "direct single-bone registration");
+        const auto slot = f.keys[Fixture::kShoulder].next;
+        std::printf("Direct %s registration: slot %u, other head frame %u\n",
+                    pose ? "pose" : "clipboard", slot, f.keys[1].frame);
+        preserved &= !std::memcmp(&f.keys[1], &other, sizeof(other)) &&
+                     slot == Fixture::kBones && f.keys[slot].frame == 10;
+        if (preserved) f.CheckTracks();
+    }
+    Check(preserved, "direct registration overwrote another bone's frame-zero head");
+
+    for (bool pose : {false, true}) {
+        Fixture f;
+        auto& m = *f.model;
+        constexpr int capacity = 12;
+        m.boneKeys = mdl::BoneKeyPoolCreate(capacity);
+        const auto identity = mdl::BoneKeyPoolIdentity(m.boneKeys);
+        const auto insert = [&](int hint, int frame, int expected) {
+            m.searchCursor = hint;
+            Check(RegisterDirectBone(f, pose, frame), "register direct bone with shared cursor");
+            Check(m.searchCursor == expected && m.boneKeys[expected].frame == unsigned(frame),
+                  "shared cursor did not resolve to the expected free slot");
+            Check(mdl::BoneKeyPoolIdentity(m.boneKeys) == identity &&
+                  (expected == capacity ? mdl::BoneKeyCapacity(m) > capacity : mdl::BoneKeyCapacity(m) == capacity),
+                  "only an exact-end hint should require growth here");
+        };
+        insert(-1, 20, 4);
+        insert(capacity + 1, 10, 5);
+        insert(INT32_MIN, 30, 6);
+        insert(INT32_MAX, 25, 7);
+        insert(Fixture::kShoulder, 15, 8);
+        insert(0, 35, 9);
+        insert(11, 40, 11);
+        m.searchCursor = -1;
+        Check(RegisterDirectBone(f, pose, 20) && m.searchCursor == -1,
+              "overwriting an existing key must not consume a free slot");
+        insert(capacity, 45, capacity);
+        Check(!m.boneKeys[10].frame, "valid hints should not rewind to a lower hole");
+        unsigned previous = Fixture::kShoulder;
+        for (unsigned frame : {10u, 15u, 20u, 25u, 30u, 35u, 40u, 45u}) {
+            const auto next = m.boneKeys[previous].next;
+            Check(next >= Fixture::kBones && next < mdl::BoneKeyCapacity(m) &&
+                  m.boneKeys[next].previous == previous && m.boneKeys[next].frame == frame,
+                  "direct append and insertion preserve a sorted, linked track");
+            previous = next;
+        }
+        Check(!m.boneKeys[previous].next, "direct registration created a duplicate tail");
+        int frame = 45;
+        UndoModelEdit(f.Raw(), &frame);
+        Check(!m.boneKeys[11].next && !m.boneKeys[capacity].frame, "undo restores the old tail after growth");
+        RedoModelEdit(f.Raw(), &frame);
+        Check(m.boneKeys[11].next == capacity && m.boneKeys[capacity].frame == 45,
+              "redo restores the new tail after growth");
+        for (int i = 0; i < Fixture::kBones; ++i)
+            Check(!m.boneKeys[i].frame && (i == Fixture::kShoulder || !m.boneKeys[i].next),
+                  "direct registration and replay preserve all bone heads");
+        mdl::BoneKeyPoolDestroy(m.boneKeys);
+        m.boneKeys = f.keys.data();
+    }
+    std::puts("PASS direct bone cursor: clipboard and pose, invalid hints, exact end, growth, undo and redo");
 }
 
 void SharedCursorAndUndo() {
@@ -491,6 +573,7 @@ void SelectedBoneMovement() {
         WS_OVERLAPPED, 0, 0, 800, 800, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     Check(window != nullptr, "create hidden bone movement window");
     app->Hwnd() = f.model->hwnd = window;
+    app->WindowLayoutReady() = 1;
     SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(GestureWndProc));
     HWND edit = CreateWindowExA(0, "EDIT", "", WS_CHILD,
         0, 0, 80, 20, window, reinterpret_cast<HMENU>(panel::kReadoutPosXEdit),
@@ -583,10 +666,11 @@ void SelectedBoneMovement() {
     f.selection[3] = 1;
     f.model->selectedBone = f.model->displayRootBone = 3;
     PostLanguageSweep(app.get());
-    SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON | MK_SHIFT, MAKELPARAM(50, 167));
+    constexpr WPARAM toggleName = MMD_ORIGINAL_PROFILE ? MK_SHIFT : MK_CONTROL;
+    SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON | toggleName, MAKELPARAM(50, 167));
     SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(50, 167));
     Check(f.model->selectedBone == 2 && f.selection[2] && !f.selection[3],
-          "Shift deselection in the name list also updates the active edit target");
+          "name-list deselection also updates the active edit target");
 
     // Box/group selection can replace the bitmap without setting an active
     // bone. Its shared panel refresh must establish one before editing.
@@ -630,6 +714,7 @@ void TimelineSelectionAndRegisterClicks() {
         WS_OVERLAPPED, 0, 0, 800, 800, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     Check(window != nullptr, "create hidden gesture window");
     app->Hwnd() = f.model->hwnd = window;
+    app->WindowLayoutReady() = 1;
     SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(GestureWndProc));
     HWND button = CreateWindowExW(0, L"BUTTON", L"register", WS_CHILD,
         366, 700, 60, 28, window, reinterpret_cast<HMENU>(500), GetModuleHandleW(nullptr), nullptr);
@@ -657,16 +742,36 @@ void TimelineSelectionAndRegisterClicks() {
     Check(app->state.rowHitBone[200 * 10 + 199] == first[2] &&
               app->state.rowHitBone[200 * 10 + 198] == -1,
           "last bone row and selected collapsed row keep their hit entries");
+    // Input validates the published track layout as well as the painted cells.
+    // Scroll past the display and group headers to put expanded bones on rows
+    // 1..3. With no scroll the collapsed group occupies row 2.
+    std::array<mdl::DisplayGroup, 3> groups{};
+    std::array<mdl::FrameGroup, Fixture::kBones - 1> members{};
+    f.model->groupNames = groups.data();
+    f.model->groupCount = static_cast<unsigned char>(groups.size());
+    f.model->rbGroups = members.data();
+    f.model->rigidBodyCount = static_cast<std::uint32_t>(members.size());
+    auto publishRows = [&](int root, bool expanded) {
+        f.model->displayRootBone = root;
+        f.model->boneListPos = expanded ? 2 : 0;
+        groups[2].flags = expanded;
+        for (int i = 0; i < Fixture::kBones - 1; ++i) {
+            members[i].groupIndex = 2;
+            members[i].targetIndex = static_cast<std::uint16_t>(i < root ? i : i + 1);
+        }
+        PostLanguageSweep(app.get());
+    };
     // Include all frame-zero heads in a mixed selection and drag both ways.
     // Heads must remain at zero even when the operation center is not bone 0.
-    f.model->displayRootBone = 3;
-    rows = {1, 2, 3, 0};
     for (int bone = 0; bone < Fixture::kBones; ++bone) {
         f.keys[bone].allocated = 1;
         f.keys[first[bone]].allocated = 1;
     }
-    PanelPaint(app.get());
+    publishRows(3, true);
+    Check(app->state.rowHitBone[0] == 3 && app->state.rowHitBone[200 * 10 + 1] == first[0],
+          "published drag rows expose the pinned root and the first sparse track");
     send(WM_LBUTTONDOWN, 106, 167);
+    Check(app->TimelineSelectionChanged(), "press on selected root starts a key drag");
     send(WM_MOUSEMOVE, 171, 167);
     f.CheckTracks();
     for (int bone = 0; bone < Fixture::kBones; ++bone)
@@ -691,8 +796,7 @@ void TimelineSelectionAndRegisterClicks() {
     send(WM_MOUSEMOVE, 236, 181);
     send(WM_LBUTTONUP, 236, 181);
     f.CheckTracks();
-    f.model->displayRootBone = 0;
-    rows = {0, 1, 2, 3};
+    publishRows(0, true);
     clear();
     send(WM_LBUTTONDOWN, 165, 178);
     send(WM_MOUSEMOVE, 385, 217);
@@ -704,7 +808,7 @@ void TimelineSelectionAndRegisterClicks() {
     send(WM_LBUTTONUP, 165, 178);
     checkBox();
 
-    rows[1] = rows[2] = rows[3] = static_cast<std::uint32_t>(-2);
+    publishRows(0, false);
     clear();
     send(WM_LBUTTONDOWN, 165, 178);
     send(WM_MOUSEMOVE, 385, 217);
@@ -744,7 +848,7 @@ void TimelineSelectionAndRegisterClicks() {
     // complete mouse message path, without calling the registration helper.
     app->ViewportRect() = RECT{604, 30, 800, 550};
     app->EditMode() = ViewportEditMode::Bone;
-    f.model->displayRootBone = 3;
+    publishRows(3, false);
     f.bones[3].flags = mdl::kBoneFlagVisible;
     f.bones[3].selState = 650;
     f.bones[3].selState2 = 100;
@@ -789,10 +893,16 @@ void TimelineSelectionAndRegisterClicks() {
         keys[2].previous = 1;
     }
     app->state.optflag[0] = 1;
-    std::fill(std::begin(app->state.jointLineMap), std::end(app->state.jointLineMap), -1);
-    app->state.jointLineMap[0] = 7;
-    app->state.jointLineMap[1] = 19;
-    PanelPaint(app.get());
+    // Publish real owners as well as the cells. A vacant slot with a
+    // preallocated pool is not an accessory the user can select.
+    auto firstAccessory = std::make_unique<mdl::AccessoryRecord>();
+    auto secondAccessory = std::make_unique<mdl::AccessoryRecord>();
+    secondAccessory->order = 1;
+    app->AccessorySlot(7) = firstAccessory.get();
+    app->AccessorySlot(19) = secondAccessory.get();
+    PostLanguageSweep(app.get());
+    Check(app->state.jointLineMap[0] == 7 && app->state.jointLineMap[1] == 19,
+          "the gesture fixture publishes both live accessory tracks in display order");
     send(WM_LBUTTONDOWN, 165, 218);
     send(WM_MOUSEMOVE, 385, 248);
     Check(accessory0[1].selected && accessory0[2].selected &&
@@ -808,6 +918,7 @@ void TimelineSelectionAndRegisterClicks() {
     send(WM_MOUSEMOVE, 32000, 32000);
     send(WM_LBUTTONUP, 32000, 32000);
     Check(!app->SelectionBoxDragging(), "captured drags outside the window stay within hit-map bounds");
+    app->AccessorySlot(7) = app->AccessorySlot(19) = nullptr;
     DestroyWindow(window);
     g_Block = previousApp;
 }
@@ -1006,6 +1117,7 @@ LRESULT CALLBACK PickCycleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void ViewportOverlappingBoneCycle() {
+    constexpr int width = 1920;
     for (const bool pmx : {false, true}) for (const bool floating : {false, true}) {
         std::printf("overlapping bone cycle: %s %s viewport\n", pmx ? "PMX" : "PMD",
                     floating ? "floating" : "main");
@@ -1013,7 +1125,8 @@ void ViewportOverlappingBoneCycle() {
         f.model->physicsMode = pmx ? 2 : 0;
         auto renderer = std::make_unique<D3DRenderer>();
         std::memset(renderer.get(), 0, sizeof(*renderer));
-        renderer->screenWidth = renderer->screenHeight = 800;
+        renderer->screenWidth = width;
+        renderer->screenHeight = 800;
         renderer->viewScale = 1.f;
         auto app = std::make_unique<MMDApp>();
         app->state = MMDAppState{};
@@ -1021,8 +1134,9 @@ void ViewportOverlappingBoneCycle() {
         app->ModelSlot(0) = f.Raw();
         app->SetSelectedModelSlot(0);
         app->SidebarWidth() = 604;
-        app->ViewportRect() = RECT{604, 30, 800, 550};
-        app->RenderWidth() = app->RenderHeight() = 800;
+        app->ViewportRect() = RECT{604, 30, width, 550};
+        app->RenderWidth() = width;
+        app->RenderHeight() = 800;
         app->EditMode() = ViewportEditMode::Bone;
         app->PlaybackPhysicsMode() = 2;
         for (auto& bone : f.bones) { bone.selState = 750; bone.selState2 = 200; }
@@ -1035,7 +1149,7 @@ void ViewportOverlappingBoneCycle() {
         auto* previousApp = g_Block;
         g_Block = app.get();
         HWND window = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"overlap pick regression",
-            WS_OVERLAPPED, 0, 0, 800, 800, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            WS_OVERLAPPED, 0, 0, width, 800, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         Check(window != nullptr, "create hidden overlap pick window");
         app->Hwnd() = f.model->hwnd = window;
         if (floating) app->FloatingWindow() = window;
@@ -1061,6 +1175,7 @@ void ViewportOverlappingBoneCycle() {
         click(WM_LBUTTONDBLCLK); expectOne(1, "rapid second click advances once through WM_LBUTTONDBLCLK");
         click(); expectOne(0, "click after double-click wraps once");
 
+        f.bones[2].type = mdl::BoneType::Move;
         f.bones[2].selState = 650; f.bones[2].selState2 = 100;
         click(); expectOne(1, "three-bone overlap reaches the middle bone");
         click(); expectOne(2, "three-bone overlap reaches its final bone");
@@ -1096,6 +1211,45 @@ void ViewportOverlappingBoneCycle() {
         app->PlaybackActive() = 1;
         click(); expectOne(0, "playback still disables picking");
         app->PlaybackActive() = 0;
+#if !MMD_ORIGINAL_PROFILE
+        f.bones[2].selState = 650;
+        f.bones[2].type = mdl::BoneType::Ik;
+        f.selection.fill(0);
+        f.model->selectedBone = -1;
+        click(); expectOne(2, "a new overlap pick prioritizes the IK controller");
+        click(); expectOne(2, "repeated overlap picks retain the active IK controller");
+#endif
+        // At (1500, 100) the squared distance to a behind-camera marker
+        // overflows a signed 32-bit integer and can look like a hit.
+        f.bones[0].selState = f.bones[0].selState2 = 393939;
+        f.bones[1].selState = 1500;
+#if !MMD_ORIGINAL_PROFILE
+        f.bones[2].selState = 1500;
+        f.selection.fill(0);
+        f.selection[0] = 1;
+        f.model->selectedBone = 0;
+        click(WM_LBUTTONDOWN, 0, 1500);
+        expectOne(2, "a clipped active bone does not suppress IK priority");
+#endif
+        f.bones[2].selState = f.bones[2].selState2 = 393939;
+        click(WM_LBUTTONDOWN, 0, 1500);
+        expectOne(1, "clipped bones do not compete with a visible marker");
+
+        f.bones[1].selState = 650;
+        f.bones[3].selState = 1500;
+        f.bones[3].selState2 = 100;
+        int externalHit = -1;
+        app->externalBonePick.model = f.Raw();
+        app->externalBonePick.user = &externalHit;
+        app->externalBonePick.onPicked = [](void* user, int index) {
+            *static_cast<int*>(user) = index;
+        };
+        click(WM_LBUTTONDOWN, 0, 1520);
+        Check(externalHit == -1, "external picking ignores clipped markers on an empty click");
+        click(WM_LBUTTONDOWN, 0, 1500);
+        Check(externalHit == 3, "external picking reaches the visible marker");
+        app->externalBonePick.clear();
+        expectOne(1, "external picking preserves the scene selection");
         Check(!IsWindowVisible(window), "overlap regression window remains hidden");
         app->FloatingWindow() = nullptr;
         DestroyWindow(window);
@@ -1478,6 +1632,11 @@ void SameModelFramePaste() {
     Check(frame_clipboard::BoneTarget(app.get(), other.Raw(), 1) == frame_clipboard::kMissingTarget &&
           !PrepareFramePaste(app.get()), "missing second duplicate refuses the complete paste before mutation");
     other.bones[2] = savedDuplicate;
+    const auto savedMorph = otherMorphs[1];
+    std::strcpy(otherMorphs[1].name, "other-face");
+    Check(frame_clipboard::MorphTarget(app.get(), other.Raw(), 1) == frame_clipboard::kMissingTarget &&
+          !PrepareFramePaste(app.get()), "missing second duplicate morph refuses the complete paste before mutation");
+    otherMorphs[1] = savedMorph;
     app->SelectedModelSlot() = 0;
     paste(70);
     Check(find(f.keys, 1, 70) >= 0 && find(f.keys, 2, 74) >= 0 &&
@@ -1697,6 +1856,10 @@ void AuxiliaryUndoPoolGrowth() {
 }
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--direct-bone-cursor") == 0) {
+        DirectBoneCursorChecks();
+        return 0;
+    }
     if (argc > 1 && std::strcmp(argv[1], "--timeline-selection") == 0) {
         TimelineSelectionAndRegisterClicks();
         std::puts("Timeline selection regressions passed");
@@ -1732,6 +1895,7 @@ int main(int argc, char** argv) {
     std::puts("bone_registration_tests: physics selection menu / Chinese frame scopes");
     PhysicsSelectionAndLocalizedScopes();
     std::puts("bone_registration_tests: shared cursor / multiple bones / undo and redo");
+    DirectBoneCursorChecks();
     SharedCursorAndUndo();
     PoolGrowthRegistration();
     SelectedMorphFrameNavigation();

@@ -111,6 +111,82 @@ void BoneCurveWriteNativeAndGuards(){
     std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
     Check(f.history.PrepareNative("bone curves",change,transaction)==MMS_E_MEMORY&&!transaction&&f.first.Digest()==digest,"budget refusal retains native pose keys authoring and selection");
 }
+void BoneCurveWriteNativeInsertion(){
+    BoneCurveWriteFixture f;
+    auto* keys = f.first.m->boneKeys;
+    keys[2].physicsDisabled = 1;
+    keys[3].rotation[1] = keys[3].rotation[3] = std::sqrt(0.5f);
+    const std::array<bone_scale::Curve,5> source{{
+        {14,3,83,114}, {34,33,91,123}, {34,34,98,98}, {27,60,84,101}, {12,25,69,118}
+    }};
+    for (unsigned lane=0; lane<4; ++lane) for (unsigned c=0; c<4; ++c)
+        keys[3].interpolation[lane+4*c] = source[lane][c];
+    bone_scale::SetKeyCurve(f.first.raw(), 3, source[4]);
+    auto edit = NativeBoneCurve(f.first);
+    const auto before = RegistrationKeys(f.first);
+    const auto beforeScale = bone_scale::AuthoringState::Capture(f.first.raw());
+    const auto digest = f.first.Digest();
+    std::shared_ptr<plugins::HistoryChange> rejected;
+    for (int frame : {-1, 0, 10, 30}) {
+        edit.insertFrame = frame;
+        Check(plugins::PlanBoneCurveWrite(*f.app,0,{edit},nullptr,rejected)==MMS_E_ARGUMENT &&
+            !rejected && f.first.Digest()==digest, "native insertion rejects invalid and occupied frames atomically");
+    }
+    edit.insertFrame = 17;
+    auto changed = edit;
+    changed.nativeControls[1].targetFrame = 12;
+    Check(plugins::PlanBoneCurveWrite(*f.app,0,{changed},nullptr,rejected)==MMS_E_ARGUMENT &&
+        !rejected && f.first.Digest()==digest, "native insertion refuses a concurrent retime");
+    const auto plan = f.Plan({edit});
+    Check(plan && f.first.Digest()==digest, "native insertion samples without publishing");
+    f.Commit(plan);
+    keys = f.first.m->boneKeys;
+    const unsigned slot = keys[2].next;
+    const auto& key = keys[slot];
+    Check(key.frame==17 && key.previous==2 && key.next==3 && keys[3].previous==slot &&
+        key.allocated && key.physicsDisabled==1 && keys[2].allocated==7 && keys[3].reserved[1]==29 &&
+        f.app->CurrentFrame()==5 && f.history.UndoCount()==1 && !bone_curve::Has(f.first.raw(),0),
+        "one native key keeps links, flags, selection and playhead without converting to a free curve");
+    const auto ease = [&](unsigned lane) { return bone_scale::CurveTime(source[lane], 7.0f/20); };
+    Check(std::abs(key.position[0]-(6+3*ease(0)))<1e-5 &&
+        std::abs(key.rotation[1]-std::sin(ease(3)*0.7853981633974483))<1e-5 &&
+        bone_scale::Key(f.first.raw(),int(slot))==bone_scale::Interpolate(Scale(2),Scale(1),ease(4)),
+        "native insertion samples position, quaternion and matrix with independent incoming rates");
+    const auto split = NativeBoneCurve(f.first);
+    for (unsigned lane=0; lane<5; ++lane) for (int step=1; step<20; ++step) {
+        const float value = step<7
+            ? ease(lane)*bone_scale::CurveTime(split.nativeControls[2].controls[lane],float(step)/7)
+            : ease(lane)+(1-ease(lane))*bone_scale::CurveTime(split.nativeControls[3].controls[lane],float(step-7)/13);
+        Check(std::abs(value-bone_scale::CurveTime(source[lane],float(step)/20))<0.008,
+            "both native halves retain the previous timing within one control byte");
+    }
+    const auto after = RegistrationKeys(f.first);
+    const auto afterScale = bone_scale::AuthoringState::Capture(f.first.raw());
+    Check(f.history.History(false)==MMS_OK && SameRegistrationKeys(f.first,before) &&
+        bone_scale::AuthoringState::Capture(f.first.raw()).Equals(beforeScale), "undo restores both native neighbours and scale");
+    Check(f.history.History(true)==MMS_OK && SameRegistrationKeys(f.first,after) &&
+        bone_scale::AuthoringState::Capture(f.first.raw()).Equals(afterScale), "redo restores the complete split");
+    auto tail = NativeBoneCurve(f.first);
+    tail.insertFrame = 51;
+    f.Commit(f.Plan({tail}));
+    keys = f.first.m->boneKeys;
+    const auto& added = keys[keys[3].next];
+    Check(added.frame==51 && !added.next && added.previous==3 && added.position[0]==keys[3].position[0] &&
+        f.first.m->maxFrame==51 && f.app->LastRegisteredFrame()==51 && f.app->CurrentFrame()==5,
+        "native extension holds the last pose and updates maxima without seeking");
+    Check(f.history.History(false)==MMS_OK && SameRegistrationKeys(f.first,after) &&
+        f.first.m->maxFrame==30 && f.app->LastRegisteredFrame()==30, "undo extension restores frame bounds");
+    const auto authored = FreeBoneCurve();
+    f.Commit(f.Plan({authored}));
+    auto native = NativeBoneCurve(f.first);
+    native.insertFrame = 8;
+    f.Commit(f.Plan({native}));
+    bone_curve::Tracks retained;
+    keys = f.first.m->boneKeys;
+    Check(keys[keys[0].next].frame==8 && std::abs(keys[keys[0].next].position[0]-4.8f)<1e-5 &&
+        bone_curve::ReadDetached(f.first.raw(),0,retained) && SameTracksForBoneTest(retained,authored.tracks),
+        "a native insertion samples existing free tracks without replacing their original handles");
+}
 void BoneCurveWriteSelectionAndInterleave(){
     BoneCurveWriteFixture f;auto edit=FreeBoneCurve();f.Commit(f.Plan({edit}));
     unsigned index=0;for(;;){auto& key=f.first.m->boneKeys[index];key.allocated=key.frame==20?17:0;if(!key.next)break;index=key.next;}
@@ -217,7 +293,115 @@ void BoneCurveWriteFailures(){
     }
     Check(reached,"bone curve allocation sweep terminates");
 }
+void BoneCurvePreservesIntervalSelection(){
+    BoneCurveWriteFixture f;
+    for(auto* model:{f.first.m.get(),f.second.m.get()})
+        model->boneKeys[0].allocated=model->boneKeys[3].allocated=0;
+    auto edit=FreeBoneCurve();
+    for(auto& track:edit.tracks){
+        auto middle=track.keys.back();
+        middle.frame=10;
+        track.keys.back().frame=30;
+        track.keys.insert(track.keys.begin()+1,middle);
+    }
+    const auto marks=[](const Fixture& fixture){
+        const auto* keys=fixture.m->boneKeys;
+        return keys[0].allocated==0&&keys[2].allocated==7&&keys[3].allocated==0;
+    };
+    Check(marks(f.first)&&marks(f.second),"one original non-boolean mark in each bone curve fixture");
+    std::string error;
+    Check(bone_curve::Write(f.second.raw(),0,edit.tracks,error)&&marks(f.second),
+        "standalone same-frame bone curve changes keep the source marks");
+    f.Commit(f.Plan({edit}));
+    Check(marks(f.first)&&f.history.History(false)==MMS_OK&&marks(f.first)&&
+        f.history.History(true)==MMS_OK&&marks(f.first),
+        "curve commit, undo and redo keep every exact selection byte when frames are unchanged");
+}
+void BoneCurveHandleChecks(){
+    namespace ac=animation_curve;
+    for(unsigned axis:{0u,3u,6u}){
+        BoneCurveWriteFixture f;
+        auto source=FreeBoneCurve().tracks;
+        for(auto& lane:source)lane.keys.back().frame=30;
+        // The target has no middle key. Another rotation axis owns the
+        // interior registration, so changing RX also changes a slerp anchor.
+        auto middle=source[4].keys.front();middle.frame=10;middle.value=50;
+        source[4].keys.insert(source[4].keys.begin()+1,middle);
+        auto* raw=f.first.raw();auto& model=*f.first.m;
+        std::string error;
+        Check(bone_curve::Write(raw,0,source,error)&&bone_curve::SetQuaternionInterpolation(raw,0,true),
+            "seed an isolated sparse quaternion target");
+        model.searchCursor=6;model.maxFrame=45;f.app->LastRegisteredFrame()=55;
+        f.app->SelectedModelSlot()=1;f.app->CameraMode()=1;
+        const auto peer=f.second.Digest();
+        const auto before=RegistrationKeys(f.first);
+        const auto scaleBefore=bone_scale::Key(raw,2);
+        const auto& a=source[axis].keys[0];const auto& b=source[axis].keys[1];
+        auto expected=source;
+        auto& x=expected[axis].keys[0];auto& y=expected[axis].keys[1];
+        x.outWeight=.25;x.outSlope=axis==6?.2:1.5;
+        y.inSlope=(b.value-a.value)/30.;y.interpolation=ac::Interpolation::Bezier;
+        std::shared_ptr<plugins::HistoryChange> change;
+        const auto plan=[&](const auto& baseline,bool mode,const auto& left,const auto& right){
+            return plugins::PlanBoneCurveHandle(*f.app,0,0,baseline,mode,axis,1,left,right,change);
+        };
+        auto stale=source;stale[8].keys.front().outWeight=.21;
+        Check(plan(stale,true,x,y)==MMS_E_STALE&&plan(source,false,x,y)==MMS_E_STALE&&!change,
+            "mode or sibling changes invalidate an individual axis edit");
+        auto invalid=y;invalid.inWeight=.125;
+        Check(plan(source,true,x,invalid)==MMS_E_ARGUMENT&&!change,"reject a second moving handle");
+        auto outside=x;outside.inSlope=3;
+        Check(plan(source,true,outside,y)==MMS_E_ARGUMENT&&!change,"reject edits to the previous interval");
+        f.app->CurrentFrame()=(std::numeric_limits<int>::min)();
+        Check(plan(source,true,x,y)==MMS_E_NOT_READY&&!change,"reject a playhead outside the signed frame range");
+        f.app->CurrentFrame()=axis==3?-5:5;
+        f.first.bones[0].trans[0]=71;
+        Check(plan(source,true,x,y)==MMS_OK&&change&&SameRegistrationKeys(f.first,before),
+            "prepare one handle without any immediate native changes");
+        f.Commit(change);change.reset();
+        if(axis==3)Check(f.first.bones[0].trans[0]==71,"a negative playhead does not seek the zero pose on commit");
+        const auto checkTarget=[&](const bone_curve::Tracks& wanted){
+            bone_curve::Tracks actual;bool quaternion=false;
+            Check(bone_curve::ReadDetached(raw,0,actual,&quaternion)&&quaternion&&SameTracksForBoneTest(actual,wanted),
+                "only the target handle changes and the quaternion mode survives");
+            Check(model.searchCursor==6&&model.maxFrame==45&&f.app->LastRegisteredFrame()==55&&
+                  f.app->SelectedModelSlot()==1&&f.app->CameraMode()&&f.second.Digest()==peer,
+                  "keep watermarks, inactive-model identity, current selection and peer state");
+        };
+        checkTarget(expected);
+        auto projected=before;
+        if(axis==0)projected[2].position[0]=float(ac::Evaluate(expected[0],10).value);
+        if(axis==3)bone_curve::SampleQuaternion(expected,10,projected[2].rotation);
+        Check(SameRegistrationKeys(f.first,projected)&&model.boneKeys[2].allocated==7,
+              "preserve unrelated registration bytes, links, non-boolean marks and physics");
+        auto targetScale=scaleBefore;
+        if(axis==6)targetScale.v[0]=float(ac::Evaluate(expected[6],10).value);
+        Check(bone_scale::Key(raw,2)==targetScale,"mirror just the edited matrix row on an interior key");
+        Check(f.history.UndoCount()==1&&f.history.History(false)==MMS_OK&&SameRegistrationKeys(f.first,before)&&
+            bone_scale::Key(raw,2)==scaleBefore,"undo restores the original native mirror exactly");
+        checkTarget(source);
+        Check(plan(source,true,a,b)==MMS_OK&&!change&&f.history.RedoCount()==1,
+            "unchanged linear interval preserves its mode and existing redo branch");
+        Check(f.history.History(true)==MMS_OK&&SameRegistrationKeys(f.first,projected),
+            "redo replays the bounded handle change");
+        checkTarget(expected);
+        f.app->CurrentFrame()=-8;
+        f.first.bones[0].trans[0]=123;
+        bone_scale::SetPose(raw,0,Scale(7));
+        const auto pose=f.first.bones[0];
+        for(bool redo:{false,true}){
+            Check(f.history.History(redo)==MMS_OK&&f.app->CurrentFrame()==-8&&
+                  SameRegistrationKeys(f.first,redo?projected:before)&&
+                  !std::memcmp(&pose,&f.first.bones[0],sizeof(pose))&&bone_scale::Pose(raw,0)==Scale(7),
+                  "negative playhead replay preserves the live pose and restores only nonnegative curve data");
+            checkTarget(redo?expected:source);
+        }
+    }
+}
 void NativeBoneCurveWriteChecks(){
+    BoneCurveHandleChecks();
+    BoneCurvePreservesIntervalSelection();
+    BoneCurveWriteNativeInsertion();
     BoneCurveWriteOracle();BoneCurveWriteLocalEvaluation();BoneCurveWriteNativeAndGuards();BoneCurveWriteSelectionAndInterleave();BoneCurveWriteDisplay();BoneCurveWriteGrowthAndDetached();BoneCurveWriteAliases();BoneCurveWriteNumericGuards();BoneCurveWriteFailures();
 }
 }

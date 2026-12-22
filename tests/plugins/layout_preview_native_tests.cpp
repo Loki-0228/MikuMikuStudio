@@ -302,7 +302,7 @@ void ParentRun() {
     // Use the actual NativeUi target publication and refresh consumer. Counting
     // original command callbacks proves membership, rather than inspecting a
     // second test-maintained tree or replacing the production consumer.
-    RefreshClient refreshClient{&f.registry.Refresh(),ownerId};
+    RefreshClient refreshClient{&f.registry.Refresh(), ownerId, &f.owner};
     const auto refresh = f.registry.Refresh().Api(refreshClient);
     struct RefreshOwner {
         UiRefreshQueue& queue; RefreshClient& client;

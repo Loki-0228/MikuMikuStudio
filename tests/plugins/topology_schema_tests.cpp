@@ -51,6 +51,138 @@ void MMS_CALL ProbeDestroy(void* instance) {
     if (activeProbe == p) activeProbe = nullptr;
     delete p;
 }
+
+void CheckSchemaBoundary(MmsSchemaDataApiV1& api, MmsSchemaDataApiV1& other, MmsObjectRef object) {
+    constexpr size_t limit = 32u * 1024u * 1024u;
+    std::vector<uint8_t> payload(limit, 0x5a);
+    payload.front() = 0x19;
+    payload.back() = 0xd4;
+    const auto first = S("org.example.large"), second = S("org.example.tail");
+    const auto owner = S("org.example.topology-schema");
+    const size_t header = 16, record = 24;
+    for (size_t tail : {0u, 1u}) {
+        MmsSchemaDescV1 desc{plugins::Header<MmsSchemaDescV1>(), first, 2u, 0u, limit};
+        MmsHandle mainSchema = 0, tailSchema = 0;
+        CHECK(api.registerSchema(api.context, &desc, &mainSchema) == MMS_OK);
+        CHECK(api.putBlock(api.context, object, first, 2, {payload.data(), limit - tail}) == MMS_OK);
+        if (tail) {
+            desc.schemaId = second;
+            CHECK(api.registerSchema(api.context, &desc, &tailSchema) == MMS_OK);
+            CHECK(api.putBlock(api.context, object, second, 2, {payload.data(), 2}) == MMS_E_MEMORY);
+            CHECK(api.putBlock(api.context, object, second, 2, {&payload.back(), 1}) == MMS_OK);
+        }
+        MmsBytes blob{};
+        MmsHandle lease = 0;
+        CHECK(api.exportBlocks(api.context, object, &blob, &lease) == MMS_OK);
+        const auto tailOffset = header + record + first.bytes + owner.bytes + limit - tail;
+        CHECK(blob.bytes == tailOffset + (tail ? record + second.bytes + owner.bytes + 1 : 0));
+        if (!tail) {
+            // An independent plugin still has room, but this object is full.
+            auto next = object;
+            ++next.generation;
+            const auto extra = S("org.other.extra");
+            MmsSchemaDescV1 extraSchema{plugins::Header<MmsSchemaDescV1>(), extra, 1u, 0u, 1u};
+            MmsHandle handle = 0;
+            CHECK(other.registerSchema(other.context, &extraSchema, &handle) == MMS_OK);
+            CHECK(other.putBlock(other.context, object, extra, 1, {payload.data(), 1}) == MMS_E_MEMORY);
+            CHECK(other.putBlock(other.context, next, extra, 1, {payload.data(), 1}) == MMS_OK);
+            CHECK(api.putBlock(api.context, next, first, 2, {payload.data(), 1}) == MMS_E_MEMORY);
+            CHECK(api.removeBlock(api.context, object, first) == MMS_OK);
+            CHECK(api.importBlocks(api.context, next, blob) == MMS_E_MEMORY);
+            CHECK(other.removeBlock(other.context, next, extra) == MMS_OK);
+            CHECK(other.unregisterSchema(other.context, handle) == MMS_OK);
+            CHECK(api.importBlocks(api.context, object, blob) == MMS_OK);
+            // One plugin cannot use imports to bypass its budget across objects.
+            CHECK(api.importBlocks(api.context, next, blob) == MMS_E_MEMORY);
+        }
+        CHECK(api.removeBlock(api.context, object, first) == MMS_OK);
+        CHECK(api.unregisterSchema(api.context, mainSchema) == MMS_OK);
+        if (tail) {
+            CHECK(api.removeBlock(api.context, object, second) == MMS_OK);
+            CHECK(api.unregisterSchema(api.context, tailSchema) == MMS_OK);
+            // The two blocks are individually legal, but one extra byte exceeds
+            // the payload budget. Supply a valid checksum to exercise that gate.
+            std::vector<uint8_t> oversized(blob.bytes + 1);
+            std::memcpy(oversized.data(), blob.data, blob.bytes);
+            const uint64_t bytes = 2;
+            std::memcpy(oversized.data() + tailOffset + 16, &bytes, sizeof(bytes));
+            uint32_t crc = 2166136261u;
+            for (size_t n = header; n < oversized.size(); ++n) crc = (crc ^ oversized[n]) * 16777619u;
+            std::memcpy(oversized.data() + 12, &crc, sizeof(crc));
+            CHECK(api.importBlocks(api.context, object, {oversized.data(), oversized.size()}) == MMS_E_ARGUMENT);
+            MmsDataBlockMetaV1 meta{plugins::Header<MmsDataBlockMetaV1>()};
+            MmsBytes data{};
+            MmsHandle read = 0;
+            CHECK(api.getBlock(api.context, object, first, &meta, &data, &read) == MMS_E_NOT_FOUND);
+        }
+        CHECK(api.importBlocks(api.context, object, blob) == MMS_OK);
+        CHECK(api.importBlocks(api.context, object, blob) == MMS_OK);
+        CHECK(api.releaseLease(api.context, lease) == MMS_OK);
+        const auto verify = [&](MmsString id, const uint8_t* expected, size_t size) {
+            MmsDataBlockMetaV1 meta{plugins::Header<MmsDataBlockMetaV1>()};
+            MmsBytes data{};
+            MmsHandle read = 0;
+            CHECK(api.getBlock(api.context, object, id, &meta, &data, &read) == MMS_OK);
+            CHECK(meta.flags & MMS_DATA_BLOCK_UNKNOWN);
+            CHECK(meta.revision == 2 && meta.version == 2 && meta.ownerPlugin.bytes == owner.bytes &&
+                  !std::memcmp(meta.ownerPlugin.data, owner.data, owner.bytes));
+            CHECK(data.bytes == size && !std::memcmp(data.data, expected, size));
+            CHECK(api.releaseLease(api.context, read) == MMS_OK);
+            CHECK(api.removeBlock(api.context, object, id) == MMS_OK);
+        };
+        verify(first, payload.data(), limit - tail);
+        if (tail) verify(second, &payload.back(), 1);
+    }
+}
+
+void CheckSchemaCount(MmsSchemaDataApiV1& api, MmsObjectRef object) {
+    // Zero-byte blocks isolate record-count limits from payload budgets.
+    const auto importRange = [&](uint32_t start, uint32_t count, bool duplicate = false) {
+        std::vector<uint8_t> blob(16);
+        std::memcpy(blob.data(), "MMSD", 4);
+        const uint32_t version = 1;
+        std::memcpy(blob.data() + 4, &version, 4);
+        std::memcpy(blob.data() + 8, &count, 4);
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto name = "unknown." + std::to_string(start + (duplicate ? 0 : i));
+            const auto at = blob.size();
+            blob.resize(at + 24);
+            const uint32_t size = uint32_t(name.size());
+            std::memcpy(blob.data() + at, &size, 4);
+            std::memcpy(blob.data() + at + 8, &version, 4);
+            blob.insert(blob.end(), name.begin(), name.end());
+        }
+        uint32_t crc = 2166136261u;
+        for (size_t i = 16; i < blob.size(); ++i) crc = (crc ^ blob[i]) * 16777619u;
+        std::memcpy(blob.data() + 12, &crc, 4);
+        return api.importBlocks(api.context, object, {blob.data(), blob.size()});
+    };
+    const auto verify = [&](uint64_t revision) {
+        MmsDataBlockMetaV1 meta{plugins::Header<MmsDataBlockMetaV1>()};
+        MmsBytes data{};
+        MmsHandle lease = 0;
+        CHECK(api.getBlock(api.context, object, S("unknown.4095"), &meta, &data, &lease) == MMS_OK);
+        CHECK(meta.revision == revision && !data.bytes && (meta.flags & MMS_DATA_BLOCK_UNKNOWN));
+        CHECK(api.releaseLease(api.context, lease) == MMS_OK);
+        CHECK(api.exportBlocks(api.context, object, &data, &lease) == MMS_OK);
+        uint32_t count = 0;
+        std::memcpy(&count, static_cast<const uint8_t*>(data.data) + 8, 4);
+        CHECK(count == 4096);
+        CHECK(api.releaseLease(api.context, lease) == MMS_OK);
+    };
+    CHECK(importRange(0, 4096) == MMS_OK);
+    CHECK(importRange(4095, 2, true) == MMS_E_ARGUMENT);
+    CHECK(importRange(4095, 2) == MMS_E_MEMORY);
+    MmsSchemaDescV1 desc{plugins::Header<MmsSchemaDescV1>(), S("org.extra"), 1u, 0u, 1u};
+    MmsHandle schema = 0;
+    CHECK(api.registerSchema(api.context, &desc, &schema) == MMS_OK);
+    CHECK(api.putBlock(api.context, object, desc.schemaId, 1, {}) == MMS_E_MEMORY);
+    CHECK(api.unregisterSchema(api.context, schema) == MMS_OK);
+    verify(1);
+    CHECK(api.removeBlock(api.context, object, S("unknown.0")) == MMS_OK);
+    CHECK(importRange(4095, 2) == MMS_OK);
+    verify(2);
+}
 }  // namespace
 
 extern "C" MmsResult MMS_CALL MMSPluginGetApi(
@@ -158,6 +290,11 @@ int main() {
         CHECK(p.schema.exportBlocks(p.schema.context, obj2, &reExported, &reLease) == MMS_OK && reExported.bytes == savedBlob.size());
         CHECK(p.schema.releaseLease(p.schema.context, reLease) == MMS_OK);
         CHECK(p.schema.removeBlock(p.schema.context, obj2, S("org.example.rig.settings")) == MMS_OK);
+        CHECK(p.schema.removeBlock(p.schema.context, obj, S("org.example.rig.settings")) == MMS_OK);
+        CHECK(manager.AttachInternalPlugin(exe, "org.other.topology-schema") == MMS_OK);
+        CHECK(activeProbe && activeProbe != &p);
+        CheckSchemaBoundary(p.schema, activeProbe->schema, obj);
+        CheckSchemaCount(p.schema, obj);
 
         CHECK(manager.Stop());
         std::error_code ec;

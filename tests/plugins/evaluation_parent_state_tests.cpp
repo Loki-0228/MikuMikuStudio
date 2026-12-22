@@ -60,8 +60,8 @@ static MmsEvaluationSourceInfoV1 Describe(const MmsEvaluationApiV1& api,MmsHandl
 }
 static bool SameState(const MmsParentStateV1& a,const MmsParentStateV1& b){return HeaderOk(a)&&Same(a.target,b.target)&&Same(a.bone,b.bone)&&a.kind==b.kind&&a.windowStart==b.windowStart&&a.windowEnd==b.windowEnd&&!a.reserved;}
 static void PrefixesKindsAndAdapters(){
-    section="all old function prefixes and three native parent kinds";
-    static_assert(sizeof(MmsParentStateV1)==64&&sizeof(MmsEvaluationApiV1)==768);
+    section="evaluation 1.0 layout and three native parent kinds";
+    static_assert(sizeof(MmsParentStateV1)==64&&sizeof(MmsEvaluationApiV1)==848);
     static_assert(offsetof(MmsEvaluationApiV1,sampleParentState)==152);
     unsigned canonicalCalls=0,legacyCalls=0;
     for(unsigned factory=0;factory<3;++factory){

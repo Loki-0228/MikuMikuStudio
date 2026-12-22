@@ -30,6 +30,12 @@ void NativeGlobalSourceChecks() {
     std::puts("  global source: immutable five-family source versus clipboard overload");
     for(unsigned offset:{7u,40u,90u}) {
         GlobalPasteFixture f,oracle;auto source=GlobalSourceOf(f,offset);
+        // Attachment history checks the journal of the active application.
+        plugins::NativePoseTestBinding primary(*f.app,f.history);
+        const auto replayOracle=[&](bool redo){
+            plugins::NativePoseTestBinding other(*oracle.app,oracle.history);
+            return oracle.history.History(redo);
+        };
         const auto difference=offset-unsigned(oracle.app->CurrentFrame());
         for(auto& key:oracle.cameras)key.frame+=difference;for(auto& key:oracle.lights)key.frame+=difference;
         for(auto& key:oracle.shadows)key.frame+=difference;for(auto& key:oracle.gravity)key.frame+=difference;
@@ -39,19 +45,20 @@ void NativeGlobalSourceChecks() {
         Check(plugins::PlanGlobalKeyPaste(*f.app,source,change)==MMS_OK&&change&&f.Digest()==before&&
             f.app->CurrentFrame()==7&&GlobalSourceClipboardStillBroken(f),"explicit source ignores malformed application clipboard and leaves current playhead unchanged");
         source={};f.cameras.clear();f.lights.clear();f.shadows.clear();f.gravity.clear();f.accessories.clear();
-        GlobalPasteCommit(f,change);GlobalPasteCommit(oracle,GlobalPastePlan(oracle));
+        GlobalPasteCommit(f,change);
+        {plugins::NativePoseTestBinding other(*oracle.app,oracle.history);GlobalPasteCommit(oracle,GlobalPastePlan(oracle));}
         const GlobalPasteKeys expected(*oracle.app);
         Check(expected.Same(*f.app)&&GlobalSourcePoseSame(*f.app,*oracle.app)&&f.app->LastRegisteredFrame()==oracle.app->LastRegisteredFrame()&&
             f.app->CurrentFrame()==7&&GlobalSourceClipboardStillBroken(f),"all five explicit-source families match the original clipboard overload with offset translated in private records");
         f.app->CurrentFrame()=oracle.app->CurrentFrame()=23;
-        Check(f.history.History(false)==MMS_OK&&oracle.history.History(false)==MMS_OK&&original.Same(*f.app)&&GlobalSourcePoseSame(*f.app,*oracle.app),
+        Check(f.history.History(false)==MMS_OK&&replayOracle(false)==MMS_OK&&original.Same(*f.app)&&GlobalSourcePoseSame(*f.app,*oracle.app),
             "explicit-source undo restores all retained keys and evaluates the real current playhead");
-        Check(f.history.History(true)==MMS_OK&&oracle.history.History(true)==MMS_OK&&expected.Same(*f.app)&&GlobalSourcePoseSame(*f.app,*oracle.app)&&
+        Check(f.history.History(true)==MMS_OK&&replayOracle(true)==MMS_OK&&expected.Same(*f.app)&&GlobalSourcePoseSame(*f.app,*oracle.app)&&
             GlobalSourceClipboardStillBroken(f),"explicit-source redo owns source values after both source and clipboard become unavailable");
     }
     std::puts("  global source: empty no-op offset and count rejection");
     {
-        GlobalPasteFixture f;auto source=GlobalSourceOf(f,40);GlobalSourceBreakClipboard(f);
+        GlobalPasteFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);auto source=GlobalSourceOf(f,40);GlobalSourceBreakClipboard(f);
         std::shared_ptr<plugins::HistoryChange> change;
         Check(plugins::PlanGlobalKeyPaste(*f.app,source,change)==MMS_OK&&change,"explicit-source fixture plans");GlobalPasteCommit(f,change);
         auto next=source;next.lights.back().color[0]+=.125f;
@@ -77,7 +84,7 @@ void NativeGlobalSourceChecks() {
     }
     std::puts("  global source: offset-independent first prepare and allocation failure");
     {
-        GlobalPasteFixture f;const auto source=GlobalSourceOf(f,90);GlobalSourceBreakClipboard(f);const auto before=f.Digest();
+        GlobalPasteFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);const auto source=GlobalSourceOf(f,90);GlobalSourceBreakClipboard(f);const auto before=f.Digest();
         std::shared_ptr<plugins::HistoryChange> change;bool planned=false;
         for(long allowance=0;allowance<8192&&!planned;++allowance) {
             failAfter=allowance;const auto result=plugins::PlanGlobalKeyPaste(*f.app,source,change);failAfter=-1;

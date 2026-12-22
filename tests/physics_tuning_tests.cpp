@@ -1,5 +1,7 @@
 // MAINTENANCE: regression-keep; rate compensation, CFM stability and native settings controls.
 #include "../src/window/physics_settings_controls.hpp"
+#include "../src/window/physics_dialog_layout.hpp"
+#include "slider_readout_spy.hpp"
 #include "../src/physics/tuned_constraint_solver.hpp"
 #include "../src/physics/playback_constraint.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
@@ -16,8 +18,8 @@
 #include <vector>
 
 using namespace mikumikustudio;
-namespace ui = physics_settings_controls;
 namespace {
+namespace ui = physics_settings_controls;
 int checks = 0;
 void Check(bool ok, const char* message) {
     ++checks;
@@ -177,13 +179,197 @@ float SoftDecay(int rate,bool simple) {
 }
 #endif
 
+physics_dialog_layout::ScrollState scroll;
 INT_PTR CALLBACK DialogProc(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
     auto* editor=reinterpret_cast<ui::Editor*>(GetWindowLongPtrW(window,DWLP_USER));
     if(msg==WM_INITDIALOG) {
         editor=reinterpret_cast<ui::Editor*>(lp); SetWindowLongPtrW(window,DWLP_USER,lp);
         editor->Create(window,2,10,10,360,bake::Settings{}); return TRUE;
     }
-    return editor && editor->Handle(msg,wp,lp);
+    return physics_dialog_layout::HandleDialogScroll(window,msg,wp,lp,scroll) || (editor && editor->Handle(msg,wp,lp));
+}
+void SliderReadouts(HWND window,ui::Editor& editor) {
+    bake::Settings values;
+    std::wstring error;
+    for (int id : {ui::Rate,ui::Erp,ui::Cfm,ui::Iterations}) {
+        const auto slider=GetDlgItem(window,id+ui::SliderOffset);
+        const auto edit=GetDlgItem(window,id);
+        slider_readout_probe::Spy thumb,number;
+        Check(thumb.Watch(slider)&&number.Watch(edit),"observe native physics controls");
+        auto notify=[&](UINT code) {
+            SendMessageW(window,WM_HSCROLL,code,reinterpret_cast<LPARAM>(slider));
+        };
+        const int tick=id==ui::Erp?53:id==ui::Cfm?1:500;
+        SendMessageW(slider,TBM_SETPOS,TRUE,tick);
+        thumb.Clear(); number.Clear();
+        notify(TB_THUMBTRACK);
+        Check(!thumb.counts.positions && SendMessageW(slider,TBM_GETPOS,0,0)==tick,
+              "the physics readout never moves the active thumb");
+        Check(editor.Read(values,error),"physics values are readable before release");
+        Check(number.counts.TextWrites()==1,"a changed physics value writes its readout once");
+        Check(id==ui::Rate?values.baseRateHz==248:id==ui::Erp?values.erp==.0424f:
+              id==ui::Cfm?values.cfm==1e-6f:values.solverIterations==51,
+              "each physics readout reports its live sample without waiting for release");
+        number.Clear();
+        notify(TB_THUMBPOSITION);
+        notify(TB_ENDTRACK);
+        Check(!number.counts.TextWrites()&&!thumb.counts.positions,"release does not echo an unchanged physics sample");
+#if !MMD_ORIGINAL_PROFILE
+        RECT bounds{};
+        Check(GetWindowRect(window,&bounds)!=0,"locate the physics dialog in screen coordinates");
+        const auto wheel=[&](HWND recipient, bool outside=false) {
+            const auto x=outside?bounds.right:(bounds.left+bounds.right)/2;
+            const auto point=MAKELPARAM(x,(bounds.top+bounds.bottom)/2);
+            SendMessageW(recipient,WM_MOUSEWHEEL,MAKEWPARAM(0,WORD(-WHEEL_DELTA)),point);
+            Check(SendMessageW(slider,TBM_GETPOS,0,0)==tick && !number.counts.TextWrites(),
+                  "the wheel leaves the physics thumb and text unchanged");
+        };
+        wheel(slider);
+        // Both physics hosts may add a scrollbar after creating the controls.
+        scroll.maxPosPx=300;
+        SetScrollRange(window,SB_VERT,0,scroll.maxPosPx,FALSE);
+        ShowScrollBar(window,SB_VERT,TRUE);
+        if (id==ui::Rate) {
+            const auto selector=CreateWindowW(WC_COMBOBOXW,L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST,
+                5,160,100,80,window,nullptr,GetModuleHandleW(nullptr),nullptr);
+            Check(mikumikustudio::ui::GuardTrackbarSelector(selector,true),"bind the scrolling page selector");
+            SendMessageW(selector,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"First"));
+            SendMessageW(selector,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Second"));
+            SendMessageW(selector,CB_SETCURSEL,0,0);
+            SetFocus(selector);
+            RECT track{};
+            Check(GetWindowRect(slider,&track)!=0,"locate rate slider under the pointer");
+            const auto pt=MAKELPARAM((track.left+track.right)/2,(track.top+track.bottom)/2);
+            const auto down=MAKEWPARAM(0,WORD(-WHEEL_DELTA));
+            SendMessageW(selector,WM_MOUSEHWHEEL,down,pt);
+            SetCapture(slider);
+            SendMessageW(selector,WM_MOUSEWHEEL,down,pt);
+            Check(GetCapture()==slider && !scroll.posPx && !SendMessageW(selector,CB_GETCURSEL,0,0),
+                  "selector cannot scroll the page horizontally or during capture");
+            ReleaseCapture();
+            SendMessageW(selector,WM_MOUSEWHEEL,down,pt);
+            Check(scroll.posPx==2*scroll.linePx && !SendMessageW(selector,CB_GETCURSEL,0,0) &&
+                  SendMessageW(slider,TBM_GETPOS,0,0)==tick && !number.counts.TextWrites(),
+                  "selector sends exactly one vertical wheel to the page without editing the parameter");
+            physics_dialog_layout::ApplyScrollPos(window,scroll,0);
+
+            // Keep the pointer still as the last row moves away from it.
+            const auto last=GetDlgItem(window,ui::Iterations+ui::SliderOffset);
+            RECT lastRow{};
+            Check(GetWindowRect(last,&lastRow)!=0,"locate the last slider in the physics page");
+            const POINT stationary{(lastRow.left+lastRow.right)/2,(lastRow.top+lastRow.bottom)/2};
+            const auto overLast=MAKELPARAM(stationary.x,stationary.y);
+            SendMessageW(selector,WM_MOUSEWHEEL,down,overLast);
+            Check(scroll.posPx==2*scroll.linePx && GetWindowRect(last,&lastRow) &&
+                  !PtInRect(&lastRow,stationary) && !SendMessageW(selector,CB_GETCURSEL,0,0),
+                  "the first wheel step moves the last slider past the pointer");
+            SendMessageW(selector,WM_MOUSEWHEEL,down,overLast);
+            std::printf("physics page second step: pos=%d expected=%d selected=%lld\n",
+                        scroll.posPx,4*scroll.linePx,static_cast<long long>(SendMessageW(selector,CB_GETCURSEL,0,0)));
+            Check(!SendMessageW(selector,CB_GETCURSEL,0,0) && GetFocus()==selector && !GetCapture(),
+                  "a second wheel step at the same point cannot change the focused selector");
+            Check(scroll.posPx==4*scroll.linePx,"the page continues scrolling under a stationary pointer");
+            const auto beyond=MAKELPARAM(bounds.right,stationary.y);
+            SendMessageW(selector,WM_MOUSEWHEEL,down,beyond);
+            SendMessageW(selector,WM_MOUSEHWHEEL,down,overLast);
+            Check(scroll.posPx==4*scroll.linePx && !SendMessageW(selector,CB_GETCURSEL,0,0),
+                  "outside and horizontal wheels cannot edit the focused selector or scroll the page");
+            SendMessageW(selector,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),overLast);
+            Check(scroll.posPx==2*scroll.linePx && !SendMessageW(selector,CB_GETCURSEL,0,0),
+                  "reverse scrolling at the same point moves only the page");
+            physics_dialog_layout::ApplyScrollPos(window,scroll,0);
+
+            // A modeless page can retain keyboard focus during a drag in a sibling popup.
+            const auto peer=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,100,100,
+                GetWindow(window,GW_OWNER),nullptr,GetModuleHandleW(nullptr),nullptr);
+            const auto other=CreateWindowW(TRACKBAR_CLASSW,L"",WS_CHILD|WS_VISIBLE,
+                0,0,100,20,peer,nullptr,GetModuleHandleW(nullptr),nullptr);
+            RECT combo{};
+            Check(peer && other && GetAncestor(other,GA_ROOTOWNER)==GetAncestor(window,GA_ROOTOWNER) &&
+                  !IsChild(window,other) && GetWindowRect(selector,&combo) && GetFocus()==selector,
+                  "a sibling trackbar and focused physics selector share one host");
+            const auto overCombo=MAKELPARAM((combo.left+combo.right)/2,(combo.top+combo.bottom)/2);
+            SetCapture(other);
+            for (UINT message : {WM_MOUSEWHEEL,WM_MOUSEHWHEEL}) {
+                SendMessageW(selector,message,down,overCombo);
+                Check(GetCapture()==other && GetFocus()==selector && !SendMessageW(selector,CB_GETCURSEL,0,0),
+                      "a drag in a sibling popup protects the focused selector");
+            }
+            wheel(window);
+            Check(GetCapture()==other && !scroll.posPx,"direct wheel cannot move a page during a sibling drag");
+            ReleaseCapture();
+            SendMessageW(selector,WM_MOUSEWHEEL,down,overCombo);
+            Check(SendMessageW(selector,CB_GETCURSEL,0,0)==1 && !scroll.posPx,
+                  "the selector accepts one wheel step after sibling capture ends");
+            wheel(window);
+            Check(scroll.posPx==2*scroll.linePx,"the page resumes scrolling after sibling capture ends");
+            physics_dialog_layout::ApplyScrollPos(window,scroll,0);
+            DestroyWindow(peer);
+            const auto independent=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,100,100,
+                nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            const auto outside=CreateWindowW(TRACKBAR_CLASSW,L"",WS_CHILD,0,0,100,20,
+                independent,nullptr,GetModuleHandleW(nullptr),nullptr);
+            SetCapture(outside);
+            Check(independent && outside && GetCapture()==outside &&
+                  mikumikustudio::ui::HasTrackbarCapture(independent) &&
+                  !mikumikustudio::ui::HasTrackbarCapture(window),
+                  "the guard does not claim a drag from an unrelated host");
+            ReleaseCapture();
+            DestroyWindow(independent);
+            DestroyWindow(selector);
+
+            const auto vertical=CreateWindowW(TRACKBAR_CLASSW,L"",WS_CHILD|TBS_VERT,
+                0,0,20,100,window,nullptr,GetModuleHandleW(nullptr),nullptr);
+            SendMessageW(window,WM_VSCROLL,TB_LINEDOWN,reinterpret_cast<LPARAM>(vertical));
+            Check(vertical && !scroll.posPx,"a vertical child notification cannot move the page");
+            SendMessageW(window,WM_VSCROLL,SB_LINEDOWN,0);
+            Check(scroll.posPx==scroll.linePx,"the page scrollbar still moves one line");
+            physics_dialog_layout::ApplyScrollPos(window,scroll,0);
+            DestroyWindow(vertical);
+        }
+        wheel(slider,true);
+        Check(!scroll.posPx,"a previously focused slider cannot scroll the dialog when the pointer is outside");
+        wheel(window,true);
+        Check(!scroll.posPx,"a wheel delivered directly outside the dialog leaves it in place");
+        SetCapture(window);
+        wheel(window);
+        Check(GetCapture()==window && !scroll.posPx,"the page cannot scroll while its own thumb is captured");
+        ReleaseCapture();
+        wheel(slider);
+        Check(scroll.posPx==2*scroll.linePx,"one wheel notch scrolls the physics dialog exactly once");
+        SetCapture(slider);
+        wheel(slider);
+        Check(GetCapture()==slider && scroll.posPx==2*scroll.linePx,"wheel during capture keeps the active track in place");
+        wheel(window);
+        Check(GetCapture()==slider && scroll.posPx==2*scroll.linePx,
+              "wheel sent directly to the physics dialog cannot scroll a captured slider");
+        ReleaseCapture();
+        wheel(window);
+        Check(!GetCapture() && scroll.posPx==4*scroll.linePx,
+              "the physics dialog resumes scrolling exactly once after slider capture ends");
+        physics_dialog_layout::ResetScroll(window,scroll);
+        ShowScrollBar(window,SB_VERT,FALSE);
+        wheel(slider);
+        Check(!scroll.posPx,"the slider stops forwarding when the dialog scrollbar disappears");
+        scroll.maxPosPx=0;
+#endif
+        if (id==ui::Rate || id==ui::Iterations) {
+            for (int step=1;step<=12;++step) {
+                SendMessageW(slider,WM_KEYDOWN,VK_RIGHT,1);
+                Check(SendMessageW(slider,TBM_GETPOS,0,0)==tick+step,
+                      "keyboard moves one tick even when the displayed integer stays unchanged");
+                if (step==1) Check(!number.counts.TextWrites(),"the same integer does not rewrite the number");
+                if (step==12) Check(editor.Read(values,error) &&
+                    (id==ui::Rate?values.baseRateHz==253:values.solverIterations==52),
+                    "keyboard adjustment updates the value before key release");
+                SendMessageW(slider,WM_KEYUP,VK_RIGHT,LPARAM(0xc0000001));
+            }
+        }
+    }
+    SetDlgItemTextW(window,ui::Erp,L"0.25");
+    SetDlgItemTextW(window,ui::Erp,L"0.0424");
+    Check(SendDlgItemMessageW(window,ui::Erp+ui::SliderOffset,TBM_GETPOS,0,0)==53,
+          "typed ERP recovers an exact tick despite floating-point roundoff");
 }
 void Controls() {
     DLGTEMPLATE layout{}; layout.style=WS_POPUP|DS_SETFONT; layout.cx=380; layout.cy=244;
@@ -191,7 +377,12 @@ void Controls() {
     data.insert(data.end(),{0,0,0,9}); const wchar_t font[]=L"Segoe UI";
     data.insert(data.end(),std::begin(font),std::end(font));
     ui::Editor editor;
-    HWND window=CreateDialogIndirectParamW(GetModuleHandleW(nullptr),reinterpret_cast<DLGTEMPLATE*>(data.data()),nullptr,DialogProc,reinterpret_cast<LPARAM>(&editor));
+    HWND host{};
+#if !MMD_ORIGINAL_PROFILE
+    host=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,100,100,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    Check(host!=nullptr,"create a hidden owner for sibling settings windows");
+#endif
+    HWND window=CreateDialogIndirectParamW(GetModuleHandleW(nullptr),reinterpret_cast<DLGTEMPLATE*>(data.data()),host,DialogProc,reinterpret_cast<LPARAM>(&editor));
     Check(window!=nullptr,"create isolated native settings dialog");
     for(int id:{ui::Rate,ui::Erp,ui::Cfm,ui::Iterations}) {
         Check(GetDlgItem(window,id)&&GetDlgItem(window,id+ui::SliderOffset),"every parameter has a slider and exact input");
@@ -201,9 +392,11 @@ void Controls() {
     editor.Set(maximum); bake::Settings roundtrip; std::wstring maxError;
     Check(editor.Read(roundtrip,maxError)&&roundtrip.cfm==maximum.cfm,"maximum float survives the editor round trip");
     editor.Set(bake::Settings{});
+    SliderReadouts(window,editor);
     SetDlgItemTextW(window,ui::Rate,L"960"); SetDlgItemTextW(window,ui::Cfm,L"1000001");
     SetDlgItemTextW(window,ui::Erp,L"0.9"); SetDlgItemTextW(window,ui::Iterations,L"175");
     bake::Settings s; std::wstring error;
+    SendMessageW(window,WM_HSCROLL,TB_ENDTRACK,reinterpret_cast<LPARAM>(GetDlgItem(window,ui::Rate+ui::SliderOffset)));
     Check(editor.Read(s,error) && s.baseRateHz==960 && s.cfm==1000001 && s.erp==.9f && s.solverIterations==175,
           "exact input exceeding sliders survives edit notifications and Apply");
     SetDlgItemTextW(window,ui::Rate,L"120");
@@ -218,6 +411,7 @@ void Controls() {
     SendMessageW(slider,TBM_SETPOS,TRUE,1000); SendMessageW(window,WM_HSCROLL,TB_THUMBPOSITION,reinterpret_cast<LPARAM>(slider));
     Check(editor.Read(s,error)&&s.baseRateHz==480,"trackbar changes the paired exact rate input");
     DestroyWindow(window);
+    if (host) DestroyWindow(host);
 }
 }
 int main() {

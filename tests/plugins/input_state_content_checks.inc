@@ -49,7 +49,7 @@ struct Fixture {
     native_property_input_checks::Window window;
     EditObservation observation;
     StorageStore storage; SharedHistory history{storage};
-    UiRefreshQueue& queue = data.registry.Refresh(); RefreshClient client{&queue, data.owner.id};
+    UiRefreshQueue& queue = data.registry.Refresh(); RefreshClient client{&queue, data.owner.id, &data.owner};
     MmsUiRefreshApiV1 refresh = queue.Api(client);
     MmsUiRefreshStateContentApiV1 content = data.registry.StateContentApi(data.owner);
     std::unique_ptr<NativeUi> native;

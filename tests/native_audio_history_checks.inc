@@ -5,6 +5,7 @@
 #include "mikumikustudio/wave_audio_asset.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/native_media.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/audio_menu.hpp"
 #include <MinHook.h>
@@ -29,7 +30,14 @@ struct Files {
         const auto u16=[&](unsigned value){const auto n=std::uint16_t(value);file.write(reinterpret_cast<const char*>(&n),2);};
         const auto u32=[&](unsigned value){const auto n=std::uint32_t(value);file.write(reinterpret_cast<const char*>(&n),4);};
         file.write("RIFF",4);u32(bytes+36+pad);file.write("WAVEfmt ",8);u32(16);u16(1);u16(channels);u32(rate);u32(rate*align);u16(align);u16(bits);
-        file.write("data",4);u32(bytes);for(unsigned index=0;index<bytes;++index){const unsigned char sample=static_cast<unsigned char>((index*37+seed)&255u);file.write(reinterpret_cast<const char*>(&sample),1);}
+        file.write("data",4);u32(bytes);
+        std::array<unsigned char,16384> block;
+        for(unsigned i=0;i<block.size();++i)block[i]=static_cast<unsigned char>((i*37+seed)&255u);
+        for(unsigned remaining=bytes;remaining;){
+            const auto count=(std::min)(remaining,unsigned(block.size()));
+            file.write(reinterpret_cast<const char*>(block.data()),count);
+            remaining-=count;
+        }
         if(pad)file.put(0);Check(bool(file),"write real PCM audio fixture");
     }
     ~Files(){std::error_code ignored;fs::remove_all(directory,ignored);}
@@ -195,7 +203,7 @@ void FailuresAndBudget(){
     auto* create=(*reinterpret_cast<void***>(f.audio.directSound))[3];
     Check(MH_CreateHook(create,reinterpret_cast<void*>(&RefuseBuffer),nullptr)==MH_OK&&MH_EnableHook(create)==MH_OK,"inject real DirectSound buffer creation refusal");
     const auto refused=f.history.PrepareNative("DS failure",change,token);MH_DisableHook(create);MH_RemoveHook(create);
-    Check(refused!=MMS_OK&&!token&&f.Digest()==before,"failed DirectSound preparation cannot replace the old clip or publish history");
+    Check(refused==MMS_E_UNSUPPORTED&&!token&&f.Digest()==before,"DirectSound refusal remains distinguishable from an invalid file and preserves the old clip");
     f.Commit(change);const auto after=f.Digest();failAfter=0;const auto undo=f.history.History(false);failAfter=-1;
     Check(undo==MMS_E_MEMORY&&f.Digest()==after&&f.history.UndoCount()==1,"undo OOM retains the complete active replacement and undo cursor");
     Check(f.history.History(false)==MMS_OK,"retry audio undo after allocation failure");const auto undone=f.Digest();failAfter=0;const auto redo=f.history.History(true);failAfter=-1;
@@ -204,6 +212,41 @@ void FailuresAndBudget(){
     WaveSeekAndFeed(&f.audio,0);NativeAudioPlan busy;Check(busy.Begin(*f.app)==MMS_E_BUSY,"active feed is refused without prematurely stopping the old clip");CloseDataFile(&f.audio);
     NativeAudioPlan stale;Check(stale.Begin(*f.app)==MMS_OK,"capture audio picker before binding replacement");{NativePoseTestBinding nested(*f.app,f.history);}
     Check(stale.Read(files.a.c_str())==MMS_E_STALE,"recycled common-history binding invalidates a modal audio source");
+}
+void SongLengthBudget() {
+    Files files;
+    Scene f;
+    NativePoseTestBinding binding(*f.app,f.history);
+    constexpr std::uint64_t budget = 64ull*1024*1024;
+    constexpr unsigned frames = 48000*240;
+    Check(f.history.Configure(SharedHistory::RecordingMode::ExplicitOnly,32,budget)==MMS_OK,
+        "use the ordinary 64 MiB undo budget");
+    Files::Wave(files.a,48000,2,16,frames,23);
+    f.Import(files.a);
+    const auto retained=wave_audio::Active(&f.audio);
+    const auto bytes=fs::file_size(retained->CachePath());
+    Check(f.audio.dataSize==frames*4 && bytes==frames*4+44 && f.history.UndoCount()==1 &&
+          f.history.RetainedBytes()>=bytes && f.history.RetainedBytes()<=budget,
+        "four-minute stereo PCM is retained once on disk and completely charged to the journal");
+    const auto before=f.Digest();
+    bool changed=true;
+    Check(ImportBoundAudio(*f.app,files.a.c_str(),changed)==MMS_OK && !changed &&
+          f.history.UndoCount()==1 && f.Digest()==before,
+        "comparison across cache blocks leaves an identical song and its live stream untouched");
+    {
+        std::fstream altered(files.a,std::ios::binary|std::ios::in|std::ios::out);
+        altered.seekp(44+frames*2);
+        altered.put(24);
+        Check(bool(altered),"change one low sample byte inside the source");
+    }
+    auto replacement=wave_audio::Asset::Decode(files.a.c_str(),budget);
+    Check(!replacement->Equals(*retained),"same-path audio with one changed PCM byte is a different clip");
+    replacement.reset();
+    fs::rename(files.a,files.a.native()+L".moved");
+    Check(TryClearBoundAudio(f.app.get()) && !f.app->WaveEnabled() && f.history.UndoCount()==1 &&
+          f.history.History(false)==MMS_OK && wave_audio::Active(&f.audio)==retained,
+        "clearing a long song evicts the older entry and can restore playback without the original");
+    f.Playback();
 }
 void PluginComposition(){
     Files files;Scene f;NativePoseTestBinding binding(*f.app,f.history);f.Import(files.a);auto first=wave_audio::Active(&f.audio);auto change=f.Plan(files.b);
@@ -218,6 +261,14 @@ void PluginComposition(){
     Check(api.undo(api.context)==MMS_OK&&plugin.value==0&&wave_audio::Active(&f.audio)==first&&api.redo(api.context)==MMS_OK&&plugin.value==42&&wave_audio::Active(&f.audio)==second,
         "mixed plugin undo redo uses retained PCM after original files disappear");
     Check(f.history.Reset()==MMS_OK,"retire mixed audio records before unloading serializer");f.history.Collect();Check(f.storage.Unregister(storage,provider)==MMS_OK,"unregister mixed audio serializer");
+}
+unsigned warnings = 0;
+int CaptureBudgetWarning(MMDApp* app,HWND,const wchar_t* body,const wchar_t*,UINT flags) {
+    const auto* field=UiText3(app,L"履歴メモリ上限（MB）",L"History memory budget (MB)",L"历史内存预算（MB）");
+    Check((flags&MB_ICONWARNING) && std::wcsstr(body,field) && std::wcsstr(body,L"2 MB"),
+        "audio budget warning identifies the localized undo setting and current limit");
+    ++warnings;
+    return IDOK;
 }
 void OrdinaryAudioHistory() {
     Files files;
@@ -248,6 +299,29 @@ void OrdinaryAudioHistory() {
     Check(TryClearBoundAudio(f.app.get()) && f.app->WaveEnabled() == 1 && history->UndoCount() == 1,
         "ordinary playback blocks audio clear without fallback");
     f.app->PlaybackActive() = 0;
+    Check(history->Configure(SharedHistory::RecordingMode::ExplicitOnly,32,2ull*1024*1024)==MMS_OK,
+        "scale down the ordinary undo budget for the diagnostic checks");
+    Files::Wave(files.b,48000,2,16,48000*7,31);
+    f.Import(files.b);
+    const auto current=f.Digest();
+    const auto count=history->UndoCount();
+    const auto message=reinterpret_cast<void*>(&ShowUiMessageBox);
+    Check(MH_CreateHook(message,reinterpret_cast<void*>(&CaptureBudgetWarning),nullptr)==MH_OK &&
+          MH_EnableHook(message)==MH_OK,"capture ordinary audio budget warnings");
+    warnings=0;
+    Files::Wave(files.a,48000,2,16,48000*7,43);
+    for(unsigned language:{0u,1u,2u}){
+        f.app->EnglishUI()=std::uint8_t(language);
+        Check(TryLoadBoundAudio(f.app.get(),files.a.c_str(),false) && warnings==language+1 &&
+              f.Digest()==current && history->UndoCount()==count,
+            "replacement exceeding the combined snapshot budget preserves audio and history");
+    }
+    Files::Wave(files.a,48000,2,16,48000*12,41);
+    Check(TryLoadBoundAudio(f.app.get(),files.a.c_str(),false) && warnings==4 &&
+          f.Digest()==current && history->UndoCount()==count,
+        "single clip exceeding the decode budget gives the same warning without publication");
+    MH_DisableHook(message);
+    MH_RemoveHook(message);
 }
 }
 void NativeAudioHistoryChecks(){
@@ -256,6 +330,7 @@ void NativeAudioHistoryChecks(){
     std::puts("  audio: actual menu cancellation no-op and repaint");native_audio_checks::ActualMenuAndNoop();
     std::puts("  audio: actual remove32815 menu and Unicode drop");native_audio_checks::RemoveMenuAndDrop();
     std::puts("  audio: memory resource budget and stale-source refusal");native_audio_checks::FailuresAndBudget();
+    std::puts("  audio: full-length stereo song and cache equality");native_audio_checks::SongLengthBudget();
     std::puts("  audio: actual plugin composition");native_audio_checks::PluginComposition();
     std::puts("  audio: ordinary startup common history");native_audio_checks::OrdinaryAudioHistory();
 }

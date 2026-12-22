@@ -198,7 +198,8 @@ bool LoadBody(Body original, MMDApp* value, pmm_io::Input& input, bool& replaced
     if (nativeMode == NativeMode::ThrowRecord) throw std::runtime_error("fixture record rejection before replacement");
     Check(originalBegin(value), "accepted-body probe crosses the real common-history replacement boundary");
     replaced = true;
-    AcceptProjectSceneReplacement(value);
+    // Both PMM readers accept the frozen candidate at this boundary.
+    AcceptProjectSceneReplacement(value, input.CandidatePath());
     Check(value->SceneModified() == 0 && value->WindowLayoutReady() == 0,
         "identity acceptance occurs only at the destructive boundary");
     input.Close();
@@ -494,9 +495,11 @@ int main() {
         Check(!browserAction && browsers == oldBrowsers + 1, "the replacement runs inside the one PMM browser");
         Check(nativeLoads == oldLoads + 1, "the browser's direct V1 load is the only load after it returns the stale V2 choice");
         wchar_t title[512]{}; GetWindowTextW(window, title, 512);
-        Check(app->SceneGeneration() == generation + 1 && !std::wcscmp(app->EnvFileName(), v1.c_str()) &&
-            !std::wcscmp(title, v1.c_str()) && app->SceneModified() == 0 && rememberedDirectory == app->DirUser(),
-            "the direct V1 load keeps its identity, title and clean state without accepting the stale choice's directory");
+        Check(app->SceneGeneration() == generation + 1, "the direct V1 load advances the scene generation once");
+        Check(!std::wcscmp(app->EnvFileName(), v1.c_str()), "the direct V1 load keeps its save identity");
+        Check(!std::wcscmp(title, v1.c_str()), "the direct V1 load keeps its accepted project title");
+        Check(app->SceneModified() == 0, "the direct V1 load remains clean");
+        Check(rememberedDirectory == app->DirUser(), "the stale V2 choice cannot change the remembered directory");
     }
     {
         const auto oldBrowsers = browsers, oldLoads = nativeLoads;

@@ -57,7 +57,13 @@ void MeasuredInsertionBudgetChecks() {
     resource_budget::Report resources;
     Check(object->MeasureResources(resources) == MMS_OK && resources.Complete(),
         "measured insertion fixture has complete native resources");
-    const auto expectedNative = insertion->RetainedBytes() + resources.totalBytes;
+    resource_budget::Collector state;
+    Check(object->MeasureBookkeeping(state) == MMS_OK, "measure insertion owner separately from geometry");
+    resource_budget::ModelEdits(model, state);
+    const auto expectedNative = insertion->RetainedBytes() + state.Result().totalBytes +
+        (std::wcslen(model.path) + 1) * sizeof(wchar_t);
+    Check(state.Result().Complete() && expectedNative < resources.totalBytes,
+        "history charges a path and editable state while diagnostics still include the model");
     uint64_t stagingBytes = 0;
     Check(stage->TargetRetainedBytes(stagingBytes) && stagingBytes < expectedNative,
         "staging measures removal while insertion owns an additional record wrapper");
@@ -69,7 +75,7 @@ void MeasuredInsertionBudgetChecks() {
     Check(insertion->Prepare(true, target) == MMS_OK, "prepare measured insertion target");
     uint64_t targetBytes = 0;
     Check(target->TargetRetainedBytes(targetBytes) && targetBytes == expectedNative,
-        "insertion dynamic target includes all resources and its complete wrapper");
+        "insertion dynamic target includes the path, mutable resources and wrapper");
     target.reset();
     Check(!scene.app->ModelSlot(4) && !object->Present(), "cancelling insertion target leaves new object parked");
     const std::string label = "measured import";
@@ -135,6 +141,70 @@ void MeasuredInsertionBudgetChecks() {
         roomy.RetainedBytes() == grownCharge, "resource growth invalidates prepared insertion without replacing redo");
     Check(roomy.History(true) == MMS_OK && roomy.RetainedBytes() > grownCharge,
         "fresh measured redo admits new capacity after stale insertion rejection");
+}
+
+void ModelPathBudgetChecks() {
+    using namespace plugins;
+    MeasuredInsertionScene scene;
+    StorageStore storage;
+    auto first = scene.Model(0);
+    auto second = scene.Model(1);
+    auto& model = *mdl::Mdl(scene.app->ModelSlot(0));
+    const auto charge = [&] {
+        auto change = first->CaptureRemoval();
+        std::unique_ptr<PreparedHistoryChange> prepared;
+        uint64_t bytes = 0;
+        Check(change->Prepare(true, prepared) == MMS_OK && prepared->IsCurrent() &&
+              prepared->TargetRetainedBytes(bytes), "measure prepared model removal");
+        return bytes;
+    };
+    std::wcscpy(model.path, L"a.pmx");
+    const auto baseCharge = charge();
+    model.vertexCount = 16384;
+    model.pmxVertices = static_cast<mdl::PmxVertex*>(std::calloc(model.vertexCount, sizeof(mdl::PmxVertex)));
+    Check(model.pmxVertices && charge() == baseCharge, "static PMX vertices do not increase the path charge");
+    resource_budget::Report full{};
+    Check(first->MeasureResources(full) == MMS_OK && full.Complete() &&
+          full.totalBytes >= sizeof(mdl::PmxVertex) * model.vertexCount, "resident report includes the mesh");
+    std::wcscpy(model.path, L"ab.pmx");
+    Check(charge() == baseCharge + sizeof(wchar_t), "charge the used UTF-16 path length");
+    std::fill_n(model.path, _countof(model.path), L'x');
+    Check(charge() >= full.totalBytes, "unterminated source falls back to resident accounting");
+    model.path[0] = 0;
+    Check(charge() >= full.totalBytes, "empty source falls back to resident accounting");
+    std::wcscpy(model.path, L"a.pmx");
+    auto change = first->CaptureRemoval();
+    std::unique_ptr<PreparedHistoryChange> pending;
+    Check(change->Prepare(true, pending) == MMS_OK, "prepare removal before source growth");
+    std::wcscpy(model.path, L"longer.pmx");
+    Check(!pending->IsCurrent(), "path growth invalidates a prepared removal");
+    pending.reset(); change.reset();
+    auto& other = *mdl::Mdl(scene.app->ModelSlot(1));
+    std::wcscpy(other.path, model.path);
+    auto* vertices = model.pmxVertices;
+    SharedHistory journal(storage, {}, 32, 64 * 1024);
+    std::unique_ptr<SharedHistory::NativeTransaction> tx;
+    for (const auto& owner : scene.objects) {
+        Check(journal.PrepareNative("remove", owner->CaptureRemoval(), tx) == MMS_OK &&
+              journal.CommitNative(std::move(tx)) == MMS_OK, "two removals fit below the first mesh size");
+    }
+    const auto both = journal.RetainedBytes();
+    Check(journal.UndoCount() == 2 && both < full.totalBytes && !first->Present() && !second->Present(),
+          "two same-path instances keep distinct history entries");
+    Check(journal.History(false) == MMS_OK && second->Present() && !first->Present() &&
+          journal.History(false) == MMS_OK && first->Present() && model.pmxVertices == vertices &&
+          journal.RetainedBytes() == both, "offline undo restores both instances and the original mesh");
+    Check(journal.History(true) == MMS_OK && journal.History(true) == MMS_OK &&
+          !first->Present() && !second->Present() && journal.RetainedBytes() == both,
+          "offline redo uses the same path budget");
+    std::weak_ptr<RetainedSceneObject> oldest = first;
+    scene.objects.clear(); first.reset();
+    Check(journal.Configure(SharedHistory::RecordingMode::ExplicitOnly, 32, both - 1) == MMS_OK &&
+          journal.UndoCount() == 1, "evict only the oldest removal when lowering the byte limit");
+    journal.Collect();
+    Check(oldest.expired() && journal.History(false) == MMS_OK && second->Present(),
+          "eviction releases the parked mesh and preserves the other model");
+    scene.objects.push_back(second);
 }
 
 void MeasuredInsertionFailureChecks() {
@@ -272,6 +342,7 @@ void MeasuredInsertionOwnershipChecks() {
 }
 
 void SceneObjectInsertionChecks() {
+    ModelPathBudgetChecks();
     MeasuredInsertionBudgetChecks();
     MeasuredInsertionFailureChecks();
     MeasuredInsertionOwnershipChecks();

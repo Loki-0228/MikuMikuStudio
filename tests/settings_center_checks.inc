@@ -1,9 +1,11 @@
 #include <commctrl.h>
 #include "mikumikustudio/antialias.hpp"
+#include "mikumikustudio/nvidia_antialias_menu.hpp"
 #include "mikumikustudio/viewport_corner_settings.hpp"
+#include "../src/plugins/localization_service.hpp"
+#include "mikumikustudio/d3d_wrapper.hpp"
 namespace {
 int centerVisits = 0;
-int outlineVisits = 0;
 MMDApp* centerApp = nullptr;
 LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
     if (code >= 0) {
@@ -26,13 +28,34 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 Check(wcsstr(text, L"General") != nullptr, "page header displays current page title");
                 row(606, text);
                 Check(wcsstr(text, L"Reopening") != nullptr, "footer hint explains page persistence");
-                const HWND prevDir = GetDlgItem(dialog, 620);
+                auto& languages = plugins::GlobalLocalizationService();
+                plugins::LocalizationService::Client listener{&languages, "test.settings.listener"};
+                auto events = languages.Api(listener);
+                unsigned changes = 0;
+                MmsHandle subscription = 0;
+                Check(events.subscribeLanguageChanged(events.context, [](void* p, MmsString) {
+                    ++*static_cast<unsigned*>(p);
+                }, &changes, &subscription) == MMS_OK, "observe actual language changes");
+                const auto selectLanguage = [&](const wchar_t* label, const char* code) {
+                    const auto expectedChanges = changes + unsigned(languages.CurrentLanguage() != code);
+                    HWND combo = GetDlgItem(dialog, 620);
+                    const LRESULT index = SendMessageW(combo, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(label));
+                    Check(index != CB_ERR, "the language list contains the registered display name");
+                    SendMessageW(combo, CB_SETCURSEL, index, 0);
+                    SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(620, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+                    Check(changes == expectedChanges && languages.CurrentLanguage() == code &&
+                          centerApp->EnglishUI() == plugins::LocalizationService::LegacyUiByteForCode(code),
+                          "settings selects the requested code without cycling through intermediate languages");
+                    row(620, text);
+                    Check(!wcscmp(text, label), "rebuilding General retains the selected language, including plugin languages");
+                };
+                const HWND prevDir = GetDlgItem(dialog, 621);
                 Check(prevDir != nullptr, "general page keeps the previous-directory row");
-                row(620, text);
+                row(621, text);
                 Check(wcsstr(text, L"Previous directory") != nullptr && wcsstr(text, L"✓") == nullptr,
                       "toggleable menu setting renders without fake checkmark prefix");
                 Check((GetWindowLongW(prevDir, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX &&
-                      IsDlgButtonChecked(dialog, 620) == BST_CHECKED,
+                      IsDlgButtonChecked(dialog, 621) == BST_CHECKED,
                       "toggleable menu setting renders as a checked native checkbox");
 
                 selectPage(1);
@@ -56,15 +79,27 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 row(620, text);
                 Check(wcsstr(text, L"Processors") != nullptr, "rendering page retains the processor submenu");
                 row(621, text);
-                Check(wcsstr(text, L"Model outlines") != nullptr, "rendering page exposes the outline hull dialog");
+                const HWND silHull = GetDlgItem(dialog, 621);
+                Check(silHull && (GetWindowLongW(silHull, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX &&
+                      wcscmp(text, L"Fit outlines") == 0, "rendering page has the inline fit outlines switch");
+                Check(!GetDlgItem(dialog, 622), "rendering page removes vector outlines and does not duplicate NVIDIA commands");
+                Check(IsDlgButtonChecked(dialog, 621) == BST_UNCHECKED && !centerApp->antialiasing.silhouetteHullEnabled,
+                      "original MMD outlines are the default");
+                SendMessageW(silHull, BM_CLICK, 0, 0);
+                Check(IsDlgButtonChecked(dialog, 621) == BST_CHECKED &&
+                      centerApp->antialiasing.silhouetteHullEnabled &&
+                      Section("outlineHull").At("mode").UInt() == 0 &&
+                      Section("outlineHull").At("silhouetteHull").text == "true",
+                      "enabling silhouette hull saves setting");
+                selectPage(1);
+                selectPage(2);
+                Check(IsDlgButtonChecked(dialog, 621) == BST_CHECKED,
+                      "the rendering page restores the saved silhouette hull switch");
                 SendMessageW(GetDlgItem(dialog, 621), BM_CLICK, 0, 0);
-                Check(centerApp->antialiasing.outlineHull == antialias::OutlineHull::Classic &&
-                      centerApp->antialiasing.outlinePushBack == .25f,
-                      "canceling the outline dialog reverts live preview to classic and 25%");
-                SendMessageW(GetDlgItem(dialog, 621), BM_CLICK, 0, 0);
-                const auto hull = Section("outlineHull");
-                Check(hull.At("mode").UInt() == 1 && hull.At("pushBackPercent").UInt() == 38,
-                    "choosing silhouette in the settings center persists the new ratio");
+                Check(IsDlgButtonChecked(dialog, 621) == BST_UNCHECKED && !centerApp->antialiasing.silhouetteHullEnabled &&
+                      Section("outlineHull").At("mode").UInt() == 0 &&
+                      Section("outlineHull").At("silhouetteHull").text == "false",
+                      "clearing Fit outlines restores original MMD outlines");
 
                 selectPage(4);
                 row(620, text);
@@ -96,6 +131,17 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                     if (wcsstr(item, L"Ctrl+Z")) hasUndo = true;
                 }
                 Check(hasEditableHeader && hasUndo, "catalog separates editable rows and names the fixed undo chord");
+                selectPage(0);
+                selectLanguage(L"简体中文", "zh-CN");
+                row(602, text);
+                Check(wcsstr(text, L"常规") != nullptr, "the open settings page switches to Chinese immediately");
+                selectLanguage(L"日本語", "ja");
+                selectLanguage(L"Français", "fr");
+                selectLanguage(L"Français", "fr");
+                selectLanguage(L"English", "en");
+                Check(events.unsubscribeLanguageChanged(events.context, subscription) == MMS_OK,
+                      "stop observing language changes");
+                selectPage(3);
                 PostMessageW(dialog, WM_CLOSE, 0, 0);
             } else {
                 Check(SendMessageW(nav, LB_GETCURSEL, 0, 0) == 3,
@@ -105,34 +151,6 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 Check(GetDlgItem(dialog, 60012) != nullptr, "reopened shortcuts page renders its catalog immediately");
                 PostMessageW(dialog, WM_CLOSE, 0, 0);
             }
-        } else if (message->message == WM_INITDIALOG && GetDlgItem(message->hwnd, 105) &&
-                   GetDlgItem(message->hwnd, 104) &&
-                   GetDlgItem(GetWindow(message->hwnd, GW_OWNER), 601)) {
-            ++outlineVisits;
-            const HWND dialog = message->hwnd;
-            const HWND slider = GetDlgItem(dialog, 105);
-            Check(IsDlgButtonChecked(dialog, 101) && !IsWindowEnabled(GetDlgItem(dialog, 104)) && !IsWindowEnabled(slider),
-                "classic hull is selected and its inactive push-back slider and input are disabled");
-            SendMessageW(GetDlgItem(dialog, 102), BM_CLICK, 0, 0);
-            Check(IsWindowEnabled(GetDlgItem(dialog, 104)) && IsWindowEnabled(slider),
-                "selecting silhouette enables the slider and numeric input");
-            Check(centerApp->antialiasing.outlineHull == antialias::OutlineHull::Silhouette,
-                "selecting silhouette updates live preview immediately");
-            if (outlineVisits == 1) {
-                SendMessageW(slider, TBM_SETPOS, TRUE, 62);
-                SendMessageW(dialog, WM_HSCROLL, MAKEWPARAM(TB_THUMBTRACK, 62), reinterpret_cast<LPARAM>(slider));
-                Check(GetDlgItemInt(dialog, 104, nullptr, FALSE) == 62 &&
-                      centerApp->antialiasing.outlinePushBack == .62f,
-                      "dragging the slider syncs the numeric box and live preview immediately");
-                PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
-            } else {
-                SendMessageW(slider, TBM_SETPOS, TRUE, 38);
-                SendMessageW(dialog, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 38), reinterpret_cast<LPARAM>(slider));
-                Check(GetDlgItemInt(dialog, 104, nullptr, FALSE) == 38 &&
-                      centerApp->antialiasing.outlinePushBack == .38f,
-                      "second visit slider drag syncs input and live preview before OK");
-                PostMessageW(dialog, WM_COMMAND, IDOK, 0);
-            }
         }
     }
     return CallNextHookEx(nullptr, code, wp, lp);
@@ -140,8 +158,20 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
 void SettingsCenterChecks() {
     auto app = std::make_unique<MMDApp>();
     centerApp = app.get();
-    outlineVisits = 0;
     app->EnglishUI() = 1;
+    app->CameraMode() = 1;
+    auto renderer = std::make_unique<D3DRenderer>();
+    renderer->viewScale = 1.f;
+    app->Renderer() = renderer.get();
+    auto& languages = plugins::GlobalLocalizationService();
+    plugins::LocalizationService::Client client{&languages, "test.settings"};
+    auto api = languages.Api(client);
+    MmsLanguageDescV1 french{};
+    french.h = plugins::Header<MmsLanguageDescV1>();
+    french.code = {"fr", 2};
+    french.displayName = {u8"Français", sizeof(u8"Français") - 1};
+    MmsHandle frenchHandle = 0;
+    Check(api.registerLanguage(api.context, &french, &frenchHandle) == MMS_OK, "register settings test language");
     HWND main = CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,0,0,60,60,nullptr,nullptr,nullptr,nullptr);
     Check(main != nullptr, "create hidden center owner");
     app->Hwnd() = main;
@@ -154,8 +184,11 @@ void SettingsCenterChecks() {
     item.wID = 32000;
     item.hSubMenu = hardware;
     InsertMenuItemW(help,1,TRUE,&item);
+    AppendMenuW(help,MF_STRING,nvidia_antialias_menu::kInstallCommand,L"Reinstall NVIDIA fix");
+    AppendMenuW(help,MF_STRING,nvidia_antialias_menu::kUninstallCommand,L"Uninstall NVIDIA fix");
     AppendMenuW(help,MF_STRING,201,L"About");
     AppendMenuW(help,MF_STRING,25001,L"Plugin command");
+    AppendMenuW(help,MF_STRING,260,L"日本語");
     // A submenu that is not one of the parked settings rows stays on display,
     // so its initialization can be told apart from the Help popup's own.
     HMENU shownChild = CreatePopupMenu();
@@ -172,6 +205,9 @@ void SettingsCenterChecks() {
     system_settings_ui::EnsureItem(app.get());
     const int count = GetMenuItemCount(help);
     system_settings_ui::PrepareHelpPopup(app.get(),help);
+    Check(GetMenuState(help,nvidia_antialias_menu::kInstallCommand,MF_BYCOMMAND) != UINT(-1) &&
+          GetMenuState(help,nvidia_antialias_menu::kUninstallCommand,MF_BYCOMMAND) != UINT(-1),
+          "NVIDIA commands stay visible alongside other plugin entries while Help is open");
     Check(GetMenuState(help,system_settings_ui::kCenterCommand,MF_BYCOMMAND) != UINT(-1) &&
           GetMenuState(help,301,MF_BYCOMMAND) == UINT(-1) && GetMenuState(help,32000,MF_BYCOMMAND) == UINT(-1) &&
           GetMenuState(help,201,MF_BYCOMMAND) != UINT(-1) && GetMenuState(help,25001,MF_BYCOMMAND) != UINT(-1),
@@ -192,8 +228,10 @@ void SettingsCenterChecks() {
     Check(system_settings_ui::HandleCommand(app.get(),system_settings_ui::kCenterCommand),"open actual settings center");
     Check(system_settings_ui::HandleCommand(app.get(),system_settings_ui::kCenterCommand),"reopen settings center on remembered page");
     UnhookWindowsHookEx(observer);
+    Check(api.unregisterLanguage(api.context, frenchHandle) == MMS_OK, "unregister settings test language");
     centerApp = nullptr;
-    Check(centerVisits == 2 && outlineVisits == 2, "actual settings resource reopened on remembered page and outline dialog exercised cancel + ok");
+    app->Renderer() = nullptr;
+    Check(centerVisits == 2, "actual settings resource reopened on the remembered page");
     Check(IsWindowEnabled(main) && !IsWindowVisible(main),"closing settings returns to hidden owner");
     SetMenu(main,nullptr);
     DestroyMenu(bar);

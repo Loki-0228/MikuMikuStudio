@@ -32,7 +32,7 @@ void CommitAccessoryPaste(AccessoryPasteFixture& f,const std::shared_ptr<plugins
 void NativeAccessoryPasteChecks() {
     std::puts("  accessory paste: legacy payload pose and multi-object parity");
     for(int frame:{0,10,20,60})for(bool bound:{false,true}) {
-        AccessoryPasteFixture f,oracle;f.app->CurrentFrame()=oracle.app->CurrentFrame()=frame;
+        AccessoryPasteFixture f,oracle;plugins::NativePoseTestBinding binding(*f.app,f.history);f.app->CurrentFrame()=oracle.app->CurrentFrame()=frame;
         if(bound)for(auto* fixture:{&f,&oracle})for(auto& record:fixture->clipboard){record.parentModel=1;record.parentBone=1;}
         const auto first=AccessoryRegistrationKeys(*f.app,7),second=AccessoryRegistrationKeys(*f.app,8);
         const auto marks=AccessoryRegistrationMarks(*f.app);const auto pose=f.accessory,other=f.other;
@@ -77,7 +77,7 @@ void NativeAccessoryPasteChecks() {
     }
     std::puts("  accessory paste: growth cancellation no-op and guards");
     {
-        AccessoryPasteFixture f;
+        AccessoryPasteFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);
         for(int slot:{7,8}) {
             auto* keys=f.app->AccessoryKeys(slot);std::memset(keys,0,8*sizeof(*keys));
             for(unsigned i=0;i<8;++i){keys[i].frame=i*10;keys[i].previous=i?i-1:0;keys[i].next=i<7?i+1:0;
@@ -132,7 +132,7 @@ void NativeAccessoryPasteChecks() {
             "nonfinite accessory payload rejects before publication");
     }
     {
-        AccessoryPasteFixture f;CommitAccessoryPaste(f,f.Plan());
+        AccessoryPasteFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);CommitAccessoryPaste(f,f.Plan());
         auto source=f.Source();plugins::GlobalPasteFamilyResult result;
         Check(plugins::PlanAccessoryKeyPastePart(*f.app,7,source,result)==MMS_OK&&result.part&&!result.dataChanged,
             "identical accessory payload is not counted as a data edit");
@@ -147,7 +147,7 @@ void NativeAccessoryPasteChecks() {
     }
     std::puts("  accessory paste: pristine free curves");
     {
-        AccessoryPasteFixture f;std::wstring error;std::vector<curve_editor::Channel> channels;
+        AccessoryPasteFixture f;plugins::NativePoseTestBinding binding(*f.app,f.history);std::wstring error;std::vector<curve_editor::Channel> channels;
         Check(curve_host::Read(*f.app,curve_host::Kind::Accessory,7,channels,error),"read accessory paste authoring channels");
         channels[0].track.keys[1].interpolation=animation_curve::Interpolation::Bezier;
         channels[0].track.keys[0].outWeight=.2;channels[0].track.keys[0].outSlope=1.2;

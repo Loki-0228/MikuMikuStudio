@@ -12,7 +12,7 @@ struct Fixture {
     UiRegistry registry;
     UiRefreshQueue& queue = registry.Refresh();
     UiClient owner{&registry, "example.layout"}, provider{&registry, "example.surface"};
-    RefreshClient client{&queue, owner.id}, providerClient{&queue, provider.id};
+    RefreshClient client{&queue, owner.id, &owner}, providerClient{&queue, provider.id, &provider};
     MmsUiApiV1 ui = registry.Api(owner), providerUi = registry.Api(provider);
     MmsUiRefreshApiV1 api = queue.Api(client), providerApi = queue.Api(providerClient);
     MmsUiLayoutApiV1 layout = registry.LayoutApi(owner);

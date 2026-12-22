@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import tempfile
 
+from legacy_mmd_cache import cached_modules
+
 SHA = 'd3515d48da411d15a55e09eefd9372fc4e9624405a4f1cf863d8dad5ce64a1ef'
 
 
@@ -47,7 +49,7 @@ def main():
             run = subprocess.run([str(exe)], cwd=directory, env=environment, capture_output=True,
                 timeout=40, creationflags=subprocess.CREATE_NO_WINDOW)
             (directory / 'result.log').write_bytes(run.stdout + run.stderr)
-            cached = list((directory / 'cache/plugins/legacy_mmdplugin').glob('**/' + original.name))
+            cached = cached_modules(directory, original.name)
             unchanged = hashlib.sha256(dll.read_bytes()).hexdigest() == SHA and len(cached) == 1 and hashlib.sha256(cached[0].read_bytes()).hexdigest() == SHA
             case = dict(exe=name, provider=layout, package=str(package.relative_to(directory)),
                 automatic=args.automatic, exitCode=run.returncode, originalAndCacheUnchanged=unchanged,

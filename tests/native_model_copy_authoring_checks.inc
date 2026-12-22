@@ -94,8 +94,16 @@ void Shape(const Snapshot& source,const bone_curve::Tracks& bone,const animation
 void Ownership(Mode mode) {
     Snapshot held;bone_curve::Tracks bone;animation_curve::Track morph;
     {
-        Fixture f(mode);const Before before(f);Command(f);before.Expect(f);held=Read(f);bone=f.bone;morph=f.morph.track;
+        Fixture f(mode);
+        Check(bone_curve::SetQuaternionInterpolation(f.model.raw(),0,true),"enable source quaternion before real copy");
+        const Before before(f);Command(f);before.Expect(f);held=Read(f);bone=f.bone;morph=f.morph.track;
         Shape(held,bone,morph);Check(plugins::ModelCopySnapshotCurrent(*f.app,*held),"copied author source is current");
+        Check(bone_curve::SetQuaternionInterpolation(f.model.raw(),0,false),"switch only the live rotation mode");
+        Command(f);
+        const auto euler=Read(f);
+        Shape(euler,bone,morph);
+        Check(held->boneAuthoring[0].quaternionInterpolation&&!euler->boneAuthoring[0].quaternionInterpolation,
+            "identical nine-axis keys preserve distinct rotation modes across real copy commands");
         auto newBone=f.bone;newBone[0].keys.back().value+=3;
         auto newMorph=f.morph;newMorph.track.keys[1].outSlope+=.04;
         std::string error;Check(bone_curve::Write(f.model.raw(),0,newBone,error) && morph_curve::Write(f.model.raw(),{newMorph},error),
@@ -109,6 +117,7 @@ void Ownership(Mode mode) {
         Shape(held,bone,morph);
     }
     Shape(held,bone,morph);
+    Check(held->boneAuthoring[0].quaternionInterpolation,"copied rotation mode survives source destruction");
 }
 void Failure(Mode mode) {
     Fixture f(mode);Command(f);const auto held=Read(f);const Before before(f);

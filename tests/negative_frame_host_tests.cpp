@@ -7,6 +7,7 @@
 #include "mikumikustudio/negative_frames.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "../src/plugins/history_runtime.hpp"
 #include <MinHook.h>
 #include <Windows.h>
 #include <array>
@@ -103,9 +104,21 @@ int wmain(int argc, wchar_t** argv) {
     RegisterSelectedBoneKeys(model, -20, 0);
     Check(negative_frames::Count(app) >= 1, "real register backend stores a negative model key");
     const auto registeredCount = negative_frames::Count(app);
+    // This test undoes an adjustment. Configure its in-memory journal
+    // explicitly, independent of the default and of the user's preferences.
+    auto* history = plugins::NativeHistory(app);
+    Check(history != nullptr, "ordinary host owns a common history");
+    std::printf("negative host initial recordAdjustments=%d\n",
+                int(history->Mode() == plugins::SharedHistory::RecordingMode::AllOperations));
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+          "record the XYZ adjustment in the host fixture");
+    const auto undo = history->UndoCount();
     SendMessageW(GetDlgItem(app->MainWindow(), 537), BM_CLICK, 0, 0);
     Check(record->boneTable[bone].trans[0] == 0, "XYZ reset also works on a negative frame");
+    Check(history->UndoCount() == undo + 1, "the XYZ reset records one adjustment");
     CmdControl400(app, app->MainWindow(), 400, 0);
+    Check(history->UndoCount() == undo && history->RedoCount() == 1,
+          "undo removes only the adjustment from the undo branch");
     Check(std::abs(record->boneTable[bone].trans[0] - (zeroPosition[0] + 4)) < 1e-4 &&
         negative_frames::Count(app) == registeredCount,
         "undo after negative-frame XYZ reset restores the pose without undoing the registered key");

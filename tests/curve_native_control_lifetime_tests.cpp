@@ -1,6 +1,6 @@
 // Standalone native-helper lifetime regression. Link user32, gdi32, comctl32,
 // gdiplus and uxtheme; do not link animation_curve_editor_tests or its allocator.
-// No global input, desktop pixels, provider callbacks or fault injection.
+// No global input, desktop pixels or provider callbacks.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -48,11 +48,26 @@ BOOL WINAPI ForwardKill(HWND window, UINT_PTR id) {
     return removed;
 }
 }
+namespace repeat_cursor {
+// A non-input desktop has no readable cursor. Supply only that screen
+// coordinate in this translation unit. Window transforms, clipping, capture,
+// hit-testing and native timer dispatch still run on the actual hidden bar.
+thread_local bool isolated = false, unavailable = false;
+thread_local unsigned misses = 0;
+BOOL WINAPI Read(POINT* point) {
+    if (unavailable) { ++misses; return FALSE; }
+    if (!isolated) return ::GetCursorPos(point);
+    *point = {-73, 91};
+    return TRUE;
+}
+}
+#define GetCursorPos repeat_cursor::Read
 #define SetTimer repeat_timer_calls::Forward
 #define KillTimer repeat_timer_calls::ForwardKill
 #include "../src/window/curve_editor_channel_scroll.hpp"
 #undef KillTimer
 #undef SetTimer
+#undef GetCursorPos
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -569,14 +584,14 @@ void RepeatCancelledInsideTimerStep() {
         "begin one real captured arrow repeat before testing its later timer callback")) return;
     auto& state = *reinterpret_cast<curve_editor_channel_scroll::State*>(current);
     // Only move/resize this hidden child. Do not move the desktop cursor or
-    // inject input. A broad arrow area keeps the actual cursor lookup away
+    // inject input. A broad arrow area keeps the sampled point away
     // from a boundary while the production WM_TIMER hit-test runs unchanged.
     POINT cursor{};
-    if (!Check(!IsWindowVisible(f.root) && GetCursorPos(&cursor) && ScreenToClient(f.host, &cursor) &&
+    if (!Check(!IsWindowVisible(f.root) && repeat_cursor::Read(&cursor) && ScreenToClient(f.host, &cursor) &&
         SetWindowPos(f.bar, nullptr, cursor.x - 2048, cursor.y - 3072, 4096, 4096, SWP_NOZORDER | SWP_NOACTIVATE),
         "place only the fixture's hidden bar around the current cursor without global input or a visible window")) return;
     POINT hit{}; const auto metrics = curve_editor_channel_scroll::Measure(f.bar, state);
-    if (!Check(GetCursorPos(&hit) && ScreenToClient(f.bar, &hit) && PtInRect(&metrics.bounds, hit) &&
+    if (!Check(repeat_cursor::Read(&hit) && ScreenToClient(f.bar, &hit) && PtInRect(&metrics.bounds, hit) &&
         hit.y >= metrics.bounds.bottom - metrics.arrow && state.repeat == SB_LINEDOWN,
         "the unmodified timer hit-test genuinely addresses the active lower arrow")) return;
     const auto activeTimerId = repeat_timer_calls::requestedId;
@@ -608,11 +623,11 @@ void RepeatCancelledInsideTimerStep() {
 }
 bool PlaceCursorOverHiddenRepeatArrow(Scroll& f, curve_editor_channel_scroll::State& state) {
     POINT cursor{};
-    if (!Check(!IsWindowVisible(f.root) && GetCursorPos(&cursor) && ScreenToClient(f.host, &cursor) &&
+    if (!Check(!IsWindowVisible(f.root) && repeat_cursor::Read(&cursor) && ScreenToClient(f.host, &cursor) &&
         SetWindowPos(f.bar, nullptr, cursor.x - 256, cursor.y - 3840, 512, 4096, SWP_NOZORDER | SWP_NOACTIVATE),
         "position only the owned hidden bar so both a broad arrow and a separate page region remain real native hit targets")) return false;
     f.metrics = curve_editor_channel_scroll::Measure(f.bar, state); POINT hit{};
-    return Check(GetCursorPos(&hit) && ScreenToClient(f.bar, &hit) && PtInRect(&f.metrics.bounds, hit) &&
+    return Check(repeat_cursor::Read(&hit) && ScreenToClient(f.bar, &hit) && PtInRect(&f.metrics.bounds, hit) &&
         hit.y >= f.metrics.bounds.bottom - f.metrics.arrow && f.metrics.thumb.bottom < f.metrics.bounds.bottom - f.metrics.arrow,
         "the unchanged real timer cursor hit-test selects the lower arrow while nested page-down remains available");
 }
@@ -718,15 +733,15 @@ void NormalRepeatTimerCadence() {
         !state.dragging && state.interaction == ticket && state.timerId == activeTimerId && curve_editor_channel_scroll::Current(state),
         "a still-current captured repeat really scrolls once and arms the unchanged 60-ms native timer");
 
-    // Position only this hidden child so the unchanged global cursor lookup
+    // Position only this hidden child so the sampled screen point
     // falls outside the active lower arrow. A live repeat still checks at
     // 60 ms, then resumes immediately when that same region is re-entered.
     POINT cursor{};
-    if (!Check(!IsWindowVisible(f.root) && GetCursorPos(&cursor) && ScreenToClient(f.host, &cursor) &&
+    if (!Check(!IsWindowVisible(f.root) && repeat_cursor::Read(&cursor) && ScreenToClient(f.host, &cursor) &&
         SetWindowPos(f.bar, nullptr, cursor.x - 256, cursor.y - 256, 512, 4096, SWP_NOZORDER | SWP_NOACTIVATE),
-        "move only the owned hidden bar to place the actual cursor outside the active repeat arrow")) return;
+        "move only the owned hidden bar to place the sampled cursor outside the active repeat arrow")) return;
     const auto outsideMetrics = curve_editor_channel_scroll::Measure(f.bar, state); POINT outside{};
-    if (!Check(GetCursorPos(&outside) && ScreenToClient(f.bar, &outside) && PtInRect(&outsideMetrics.bounds, outside) &&
+    if (!Check(repeat_cursor::Read(&outside) && ScreenToClient(f.bar, &outside) && PtInRect(&outsideMetrics.bounds, outside) &&
         outside.y < outsideMetrics.bounds.bottom - outsideMetrics.arrow && state.repeat == SB_LINEDOWN,
         "the real native timer hit-test is outside the current lower arrow without ending capture")) return;
     const auto pausedAt = TreeView_GetFirstVisible(f.tree); const auto pausedScrolls = boundary.scrolls; timers.Reset();
@@ -739,6 +754,29 @@ void NormalRepeatTimerCadence() {
         TreeView_GetFirstVisible(f.tree) == pausedAt && GetCapture() == f.bar && state.repeat == SB_LINEDOWN &&
         state.interaction == ticket && state.timerId == activeTimerId,
         "outside the active arrow the same captured gesture keeps its 60-ms checks without scrolling or restarting 400 ms");
+
+    // Put screen (0,0) inside the active arrow. Accidentally using a
+    // zero-initialized POINT on read failure would execute a real extra Step.
+    POINT origin{}, hit{};
+    if (!Check(!IsWindowVisible(f.root) && ScreenToClient(f.host, &origin) &&
+        SetWindowPos(f.bar, nullptr, origin.x - 256, origin.y - 3840, 512, 4096, SWP_NOZORDER | SWP_NOACTIVATE),
+        "place the hidden repeat arrow at the screen origin")) return;
+    const auto metrics = curve_editor_channel_scroll::Measure(f.bar, state);
+    if (!Check(ScreenToClient(f.bar, &hit) && PtInRect(&metrics.bounds, hit) &&
+        hit.y >= metrics.bounds.bottom - metrics.arrow && state.repeat == SB_LINEDOWN,
+        "a default POINT would trigger the active lower arrow")) return;
+    timers.Reset();
+    const auto misses = repeat_cursor::misses;
+    repeat_cursor::unavailable = true;
+    const bool dispatched = DispatchOwnRepeatTick(f.bar, activeTimerId);
+    repeat_cursor::unavailable = false;
+    if (!dispatched) return;
+    Check(repeat_cursor::misses == misses + 1 && boundary.scrolls == pausedScrolls &&
+        TreeView_GetFirstVisible(f.tree) == pausedAt && GetCapture() == f.bar && state.repeat == SB_LINEDOWN &&
+        state.interaction == ticket && state.timerId == activeTimerId && repeat_timer_calls::calls == 1 &&
+        repeat_timer_calls::interval == 60 && repeat_timer_calls::result && !repeat_timer_calls::kills &&
+        repeat_timer_calls::requestedId == activeTimerId,
+        "an unavailable cursor cannot trigger a scroll at the origin or interrupt the live repeat");
     if (!PlaceCursorOverHiddenRepeatArrow(f, state)) return;
     timers.Reset();
     if (!DispatchOwnRepeatTick(f.bar, activeTimerId)) return;
@@ -1064,6 +1102,11 @@ int main(int argc, char** argv) {
         std::fputs("usage: curve_native_control_lifetime_tests [--repeat-cancel-only|--repeat-interleave-only|--repeat-old-tick-new-gesture-only|--repeat-cadence-only]\n", stderr); return 2;
     }
     try {
+        BOOL input = TRUE;
+        if (!Check(GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO, &input, sizeof(input), nullptr) != FALSE,
+            "identify whether the test thread has an input desktop")) return 1;
+        repeat_cursor::isolated = !input;
+        std::printf("OBSERVE helper=scroll-repeat-cursor source=%s\n", input ? "system" : "isolated-fixture");
         std::puts("CASE interaction ticket monotonicity and permanent exhaustion"); InteractionTicketBoundaries();
         if (argc == 1) {
             std::puts("CASE normal segments"); NormalSegments();

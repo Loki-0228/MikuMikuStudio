@@ -159,6 +159,8 @@ void RegistrationCommandAndCrossModelChecks() {
     Check(SameRegistrationKeys(f.first,firstKeys)&&SameRegistrationKeys(f.second,secondKeys)&&
         f.app->CurrentFrame()==20&&f.app->SelectedModelSlot()==0&&f.SelectionUnchanged(),
         "mixed redo restores both model key tracks without seeking or selecting a model");
+    Check(!f.first.dirty[0]&&!f.second.dirty[0],
+        "bound registration redo restores the exact post-registration edit bytes");
     const auto before=f.first.Digest();const auto count=f.history.UndoCount();
     f.app->CameraMode()=1;f.Command();f.app->CameraMode()=0;
     Check(f.first.Digest()==before&&f.history.UndoCount()==count,"bound register in camera mode never falls through to legacy ring");
@@ -274,6 +276,16 @@ void OrdinaryBoneRegistration() {
     f.app->CurrentFrame() = 10;
     f.first.bones[0].trans[0] = 6.5f;
     f.first.dirty[0] = 1;
+    f.first.dirty[1] = f.second.dirty[0] = 1;
+    f.first.bones[1].hasRigidBody = f.first.bones[1].physicsDisabled = 1;
+    const auto checkEdits = [&](unsigned char edited, const char* message) {
+        Check(f.first.dirty[0] == edited && f.first.dirty[1] == 1 && f.second.dirty[0] == 1 &&
+              !f.first.bones[0].physicsDisabled && f.first.bones[1].physicsDisabled == 1 &&
+              f.first.bones[0].trans[0] == 6.5f, message);
+    };
+    const auto replay = [&](bool redo) {
+        CmdControl400(f.app.get(), f.app->MainWindow(), redo ? 401 : 400, BN_CLICKED);
+    };
     const auto before = RegistrationKeys(f.first);
     f.Command();
     const auto after = RegistrationKeys(f.first);
@@ -281,12 +293,82 @@ void OrdinaryBoneRegistration() {
         history->NextKind(false) == plugins::HistoryKind::ModelKeys &&
         !SameRegistrationKeys(f.first, before),
         "ordinary bone registration updates keys and records one ModelKeys node");
+    checkEdits(0, "initial registration consumes only the selected bone edit");
     CmdControl400(f.app.get(), f.app->MainWindow(), 400, BN_CLICKED);
     Check(!history->UndoCount() && history->RedoCount() == 1 && SameRegistrationKeys(f.first, before),
         "ordinary 400 undo restores pre-registration bone keys");
+    checkEdits(1, "ordinary registration undo restores the original edit byte");
     CmdControl400(f.app.get(), f.app->MainWindow(), 401, BN_CLICKED);
     Check(history->UndoCount() == 1 && !history->RedoCount() && SameRegistrationKeys(f.first, after),
         "ordinary 401 redo reapplies bone registration");
+    checkEdits(1, "same-frame registration redo leaves the restored edit pending");
+    // A key-only replay preserves the live byte. It must not synthesize a
+    // pending edit if the current pose has already discarded that byte.
+    for (int pass = 0; pass < 3; ++pass) {
+        replay(false);
+        Check(SameRegistrationKeys(f.first, before) && !history->UndoCount() && history->RedoCount() == 1,
+              "repeated ordinary undo restores the original track");
+        checkEdits(1, "repeated ordinary undo still restores the original pose marker");
+        if (pass == 1) f.first.dirty[0] = 0;
+        if (pass == 2) f.app->CurrentFrame() = 11;
+        replay(true);
+        Check(SameRegistrationKeys(f.first, after) && history->UndoCount() == 1 && !history->RedoCount() &&
+              f.app->CurrentFrame() == (pass == 2 ? 11 : 10),
+              "ordinary redo restores the same keys without seeking or creating another step");
+        checkEdits(pass == 0 ? 1 : 0, "redo preserves the live marker only on the registration frame");
+    }
+    f.app->CurrentFrame() = 10;
+    Check(history->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
+          "record a pose adjustment after ordinary registration");
+    CmdControl500(f.app.get(), f.app->MainWindow(), 537, BN_CLICKED);
+    Check(history->UndoCount() == 2 && f.first.bones[0].trans[0] == 0 && f.first.dirty[0] == 1,
+          "the later pose edit starts from a registered bone");
+    replay(false);
+    replay(false);
+    Check(history->RedoCount() == 2 && SameRegistrationKeys(f.first, before),
+          "registration and its successor both remain redoable");
+    replay(true);
+    Check(history->RedoCount() == 1 && SameRegistrationKeys(f.first, after),
+          "registration redo preserves the pose successor");
+    checkEdits(0, "intermediate registration restores the exact source of the next edit");
+    replay(true);
+    Check(history->UndoCount() == 2 && !history->RedoCount() && f.first.bones[0].trans[0] == 0 &&
+          f.first.dirty[0] == 1 && SameRegistrationKeys(f.first, after),
+          "subsequent pose redo restores its own edit and preserves the registered track");
+    replay(false);
+    checkEdits(0, "undo of the pose successor returns to the exact registered state");
+
+    Check(history->Reset() == MMS_OK, "isolate registration of a dirty byte with identical keys");
+    f.first.dirty[0] = 1;
+    f.Command();
+    Check(history->UndoCount() == 1 && SameRegistrationKeys(f.first, after),
+          "clearing only the edit byte is a real registration step");
+    checkEdits(0, "identical-key registration consumes the edit byte");
+    replay(false);
+    checkEdits(1, "undo of an identical-key registration restores the edit byte");
+    replay(true);
+    checkEdits(0, "redo of a flag-only registration must still consume the edit byte");
+
+    Check(history->Reset() == MMS_OK, "isolate physical registration redo");
+    auto& rigid = f.first.bones[0];
+    rigid.hasRigidBody = 1;
+    rigid.trans[0] = rigid.ikBackup[0] = 8.5f;
+    rigid.ikBackup[6] = 1;
+    f.first.dirty[0] = 1;
+    f.app->PlaybackPhysicsMode() = 3;
+    CheckDlgButton(f.app->MainWindow(), panel::kPhysicsCheckbox, BST_CHECKED);
+    f.Command();
+    const auto physical = RegistrationKeys(f.first);
+    Check(history->UndoCount() == 1 && !f.first.dirty[0] && physical[0].next &&
+          physical[0].next < physical.size() && physical[physical[0].next].position[0] == 8.5f,
+          "mode-3 registration returns the bone to physics even with matching pose and backup");
+    replay(false);
+    Check(f.first.dirty[0] == 1 && SameRegistrationKeys(f.first, after),
+          "physical registration undo restores manual takeover");
+    replay(true);
+    Check(!f.first.dirty[0] && SameRegistrationKeys(f.first, physical) && !rigid.physicsDisabled &&
+          rigid.trans[0] == 8.5f && rigid.ikBackup[0] == 8.5f && f.first.dirty[1] && f.second.dirty[0],
+          "physical registration redo restores the backup readout without disturbing other bones");
 }
 }
 void NativeBoneRegistrationChecks() {

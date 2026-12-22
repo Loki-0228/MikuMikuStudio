@@ -315,6 +315,15 @@ void OrdinaryInitializedRoutes() {
         "ordinary black background runs with unbound NativeHistory");
     f.app->CameraMode() = 0;
     f.app->state.blackBackgroundEnabled = 0;
+    Check(history->Configure(Mode::ExplicitOnly, 32, 256ull * 1024 * 1024) == MMS_OK,
+        "configure background adjustments independently of saved history preferences");
+    f.Toggle(0);
+    Check(f.app->state.blackBackgroundEnabled == 1 && !history->UndoCount() && !history->RedoCount() && f.Echo(),
+        "explicit-only menu 282 updates the background without recording an adjustment");
+    f.Toggle(1);
+    Check(f.app->state.blackBackgroundEnabled == 0 && !history->UndoCount() && !history->RedoCount() && f.Echo(),
+        "explicit-only B-key restores the original background without history");
+    Check(history->SetMode(Mode::AllOperations) == MMS_OK, "record menu and B-key background adjustments");
     f.Toggle(0);
     Check(f.app->state.blackBackgroundEnabled == 1 && history->UndoCount() == 1 && !history->RedoCount() &&
         history->NextKind(false) == plugins::HistoryKind::Scene && f.Echo(),

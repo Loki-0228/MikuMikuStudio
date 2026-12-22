@@ -67,6 +67,19 @@ void GridDisplayOrdinaryChecks() {
             "ordinary grid check runs with unbound NativeHistory");
         f.app->CameraMode() = static_cast<unsigned char>(mode);
         f.app->GroundGridEnabled() = 0;
+        // The ordinary host inherits the user's recording preference. Grid
+        // toggles are adjustments, so exercise both policies explicitly.
+        using Mode = plugins::SharedHistory::RecordingMode;
+        Check(history->Configure(Mode::ExplicitOnly,128,256ull*1024*1024)==MMS_OK,
+              "configure explicit-only grid adjustments");
+        f.Toggle(1);
+        Check(f.app->GroundGridEnabled()==1 && !history->UndoCount() && !history->RedoCount() && f.Echo(),
+              "explicit-only grid toggle updates both controls without recording an adjustment");
+        f.Toggle(1);
+        Check(!f.app->GroundGridEnabled() && !history->UndoCount() && !history->RedoCount() && f.Echo(),
+              "explicit-only grid toggle restores the original state without history");
+        Check(history->Configure(Mode::AllOperations,128,256ull*1024*1024)==MMS_OK,
+              "configure recorded grid adjustments");
         f.Toggle(1);
         Check(f.app->GroundGridEnabled() == 1 && history->UndoCount() == 1 && !history->RedoCount() &&
             history->NextKind(false) == plugins::HistoryKind::Scene && f.Echo(),

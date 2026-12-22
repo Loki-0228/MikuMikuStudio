@@ -175,6 +175,74 @@ void CommitBitratePolicy() {
           "saving manual bitrate keeps the explicit Mbps value");
     DestroyWindow(state.window);
 }
+void EncoderSettingsWheel() {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = EncoderSettingsWndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"MMS.Test.EncoderSettingsWheel";
+    Check(RegisterClassW(&wc) != 0, "register encoder settings test window");
+    EncoderSettingsDialog state;
+    const HWND window = CreateWindowExW(0, wc.lpszClassName, L"", WS_POPUP | WS_VSCROLL,
+        32, 32, 620, 512, nullptr, nullptr, wc.hInstance, &state);
+    Check(window && state.window == window, "create hidden encoder settings window");
+    state.rows.resize(14);
+    for (auto& row : state.rows) row.property = &kH264Properties[4];
+    auto& row = state.rows[4];
+    row.isList = true;
+    const HWND combo = row.editor = CreateEncoderSelector(window, 192);
+    Check(combo != nullptr, "create encoder option selector");
+    for (auto text : {L"0", L"1", L"2"})
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
+    SendMessageW(combo, CB_SETCURSEL, 1, 0);
+    SCROLLINFO scroll{sizeof(scroll), SIF_RANGE | SIF_PAGE, 0, 13, 12};
+    SetScrollInfo(window, SB_VERT, &scroll, TRUE);
+    LayoutEncoderRows(&state);
+    SetFocus(combo);
+    RECT bounds{}, start{};
+    Check(GetFocus() == combo && GetWindowRect(window, &bounds) && GetWindowRect(combo, &start),
+          "encoder selector has focus and screen bounds");
+    const auto overCombo = MAKELPARAM(start.left + 8, start.top + 8);
+    const auto overBar = MAKELPARAM(bounds.right - 3, start.top + 8);
+    const auto outside = MAKELPARAM(bounds.right + 30, start.top + 8);
+    const auto down = MAKEWPARAM(0, WORD(-WHEEL_DELTA));
+    const auto up = MAKEWPARAM(0, WHEEL_DELTA);
+    const auto selected = [&] { return SendMessageW(combo, CB_GETCURSEL, 0, 0); };
+
+    SetCapture(window);
+    SendMessageW(combo, WM_MOUSEWHEEL, down, overCombo);
+    SendMessageW(window, WM_MOUSEWHEEL, down, overBar);
+    std::printf("encoder captured wheel selection=%lld scroll=%d\n", static_cast<long long>(selected()), state.scroll);
+    Check(GetCapture() == window && selected() == 1 && state.scroll == 0,
+          "encoder scrollbar capture blocks selector and page wheel input");
+    ReleaseCapture();
+    for (const HWND receiver : {window, combo}) {
+        SendMessageW(receiver, WM_MOUSEWHEEL, down, outside);
+        SendMessageW(receiver, WM_MOUSEHWHEEL, down, overBar);
+        Check(selected() == 1 && state.scroll == 0, "outside and horizontal wheels leave encoder options alone");
+    }
+    SendMessageW(window, WM_VSCROLL, SB_LINEDOWN, reinterpret_cast<LPARAM>(combo));
+    Check(state.scroll == 0, "a child scroll notification cannot move the encoder page");
+    SendMessageW(combo, WM_MOUSEWHEEL, down, overBar);
+    RECT moved{};
+    Check(selected() == 1 && GetFocus() == combo && state.scroll == 1 && GetScrollPos(window, SB_VERT) == 1 &&
+          GetWindowRect(combo, &moved) && moved.top == start.top - 32,
+          "wheel over the scrollbar moves one full row and the thumb without editing the focused option");
+    SendMessageW(window, WM_MOUSEWHEEL, up, overBar);
+    Check(state.scroll == 0 && GetScrollPos(window, SB_VERT) == 0, "reverse page wheel restores the thumb");
+    SendMessageW(combo, WM_MOUSEWHEEL, down, overCombo);
+    Check(selected() == 2 && state.scroll == 0, "direct wheel over the encoder selector works after release");
+    SetCapture(window);
+    SendMessageW(window, WM_VSCROLL, MAKEWPARAM(SB_THUMBTRACK, 2), 0);
+    SendMessageW(window, WM_MOUSEWHEEL, up, overBar);
+    Check(GetCapture() == window && state.scroll == 2 && GetScrollPos(window, SB_VERT) == 2 &&
+          GetWindowRect(combo, &moved) && moved.top == start.top - 64,
+          "dragging to the last page accepts thumb tracking but ignores intervening wheels");
+    ReleaseCapture();
+    SendMessageW(window, WM_MOUSEWHEEL, up, overBar);
+    Check(state.scroll == 1 && selected() == 2, "wheel scrolling resumes after the thumb is released");
+    DestroyWindow(window);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
 void Case(Fault injected,bool softwareFailure=false,const WaveAudioContext* audio=nullptr) {
     fault=injected; failSoftware=softwareFailure; opens=releases=notices=audioStreams=0;
     observedGroup=-1; g_hardwareEncoderUnsafe=false;
@@ -518,6 +586,11 @@ void H264VbrExport(const std::filesystem::path& root, bool hd) {
 }
 }
 int main(int argc,char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--settings-wheel") {
+        EncoderSettingsWheel();
+        std::printf("encoder wheel: %d checks passed\n", checks);
+        return 0;
+    }
     const bool issue56 = argc == 3 && std::string_view(argv[1]) == "--issue56";
     const bool oddEncoder = argc == 3 && std::string_view(argv[1]) == "--odd-encoder";
     const bool systemEncoder = issue56 || oddEncoder || (argc == 3 && std::string_view(argv[1]) == "--system-encoder");
@@ -586,6 +659,7 @@ int main(int argc,char** argv) {
     }
     MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize();
     CommitBitratePolicy();
+    EncoderSettingsWheel();
     MFShutdown(); CoUninitialize();
     std::printf("mf_h264_startup_tests: %d checks passed\n",checks);
 }

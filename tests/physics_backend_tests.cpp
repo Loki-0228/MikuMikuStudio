@@ -4,6 +4,7 @@
 #include "../src/physics/mesh_hull_source.hpp"
 #include "../src/physics/physics_engine_settings.hpp"
 #include "../src/physics/playback_constraint.hpp"
+#include "../src/physics/physics_world_snapshot.hpp"
 #include "../src/plugins/common.hpp"
 #include "mikumikustudio/model_layout.hpp"
 #include "mikumikustudio/subrecord_layout.hpp"
@@ -12,17 +13,22 @@
 #include "../src/plugins/evaluation_store.hpp"
 #include "../src/plugins/physics_simulation.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
+#include "mikumikustudio/history_physics.hpp"
+#include "../src/app/playback_step_audit.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h"
 #include "btBulletDynamicsCommon.h"
+#include "BulletCollision/CollisionDispatch/btSimulationIslandManager.h"
 #include "BulletDynamics/Dynamics/btActionInterface.h"
 #include <cmath>
 #include <cstdio>
+#include <cwchar>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string>
 #include <utility>
@@ -95,6 +101,125 @@ void CheckMovedGround() {
     scene.world.removeRigidBody(&ground);
     std::puts("PASS Bullet275 moved ground collision");
 }
+template<class Dispatcher, int Capacity = 32>
+struct PlaneScene {
+    btSoftBodyRigidBodyCollisionConfiguration config;
+    Dispatcher dispatcher{&config};
+    mikumikustudio::history_physics::Broadphase broadphase{btVector3(-64,-64,-64), btVector3(64,64,64), Capacity};
+    btSequentialImpulseConstraintSolver solver;
+    mikumikustudio::DynamicsWorld world{&dispatcher, &broadphase, &solver, &config};
+    btStaticPlaneShape plane{btVector3(0,1,0), 0};
+    btRigidBody ground{0.f, nullptr, &plane};
+    btRigidBody body;
+    btPersistentManifold* cached = nullptr;
+
+    PlaneScene(btConvexShape& shape, bool groundFirst)
+        : body(1.f, nullptr, &shape, btVector3(.1f,.1f,.1f)) {
+        world.UseEmbeddedSolver();
+        world.setGravity(btVector3(0,-10,0));
+        body.setActivationState(DISABLE_DEACTIVATION);
+        if (groundFirst) world.addRigidBody(&ground);
+        world.addRigidBody(&body);
+        if (!groundFirst) world.addRigidBody(&ground);
+        const auto& pairs = broadphase.Cache()->getOverlappingPairArray();
+        Check(pairs.size() == 1 && (pairs[0].m_pProxy0->m_clientObject == &ground) == groundFirst,
+              "exercise both ground pair orders");
+    }
+    const btPersistentManifold& Step(float height, float floor, float tilt) {
+        ground.setWorldTransform(btTransform(btQuaternion(btVector3(0,0,1), tilt), btVector3(0,floor,0)));
+        body.setCenterOfMassTransform(btTransform(btQuaternion::getIdentity(), btVector3(2,height,0)));
+        body.setLinearVelocity(btVector3(0,0,0));
+        body.setAngularVelocity(btVector3(0,0,0));
+        world.stepSimulation(1.f / 60, 0);
+        Check(dispatcher.getNearCallback() == btCollisionDispatcher::defaultNearCallback &&
+              dispatcher.getNumManifolds() == 1, "retain default near callback and one ground manifold");
+        auto* current = dispatcher.getManifoldByIndexInternal(0);
+        Check(!cached || cached == current, "retain ground manifold across separation");
+        cached = current;
+        return *current;
+    }
+    ~PlaneScene() {
+        world.removeRigidBody(&body);
+        world.removeRigidBody(&ground);
+    }
+};
+
+void CheckGroundContacts() {
+    namespace timing = mikumikustudio::playback_timing;
+    const auto equal = [](const btVector3& a, const btVector3& b) {
+        return a.x() == b.x() && a.y() == b.y() && a.z() == b.z();
+    };
+    for (bool groundFirst : {false, true}) {
+        btSphereShape sphere(.5f);
+        btBoxShape box(btVector3(.3f,.5f,.4f));
+        btCapsuleShape capsule(.25f,.5f);
+        btConvexShape* shapes[] = {&sphere, &box, &capsule};
+        for (auto* shape : shapes) {
+            PlaneScene<btCollisionDispatcher> reference(*shape, groundFirst);
+            PlaneScene<mikumikustudio::SoftGroundDispatcher> host(*shape, groundFirst);
+            host.world.SetGround(&host.ground, host.dispatcher);
+            unsigned skips = 0;
+            const auto step = [&](float height, bool touching, float floor = 0, float tilt = 0) {
+                const auto& a = reference.Step(height, floor, tilt);
+                const bool refreshing = host.cached && host.cached->getNumContacts() != 0;
+                timing::FixedStepAudit audit;
+                timing::PlaybackWorldScope scope(&host.world, audit);
+                const auto& b = host.Step(height, floor, tilt);
+                if (touching || refreshing || floor != 0 || tilt != 0 || shape->getLocalScaling().x() != 1)
+                    Check(!audit.groundSkip, "never skip near contacts, refresh, moved planes or scaled shapes");
+                skips += audit.groundSkip;
+                Check((a.getNumContacts() > 0) == touching && a.getNumContacts() == b.getNumContacts(),
+                      "match ground contact creation and expiration");
+                for (int i = 0; i < a.getNumContacts(); ++i) {
+                    const auto& x = a.getContactPoint(i);
+                    const auto& y = b.getContactPoint(i);
+                    Check(equal(x.getPositionWorldOnA(), y.getPositionWorldOnA()) &&
+                          equal(x.getPositionWorldOnB(), y.getPositionWorldOnB()) &&
+                          equal(x.m_normalWorldOnB, y.m_normalWorldOnB) && x.getDistance() == y.getDistance() &&
+                          x.getLifeTime() == y.getLifeTime() && x.getAppliedImpulse() == y.getAppliedImpulse(),
+                          "match persistent ground contacts and impulses");
+                }
+                Check(reference.body.getWorldTransform() == host.body.getWorldTransform() &&
+                      equal(reference.body.getLinearVelocity(), host.body.getLinearVelocity()) &&
+                      equal(reference.body.getAngularVelocity(), host.body.getAngularVelocity()),
+                      "match motion after ground collision");
+            };
+            step(8, false);
+            step(7, false);
+            Check(skips > 0, "distant empty ground manifold takes the fast path");
+            step(.5f + .5f * reference.cached->getContactBreakingThreshold(), true);
+            step(.49f, true);
+            step(.49f, true);
+            step(8, false);
+            step(.49f, true);
+            step(8, false);
+            step(8, false, 2);
+            step(2.49f, true, 2);
+            step(8, false);
+            step(8, false, 0, .5f);
+            step(1, true, 0, .5f);
+            step(8, false);
+            shape->setLocalScaling(btVector3(2,2,2));
+            step(8, false);
+            step(.8f, true);
+        }
+    }
+    // File import can pass signed dimensions through to Bullet. Its AABB
+    // then need not contain the support point selected by a plane query.
+    btCapsuleShape inverted(.25f, -.5f);
+    PlaneScene<btCollisionDispatcher> reference(inverted, true);
+    PlaneScene<mikumikustudio::SoftGroundDispatcher> host(inverted, true);
+    host.world.SetGround(&host.ground, host.dispatcher);
+    const auto& expected = reference.Step(.4f, 0, 0);
+    timing::FixedStepAudit audit;
+    timing::PlaybackWorldScope scope(&host.world, audit);
+    const auto& actual = host.Step(.4f, 0, 0);
+    Check(expected.getNumContacts() && actual.getNumContacts() == expected.getNumContacts() &&
+          !audit.groundSkip && actual.getContactPoint(0).getDistance() == expected.getContactPoint(0).getDistance(),
+          "negative capsule height falls back to the original plane query");
+    std::puts("PASS ground contacts, separation, plane transforms and shape scaling");
+}
+
 void CheckKinematicContact(pb::Engine engine, int ticks, float erp) {
     pb::Select(engine);
     Fixture scene;
@@ -171,6 +296,252 @@ void CheckJointStop(pb::Engine engine, float stopErp, float mass = 1.f) {
     scene.world.removeConstraint(&joint);
     scene.world.removeRigidBody(&fixed);
 }
+void CheckSharedKinematicAnchor() {
+    Fixture scene;
+    auto& anchor = scene.body;
+    // The PMM per-bone switch changes flags without discarding the mass
+    // needed when animation later re-enables physics.
+    const int flags = anchor.getCollisionFlags();
+    const auto inertia = anchor.getInvInertiaDiagLocal();
+    anchor.setCollisionFlags(flags | btCollisionObject::CF_KINEMATIC_OBJECT);
+    btRigidBody left(1, nullptr, &scene.shape, btVector3(.1f,.1f,.1f));
+    btRigidBody right(1, nullptr, &scene.shape, btVector3(.1f,.1f,.1f));
+    const auto offset = [](float x) { return btTransform(btQuaternion::getIdentity(), btVector3(x,0,0)); };
+    left.setCenterOfMassTransform(anchor.getWorldTransform() * offset(-2));
+    right.setCenterOfMassTransform(anchor.getWorldTransform() * offset(2));
+    scene.world.addRigidBody(&left);
+    scene.world.addRigidBody(&right);
+    mikumikustudio::PlaybackSpringConstraint a(anchor, left, offset(-2), offset(0), true);
+    mikumikustudio::PlaybackSpringConstraint b(anchor, right, offset(2), offset(0), true);
+    for (auto* joint : {&a, &b}) {
+        joint->setLinearLowerLimit(btVector3(0,0,0));
+        joint->setLinearUpperLimit(btVector3(0,0,0));
+        scene.world.addConstraint(joint, false);
+    }
+    constexpr float dt = 1.f / 60.f;
+    for (int tick = 0; tick < 120; ++tick) {
+        scene.world.stepSimulation(dt, 1, dt);
+        Check(left.getIslandTag() != right.getIslandTag(), "two separate chains share the animated anchor");
+        Check(anchor.getLinearVelocity().length() < 1.e-5f && anchor.getAngularVelocity().length() < 1.e-5f,
+              "joint impulses do not perturb a bone with physics disabled");
+        for (auto* joint : {&a, &b}) {
+            const auto pivot = anchor.getWorldTransform() * joint->getFrameOffsetA();
+            Check(pivot.getOrigin().distance(joint->getRigidBodyB().getWorldTransform().getOrigin()) < .01f,
+                  "both locked joints hold across simulation islands");
+        }
+    }
+    scene.world.removeConstraint(&a);
+    scene.world.removeConstraint(&b);
+    scene.world.removeRigidBody(&left);
+    scene.world.removeRigidBody(&right);
+    anchor.setCollisionFlags(flags);
+    Check(anchor.getInvMass() == 1 && anchor.getInvInertiaDiagLocal() == inertia,
+          "re-enabling physics preserves the original mass and inertia");
+    scene.world.stepSimulation(dt, 1, dt);
+    Check(anchor.getLinearVelocity().y() < 0, "re-enabled anchor responds to gravity");
+}
+struct IslandSolver : btSequentialImpulseConstraintSolver {
+    std::vector<std::vector<int>> groups;
+    btScalar solveGroup(btCollisionObject** bodies, int count, btPersistentManifold** contacts,
+                        int contactCount, btTypedConstraint** joints, int jointCount,
+                        const btContactSolverInfo& info, btIDebugDraw* debug, btStackAlloc* stack,
+                        btDispatcher* dispatcher) override {
+        groups.push_back({count, contactCount});
+        for (int i = 0; i < jointCount; ++i) groups.back().push_back(joints[i]->getUserConstraintId());
+        return btSequentialImpulseConstraintSolver::solveGroup(bodies, count, contacts, contactCount,
+            joints, jointCount, info, debug, stack, dispatcher);
+    }
+};
+
+template<class World, class Solver = IslandSolver>
+struct IslandScene {
+    btSoftBodyRigidBodyCollisionConfiguration config;
+    btCollisionDispatcher dispatcher{&config};
+    btDbvtBroadphase broadphase;
+    Solver solver;
+    World world{&dispatcher, &broadphase, &solver, &config};
+    btSphereShape shape{.25f};
+    std::vector<std::unique_ptr<btRigidBody>> bodies;
+    std::vector<std::unique_ptr<btPoint2PointConstraint>> joints;
+
+    void AddBody(float x, bool fixed = false) {
+        auto body = std::make_unique<btRigidBody>(fixed ? 0.f : 1.f, nullptr, &shape,
+            fixed ? btVector3(0,0,0) : btVector3(.1f,.1f,.1f));
+        body->setCenterOfMassTransform(btTransform(btQuaternion::getIdentity(), btVector3(x,10,0)));
+        world.addRigidBody(body.get());
+        bodies.push_back(std::move(body));
+    }
+    void Link(int a, int b, float half = .5f) {
+        auto joint = std::make_unique<btPoint2PointConstraint>(*bodies[a], *bodies[b],
+            btVector3(half,0,0), btVector3(-half,0,0));
+        joint->setUserConstraintId(static_cast<int>(joints.size()));
+        world.addConstraint(joint.get(), true);
+        joints.push_back(std::move(joint));
+    }
+    explicit IslandScene(bool split, int chains = 32) {
+        world.getSimulationIslandManager()->setSplitIslands(split);
+        world.setGravity(btVector3(0,-10,0));
+        // Interleave links across chains. Each starts with a static body.
+        for (int chain = 0; chain < chains; ++chain)
+            for (int i = 0; i < 4; ++i) AddBody(float(5 * chain + i), i == 0);
+        for (int edge = 0; edge < 3; ++edge)
+            for (int i = edge; i < 4 * chains; i += 4) Link(i, i + 1);
+        for (int i = 13; i <= 15; ++i) bodies[i]->forceActivationState(ISLAND_SLEEPING);
+        AddBody(-2); AddBody(-1.6f); // Contact-only island
+        AddBody(-4);                 // Empty island
+    }
+    void Tick(int tick) {
+        if (tick == 4) for (int i = 13; i <= 15; ++i) bodies[i]->activate();
+        if (tick == 8) {
+            // Replace chain four's anchor with a link to the newly awake chain.
+            world.removeConstraint(joints[4].get());
+            Link(15, 17, 1.5f);
+        }
+        solver.groups.clear();
+        Check(world.stepSimulation(1.f / 60, 0) == 1, "advance one island comparison step");
+    }
+    ~IslandScene() {
+        while (world.getNumConstraints()) world.removeConstraint(world.getConstraint(world.getNumConstraints() - 1));
+        for (auto& body : bodies) world.removeRigidBody(body.get());
+    }
+};
+
+// Opt-in CPU comparison. Alternate execution order on two identical worlds
+// with the stock solver and no per-island logging or playback instrumentation.
+template<class Step, class Verify>
+void ComparePhysicsBatches(const char* label, btDiscreteDynamicsWorld& reference,
+                           btDiscreteDynamicsWorld& host, Step step, Verify verify) {
+    LARGE_INTEGER freq{};
+    QueryPerformanceFrequency(&freq);
+    constexpr int steps = 128;
+    const auto run = [&](btDiscreteDynamicsWorld& world, const char* name, int round) {
+        LARGE_INTEGER start{}, end{};
+        ULONG64 a = 0, b = 0;
+        QueryThreadCycleTime(GetCurrentThread(), &a);
+        QueryPerformanceCounter(&start);
+        for (int i = 0; i < steps; ++i) step(world);
+        QueryPerformanceCounter(&end);
+        QueryThreadCycleTime(GetCurrentThread(), &b);
+        Check(b > a && a != 0, "measure physics comparison CPU cycles");
+        if (round >= 0) std::printf("%s round=%d version=%s steps=%d us=%.4f cycles=%.1f\n",
+            label, round, name, steps, 1.e6 * (end.QuadPart - start.QuadPart) / freq.QuadPart / steps,
+            double(b - a) / steps);
+    };
+    for (int round = -1; round < 16; ++round) {
+        if (round % 2 == 0) run(reference, "bullet", round);
+        run(host, "host", round);
+        if (round % 2 != 0) run(reference, "bullet", round);
+        verify();
+    }
+}
+
+void MeasureGroundPairs() {
+    using Scene = PlaneScene<mikumikustudio::SoftGroundDispatcher, 512>;
+    btSphereShape sphere(.5f);
+    btBoxShape box(btVector3(.3f,.5f,.4f));
+    btCapsuleShape capsule(.25f,.5f);
+    btConvexShape* shapes[] = {&sphere, &box, &capsule};
+    Scene reference(sphere, true), host(sphere, true);
+    host.world.SetGround(&host.ground, host.dispatcher);
+    // Both use the same dispatcher. Only the host designates a floor,
+    // before either world has created its persistent collision algorithms.
+    std::vector<std::unique_ptr<btRigidBody>> bodies;
+    for (int i = 1; i < 275; ++i) {
+        for (auto* scene : {&reference, &host}) {
+            auto& body = bodies.emplace_back(std::make_unique<btRigidBody>(1.f, nullptr, shapes[i % 3]));
+            body->setCenterOfMassTransform(btTransform(btQuaternion::getIdentity(),
+                btVector3(float(i % 18) * 2, i < 10 ? .49f : 8.f, float(i / 18) * 2)));
+            scene->world.addRigidBody(body.get());
+        }
+    }
+    reference.world.performDiscreteCollisionDetection();
+    namespace timing = mikumikustudio::playback_timing;
+    timing::FixedStepAudit audit;
+    {
+        timing::PlaybackWorldScope scope(&host.world, audit);
+        host.world.performDiscreteCollisionDetection();
+    }
+    Check(audit.planePairs == 275 && audit.groundSkip == 265, "ground comparison coverage");
+    std::printf("fixture pairs=%u skip=%u points=%u\n", audit.planePairs, audit.groundSkip, audit.points);
+    ComparePhysicsBatches("ground", reference.world, host.world,
+        [](auto& world) { world.performDiscreteCollisionDetection(); }, [&] {
+            Check(reference.dispatcher.getNumManifolds() == 275 && host.dispatcher.getNumManifolds() == 275,
+                  "ground manifolds remain allocated");
+            for (int i = 0; i < 275; ++i)
+                Check(reference.dispatcher.getManifoldByIndexInternal(i)->getNumContacts() ==
+                      host.dispatcher.getManifoldByIndexInternal(i)->getNumContacts(), "match ground contacts");
+        });
+    for (std::size_t i = 0; i < bodies.size(); i += 2) {
+        reference.world.removeRigidBody(bodies[i].get());
+        host.world.removeRigidBody(bodies[i + 1].get());
+    }
+}
+
+void MeasureIslandSteps() {
+    IslandScene<btSoftRigidDynamicsWorld, btSequentialImpulseConstraintSolver> reference(true, 54);
+    IslandScene<mikumikustudio::DynamicsWorld, btSequentialImpulseConstraintSolver> host(true, 54);
+    host.world.UseEmbeddedSolver();
+    const auto prepare = [](auto& scene) {
+        for (int i = 0; i < 132; ++i) scene.AddBody(float(-6 - 2 * i));
+        scene.world.setGravity(btVector3(0,0,0));
+        for (auto& body : scene.bodies)
+            if (body->getInvMass() > 0) body->forceActivationState(DISABLE_DEACTIVATION);
+    };
+    prepare(reference);
+    prepare(host);
+    namespace timing = mikumikustudio::playback_timing;
+    timing::FixedStepAudit audit;
+    reference.world.stepSimulation(1.f / 60, 0);
+    {
+        timing::PlaybackWorldScope scope(&host.world, audit);
+        host.world.stepSimulation(1.f / 60, 0);
+    }
+    std::printf("fixture islands=%u constraints=%u probes=%llu\n",
+                audit.activeIslands, audit.constraints, audit.probes);
+    ComparePhysicsBatches("islands", reference.world, host.world,
+        [](auto& world) { world.stepSimulation(1.f / 60, 0); }, [&] {
+            for (std::size_t i = 0; i < reference.bodies.size(); ++i)
+                Check(reference.bodies[i]->getWorldTransform() == host.bodies[i]->getWorldTransform(),
+                      "identical body transforms after each comparison batch");
+        });
+}
+
+void CheckIslandSolveOrder() {
+    for (bool split : {true, false}) {
+        IslandScene<btSoftRigidDynamicsWorld> reference(split);
+        IslandScene<mikumikustudio::DynamicsWorld> host(split);
+        host.world.UseEmbeddedSolver();
+        for (int tick = 0; tick < 16; ++tick) {
+            reference.Tick(tick);
+            namespace timing = mikumikustudio::playback_timing;
+            timing::FixedStepAudit audit;
+            {
+                timing::PlaybackWorldScope scope(&host.world, audit);
+                Check(!timing::PlaybackWorldScope::For(&reference.world), "audit excludes unrelated worlds");
+                host.Tick(tick);
+            }
+            Check(!timing::PlaybackWorldScope::For(&host.world), "island audit ends with the step");
+            Check(audit.valid && audit.constraints == 96 && audit.groups == reference.solver.groups.size() &&
+                  audit.probes <= audit.constraints + audit.activeIslands &&
+                  (split ? audit.probes > 0 && audit.activeIslands > 30 : !audit.probes && !audit.activeIslands),
+                  "sorted joint search visits at most one extra key per active island");
+            if (!tick) {
+                Check(reference.solver.groups.size() == (split ? 32u : 1u),
+                      "solve 31 active chains and a contact-only island or one combined group");
+            }
+            Check(reference.solver.groups == host.solver.groups, "match Bullet island groups and joint order");
+            for (std::size_t i = 0; i < reference.bodies.size(); ++i) {
+                const auto& a = *reference.bodies[i];
+                const auto& b = *host.bodies[i];
+                Check(a.getWorldTransform() == b.getWorldTransform() && a.getLinearVelocity() == b.getLinearVelocity() &&
+                      a.getAngularVelocity() == b.getAngularVelocity() && a.getActivationState() == b.getActivationState(),
+                      "match Bullet transforms, velocities and activation at every step");
+            }
+        }
+    }
+    std::puts("PASS Bullet 2.75 island solve order, sleep, wake and joint replacement");
+}
+
 void CheckCompatibilityFallback() {
     pb::Select(pb::Engine::Bullet275);
     Fixture scene;
@@ -183,6 +554,8 @@ struct SolverProbe {
     unsigned created = 0, stepped = 0, destroyed = 0;
     bool invalid = false;
     bool onlyFirstDynamic = false;
+    bool indexed = false, omitDynamic = false;
+    MmsPhysicsStateV1 lastAnchor{}, lastAnimated{}, lastDynamic{};
     int moveBody = -1, rotateBody = -1;
     float rotation = 0.f;
     btDiscreteDynamicsWorld* releaseOnStep = nullptr;
@@ -210,7 +583,15 @@ struct SolverProbe {
                       step->seconds == 1.f/120.f && step->solverIterations != 0, "fixed-step layout");
                 Check(step->h.size == sizeof(MmsPhysicsStepV1) && step->h.minor == 0,
                       "a solver without the timing capability still receives the 1.0 step record");
+                Check(step->outputMode == (probe.indexed ? MMS_PHYSICS_OUTPUT_DYNAMIC_INDEXED : MMS_PHYSICS_OUTPUT_FULL),
+                      "output mode follows solver capabilities");
+                if (probe.indexed && step->stateCount == 3) {
+                    probe.lastDynamic = step->input[0];
+                    probe.lastAnchor = step->input[1];
+                    probe.lastAnimated = step->input[2];
+                }
                 for (uint32_t i = 0; i < step->stateCount; ++i) {
+                    if (probe.indexed && (i != 0 || probe.omitDynamic)) continue;
                     step->output[i] = step->input[i];
                     if (!probe.onlyFirstDynamic || !i) {
                         step->output[i].world[12] += 1.f;
@@ -559,6 +940,27 @@ void CheckHostDrivenBodyPoses() {
           "accept equivalent solver matrices without writing back host-driven poses");
     Check(provider.created == 4 && provider.destroyed == 3 && ps::Unregister(&provider, handle) == MMS_OK &&
           provider.destroyed == 4, "each rejected world retires once and the solver can recover");
+    provider.indexed = true;
+    api.capabilities |= MMS_PHYSICS_CAP_INCREMENTAL_SYNC;
+    Check(ps::Register(&provider, &api, &handle) == MMS_OK && ps::Select(&provider, handle) == MMS_OK,
+          "activate indexed solver");
+    Check(pb::Step(scene.world, dt) && scene.body.getWorldTransform().getOrigin().x() == 2.f &&
+          anchor.getWorldTransform() == anchorPose && animated.getWorldTransform() == animatedPose,
+          "indexed output does not require host pose echoes");
+    anchor.getWorldTransform().getOrigin().setX(-7.f);
+    animated.getWorldTransform().getOrigin().setY(6.f);
+    scene.body.getWorldTransform().getOrigin().setX(8.f);
+    scene.body.applyCentralForce(btVector3(3.f, 0.f, 0.f));
+    Check(pb::Step(scene.world, dt) && provider.lastAnchor.world[12] == -7.f &&
+          provider.lastAnimated.world[13] == 6.f && provider.lastDynamic.world[12] == 8.f &&
+          provider.lastDynamic.force[0] == 3.f, "direct pose corrections and forces reach a reused solver");
+    scene.body.clearForces();
+    Check(pb::Step(scene.world, dt) && provider.lastDynamic.force[0] == 0.f &&
+          provider.lastAnchor.world[12] == -7.f, "cleared forces and persistent poses remain distinct");
+    provider.omitDynamic = true;
+    Check(!pb::Step(scene.world, dt) && scene.body.getWorldTransform().getOrigin().x() == 10.f,
+          "a missing dynamic write cannot reuse a previous step");
+    Check(ps::Unregister(&provider, handle) == MMS_OK, "unregister indexed solver");
     scene.world.removeRigidBody(&animated);
     scene.world.removeRigidBody(&anchor);
     std::puts("PASS external solver static and kinematic pose authority");
@@ -988,6 +1390,205 @@ void CheckFrozenBoneSeedFlag() {
           "capture readback mode and key disable flag without changing the raw matrix");
     std::puts("PASS frozen bone seed physics-disabled flag and inverse bind");
 }
+void CheckPrivatePoseReplay() {
+    namespace sim = mikumikustudio::physics_simulation;
+    using namespace mikumikustudio::plugins;
+    using mikumikustudio::EvaluationTime;
+    using mikumikustudio::BoneScenePhysicsSeed;
+    Fixture live;
+    live.body.setLinearVelocity(btVector3(60, 0, 0));
+    const auto start = live.body.getWorldTransform();
+    const MmsObjectRef model{{10, 20}, 3};
+    const auto capture = [&](uint32_t bodies, uint32_t joints, sim::ProjectCapture& data) -> MmsResult {
+        std::vector<const btRigidBody*> native;
+        if (auto status = pb::CaptureRigidWorld(live.world, data.bodies, data.states, data.joints,
+                                                 native, bodies, joints)) return status;
+        if (native.size() != 1 || native[0] != &live.body) return MMS_E_FAILED;
+        data.info = {{sizeof(data.info), 1, 0}, 11, 22, 1, 0};
+        const auto id = data.bodies.front().id;
+        data.bindings.push_back({{sizeof(MmsPhysicsSimulationBindingV1), 1, 0}, model, id, 0, 0});
+        data.dynamics.push_back({model, 0, 0, 0, 1, {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}});
+        return MMS_OK;
+    };
+
+    // The frozen motion contributes a single impulse at authored frame 0.5.
+    // Its effect must be present even if no output requested that instant.
+    uint64_t revision = 22;
+    unsigned inputs = 0, poses = 0;
+    bool cancelOnPose = false;
+    std::atomic_bool cancelled{false};
+    const auto freeze = [&](const MmsEvaluationSceneQueryV1&, uint64_t,
+                            std::shared_ptr<const EvaluationSceneSourceData>& out) -> MmsResult {
+        auto scene = std::make_shared<EvaluationSceneSourceData>();
+        auto models = std::make_shared<EvaluationSceneModels>();
+        models->push_back({model, {{33, 44}}});
+        scene->models = models;
+        scene->sceneGeneration = 11;
+        scene->sceneRevision = revision;
+        scene->retainedBytes = 4096;
+        const auto sample = [&, models](const EvaluationTime& time, uint64_t, uint64_t,
+            std::shared_ptr<const EvaluationSceneFrameData>& result,
+            const std::vector<BoneScenePhysicsSeed>* seeds) -> MmsResult {
+            if (seeds && seeds->size() != 1) return MMS_E_FAILED;
+            if (seeds) {
+                ++poses;
+                if (cancelOnPose) cancelled = true;
+            } else ++inputs;
+            auto frame = std::make_shared<EvaluationSceneFrameData>();
+            frame->models = models;
+            frame->retainedBytes = 4096;
+            frame->visibility = {1};
+            const float x = seeds ? seeds->front().world[12] : 0.f;
+            frame->sample = [x](uint32_t, uint32_t, MmsEvaluationScenePoseV1& pose) {
+                pose.rigid[0] = pose.rigid[5] = pose.rigid[10] = pose.rigid[15] = 1;
+                pose.rigid[12] = x;
+                return MMS_OK;
+            };
+            frame->readImpulse = [impulse = time.Frame() == .5](uint32_t, uint32_t index,
+                MmsEvaluationImpulseV1* value, uint32_t* count) -> MmsResult {
+                if (count) *count = impulse ? 1 : 0;
+                if (value) {
+                    if (!impulse || index) return MMS_E_NOT_FOUND;
+                    value->weight = 1;
+                    value->linearImpulse[0] = 60;
+                }
+                return MMS_OK;
+            };
+            if (seeds) frame->readBakedBoneKey = [x](uint32_t, uint32_t, MmsBoneMotionKeyV1& key) {
+                key.h = {sizeof(key), 1, 0};
+                key.position[0] = x;
+                return MMS_OK;
+            };
+            result = std::move(frame);
+            return MMS_OK;
+        };
+        scene->evaluate = [sample](const EvaluationTime& time, uint64_t bytes, uint64_t workspace,
+                                    std::shared_ptr<const EvaluationSceneFrameData>& frame) {
+            return sample(time, bytes, workspace, frame, nullptr);
+        };
+        scene->evaluatePhysics = sample;
+        out = std::move(scene);
+        return MMS_OK;
+    };
+    const auto signedFreeze = [&](uint32_t, uint64_t budget, std::shared_ptr<const EvaluationSceneSourceData>& out) {
+        return freeze({}, budget, out);
+    };
+    EvaluationStore evaluation(EvaluationStore::CaptureChannels{}, 1, freeze, {}, {}, {}, {}, {}, {}, {}, {}, signedFreeze);
+    EvaluationStore::Client client;
+    sim::Store store;
+    client.owner = &evaluation;
+    client.simulation = &store;
+    client.simulationOwner = &client;
+    const auto api = evaluation.Api(client);
+    const MmsEvaluationSignedSceneQueryV1 query{{sizeof(query), 1, 0}};
+    const MmsEvaluationSceneQueryV1 ordinary{{sizeof(ordinary), 1, 0}};
+    const MmsPhysicsSimulationConfigV1 config{{sizeof(config), 1, 0}, 60, 10, {}, .2f, 0, 0};
+    MmsHandle source{}, stale{}, positive{}, domain{};
+    Check(api.createSignedSceneSource(api.context, &query, &source) == MMS_OK &&
+          api.createSceneSource(api.context, &ordinary, &positive) == MMS_OK &&
+          store.CreateFromProject(&client, &config, &domain, capture) == MMS_OK, "capture replay fixtures");
+    ++revision;
+    Check(api.createSignedSceneSource(api.context, &query, &stale) == MMS_OK, "capture changed revision");
+
+    constexpr auto committed = MMS_PHYSICS_SIMULATION_COMMITTED, staged = MMS_PHYSICS_SIMULATION_STAGED;
+    const MmsEvaluationFrameQueryV1 origin{{sizeof(origin), 1, 0}, source, {-1, 30}};
+    const std::vector<MmsTime> times{{2, 30}, {-1, 30}, {1, 60}, {4, 60}, {0, 1}, {-1, 60}};
+    MmsHandle frames[6]{};
+    Check(store.ReplayPoseFrames(client, domain, staged, origin, times, 6, frames) == MMS_E_NOT_READY,
+          "missing staged checkpoint");
+    const MmsPhysicsSimulationTickV1 tick{{sizeof(tick), 1, 0}};
+    Check(store.Tick(&client, domain, &tick) == MMS_OK, "park an unpublished step");
+    Check(store.ReplayPoseFrames(client, domain, committed, origin, times, 6, frames) == MMS_OK &&
+          inputs == 6 && poses == 5, "sort and deduplicate exact times, advance once per fixed tick");
+    const auto position = [&](MmsHandle handle) {
+        MmsEvaluationScenePoseV1 pose{};
+        Check(api.readBonePose(api.context, handle, 0, 0, &pose) == MMS_OK, "read leased replay pose");
+        return pose.rigid[12];
+    };
+    const float expected[]{10, 0, 4, 10, 2, 1};
+    for (size_t i = 0; i < times.size(); ++i)
+        Check(std::abs(position(frames[i]) - expected[i]) < 1e-4f, "exact replay output in caller order");
+    MmsEvaluationFrameInfoV1 a{}, b{};
+    Check(frames[0] != frames[3] && api.describeFrame(api.context, frames[0], &a) == MMS_OK &&
+          api.describeFrame(api.context, frames[3], &b) == MMS_OK && a.frameId == b.frameId &&
+          a.time.numerator == 1 && a.time.denominator == 15 &&
+          api.release(api.context, frames[3]) == MMS_OK, "duplicate times share one pose with independent leases");
+    frames[3] = 0;
+    MmsHandle again[2]{};
+    Check(store.ReplayPoseFrames(client, domain, committed, origin, {{0, 1}, {2, 30}}, 6, again) == MMS_OK &&
+          position(again[0]) == position(frames[4]) && position(again[1]) == position(frames[0]),
+          "backward request replays the same initial state including skipped impulse inputs");
+    for (auto handle : again) Check(api.release(api.context, handle) == MMS_OK, "release replay");
+    MmsHandle fromStage{};
+    Check(store.ReplayPoseFrames(client, domain, staged, origin, {origin.time}, 0, &fromStage) == MMS_OK &&
+          std::abs(position(fromStage) - 1) < 1e-4f && api.release(api.context, fromStage) == MMS_OK,
+          "sample staged checkpoint without advancing or publishing it");
+
+    const auto held = client.handles;
+    const auto charged = client.bytes;
+    const auto reject = [&](MmsEvaluationFrameQueryV1 request, std::vector<MmsTime> targets,
+                            uint32_t budget, MmsResult status) {
+        std::vector<MmsHandle> slots(targets.size(), 91);
+        Check(store.ReplayPoseFrames(client, domain, committed, request, targets, budget, slots.data(), &cancelled) == status &&
+              slots == std::vector<MmsHandle>(targets.size(), 91) && client.handles == held &&
+              client.bytes == charged && !client.workspaceBytes && !client.active,
+              "rejected private replay preserves output slots, byte budgets and lease counts");
+    };
+    auto invalid = origin;
+    invalid.source = stale;
+    reject(invalid, times, 6, MMS_E_STALE);
+    invalid.source = positive;
+    reject(invalid, times, 6, MMS_E_UNSUPPORTED);
+    reject(origin, {{1, 0}}, 6, MMS_E_ARGUMENT);
+    reject(origin, {{1, 120}}, 6, MMS_E_UNSUPPORTED);
+    reject(origin, {{-3, 60}}, 6, MMS_E_NOT_READY);
+    reject(origin, times, 5, MMS_E_MEMORY);
+    reject(origin, std::vector<MmsTime>(65, origin.time), 6, MMS_E_MEMORY);
+    invalid = origin;
+    invalid.maxRetainedBytes = 1;
+    reject(invalid, times, 6, MMS_E_MEMORY);
+    cancelOnPose = true;
+    reject(origin, times, 6, MMS_E_CANCELLED);
+    cancelOnPose = false;
+    cancelled = false;
+
+    // The existing asynchronous baker shares the private step loop. Its
+    // integer keys must agree with sparse replay even with preroll.
+    MmsPhysicsBakeRequestV1 bake{{sizeof(bake), 1, 0}, source, {nullptr, 0, sizeof(MmsPhysicsBakeTargetV1), 1},
+                                 0, 3, 1, committed};
+    MmsHandle job{};
+    Check(store.SubmitBake(&client, domain, &bake, &job, evaluation, client) == MMS_OK, "submit replay parity bake");
+    MmsPhysicsBakeJobInfoV1 info{};
+    const auto deadline = GetTickCount64() + 10000;
+    for (;;) {
+        Check(store.QueryBake(&client, job, &info) == MMS_OK && GetTickCount64() < deadline, "await replay parity bake");
+        if (info.state >= MMS_PHYSICS_BAKE_SUCCEEDED) break;
+        Sleep(1);
+    }
+    MmsBoneMotionKeyV1 keys[3]{};
+    Check(info.state == MMS_PHYSICS_BAKE_SUCCEEDED && info.completedFrames == 3 && info.completedTicks == 6 &&
+          info.keyCount == 3 && store.ReadBakeKeys(&client, job, 0, 3, keys) == MMS_OK &&
+          keys[0].frame == 0 && keys[0].position[0] == position(frames[4]) &&
+          keys[1].frame == 1 && std::abs(keys[1].position[0] - 6) < 1e-4 &&
+          keys[2].frame == 2 && keys[2].position[0] == position(frames[0]) &&
+          store.ReleaseBake(&client, job) == MMS_OK, "sparse private replay and asynchronous bake agree");
+
+    MmsPhysicsSimulationStateV1 state{};
+    MmsPhysicsStateV1 body{};
+    for (const auto choice : {committed, staged})
+        Check(store.Describe(&client, domain, choice, &state) == MMS_OK && state.tick == choice &&
+              store.Read(&client, domain, choice, 0, 1, &body) == MMS_OK &&
+              std::abs(body.world[12] - float(choice)) < 1e-4f && body.linearVelocity[0] == 60,
+              "original committed and staged body states remain untouched");
+    Check(live.body.getWorldTransform() == start && live.body.getLinearVelocity() == btVector3(60, 0, 0),
+          "replay does not move the captured live body");
+    Check(store.Destroy(&client, domain) == MMS_OK && api.release(api.context, source) == MMS_OK &&
+          api.release(api.context, positive) == MMS_OK && api.release(api.context, stale) == MMS_OK &&
+          std::abs(position(frames[0]) - 10) < 1e-4f, "pose leases outlive the source and domain");
+    for (auto handle : frames) if (handle) Check(api.release(api.context, handle) == MMS_OK, "release pose lease");
+    Check(!client.handles && !client.bytes && !client.workspaceBytes, "replay released all leases");
+    std::puts("PASS private rigid replay, signed sparse times, cancellation, bake parity and live-world isolation");
+}
 void CheckPrepareWorldAndSteadyStateOptimizations() {
     pb::Select(pb::Engine::Bullet275);
     // 1. Overlapping bodies stepped by an external rigid solver skip redundant
@@ -1088,15 +1689,32 @@ void CheckPrepareWorldAndSteadyStateOptimizations() {
     std::puts("PASS PrepareWorld, lazy mesh hulls, cached constraints and redundant collision skip");
 }
 int wmain(int argc, wchar_t** argv) {
-    Check(argc == 1 || argc == 3, "usage: physics_backend_tests [SOLVER_DLL TEST_DIRECTORY]");
+    if (argc == 2 && !std::wcscmp(argv[1], L"--replay-only")) {
+        CheckPrivatePoseReplay();
+        return 0;
+    }
+    if (argc == 2 && !std::wcscmp(argv[1], L"--bench-ground")) {
+        MeasureGroundPairs();
+        std::puts("PASS matched contacts in all ground timing batches");
+        return 0;
+    }
+    if (argc == 2 && !std::wcscmp(argv[1], L"--bench-islands")) {
+        MeasureIslandSteps();
+        std::puts("PASS matched transforms in all island timing batches");
+        return 0;
+    }
+    Check(argc == 1 || argc == 3, "usage: physics_backend_tests [SOLVER_DLL TEST_DIRECTORY | --bench-islands | --bench-ground]");
     Check(pb::Selected()==pb::Engine::Bullet275,"Bullet 2.75 is the default built-in engine");
     RunGravity(pb::Engine::Bullet275);
+    CheckIslandSolveOrder();
     CheckMovedGround();
+    CheckGroundContacts();
     CheckKinematicContact(pb::Engine::Bullet275, 1, .2f);
     CheckKinematicContact(pb::Engine::Bullet275, 2, .35f);
     CheckJointStop(pb::Engine::Bullet275, .5f);
     CheckJointStop(pb::Engine::Bullet275, .35f);
     CheckJointStop(pb::Engine::Bullet275, .5f, 3e20f);
+    CheckSharedKinematicAnchor();
     CheckForceDamping(pb::Engine::Bullet275, 1.f);
     CheckForceDamping(pb::Engine::Bullet275, .75f);
     std::puts("PASS live animation velocities, contact ERP and 6DOF stop ERP on built-in Bullet 2.75");
@@ -1108,6 +1726,7 @@ int wmain(int argc, wchar_t** argv) {
     CheckSoftSolverWorlds();
     CheckFrozenKinematicScale();
     CheckFrozenBoneSeedFlag();
+    CheckPrivatePoseReplay();
     CheckMeshHullScene();
     CheckEngineSettingsBeforeCreate();
     CheckPrepareWorldAndSteadyStateOptimizations();

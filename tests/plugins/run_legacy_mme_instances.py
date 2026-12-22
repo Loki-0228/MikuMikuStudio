@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import time
 
+from legacy_mmd_cache import is_mme_generation
+
 
 MME_PACKAGE = "org.mikumikustudio.legacy.mme"
 AUTO_SAVE_MAPPING = 40022
@@ -258,7 +260,7 @@ def main():
                 if warnings:
                     raise RuntimeError(f"Discovery cache warning in {item['trace']}: {warnings}")
         cache = Path(directories[0])
-        if len(set(directories)) != 1 or not cache.is_relative_to(install / "cache/plugins/legacy_mme"):
+        if len(set(directories)) != 1 or not is_mme_generation(install, cache):
             raise RuntimeError("The processes did not share the staged legacy DLL cache")
         if (cache / "MMHack.dll").exists() or (install / "MMHack.dll").exists():
             raise RuntimeError("The built-in MME install staged a separate MMHack.dll")
@@ -266,11 +268,11 @@ def main():
         if report["cachedSha256"]["MMDFacade.dll"] != report["sha256"]["MMDFacade.dll"]:
             raise RuntimeError("The cached MME bridge differs from the installed facade")
         if args.require_discovery_cache:
-            discovery = cache.parent.parent / "legacy-discovery.json"
+            discovery = install / "cache/plugins/legacy-discovery.json"
             snapshot = json.loads(discovery.read_text(encoding="utf-8"))
             mme = next((entry for entry in snapshot["files"] if entry["path"] == r"legacy\mme\mmeffect.dll"), {})
             original = sha256(install / "PLUGINS/LEGACY/mme/MMEffect.dll")
-            if snapshot["schemaVersion"] != 3 or mme.get("profile") != "mme037" or mme.get("hash") != original:
+            if snapshot["schemaVersion"] != 6 or mme.get("profile") != "mme_callbacks" or mme.get("hash") != original:
                 raise RuntimeError("Discovery cache did not publish the recognized MME image")
             if list(discovery.parent.glob("legacy-discovery-*.tmp")):
                 raise RuntimeError("Discovery cache left an unpublished temporary file")

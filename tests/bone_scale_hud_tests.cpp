@@ -15,6 +15,10 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/main_panel_layout.hpp"
+#include "mikumikustudio/ui_scale.hpp"
+#include "mikumikustudio/viewport_bounds.hpp"
 #include <cmath>
 using namespace mikumikustudio;
 namespace mikumikustudio { void DrawFrameOverlayBatches(MMDApp*); }
@@ -118,16 +122,20 @@ void Check(bool ok, const char* what) {
     if (!ok) { std::fprintf(stderr, "FAIL %s\n", what); std::exit(1); }
 }
 int wmain(int argc, wchar_t** argv) {
-    Check(argc == 2, "output directory argument");
+    Check(argc == 2 || argc == 3, "output directory and optional UI scale");
+    const int percent = argc == 3 ? _wtoi(argv[2]) : 100;
+    if (argc == 3) ui_scale::ApplyAtStartup();
+    Check(ui_scale::Percent() == percent, "load the fixture's isolated interface scale");
+    constexpr int width = 800, height = 480;
     std::filesystem::create_directories(argv[1]);
     HWND window = CreateWindowW(L"STATIC", L"Hidden HUD readback", WS_POPUP,
-        0, 0, 512, 320, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     Check(window != nullptr && !IsWindowVisible(window), "hidden window");
     auto* d3d = Direct3DCreate9(D3D_SDK_VERSION);
     Check(d3d != nullptr, "Direct3D9");
     D3DPRESENT_PARAMETERS pp{};
     pp.Windowed = TRUE; pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
-    pp.BackBufferWidth = 512; pp.BackBufferHeight = 320;
+    pp.BackBufferWidth = width; pp.BackBufferHeight = height;
     pp.BackBufferFormat = D3DFMT_A8R8G8B8;
     IDirect3DDevice9* device = nullptr;
     Check(SUCCEEDED(d3d->CreateDevice(0, D3DDEVTYPE_HAL, window,
@@ -136,7 +144,11 @@ int wmain(int argc, wchar_t** argv) {
     app->state = MMDAppState{};
     auto renderer = std::make_unique<D3DRenderer>();
     app->Renderer() = renderer.get(); renderer->device = device;
-    app->ViewportRect() = {0, 0, 512, 320};
+    app->Hwnd() = window;
+    app->FullscreenMode() = 1;
+    app->RenderWidth() = width;
+    app->RenderHeight() = height;
+    app->ViewportRect() = {0, 0, width, height};
     app->state.optflag[0] = 1; app->CameraParentModel() = 0;
     auto model = std::make_unique<mdl::ModelRecord>();
     mdl::BoneRecord bone{}; unsigned char selected=1, dirty=0;
@@ -163,7 +175,7 @@ int wmain(int argc, wchar_t** argv) {
     IDirect3DSurface9* target = nullptr;
     Check(SUCCEEDED(device->GetRenderTarget(0, &target)), "render target");
     IDirect3DSurface9* read = nullptr;
-    Check(SUCCEEDED(device->CreateOffscreenPlainSurface(512, 320,
+    Check(SUCCEEDED(device->CreateOffscreenPlainSurface(width, height,
         D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &read, nullptr)), "readback surface");
     device->SetRenderState(D3DRS_LIGHTING, FALSE);
     device->SetRenderState(D3DRS_ZENABLE, FALSE);
@@ -177,12 +189,12 @@ int wmain(int argc, wchar_t** argv) {
     device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
     device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
     device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-    const float scales[] = {1.f, 1.5f, 2.f};
     const DWORD backgrounds[] = {0xFF303030, 0xFFE8E8E8};
     const auto capture = [&](int state, float scale, DWORD background) {
         app->state.optflag[0]=state == 0 ? 0 : 1;
         app->SelectedAccessorySlot()=state == 2 ? 0 : -1;
-        renderer->viewScale=scale;
+        renderer->viewScale=1.f;
+        Check(FrameOverlayScale(app.get())==scale, "actual HUD scale agrees with the requested percentage");
         Check(SUCCEEDED(device->Clear(0,nullptr,D3DCLEAR_TARGET,background,1,0)),"clear");
         Check(SUCCEEDED(device->BeginScene()),"begin");
         PrepareFrameSpriteOverlay(app.get()); DrawFrameOverlayBatches(app.get());
@@ -190,15 +202,16 @@ int wmain(int argc, wchar_t** argv) {
         DWORD alphaOp=0; device->GetTextureStageState(0,D3DTSS_ALPHAOP,&alphaOp);
         Check(alphaOp==D3DTOP_SELECTARG1,"sprite alpha state restored");
         Check(SUCCEEDED(device->GetRenderTargetData(target,read)),"GPU readback");
-        std::vector<DWORD> pixels(512*320);
+        std::vector<DWORD> pixels(width*height);
         D3DLOCKED_RECT locked{}; Check(SUCCEEDED(read->LockRect(&locked,nullptr,D3DLOCK_READONLY)),"lock readback");
-        for(int y=0;y<320;++y) std::memcpy(pixels.data()+y*512,static_cast<unsigned char*>(locked.pBits)+y*locked.Pitch,512*4);
+        for(int y=0;y<height;++y) std::memcpy(pixels.data()+y*width,static_cast<unsigned char*>(locked.pBits)+y*locked.Pitch,width*4);
         read->UnlockRect();
         return pixels;
     };
     int captures=0;
-    for (int s=0;s<3;++s) for(int b=0;b<2;++b) {
-        const float scale=scales[s]; const DWORD background=backgrounds[b]&0xFFFFFF;
+    const int s=(percent-100)/50;
+    for(int b=0;b<2;++b) {
+        const float scale=percent/100.f; const DWORD background=backgrounds[b]&0xFFFFFF;
         const auto alternate=capture(0,scale,backgrounds[1-b]);
         const auto enabled=capture(0,scale,backgrounds[b]);
         const auto save=[&](int state) {
@@ -210,16 +223,16 @@ int wmain(int argc, wchar_t** argv) {
             const auto disabled=capture(state,scale,backgrounds[b]); save(state);
             for(int button=0;button<4;++button) {
                 int transparent=0,dimmed=0,partial=0;
-                const int x0=int(512-(170-button*40)*scale),x1=int(512-(130-button*40)*scale);
-                const int y0=int(320-40*scale),y1=int(320-10*scale);
+                const int x0=int(width-(170-button*40)*scale),x1=int(width-(130-button*40)*scale);
+                const int y0=int(height-40*scale),y1=int(height-10*scale);
                 for(int y=y0;y<y1;++y) for(int x=x0;x<x1;++x) {
-                    const DWORD a=enabled[y*512+x]&0xFFFFFF,d=disabled[y*512+x]&0xFFFFFF;
+                    const DWORD a=enabled[y*width+x]&0xFFFFFF,d=disabled[y*width+x]&0xFFFFFF;
                     const int ar=(a>>16)&255,ag=(a>>8)&255,ab=a&255;
                     const int dr=(d>>16)&255,dg=(d>>8)&255,db=d&255;
                     // An opaque gray texel may equal one background by
                     // coincidence. Remaining unchanged on both contrasting
                     // backgrounds identifies actual transparent texels.
-                    if(a==background&&(alternate[y*512+x]&0xFFFFFF)==(backgrounds[1-b]&0xFFFFFF)) {
+                    if(a==background&&(alternate[y*width+x]&0xFFFFFF)==(backgrounds[1-b]&0xFFFFFF)) {
                         Check(d==background,"transparent area keeps background without rectangular wash"); ++transparent;
                     }
                     if(x<x0+2*scale||x>=x1-2*scale)
@@ -253,15 +266,24 @@ int wmain(int argc, wchar_t** argv) {
         // The readout shares the status band with the window-top button row and
         // hides when the free band cannot hold it, so give the hidden window
         // the width of a normal main window.
-        SetWindowPos(window, nullptr, 0, 0, 1024, 320, SWP_NOMOVE | SWP_NOZORDER);
-        app->ViewportRect() = {0, 60, 1024, 300};
-        app->state.hwnd = window;
+        SetWindowPos(window, nullptr, 0, 0, 1024, 840, SWP_NOMOVE | SWP_NOZORDER);
+        app->FullscreenMode() = 0;
+        RECT client{};
+        FrameViewportGeometry geometry{};
+        Check(GetClientRect(window,&client), "hidden client dimensions");
+        const auto panels = MainPanelLayout(app.get(),client.bottom);
+        Check(CalculateFrameViewport(client,app->SidebarWidth(),0,
+              FrameViewportMode::Docked,width,height,geometry,0,0,0,panels.bottomExtra,
+              FitViewportToolbarRows(panels.bottomTop,percent)), "hidden docked viewport");
+        app->ViewportRect() = geometry.scene;
         g_Block = app.get();
         app->state.englishUI = 1;
         app->state.optflag[0] = 0;          // bone panel
         app->state.coordinateSystem = 1;    // global
         app->PlaybackActive() = 0;
         app->FrameStepPlayback() = 0;
+        const auto band = FramePanelLayout(app.get()).topBand;
+        Check(!IsRectEmpty(&band) && band.bottom <= client.bottom, "live status band");
         unsigned char* raw = reinterpret_cast<unsigned char*>(model.get());
         model->physicsMode = 0;
         for (float& v : bone.localAxes) v = 0.0f;
@@ -278,6 +300,31 @@ int wmain(int argc, wchar_t** argv) {
         Check(BoneScaleReadoutText(app.get(), text, sizeof(text)) &&
                   std::strcmp(text, "X 1.00 Y 1.00 Z 1.00") == 0,
               "the default readout line is X 1.00 Y 1.00 Z 1.00");
+
+        // The child has two non-commuting ancestor scales. A pure read
+        // before evaluation must agree with the installed pose afterwards.
+        {
+            mdl::BoneRecord chain[3]{bone,bone,bone};
+            chain[0].parent=1;
+            chain[1].parent=2;
+            model->boneTable=chain;
+            model->boneCount=3;
+            auto shear=diagonal(1,2,1);
+            shear.v[1]=0.5f;
+            Check(bone_scale::SetPose(raw,2,diagonal(2,1,3)) && bone_scale::SetPose(raw,1,shear) &&
+                  bone_scale::SetPose(raw,0,diagonal(1,3,2)), "install pending child and ancestor scales");
+            float pending[3]{};
+            Check(SelectedBoneScaleReadout(app.get(),pending) && !bone_scale::TransformsApplied(raw) &&
+                  !std::memcmp(chain[0].matInit,bone.matInit,sizeof(bone.matInit)),
+                  "pending readout leaves matrix and cache untouched");
+            bone_scale::ApplyTransforms(raw);
+            Check(bone_scale::TransformsApplied(raw) && SelectedBoneScaleReadout(app.get(),values) &&
+                  approx(pending[0],values[0]) && approx(pending[1],values[1]) && approx(pending[2],values[2]),
+                  "pending and installed inherited XYZ factors agree");
+            bone_scale::Forget(raw);
+            model->boneTable=&bone;
+            model->boneCount=1;
+        }
 
         Check(bone_scale::SetPose(raw, 0, diagonal(2, 3, 4)),
               "install a 2,3,4 scale pose");
@@ -371,9 +418,7 @@ int wmain(int argc, wchar_t** argv) {
               "a changed readout requests exactly one repaint");
         {
             const InvalidateCall& call = g_invalidateCalls[primeCalls];
-            Check(call.hwnd == window && call.hasRect &&
-                      call.rect.left == 19 && call.rect.top == 35 &&
-                      call.rect.right == 1024 && call.rect.bottom == 59,
+            Check(call.hwnd == window && call.hasRect && EqualRect(&call.rect,&band),
                   "the repaint request covers the top status band of this window");
         }
         BoneScaleReadoutTick(app.get());
@@ -388,17 +433,17 @@ int wmain(int argc, wchar_t** argv) {
             HDC windowDc = GetDC(window);
             HDC memory = CreateCompatibleDC(windowDc);
             Check(memory != nullptr, "memory DC");
-            HBITMAP bitmap = CreateCompatibleBitmap(windowDc, 1024, 320);
+            HBITMAP bitmap = CreateCompatibleBitmap(windowDc, client.right, client.bottom);
             Check(bitmap != nullptr, "memory bitmap");
             HGDIOBJ selected = SelectObject(memory, bitmap);
             HandlePaletteChanged2(memory);
-            pixels.assign(1024 * 25, 0);
+            pixels.assign(client.right * (band.bottom-band.top), 0);
             ink = 0;
-            for (int y = 35; y < 60; ++y)
-                for (int x = 0; x < 1024; ++x) {
+            for (int y = band.top; y < band.bottom; ++y)
+                for (int x = band.left; x < band.right; ++x) {
                     const COLORREF pixel = GetPixel(memory, x, y);
-                    pixels[(y - 35) * 1024 + x] = static_cast<DWORD>(pixel);
-                    if (x >= 19 && x < 560 && pixel == RGB(0, 0, 0))
+                    pixels[(y - band.top) * client.right + x] = static_cast<DWORD>(pixel);
+                    if (x < 560 && pixel == RGB(0, 0, 0))
                         ++ink;
                 }
             SelectObject(memory, selected);
@@ -446,7 +491,7 @@ int wmain(int argc, wchar_t** argv) {
               "coordinate changes do not paint scale values in the top status band");
         g_Block = nullptr;
     }
-    std::printf("PASS: %d GPU captures; all four icons, camera/accessory masks, transparent margins, 1/1.5/2 DPI, the XYZ scale readout and its repaint transport\n",captures);
+    std::printf("PASS: %d GPU captures at %d%% UI scale, four icons, camera/accessory masks, margins, XYZ and repaint\n",captures,percent);
     read->Release(); target->Release();
     app->state.modelSlots[0]=nullptr;
     app->OverlayTexture()->Release(); app->SpriteOverlayVertices()->Release();

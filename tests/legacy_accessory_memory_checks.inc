@@ -30,6 +30,9 @@ ACCESSORY_FIELD(transparency, opacity)
 ACCESSORY_FIELD(material_count, materialCount)
 ACCESSORY_FIELD(current_material, currentMaterial)
 ACCESSORY_FIELD(is_selected, rowSelected)
+static_assert(offsetof(Accessory, sourcePath) + sizeof(Accessory::sourcePath) == offsetof(Accessory, shadowEnabled));
+static_assert(offsetof(ReferenceAccessory, file_path) + sizeof(ReferenceAccessory::file_path) ==
+              offsetof(ReferenceAccessory, shadow));
 #undef ACCESSORY_FIELD
 #define ROOT_FIELD(reference, native) \
     static_assert(offsetof(mmp::MMDMainData, reference) == offsetof(MMDAppState, native)); \
@@ -67,6 +70,7 @@ void CheckAccessoryOwnership() {
     source->materials = materials; source->texturePaths = paths.get(); source->textureTypes = types;
     wcscpy_s(source->directory, L"D:\\配件\\");
     wcscpy_s(source->sourcePath, L"D:\\配件\\镜头.x");
+    source->sourcePath[255] = L'末';
     std::memcpy(source->name, "camera.x", 9);
     source->visible = 255; source->shadowEnabled = 2;
     source->position[0] = 1.25f; source->position[1] = -3.f; source->position[2] = 4.5f;
@@ -102,6 +106,7 @@ void CheckAccessoryOwnership() {
             value->follow_model == 7 && value->follow_bone == 321, "accessory transform and attachment");
         Check(std::wcscmp(value->directory, source->directory) == 0 &&
             std::wcscmp(value->file_path, source->sourcePath) == 0 &&
+            value->file_path[255] == L'末' && value->shadow &&
             std::strcmp(value->filename, "camera.x") == 0, "accessory paths and name");
         Check(value->material_count == 2 && value->current_material == -1 && value->materials != materials &&
             std::memcmp(value->materials, materials, sizeof(materials)) == 0, "accessory materials are copied by value");

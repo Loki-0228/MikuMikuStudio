@@ -18,6 +18,8 @@
 #include <stdexcept>
 
 using namespace mikumikustudio::plugins;
+// This standalone manager fixture has no renderer or viewport device.
+namespace mikumikustudio { bool D3D12NativeAvailable() { return false; } }
 namespace {
 unsigned checks=0;
 void Check(bool condition,const char* label){++checks;if(!condition){std::fprintf(stderr,"FAIL %s\n",label);throw std::runtime_error(label);}}
@@ -301,8 +303,63 @@ void PersistentHide(Fixture& f){
     f.PersistentVisible(true);f.Refresh();f.field=Field(f.native->Toolbar());f.wrapper=GetParent(f.field);
     Check(Caption(f.field)==L"0"&&f.Revision()==revision,"persistent restore creates canonical input without stale draft or history");
 }
-// Parent is internal-only in this slice: exercise the same production registry
-// and native INPUT objects without claiming a new public C ABI field.
+void CrossMountDraft(Fixture& f, bool commit = false) {
+    auto& registry = f.manager->Ui();
+    const auto parent = registry.elements.at("mms.properties.main.extensions").handle;
+    const auto saved = registry.ExportPreferences();
+    const auto revision = f.Revision();
+    const auto original = f.field, wrapper = f.wrapper;
+    f.native->SetPropertyArea(360, 110, true);
+    f.Draft(L"37", 1, 2);
+    SetFocus(f.window.sink);
+    const auto requests = focusRequests;
+    const MmsUiLayoutSessionTargetV1 target{Header<MmsUiLayoutSessionTargetV1>(), f.input,
+                                            MMS_LAYOUT_SESSION_PARENT, 0, parent};
+    const MmsUiLayoutSessionValueV1 value{Header<MmsUiLayoutSessionValueV1>(), f.input,
+                                          MMS_LAYOUT_SESSION_PARENT, 0, 0, 0, 0, 0, parent};
+    MmsHandle handle = 0;
+    const auto& api = f.sessions;
+    Check(api.begin(api.context, {&target,1,sizeof(target),1}, &handle) == MMS_OK && handle, "begin public cross-mount input preview");
+    Check(api.apply(api.context, handle, f.Info(handle).revision, {&value,1,sizeof(value),1}) == MMS_OK, "move INPUT to property mount");
+    f.Refresh();
+    const auto check = [&](HWND mount) {
+        Check(IsWindow(original) && IsWindow(wrapper) && GetParent(original) == wrapper &&
+              GetParent(wrapper) == mount && Field(mount) == original, "cross-mount reuses the INPUT wrapper and EDIT");
+        Check(Caption(original) == L"37" && Selection(original) == std::array<DWORD, 2>{1,2},
+              "cross-mount preserves the draft text and selection");
+        Check(GetFocus() == f.window.sink && requests == focusRequests, "cross-mount never steals focus");
+        f.Clean();
+    };
+    check(f.native->PropertyArea());
+    if (commit) {
+        Check(api.commit(api.context, handle, f.Info(handle).revision) == MMS_OK,
+              "persist the mount while preview already uses the destination");
+        f.Refresh();
+        const auto canonical = Field(f.native->PropertyArea());
+        Check(!IsWindow(original) && !IsWindow(wrapper) && IsWindow(canonical) &&
+              Caption(canonical) == L"0" && GetFocus() == f.window.sink,
+              "persistent cross-mount commit replaces the draft without stealing focus");
+        Check(registry.ExportPreferences() != saved && f.Revision() == revision,
+              "a permanent mount move changes only layout preferences");
+        f.Clean();
+        f.Release(handle);
+        std::puts("PASS INPUT permanent cross-mount commit after preview rebuilds the canonical field");
+        return;
+    }
+    uint64_t token = 0;
+    Check(registry.BeginHostLayout(HostLayoutProperties, token) == MMS_OK, "user takes ownership of the destination");
+    f.Refresh();
+    check(f.native->Toolbar());
+    Check(f.Info(handle).state == MMS_LAYOUT_SESSION_REVOKED && registry.ExportPreferences() == saved &&
+          f.Revision() == revision, "destination takeover restores layout without touching saved state or history");
+    registry.EndHostLayout(token);
+    f.Release(handle);
+    SetFocus(original);
+    Escape(original);
+    f.Clean();
+}
+
+// Complement public cross-mount checks with internal same-mount validation.
 struct InternalParentPreview {
     Fixture& f;MmsHandle handle=0;
     explicit InternalParentPreview(Fixture& value):f(value){
@@ -582,7 +639,12 @@ int wmain(int argc,wchar_t** argv){
         }
         {
             Fixture fixture(directory/L"internal-parent",source);
+            CrossMountDraft(fixture);
             ParentDraft(fixture);
+        }
+        {
+            Fixture fixture(directory/L"commit-preview",source);
+            CrossMountDraft(fixture, true);
         }
         {
             Fixture fixture(directory/L"imm-unregister",source);

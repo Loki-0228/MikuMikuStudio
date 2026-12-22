@@ -14,7 +14,7 @@
 #include <vector>
 
 // Only public native scene reads and public Facade exports are used here.
-static_assert(sizeof(MmsSceneApiV1) == 104 && offsetof(MmsSceneApiV1, readName) == 88 &&
+static_assert(sizeof(MmsSceneApiV1) == 112 && offsetof(MmsSceneApiV1, readName) == 88 &&
     offsetof(MmsSceneApiV1,readSourcePath)==96 && sizeof(MmsSceneSourcePathInfoV1)==16);
 static_assert(sizeof(MmsSceneNameQueryV1) == 64 && sizeof(MmsSceneNameInfoV1) == 32);
 namespace {
@@ -248,6 +248,8 @@ void RejectOldTable(Probe& p) {
     Assert(p, p.host.queryService(p.host.context, {service, sizeof(service)-1}, 1, 0, 88, bytes.data()) == MMS_E_ARGUMENT,
         "old scene prefix accepted");
     Assert(p, std::all_of(bytes.begin(), bytes.end(), [](unsigned char c) { return c == 0xa5; }), "old scene prefix wrote output");
+    Assert(p,p.host.queryService(p.host.context,{service,sizeof(service)-1},1,0,104,bytes.data())==MMS_E_ARGUMENT,"old104 scene prefix accepted");
+    Assert(p,std::all_of(bytes.begin(),bytes.end(),[](unsigned char c){return c==0xa5;}),"old104 scene prefix changed output");
     Assert(p,p.host.queryService(p.host.context,{service,sizeof(service)-1},1,0,96,bytes.data())==MMS_E_ARGUMENT,"old96 scene prefix accepted");
     Assert(p,std::all_of(bytes.begin(),bytes.end(),[](unsigned char c){return c==0xa5;}),"old96 scene prefix changed output");
 }

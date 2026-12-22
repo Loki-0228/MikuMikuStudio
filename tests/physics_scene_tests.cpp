@@ -5,12 +5,96 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include <btBulletDynamicsCommon.h>
+#if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/physics_scene.hpp"
+#include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 using namespace mikumikustudio;
 namespace {
+#if !MMD_ORIGINAL_PROFILE
+// Count radius queries on a persistent convex pair after manifold allocation.
+struct ProbeCapsule final : btCapsuleShape {
+    ProbeCapsule() : btCapsuleShape(.3f, .8f) {}
+    mutable unsigned queries = 0;
+    btScalar getAngularMotionDisc() const override {
+        ++queries;
+        return btCapsuleShape::getAngularMotionDisc();
+    }
+};
+
+bool CheckConvexPair(btDefaultCollisionConfiguration& config, btConvexShape& shape, bool reverse) {
+    struct Pair {
+        ProbeCapsule capsule;
+        btCollisionDispatcher dispatcher;
+        btDbvtBroadphase broadphase;
+        btCollisionWorld world;
+        btCollisionObject a, b;
+
+        Pair(btDefaultCollisionConfiguration& c, btConvexShape& other, bool reverse)
+            : dispatcher(&c), world(&dispatcher, &broadphase, &c) {
+            a.setCollisionShape(&capsule);
+            b.setCollisionShape(&other);
+            a.setCollisionFlags(0);
+            a.setWorldTransform(btTransform::getIdentity());
+            b.setWorldTransform(btTransform::getIdentity());
+            world.addCollisionObject(reverse ? &b : &a);
+            world.addCollisionObject(reverse ? &a : &b);
+        }
+        ~Pair() {
+            world.removeCollisionObject(&b);
+            world.removeCollisionObject(&a);
+        }
+        const btPersistentManifold* Step(float x, float z) {
+            b.setWorldTransform(btTransform(btQuaternion::getIdentity(), btVector3(x, 0, z)));
+            capsule.queries = 0;
+            world.performDiscreteCollisionDetection();
+            return dispatcher.getNumManifolds() == 1 ? dispatcher.getManifoldByIndexInternal(0) : nullptr;
+        }
+    };
+    btSoftBodyRigidBodyCollisionConfiguration stock;
+    Pair baseline(stock, shape, reverse), host(config, shape, reverse);
+    const auto equal = [](const btVector3& a, const btVector3& b) {
+        return a.x() == b.x() && a.y() == b.y() && a.z() == b.z();
+    };
+    // Keep the broadphase pair alive through separation, shallow contact,
+    // deep penetration and refresh. Exercise both orders in the narrow phase.
+    struct Pose { float x, z; bool contact; };
+    const Pose poses[] = {{.55f, .55f, false}, {.55f, .55f, false}, {.55f, 0, true},
+                          {.55f, 0, true}, {.11f, .04f, true}, {.11f, .04f, true}, {.55f, .55f, false}};
+    bool warm = false;
+    for (const auto& pose : poses) {
+        const auto* a = baseline.Step(pose.x, pose.z);
+        const auto* b = host.Step(pose.x, pose.z);
+        if (!a || !b || a->getNumContacts() != b->getNumContacts() ||
+            (a->getNumContacts() > 0) != pose.contact ||
+            (a->getBody0() == &baseline.b) != reverse || (b->getBody0() == &host.b) != reverse) return false;
+        if (warm && baseline.capsule.queries != host.capsule.queries + 1) return false;
+        warm = true;
+        for (int i = 0; i < a->getNumContacts(); ++i) {
+            const auto& x = a->getContactPoint(i);
+            const auto& y = b->getContactPoint(i);
+            if (!equal(x.getPositionWorldOnA(), y.getPositionWorldOnA()) ||
+                !equal(x.getPositionWorldOnB(), y.getPositionWorldOnB()) ||
+                !equal(x.m_normalWorldOnB, y.m_normalWorldOnB) || x.getDistance() != y.getDistance() ||
+                x.getLifeTime() != y.getLifeTime()) return false;
+        }
+    }
+    return true;
+}
+
+bool CheckConvexContacts(btDefaultCollisionConfiguration& config) {
+    btSphereShape sphere(.35f);
+    btBoxShape box(btVector3(.31f, .31f, .31f));
+    for (bool reverse : {false, true}) {
+        if (!CheckConvexPair(config, sphere, reverse) || !CheckConvexPair(config, box, reverse)) return false;
+    }
+    return true;
+}
+#endif
 int dialogs = 0;
 LRESULT CALLBACK BlockDialog(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_CREATEWND) {
@@ -112,6 +196,13 @@ int wmain(int argc,wchar_t** argv) {
     HHOOK hook=SetWindowsHookExW(WH_CBT,BlockDialog,nullptr,GetCurrentThreadId());
     if(!InitMainWindowAndD3D(app,GetModuleHandleW(nullptr),SW_HIDE))return 3;
     ShowWindow(app->MainWindow(),SW_HIDE);
+#if !MMD_ORIGINAL_PROFILE
+    if (!CheckConvexContacts(*app->Physics()->collisionConfig)) {
+        std::puts("FAIL convex contacts or redundant angular radius queries");
+        return 5;
+    }
+    std::puts("PASS convex contact creation, refresh, separation and angular radius queries");
+#endif
     wcscpy_s(app->EnvFileName(),256,argv[1]);LoadSceneFile();
     auto* raw=app->ModelSlot(0);
     if(!raw || dialogs) { std::printf("load_failed dialogs=%d\n",dialogs);return 4; }

@@ -75,6 +75,7 @@ void AccessoryRegistrationLegacyParity() {
     const char* text[]={"12.34567","-2.875","3.125","17.12345","-32.875","91.2500","1.375"};
     for(bool bound:{false,true})for(int frame:{0,10,20,60}) {
         AccessoryRegistrationFixture f,oracle;
+        plugins::NativePoseTestBinding binding(*f.app,f.history);
         f.app->CurrentFrame()=oracle.app->CurrentFrame()=frame;
         if(bound)for(auto* fixture:{&f,&oracle}) {fixture->accessory.parentModel=1;fixture->accessory.parentBone=1;}
         plugins::AccessoryRegistrationInput input;
@@ -122,6 +123,7 @@ void AccessoryRegistrationCurves() {
         track.keys[0].outWeight=.2;track.keys[0].outSlope=1.2;track.keys[1].inWeight=.3;track.keys[1].inSlope=-.1;
         Check(curve_host::Write(*fixture->app,curve_host::Kind::Accessory,7,channels,error),"write custom accessory handles");
     }
+    plugins::NativePoseTestBinding binding(*f.app,f.history);
     f.app->CurrentFrame()=oracle.app->CurrentFrame()=20;
     const auto before=AccessoryRegistrationKeys(*f.app);auto input=AccessoryRegistrationInputOf(f.accessory);input.position[0]=7.5f;
     auto change=AccessoryRegistrationPlan(f,input);AccessoryRegistrationCommit(f,change);
@@ -139,6 +141,7 @@ void AccessoryRegistrationCurves() {
 }
 void AccessoryRegistrationGrowthFailures() {
     AccessoryRegistrationFixture f;auto* keys=f.app->AccessoryKeys(7);std::memset(keys,0,8*sizeof(*keys));
+    plugins::NativePoseTestBinding binding(*f.app,f.history);
     for(unsigned slot=0;slot<8;++slot) {keys[slot].frame=slot*10;keys[slot].parentModel=-1;keys[slot].scale=keys[slot].opacity=1;
         keys[slot].previous=slot?slot-1:0;keys[slot].next=slot<7?slot+1:0;}
     f.app->CurrentFrame()=90;const auto identity=mdl::KeyPoolIdentity(keys);const auto before=AccessoryRegistrationKeys(*f.app);
@@ -172,11 +175,23 @@ void AccessoryRegistrationGrowthFailures() {
     failAfter=0;const auto status=f.history.PrepareNative(std::move(label),next,tx);failAfter=-1;
     Check(status==MMS_E_MEMORY&&!tx&&f.history.RedoCount()==redo&&AccessoryRegistrationKeysEqual(*f.app,before),
         "accessory journal allocation failure does not truncate redo");
-    plugins::SharedHistory limited(f.storage,{},128,1);
-    Check(limited.PrepareNative("accessory budget",next,tx)==MMS_E_MEMORY&&!tx&&f.history.RedoCount()==redo,
+    constexpr auto limit=sizeof(plugins::EditRecord)+64;
+    plugins::SharedHistory limited(f.storage,{},1,limit);
+    plugins::NativePoseTestBinding limitedBinding(*f.app,limited);
+    plugins::SharedHistory::BudgetExceeded budget;
+    Check(limited.PrepareNative("accessory budget",next,tx,plugins::SharedHistory::NativeIntent::ExplicitCommit,&budget)==MMS_E_MEMORY&&
+        !tx&&budget.requiredBytes>limit&&budget.limitBytes==limit&&f.history.RedoCount()==redo,
         "actual accessory record payload must fit the journal budget before publication");
 }
 void AccessoryRegistrationGuards() {
+    {
+        AccessoryRegistrationFixture f;f.app->CurrentFrame()=20;
+        const auto before=AccessoryRegistrationKeys(*f.app);
+        auto change=AccessoryRegistrationPlan(f,AccessoryRegistrationInputOf(f.accessory));
+        std::unique_ptr<plugins::SharedHistory::NativeTransaction> tx;
+        Check(f.history.PrepareNative("unbound accessory",change,tx)==MMS_E_NOT_READY&&!tx&&AccessoryRegistrationKeysEqual(*f.app,before),
+            "registration without a bound native history refuses the attachment before publication");
+    }
     for(int kind=0;kind<6;++kind) {
         AccessoryRegistrationFixture f;f.app->CurrentFrame()=20;f.accessory.parentModel=1;f.accessory.parentBone=1;
         auto input=AccessoryRegistrationInputOf(f.accessory);input.scale=3;auto change=AccessoryRegistrationPlan(f,input);
@@ -205,6 +220,7 @@ void AccessoryRegistrationGuards() {
 }
 void AccessoryRegistrationCrossObject() {
     AccessoryRegistrationFixture f;const auto first=AccessoryRegistrationKeys(*f.app,7);
+    plugins::NativePoseTestBinding binding(*f.app,f.history);
     const auto originalMarks=AccessoryRegistrationMarks(*f.app);
     auto firstInput=AccessoryRegistrationInputOf(f.accessory);firstInput.position[0]=17;
     f.app->CurrentFrame()=20;AccessoryRegistrationCommit(f,AccessoryRegistrationPlan(f,firstInput));

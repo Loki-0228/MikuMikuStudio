@@ -29,6 +29,7 @@
 using namespace mikumikustudio;
 namespace {
 unsigned confirmations=0;
+unsigned newConfirmations=0;
 unsigned fileDialogs=0;
 BOOL FileDialog(LPOPENFILENAMEW) { ++fileDialogs;return FALSE; }
 decltype(&ShowWindow) show;
@@ -42,6 +43,7 @@ void Dispatch(HWND control,WPARAM command) {
 }
 int Message(MMDApp*,HWND,UiMessage message,UINT,const wchar_t* detail) {
   if(message==UiMessage::OpenUnsaved){++confirmations;return IDCANCEL;}
+  if(message==UiMessage::NewScene){++newConfirmations;return IDCANCEL;}
   std::printf("Unexpected UI message=%u detail=%ls\n",unsigned(message),detail?detail:L"");return IDCANCEL;
 }
 void check(bool value,const char* why) { if(!value)throw std::runtime_error(why); }
@@ -54,8 +56,23 @@ void Clean(MMDApp& app,const char* phase) {
   { ProjectOpenUiScope open(&app);
     check(open.Prepare()&&open.ConfirmDiscard(false)&&confirmations==0,"unchanged empty scene opens without discard confirmation"); }
   const auto before=fileDialogs;
-  CommandDispatch(nullptr,205);
+  SendMessageW(app.MainWindow(),WM_COMMAND,205,0);
   check(fileDialogs==before+1&&confirmations==0,"File Open reaches the picker without confirmation");
+}
+void NewFromBlank(MMDApp& app,WORD notification) {
+  const auto generation=app.SceneGeneration();
+  const auto before=newConfirmations;
+  SendMessageW(app.MainWindow(),WM_COMMAND,MAKEWPARAM(204,notification),0);
+  check(newConfirmations==before&&app.SceneGeneration()!=generation&&!app.EnvFileName()[0],
+        "New on a clean untitled scene resets without discard confirmation");
+  Clean(app,"after New followed by Open");
+}
+void CancelNew(MMDApp& app) {
+  const auto generation=app.SceneGeneration(),revision=app.SceneRevision();
+  const auto before=newConfirmations;
+  SendMessageW(app.MainWindow(),WM_COMMAND,204,0);
+  check(newConfirmations==before+1&&app.SceneGeneration()==generation&&app.SceneRevision()==revision,
+        "cancelling New protects the existing scene");
 }
 void ShadowThumb(MMDApp& app) {
   const auto project=std::filesystem::current_path()/L"shadow-readout.pmm";
@@ -229,15 +246,19 @@ int main(int argc, char** argv) {
       updates::SafePoint(app);Sleep(16);
     }
     Clean(*app,"after initial frames");
-    check(ResetAppState(app),"new empty scene reset");
-    Clean(*app,"after scene reset");
+    NewFromBlank(*app,0);
+    NewFromBlank(*app,1);
     ShadowThumb(*app);
     Clean(*app,"after project load and readout refresh");
+    CancelNew(*app);
     check(ResetAppState(app),"reset before authoring in an empty scene");
     SetShadowSliderPosition(app,6000);
-    { ProjectOpenUiScope open(app);check(open.Prepare()&&!open.ConfirmDiscard(false)&&confirmations==1,
-        "edited empty scene still prompts and cancellation is respected"); }
-    std::puts("PASS startup/default-settings/reset/load remain clean; shadow thumb matches; actual edits retain confirmation");
+    CancelNew(*app);
+    const auto before=fileDialogs;
+    SendMessageW(app->MainWindow(),WM_COMMAND,205,0);
+    check(confirmations==1&&fileDialogs==before&&app->SceneModified()&&ShadowSliderPosition(app)==6000,
+          "cancelling Open before the picker preserves edits in an untitled scene");
+    std::puts("PASS blank New and Open skip prompts; loaded scenes and real edits retain confirmation");
     }
   }catch(const std::exception& error){std::fprintf(stderr,"FAIL %s\n",error.what());code=1;}
   if(initialized)ShutdownCleanup(app);

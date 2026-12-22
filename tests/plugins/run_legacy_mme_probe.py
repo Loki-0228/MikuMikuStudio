@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import tempfile
 
+from legacy_mmd_cache import MME_CACHE, cached_modules
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -66,7 +68,9 @@ def main():
     args = parser.parse_args()
     originals = {name: args.originals.resolve() / name for name in ("MMHack.dll", "MMEffect.dll")}
     before = {name: digest(path) for name, path in originals.items()}
-    root = Path(tempfile.mkdtemp(prefix="legacy-mme-", dir=ROOT / "build/verification"))
+    verification = ROOT / "build/verification"
+    verification.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="legacy-mme-", dir=verification))
     report = {"root": str(root), "originals": before, "cases": []}
     names = ["MikuMikuDance.exe", "An arbitrarily named MMS.exe"]
     if not args.ascii_only:
@@ -138,12 +142,24 @@ def main():
                     env=environment, stdin=subprocess.DEVNULL, stdout=out,
                     stderr=subprocess.STDOUT, timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
             case["upgradeExitCode"] = upgrade.returncode
-            generations = [p for p in (directory / "cache/plugins/legacy_mme").iterdir() if p.is_dir() and len(p.name) == 64]
+            generations = [p.parent for p in cached_modules(directory, "MMEffect.dll", MME_CACHE)]
             case["upgradeRetainedSettings"] = upgrade.returncode == 0 and len(generations) == 2 and len(stable) == 1 and \
                 stable[0].read_text(encoding="utf-8", errors="replace").count("wide=retained") >= 2 and \
                 all(not (p / "MMEffect.ini").exists() for p in generations)
             case["passed"] = case["passed"] and case["upgradeRetainedSettings"]
         if case["passed"] and index == 0:
+            def refused(log_name, reason):
+                # The dialog is localized. Match only diagnostics appended by this launch.
+                startup = directory / MME_CACHE / "startup.log"
+                offset = startup.stat().st_size
+                result = subprocess.run([str(exe), str(model), "1", "--legacy-package", "--"+args.backend], cwd=directory,
+                    env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
+                output = result.stdout + result.stderr
+                (directory / log_name).write_bytes(output)
+                with startup.open("rb") as log:
+                    log.seek(offset)
+                    return result.returncode == 8 and b"MMDFacade" in output and reason in log.read()
+
             kernel = ctypes.WinDLL("kernel32", use_last_error=True)
             kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
             kernel.CreateFileW.restype = ctypes.c_void_p
@@ -152,40 +168,39 @@ def main():
             if lock in (None, ctypes.c_void_p(-1).value):
                 raise RuntimeError("cannot hold isolated preferences lock")
             try:
-                held = subprocess.run([str(exe), str(model), "1", "--legacy-package", "--"+args.backend], cwd=directory,
-                    env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
+                case["lockedPreferencesRefused"] = refused("locked.log", b"legacy file access error 32")
             finally:
                 kernel.CloseHandle(lock)
-            (directory / "locked.log").write_bytes(held.stdout + held.stderr)
-            case["lockedPreferencesRefused"] = held.returncode == 8 and b"MMDFacade" in (held.stdout + held.stderr) and b"legacy file access error 32" in (held.stdout + held.stderr)
+
+            def refuses_unattributed(generation, log_name):
+                old = generation / "MMEffect.ini"
+                original = b"[System]\nSkipValidation=true\n;unattributed-old-preferences\n"
+                old.write_bytes(original)
+                try:
+                    return (refused(log_name, b"unattributed old MMEffect.ini") and
+                            not stable[0].exists() and old.read_bytes() == original)
+                finally:
+                    old.unlink()
+
             backup = stable[0].with_name("preserved-settings.ini")
             stable[0].rename(backup)
-            old = generations[0] / "MMEffect.ini"
-            old.write_bytes(b"[System]\nSkipValidation=true\n;unattributed-old-preferences\n")
             try:
-                conflict = subprocess.run([str(exe), str(model), "1", "--legacy-package", "--"+args.backend], cwd=directory,
-                    env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
-                (directory / "conflict.log").write_bytes(conflict.stdout + conflict.stderr)
-                case["unattributedPreferencesRefused"] = conflict.returncode == 8 and b"MMDFacade" in (conflict.stdout + conflict.stderr) and \
-                    b"unattributed old MMEffect.ini" in (conflict.stdout + conflict.stderr) and not stable[0].exists() and \
-                    b"unattributed-old-preferences" in old.read_bytes()
+                previous = directory / "cache/plugins/legacy_mme" / ("a" * 64)
+                previous.mkdir(parents=True)
+                case["unattributedPreferencesRefused"] = refuses_unattributed(generations[0], "conflict.log")
+                case["oldCachePreferencesRefused"] = refuses_unattributed(previous, "prior-conflict.log")
+                sentinel = directory / "hardlink-sentinel.ini"
+                sentinel.write_bytes(b"[System]\n;must-not-change\n")
+                os.link(sentinel, stable[0])
+                try:
+                    case["hardlinkedPreferencesRefused"] = (refused("hardlink.log", b"invalid legacy preferences file")
+                        and sentinel.read_bytes() == b"[System]\n;must-not-change\n")
+                finally:
+                    stable[0].unlink()
             finally:
-                old.unlink()
                 backup.rename(stable[0])
-            stable[0].rename(backup)
-            sentinel = directory / "hardlink-sentinel.ini"
-            sentinel.write_bytes(b"[System]\n;must-not-change\n")
-            os.link(sentinel, stable[0])
-            try:
-                linked = subprocess.run([str(exe), str(model), "1", "--legacy-package", "--"+args.backend], cwd=directory,
-                    env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
-                (directory / "hardlink.log").write_bytes(linked.stdout + linked.stderr)
-                case["hardlinkedPreferencesRefused"] = linked.returncode == 8 and b"MMDFacade" in (linked.stdout + linked.stderr) and \
-                    b"invalid legacy preferences file" in (linked.stdout + linked.stderr) and sentinel.read_bytes() == b"[System]\n;must-not-change\n"
-            finally:
-                stable[0].unlink()
-                backup.rename(stable[0])
-            case["passed"] = case["passed"] and case["lockedPreferencesRefused"] and case["unattributedPreferencesRefused"] and case["hardlinkedPreferencesRefused"]
+            case["passed"] &= all(case[key] for key in ("lockedPreferencesRefused", "unattributedPreferencesRefused",
+                                                        "oldCachePreferencesRefused", "hardlinkedPreferencesRefused"))
         if case["passed"] and index == 0:
             # Make the generated cache absent while retaining all settings.
             # Keep the old cache as evidence instead of deleting test files.
@@ -196,7 +211,7 @@ def main():
                     env=environment, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                     timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
             case["cacheRebuiltWithSettings"] = rebuilt.returncode == 0 and \
-                bool(list((directory / "cache/plugins/legacy_mme").glob("*/*.dll"))) and \
+                bool(cached_modules(directory, "MMEffect.dll", MME_CACHE)) and \
                 stable[0].read_bytes().count(b"wide=retained") > preferences_before.count(b"wide=retained") and \
                 not any((directory / "data").rglob("*.dll"))
             case["passed"] &= case["cacheRebuiltWithSettings"]

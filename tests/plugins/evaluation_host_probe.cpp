@@ -4,13 +4,7 @@
 #pragma comment(linker, "/EXPORT:MMSPluginGetApi")
 namespace {
 MmsEvaluationApiV1 api{};
-MmsEvaluationApiV1 api11{};
-MmsEvaluationApiV1 api12{};
-MmsEvaluationApiV1 api13{};
-MmsEvaluationApiV1 api14{};
-MmsEvaluationApiV1 api15{};
-MmsEvaluationApiV1 api16{};
-MmsEvaluationApiV1 api17{};
+static_assert(sizeof(MmsEvaluationApiV1) == 848);
 mms::sdk::EvaluationServices sdkServices;
 mms::sdk::EvaluationMeshServices sdkMeshServices;
 mms::sdk::EvaluationMaterialServices sdkMaterialServices;
@@ -20,71 +14,28 @@ MmsResult MMS_CALL Create(const MmsHostV1* host, const MmsCreateInfoV1*, void** 
     constexpr char service[] = "mms.scene.evaluate";
     const auto status = host->queryService(host->context, {service, sizeof(service)-1}, 1, 0, sizeof(api), &api);
     if (status != MMS_OK) return status;
-    const auto extended = host->queryService(host->context, {service, sizeof(service)-1}, 1, 1, sizeof(api11), &api11);
-    if (extended != MMS_OK) return extended;
-    const auto display = host->queryService(host->context, {service, sizeof(service)-1}, 1, 2, sizeof(api12), &api12);
-    if (display != MMS_OK) return display;
-    const auto parent = host->queryService(host->context, {service, sizeof(service)-1}, 1, 3, sizeof(api13), &api13);
-    if (parent != MMS_OK) return parent;
-    const auto scene = host->queryService(host->context, {service, sizeof(service)-1}, 1, 4, sizeof(api14), &api14);
-    if (scene != MMS_OK) return scene;
-    const auto mesh = host->queryService(host->context, {service, sizeof(service)-1}, 1, 5, sizeof(api15), &api15);
-    if (mesh != MMS_OK) return mesh;
-    // Optional for the older host checks; the 1.6 host fixture requires it
-    // explicitly in its manifest and verifies the returned table below.
-    if (host->queryService(host->context, {service, sizeof(service)-1}, 1, 6, sizeof(api16), &api16) != MMS_OK) api16 = {};
-    if (host->queryService(host->context, {service, sizeof(service)-1}, 1, 7, sizeof(api17), &api17) != MMS_OK) api17 = {};
+    if (api.h.size != sizeof(api) || api.h.major != 1 || api.h.minor != 0 || !api.context ||
+        !api.sampleCapabilities || !api.requestSamples || !api.querySamples || !api.readSample ||
+        !api.cancelSamples || !api.releaseSamples) return MMS_E_VERSION;
     const auto sdk = mms::sdk::EvaluationServices::Query(*host, sdkServices);
     if (sdk != MMS_OK) return sdk;
     const auto meshSdk = mms::sdk::EvaluationMeshServices::Query(*host, sdkMeshServices);
     if (meshSdk != MMS_OK) return meshSdk;
-    if (api16.context) {
-        const auto materialSdk = mms::sdk::EvaluationMaterialServices::Query(*host, sdkMaterialServices);
-        if (materialSdk != MMS_OK) return materialSdk;
-    }
-    if (api17.context) {
-        const auto referenceSdk = mms::sdk::EvaluationReferenceServices::Query(*host, sdkReferenceServices);
-        if (referenceSdk != MMS_OK) return referenceSdk;
-    }
-    if (sdk == MMS_OK) *out = &api;
-    return sdk;
+    const auto materialSdk = mms::sdk::EvaluationMaterialServices::Query(*host, sdkMaterialServices);
+    if (materialSdk != MMS_OK) return materialSdk;
+    const auto referenceSdk = mms::sdk::EvaluationReferenceServices::Query(*host, sdkReferenceServices);
+    if (referenceSdk != MMS_OK) return referenceSdk;
+    *out = &api;
+    return MMS_OK;
 }
 MmsResult MMS_CALL Start(void*) { return MMS_OK; }
 void MMS_CALL Event(void*, const MmsEventV1*) {}
 MmsResult MMS_CALL Stop(void*) { return MMS_OK; }
-void MMS_CALL Destroy(void*) { api = {}; api11 = {}; api12 = {}; api13 = {}; api14 = {}; api15 = {}; api16 = {}; api17 = {}; sdkServices = {}; sdkMeshServices = {}; sdkMaterialServices = {}; sdkReferenceServices = {}; }
+void MMS_CALL Destroy(void*) { api = {}; sdkServices = {}; sdkMeshServices = {}; sdkMaterialServices = {}; sdkReferenceServices = {}; }
 }
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi(MmsEvaluationApiV1* out) {
     if (!out || !api.context) return MMS_E_NOT_READY;
     *out = api; return MMS_OK;
-}
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi11(MmsEvaluationApiV1* out) {
-    if (!out || !api11.context) return MMS_E_NOT_READY;
-    *out = api11; return MMS_OK;
-}
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi12(MmsEvaluationApiV1* out) {
-    if (!out || !api12.context) return MMS_E_NOT_READY;
-    *out = api12; return MMS_OK;
-}
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi13(MmsEvaluationApiV1* out) {
-    if (!out || !api13.context) return MMS_E_NOT_READY;
-    *out = api13; return MMS_OK;
-}
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi14(MmsEvaluationApiV1* out) {
-    if (!out || !api14.context) return MMS_E_NOT_READY;
-    *out = api14; return MMS_OK;
-}
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi15(MmsEvaluationApiV1* out) {
-    if (!out || !api15.context) return MMS_E_NOT_READY;
-    *out = api15; return MMS_OK;
-}
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi16(MmsEvaluationApiV1* out) {
-    if (!out || !api16.context) return MMS_E_NOT_READY;
-    *out = api16; return MMS_OK;
-}
-extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostGetApi17(MmsEvaluationApiV1* out) {
-    if (!out || !api17.context) return MMS_E_NOT_READY;
-    *out = api17; return MMS_OK;
 }
 // Values are copied before release; the test fixture may retain the output.
 extern "C" __declspec(dllexport) MmsResult MMS_CALL MmsEvaluationHostSdkReferences(

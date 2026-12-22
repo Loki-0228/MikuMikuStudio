@@ -29,7 +29,7 @@ MMDApp* app=nullptr;
 IDirect3DDevice9* device=nullptr;
 bool armed=false, failPresent=false;
 unsigned presents=0, repaintPresents=0;
-using Present=HRESULT(WINAPI*)(IDirect3DDevice9*,const RECT*,const RECT*,HWND,const RGNDATA*);
+using Present=HRESULT(WINAPI*)(IDirect3DSwapChain9*,const RECT*,const RECT*,HWND,const RGNDATA*,DWORD);
 Present originalPresent=nullptr;
 decltype(&ShowWindow) originalShow=nullptr;
 decltype(&IsWindowVisible) originalVisible=nullptr;
@@ -65,13 +65,15 @@ HWND WINAPI Foreground() {return armed?nullptr:originalForeground();}
 HWND WINAPI Focus() {return armed?nullptr:originalFocus();}
 int WINAPI UnexpectedA(HWND,LPCSTR text,LPCSTR,UINT) {std::fprintf(stderr,"FAIL unexpected dialog: %s\n",text);std::exit(2);}
 int WINAPI UnexpectedW(HWND,LPCWSTR text,LPCWSTR,UINT) {std::fwprintf(stderr,L"FAIL unexpected dialog: %ls\n",text);std::exit(2);}
-HRESULT WINAPI OnPresent(IDirect3DDevice9* current,const RECT* source,const RECT* target,HWND window,const RGNDATA* dirty) {
-    if(armed && current==device) {
+HRESULT WINAPI OnPresent(IDirect3DSwapChain9* chain,const RECT* source,const RECT* target,
+                         HWND window,const RGNDATA* dirty,DWORD flags) {
+    if(armed && window==app->MainWindow()) {
         ++presents;
         if(updates::RepaintOnly())++repaintPresents;
-        if(failPresent)return D3DERR_INVALIDCALL;
+        // INVALIDCALL asks the renderer to retry through a fallback entry.
+        if(failPresent)return E_FAIL;
     }
-    return originalPresent(current,source,target,window,dirty);
+    return originalPresent(chain,source,target,window,dirty,flags);
 }
 void MMS_CALL Noop(void*) {}
 void Pump() {MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}}
@@ -144,8 +146,13 @@ int wmain(int argc,wchar_t** argv) {
         Check(setProbe && getCounts,"test-only cumulative callback counters available");
         device=app->Renderer()->device;
         Check(app->Renderer()->presentParameters.Windowed!=FALSE,"windowed DX9 device only");
-        auto** vtable=*reinterpret_cast<void***>(device);
-        Hook(reinterpret_cast<Present>(vtable[17]),&OnPresent,&originalPresent);
+        // The editor presents the cropped viewport through a swap chain,
+        // including a separate copy chain for DISCARD backbuffers.
+        IDirect3DSwapChain9* swap=nullptr;
+        Check(SUCCEEDED(device->GetSwapChain(0,&swap)) && swap,"find the real DX9 swap-chain Present");
+        const auto present=reinterpret_cast<Present>((*reinterpret_cast<void***>(swap))[3]);
+        swap->Release();
+        Hook(present,&OnPresent,&originalPresent);
         armed=true;
         ResetProbe();Frame(1);
         Check(presents==1 && repaintPresents==0,"normal driver made one actual DX9 Present");

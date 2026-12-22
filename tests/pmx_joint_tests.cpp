@@ -24,27 +24,35 @@ template<class T>void Put(Bytes& b,T v){const auto* p=reinterpret_cast<const uns
 void Text(Bytes& b,const wchar_t* value){const auto n=unsigned(wcslen(value)*2);Put(b,n);const auto* p=reinterpret_cast<const unsigned char*>(value);b.insert(b.end(),p,p+n);}
 void Index(Bytes& b,int value,int width){if(width==1)Put(b,static_cast<signed char>(value));else if(width==2)Put(b,static_cast<short>(value));else Put(b,value);}
 struct Link { int a,b; };
-Bytes Model(int width,int bodies,const std::vector<Link>& links,bool badShape=false,bool truncated=false){
+enum class Fixture { Normal, BadShape, Truncated, Unbound };
+Bytes Model(int width,int bodies,const std::vector<Link>& links,Fixture fixture=Fixture::Normal){
     Bytes b{'P','M','X',' '};Put(b,2.f);
     for(unsigned char v:{8,0,0,1,1,1,1,1})Put(b,v);Put(b,static_cast<unsigned char>(width));
     Text(b,L"joint regression");Text(b,L"joint regression");Text(b,L"");Text(b,L"");
     for(int i=0;i<4;++i)Put(b,0u); // vertices, indices, textures, materials
-    Put(b,1u);Text(b,L"root");Text(b,L"root");
-    for(int i=0;i<3;++i)Put(b,0.f);
-    Index(b,-1,1);Put(b,0u);Put(b,static_cast<unsigned short>(0));
-    for(int i=0;i<3;++i)Put(b,0.f);
+    const bool unbound=fixture==Fixture::Unbound;
+    Put(b,unbound?2u:1u);
+    const auto bone=[&](const wchar_t* name,float y,int parent) {
+        Text(b,name);Text(b,name);
+        Put(b,0.f);Put(b,y);Put(b,0.f);
+        Index(b,parent,1);Put(b,0u);Put(b,static_cast<unsigned short>(0));
+        for(int i=0;i<3;++i)Put(b,0.f);
+    };
+    bone(L"root",unbound?4.f:0.f,-1);
+    if(unbound)bone(L"センター",7.f,0);
     Put(b,0u);Put(b,0u); // morphs, display frames
     Put(b,static_cast<unsigned>(bodies));
     for(int i=0;i<bodies;++i){
-        Text(b,L"body");Text(b,L"body");Index(b,0,1);
+        Text(b,L"body");Text(b,L"body");Index(b,unbound?(i==0?1:-1):0,1);
         Put(b,static_cast<unsigned char>(0));Put(b,static_cast<unsigned short>(i == 0 ? 0x8000 : 0x7fff));
-        Put(b,static_cast<unsigned char>(badShape && i==0 ? 255 : 0));
+        Put(b,static_cast<unsigned char>(fixture==Fixture::BadShape && i==0 ? 255 : 0));
         for(int c=0;c<3;++c)Put(b,1.f);
         for(int c=0;c<3;++c)Put(b,c==0?float(i):0.f);
         for(int c=0;c<3;++c)Put(b,0.f);
         for(float v:{1.f,.5f,.5f,0.f,.5f})Put(b,v);
         Put(b,static_cast<unsigned char>(1));
     }
+    const bool truncated=fixture==Fixture::Truncated;
     Put(b,truncated?3u:static_cast<unsigned>(links.size()));
     if(truncated){Text(b,L"broken");Put(b,1u);return b;}
     for(auto link:links){
@@ -98,7 +106,33 @@ LRESULT CALLBACK InspectDialog(int code,WPARAM wp,LPARAM lp){
     }
     return CallNextHookEx(nullptr,code,wp,lp);
 }
+void UnboundJoint() {
+    World w;
+    auto model=Load(w,Model(1,2,{{0,1}},Fixture::Unbound));
+    auto* joint=w.world.getNumConstraints()==1
+        ? dynamic_cast<btGeneric6DofConstraint*>(w.world.getConstraint(0)) : nullptr;
+    Check(joint && model->centerBone==1 && model->boneCount==2,"load PMX joint with distinct root and center bones");
+    if(joint && model->boneCount==2) {
+        const auto aligned=[&](const btTransform& pose) {
+            const auto& a=joint->getRigidBodyA().getWorldTransform();
+            const auto& b=joint->getRigidBodyB().getWorldTransform();
+            return (a*joint->getFrameOffsetA()).getOrigin().distance(pose.getOrigin())<1.e-5f &&
+                   (b*joint->getFrameOffsetB()).getOrigin().distance(pose.getOrigin())<1.e-5f &&
+                   b.getOrigin().distance(pose*btVector3(1,0,0))<1.e-5f;
+        };
+        Check(aligned(btTransform::getIdentity()),"unbound PMX joint uses model coordinates on load");
+        Check(btFabs(model->jointTable[0].radiusBound-1.f)<1.e-5f,"PMX joint radius excludes root offset");
+        const btTransform moved(btQuaternion(btVector3(0,0,1),.65f),btVector3(3,2,-1));
+        for(const auto& pose:{btTransform::getIdentity(),moved}) {
+            pose.getOpenGLMatrix(model->boneTable[1].matInit);
+            ModelDynamicReseat(reinterpret_cast<unsigned char*>(model.get()));
+            Check(aligned(pose),"PMX reseat applies center deformation without adding its rest position");
+        }
+    }
+    Dispose(model);
+}
 void IndexWidths(){
+    UnboundJoint();
     for(int width:{1,2,4}){
         World w;auto other=Load(w,Model(width,2,{{0,1}}));
         for (unsigned i = 0; i < other->rigidCount; ++i) {
@@ -134,7 +168,7 @@ void IndexWidths(){
         Check(empty->jointCount==2,"read joints even with zero rigid bodies");
         if(empty->jointCount==2)Check(empty->jointTable[0].constraint==-1 && empty->jointTable[1].constraint==-1,"zero-body joints remain disabled");
         Dispose(empty);Check(w.world.getNumConstraints()==1,"zero-body disposal preserves other model");
-        auto broken=Load(w,Model(width,2,{},false,true),0,nullptr,false);Dispose(broken);
+        auto broken=Load(w,Model(width,2,{},Fixture::Truncated),0,nullptr,false);Dispose(broken);
         Check(w.world.getNumConstraints()==1,"partial joint table cannot delete constraint zero");
         Dispose(other);Check(w.world.getNumConstraints()==0 && w.world.getNumCollisionObjects()==0,"all resources released");
     }
@@ -153,7 +187,7 @@ void Languages(){
         Check(dialogs==count+1,"show one summary warning even when showInfo is false");Dispose(shown);
     }
     DestroyWindow(owner);Dispose(model);
-    auto missingBody=Load(w,Model(4,2,{{0,1}},true));
+    auto missingBody=Load(w,Model(4,2,{{0,1}},Fixture::BadShape));
     Check(missingBody->jointTable[0].constraint==-1,"unsupported rigid shape cannot pass a null body to Bullet");
     Check(MissingJointBodies(*missingBody,missingBody->jointTable[0])==1,"report rigid A when body creation failed");Dispose(missingBody);
 }

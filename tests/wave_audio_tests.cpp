@@ -106,6 +106,58 @@ void Open(MMDApp* app, const fs::path& path) {
     wcscpy_s(app->EnvFileName(), 256, path.c_str());
     LoadSceneFile();
 }
+void AudioRoundTrip(MMDApp* app, const fs::path& directory, const fs::path& source) {
+    Check(fs::is_regular_file(source), "external audio fixture exists");
+    const auto project = directory / L"audio-source.pmm";
+    // Exercise PMM restore independently of the import transaction.
+    wcscpy_s(app->WavePath(), 256, source.c_str());
+    app->WaveEnabled() = 1;
+    Save(app, project);
+    ResetAppState(app);
+    Open(app, project);
+    Loaded(app);
+    const auto bytes = app->Audio()->dataSize;
+    const auto columns = app->Audio()->waveformColumns;
+    const auto checkSource = [&] {
+        Check(app->WavePath() == source.native() && media::AudioSource(app->Audio()) == source.native(),
+              "project retains the external audio path");
+        Check(bytes > 0 && app->Audio()->dataSize == bytes && app->Audio()->waveformColumns == columns,
+              "decoded audio and waveform lengths agree");
+    };
+    checkSource();
+    ResetAppState(app);
+    // The PMM's directory, not the executable's working directory, owns
+    // a relative audio reference.
+    const auto relative = source.lexically_relative(directory);
+    if (!relative.empty()) {
+        const auto relativeProject = directory / L"relative-source.pmm";
+        wcscpy_s(app->WavePath(), 256, relative.c_str());
+        app->WaveEnabled() = 1;
+        Save(app, relativeProject);
+        ResetAppState(app);
+        Open(app, relativeProject);
+        Loaded(app);
+        checkSource();
+        ResetAppState(app);
+    }
+    menuPath = source.c_str();
+    CmdOpenWave(app);
+    menuPath = nullptr;
+    Loaded(app);
+    checkSource();
+    const auto saved = directory / L"audio-import.pmm";
+    Save(app, saved);
+    ResetAppState(app);
+    Open(app, saved);
+    Loaded(app);
+    checkSource();
+    ResetAppState(app);
+    Drop(source);
+    Loaded(app);
+    checkSource();
+    ResetAppState(app);
+    Empty(app);
+}
 void WideWave(const fs::path& path,unsigned tag,unsigned bits,bool extensible) {
     std::ofstream out(path,std::ios::binary);const auto align=2*(bits/8),count=8000*align,fmt=extensible?40u:16u;
     const auto u16=[&](std::uint16_t value){out.write(reinterpret_cast<const char*>(&value),2);};
@@ -131,7 +183,9 @@ void WidePmmRoundTrips(MMDApp* app,const fs::path& directory) {
 }
 }
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 2 && argc != 3) return 2;
+    const bool roundTrip = argc == 4 && std::wcscmp(argv[2], L"--round-trip") == 0;
+    if (argc != 2 && argc != 3 && !roundTrip) return 2;
+    const auto source = roundTrip ? fs::absolute(argv[3]).lexically_normal() : fs::path{};
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 3 && std::wcscmp(argv[2], L"--stop-race") == 0) {
         CompletionRace race;
@@ -180,6 +234,15 @@ int wmain(int argc, wchar_t** argv) {
     Check(InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE), "hidden application startup");
     Empty(app);
     Check(creates == 0, "startup makes no DirectSound calls");
+    if (roundTrip) {
+        AudioRoundTrip(app, directory, source);
+        ShutdownCleanup(app);
+        delete app;
+        g_Block = nullptr;
+        MH_Uninitialize();
+        std::puts("PASS audio menu, drop, PMM restore and import round trip");
+        return 0;
+    }
     WaveRestartAt(app->Audio(), 0.0);
     CmdOpenWave(app);
     Empty(app);

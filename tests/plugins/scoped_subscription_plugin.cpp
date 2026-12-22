@@ -3,6 +3,7 @@
 #include <mms/cpp/data_refresh.hpp>
 #include <mms/edit.h>
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -16,7 +17,7 @@ struct Plugin;
 struct Context{Plugin* owner=nullptr;uint32_t index=0;};
 struct Plugin {
     MmsHostV1 host{};MmsUiApiV1 ui{};MmsUiRefreshDependencyApiV1 dependencies{};
-    MmsUiRefreshSubscriptionApiV1 legacy{};MmsUiRefreshSubscriptionApiV1 subscriptions{};
+    MmsUiRefreshSubscriptionApiV1 basic{};MmsUiRefreshSubscriptionApiV1 subscriptions{};
     RefreshServices refresh;DataServices data;std::array<DataSource,2> sources;std::array<DataBinding,4> bindings;
     std::array<Context,4> contexts;ScopedSubscriptionProbeState state{};std::string id;
     std::thread::id thread;bool begun=false,probing=false;
@@ -97,15 +98,20 @@ MmsResult MMS_CALL Create(const MmsHostV1* host,const MmsCreateInfoV1* info,void
         auto result=host->queryService(host->context,Text("mms.ui"),1,0,sizeof(p->ui),&p->ui);if(result)return result;
         if((result=RefreshServices::Query(*host,p->refresh)))return result;if((result=DataServices::Query(*host,p->data)))return result;
         if((result=host->queryService(host->context,Text("mms.ui.refresh.dependencies"),1,0,sizeof(p->dependencies),&p->dependencies)))return result;
-        if((result=host->queryService(host->context,Text("mms.ui.refresh.subscribe"),1,0,sizeof(p->legacy),&p->legacy)))return result;
+        // The basic and scoped readers must see the same 1.0 capabilities and subscription.
+        if((result=host->queryService(host->context,Text("mms.ui.refresh.subscribe"),1,0,sizeof(p->basic),&p->basic)))return result;
         if((result=host->queryService(host->context,Text("mms.ui.refresh.subscribe"),1,0,sizeof(p->subscriptions),&p->subscriptions)))return result;
-        s.legacySize=p->legacy.h.size;s.legacyMinor=p->legacy.h.minor;s.newSize=p->subscriptions.h.size;s.newMinor=p->subscriptions.h.minor;
+        if(p->basic.h.major!=1||p->subscriptions.h.major!=1)return MMS_E_VERSION;
+        s.legacySize=p->basic.h.size;s.legacyMinor=p->basic.h.minor;s.newSize=p->subscriptions.h.size;s.newMinor=p->subscriptions.h.minor;
         s.legacyCaps.h=Header<MmsUiRefreshSubscriptionCapabilitiesV1>();s.capabilities.h=Header<MmsUiRefreshSubscriptionCapabilitiesV1>();
-        if((result=p->legacy.getCapabilities(p->legacy.context,&s.legacyCaps)))return result;
+        if((result=p->basic.getCapabilities(p->basic.context,&s.legacyCaps)))return result;
         if((result=p->subscriptions.getCapabilities(p->subscriptions.context,&s.capabilities)))return result;
         MmsUiRefreshSubscriptionApiV1 unchanged{};std::memset(&unchanged,0x5a,sizeof(unchanged));const auto before=unchanged;
-        s.truncatedQuery=host->queryService(host->context,Text("mms.ui.refresh.subscribe"),1,0,sizeof(p->legacy),&unchanged);
-        s.negotiationPreserved=!std::memcmp(&before,&unchanged,sizeof(unchanged));
+        s.truncatedQuery=host->queryService(host->context,Text("mms.ui.refresh.subscribe"),1,0,
+            offsetof(MmsUiRefreshSubscriptionApiV1,subscribeScoped),&unchanged);
+        const bool shortPreserved=!std::memcmp(&before,&unchanged,sizeof(unchanged));
+        const auto unsupported=host->queryService(host->context,Text("mms.ui.refresh.subscribe"),1,1,sizeof(unchanged),&unchanged);
+        s.negotiationPreserved=shortPreserved&&unsupported==MMS_E_VERSION&&!std::memcmp(&before,&unchanged,sizeof(unchanged));
         MmsEditApiV1 edit{};s.editQuery=host->queryService(host->context,Text("mms.edit"),1,0,sizeof(edit),&edit);
         for(unsigned i=0;i<4;++i)p->contexts[i]={p.get(),i};current=p.get();*out=p.release();return MMS_OK;
     });
@@ -172,7 +178,7 @@ extern "C" MmsResult MMS_CALL ScopedProbeQuery(ScopedSubscriptionProbeState* out
         auto* p=current;if(!p)return MMS_E_NOT_READY;if(!Ui(*p))return MMS_E_THREAD;if(!out||out->size!=sizeof(*out))return MMS_E_ARGUMENT;
         auto state=p->state;state.subscriptionState={};state.subscriptionState.h=Header<MmsUiRefreshScopedSubscriptionStateV1>();
         state.query=p->subscriptions.queryScoped(p->subscriptions.context,state.subscription,&state.subscriptionState);
-        state.legacyState={};state.legacyState.h=Header<MmsUiRefreshSubscriptionStateV1>();state.legacyQuery=p->legacy.query(p->legacy.context,state.subscription,&state.legacyState);
+        state.legacyState={};state.legacyState.h=Header<MmsUiRefreshSubscriptionStateV1>();state.legacyQuery=p->basic.query(p->basic.context,state.subscription,&state.legacyState);
         for(unsigned i=0;i<4;++i)state.displayValues[i]=Display(*p,i,state.displayRevisions[i]);*out=state;return MMS_OK;
     });
 }

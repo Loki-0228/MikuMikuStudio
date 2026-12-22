@@ -214,6 +214,19 @@ void ResetApp(MMDApp& app) {
 
 HWND Control(HWND parent, int id) { return GetDlgItem(parent, id); }
 
+// Other tests can open the same window class concurrently. Sampling messages
+// carry pointers, so send them only to this host's own editor on this thread.
+HWND OwnedCurveEditor(HWND owner) {
+    struct Search { HWND owner, editor; } search{owner, nullptr};
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM param) -> BOOL {
+        auto& target = *reinterpret_cast<Search*>(param);
+        if (!ce::OwnsWindow(target.owner, window)) return TRUE;
+        target.editor = window;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&search));
+    return search.editor;
+}
+
 RECT ControlRect(HWND parent, int id) {
     RECT rect{};
     GetWindowRect(Control(parent, id), &rect);
@@ -738,12 +751,13 @@ void LaneSelection() {
 // ---------------------------------------------------------------------------
 
 
-struct WheelNotifications { int changes[4]{}; int escaped = 0; };
+struct WheelNotifications { int changes[4]{}; int panelChanges = 0; int escaped = 0; };
 
 LRESULT CALLBACK ObserveMorphWheel(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
                                   UINT_PTR id, DWORD_PTR data) {
     auto& state = *reinterpret_cast<WheelNotifications*>(data);
     if (message == WM_COMMAND && HIWORD(wp) == CBN_SELCHANGE) {
+        ++state.panelChanges;
         for (int lane = 0; lane < 4; ++lane)
             if (LOWORD(wp) == kLanes[lane].combo) ++state.changes[lane];
     }
@@ -753,7 +767,7 @@ LRESULT CALLBACK ObserveMorphWheel(HWND hwnd, UINT message, WPARAM wp, LPARAM lp
 }
 
 void LauncherWheel() {
-    INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&common);
     auto app = std::make_unique<MMDApp>(); ResetApp(*app);
     HWND parent = CreateWindowExW(0, L"STATIC", L"hidden morph wheel test", WS_OVERLAPPEDWINDOW,
@@ -762,7 +776,28 @@ void LauncherWheel() {
     app->Hwnd() = parent; app->state.optflag[5] = 1;
     WheelNotifications observed;
     SetWindowSubclass(parent, ObserveMorphWheel, 1, reinterpret_cast<DWORD_PTR>(&observed));
+#if !MMD_ORIGINAL_PROFILE
+    using namespace mikumikustudio::panel;
+    constexpr int selectors[]{kInterpCurveCombo,kRegisterScopeCombo,kMainComboModel,kIkChainCombo,
+                              kMainComboNormal,kBoneRegisterCombo,kAccessoryCombo,kMainComboGround,kAttachBoneCombo};
+    const auto makeSelector = [&](int id) {
+        const auto index = std::find(std::begin(selectors),std::end(selectors),id) - std::begin(selectors);
+        const HWND combo = MakeControl(parent, L"COMBOBOX", WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                       id, 450, 50 + int(index)*35, 128, 160);
+        // Rebuilding the interpolation selector populates its channel list.
+        if (!SendMessageW(combo, CB_GETCOUNT, 0, 0))
+            for (auto name : {L"first", L"middle", L"last"})
+                SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+        return combo;
+    };
+    for (const auto id : selectors) makeSelector(id);
+#endif
     CreateLaneControls(parent); ch::CreateControls(app.get(), parent);
+#if !MMD_ORIGINAL_PROFILE
+    const auto& rebuilt = kLanes[3];
+    DestroyWindow(Control(parent, rebuilt.combo));
+    MakeControl(parent, L"COMBOBOX", CBS_DROPDOWNLIST, rebuilt.combo, rebuilt.comboX, rebuilt.comboY, 92, 500);
+#endif
     for (int lane = 0; lane < 4; ++lane) {
         HWND combo = Control(parent, kLanes[lane].combo);
         HWND button = Control(parent, ch::kMorphCurveLane[lane]);
@@ -778,6 +813,104 @@ void LauncherWheel() {
         LPARAM point = MAKELPARAM(static_cast<short>(rect.left + 10), static_cast<short>(rect.top + 10));
         auto wheel = [&](HWND target, int delta) { SendMessageW(target, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta)), point); };
         const HWND focus = GetFocus();
+#if !MMD_ORIGINAL_PROFILE
+        const auto slider = MakeControl(parent, TRACKBAR_CLASSW, WS_VISIBLE | TBS_HORZ, kLanes[lane].combo + 1,
+                                        50 + lane * 100, 80, 90, 22);
+        RECT selector{};
+        GetWindowRect(combo, &selector);
+        // A range bar drawn in a tool window has no native slider class.
+        const HWND tool = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
+            rect.left, rect.top, 32, 32, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+        const HWND surface = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            0, 0, 32, 32, tool, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Check(surface && SetWindowPos(tool, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_SHOWWINDOW |
+              SWP_NOMOVE | SWP_NOSIZE) && WindowFromPoint({rect.left+10, rect.top+10}) == surface,
+              "a tool surface covers the launcher while the main window retains focus");
+        for (const HWND target : {parent, combo}) {
+            wheel(target, -WHEEL_DELTA);
+            Check(SendMessageW(combo, CB_GETCURSEL, 0, 0) == 1 && !observed.changes[lane] && GetFocus() == focus,
+                  "wheel over an owned surface cannot switch the underlying expression");
+        }
+        SetCapture(surface);
+        SendMessageW(combo, WM_MOUSEWHEEL, MAKEWPARAM(MK_LBUTTON, WORD(-WHEEL_DELTA)),
+                     MAKELPARAM(selector.left+10, selector.top+10));
+        Check(GetCapture() == surface && SendMessageW(combo, CB_GETCURSEL, 0, 0) == 1 && !observed.changes[lane],
+              "a range drag keeps its wheel protection outside the tool window");
+        ReleaseCapture();
+        DestroyWindow(tool);
+        const auto bar = MakeControl(parent, WC_SCROLLBARW, WS_VISIBLE | (lane % 2 ? SBS_VERT : SBS_HORZ),
+                                     10000 + lane, 50 + lane * 100, 120, 90, 22);
+        // Native thumbs capture directly, custom sliders through the host.
+        for (const HWND capture : {slider, parent, bar}) {
+            SetCapture(capture);
+            for (const HWND target : {button, parent, combo}) {
+                const auto where = target == combo ? MAKELPARAM(selector.left + 10, selector.top + 10) : point;
+                SendMessageW(target, WM_MOUSEWHEEL, MAKEWPARAM(MK_LBUTTON, WORD(-WHEEL_DELTA)), where);
+                Check(capture && GetCapture() == capture && SendMessageW(combo, CB_GETCURSEL, 0, 0) == 1 &&
+                      observed.changes[lane] == 0 && GetFocus() == focus,
+                      "direct and forwarded wheel messages cannot switch expressions during a captured drag");
+            }
+            ReleaseCapture();
+        }
+        RECT barRect{};
+        Check(GetWindowRect(bar, &barRect), "locate the timeline scrollbar");
+        SendMessageW(combo, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-WHEEL_DELTA)),
+                     MAKELPARAM(barRect.left + 5, barRect.top + 5));
+        Check(SendMessageW(combo, CB_GETCURSEL, 0, 0) == 1 && !observed.changes[lane],
+              "hovering a scrollbar cannot change the focused expression");
+        DestroyWindow(bar);
+        RECT track{};
+        GetWindowRect(slider, &track);
+        const LPARAM overTrack = MAKELPARAM((track.left + track.right) / 2, (track.top + track.bottom) / 2);
+        for (const UINT message : {WM_MOUSEHWHEEL, WM_MOUSEWHEEL}) {
+            SendMessageW(combo, message, MAKEWPARAM(0, WORD(-WHEEL_DELTA)), overTrack);
+            Check(SendMessageW(combo, CB_GETCURSEL, 0, 0) == 1 && observed.changes[lane] == 0 &&
+                  GetFocus() == focus, "selector wheel over a slider cannot rebind its value after release");
+        }
+        if (lane == 0) {
+            for (const auto id : selectors) {
+                for (bool recreate : {false, true}) {
+                    auto panelCombo = GetDlgItem(parent, id);
+                    if (recreate) {
+                        DestroyWindow(panelCombo);
+                        panelCombo = makeSelector(id);
+                    }
+                    RECT bounds{};
+                    SetFocus(panelCombo);
+                    Check(panelCombo && GetFocus() == panelCombo && GetWindowRect(panelCombo, &bounds),
+                          "focused panel selector has a screen rectangle");
+                    Check(SendMessageW(panelCombo, CB_GETCOUNT, 0, 0) >= 3,
+                          "panel selector has enough choices for the wheel to change its value");
+                    const auto overCombo = MAKELPARAM(bounds.left + 10, bounds.top + 10);
+                    const auto selectMiddle = [&] {
+                        SendMessageW(panelCombo, CB_SETCURSEL, 1, 0);
+                        observed.panelChanges = 0;
+                    };
+                    const auto unchanged = [&] {
+                        return GetFocus() == panelCombo && !observed.panelChanges &&
+                               SendMessageW(panelCombo, CB_GETCURSEL, 0, 0) == 1;
+                    };
+                    selectMiddle();
+                    for (UINT message : {WM_MOUSEWHEEL, WM_MOUSEHWHEEL}) {
+                        SendMessageW(panelCombo, message, MAKEWPARAM(0, WORD(-WHEEL_DELTA)), overTrack);
+                        Check(unchanged(), "focused panel selector ignores wheel over slider");
+                    }
+                    for (const HWND capture : {slider, parent}) {
+                        selectMiddle();
+                        SetCapture(capture);
+                        SendMessageW(panelCombo, WM_MOUSEWHEEL, MAKEWPARAM(MK_LBUTTON, WORD(-WHEEL_DELTA)), overCombo);
+                        Check(GetCapture() == capture && unchanged(), "focused panel selector ignores wheel during drag");
+                        ReleaseCapture();
+                    }
+                    selectMiddle();
+                    SendMessageW(panelCombo, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-WHEEL_DELTA)), overCombo);
+                    Check(SendMessageW(panelCombo, CB_GETCURSEL, 0, 0) == 2 && observed.panelChanges == 1 &&
+                          GetFocus() == panelCombo, "wheel on panel selector after release switches exactly once");
+                    SetFocus(focus);
+                }
+            }
+        }
+#endif
         wheel(button, -WHEEL_DELTA);
         Check(SendMessageW(combo, CB_GETCURSEL, 0, 0) == 2, "launcher wheel down selects the next expression");
         wheel(button, -WHEEL_DELTA);
@@ -799,6 +932,12 @@ void LauncherWheel() {
             SendMessageW(button, WM_MOUSEWHEEL, MAKEWPARAM(modifier, WORD(-WHEEL_DELTA)), point);
         Check(SendMessageW(combo, CB_GETCURSEL, 0, 0) == 0, "modified wheel input cannot recurse through the combo and parent");
         Check(observed.changes[lane] == 3, "boundaries and disabled controls emit no selection changes");
+#if !MMD_ORIGINAL_PROFILE
+        SendMessageW(combo, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-WHEEL_DELTA)),
+                     MAKELPARAM(selector.left + 10, selector.top + 10));
+        Check(SendMessageW(combo, CB_GETCURSEL, 0, 0) == 1 && observed.changes[lane] == 4,
+              "direct selector wheel switches once after capture ends");
+#endif
         Check(GetFocus() == focus, "wheel switching does not steal keyboard focus");
         for (int other = lane + 1; other < 4; ++other)
             Check(SendMessageW(Control(parent, kLanes[other].combo), CB_GETCURSEL, 0, 0) == 1,
@@ -994,7 +1133,7 @@ void CurveTransportAndLongBoneSpeed(bool testKeyDrag=false) {
     app->Hwnd()=owner;app->ModelSlot(0)=model.raw();
     HWND frameEdit=CreateWindowW(L"EDIT",L"0",WS_CHILD,0,0,80,24,owner,reinterpret_cast<HMENU>(static_cast<INT_PTR>(mikumikustudio::panel::kCurrentFrameEdit)),GetModuleHandleW(nullptr),nullptr);
     app->SceneModified()=0;ch::OpenMorph(app.get(),0,false);
-    HWND editor=FindWindowW(L"MikuMikuStudioCurveEditorWindow",nullptr);
+    HWND editor=OwnedCurveEditor(owner);
     Check(editor!=nullptr,"open real expression transport host");
     SetDlgItemTextW(editor,1024,L"10");SendMessageW(editor,WM_COMMAND,MAKEWPARAM(1025,BN_CLICKED),0);
     wchar_t text[32]{};GetWindowTextW(frameEdit,text,32);
@@ -1010,15 +1149,17 @@ void CurveTransportAndLongBoneSpeed(bool testKeyDrag=false) {
         app->SceneModified()=0;
     }
     ce::CloseOwned(owner);ch::OpenInterpolation(app.get(),false);
-    editor=FindWindowW(L"MikuMikuStudioCurveEditorWindow",nullptr);
+    editor=OwnedCurveEditor(owner);
     Check(editor!=nullptr,"open real bone transport and speed host");
+    for(int axis:{0,3,6})
+        Check(SendMessageW(editor,WM_APP+303,axis,0)==2,"bone graph contains both native endpoints");
     for(double frame:{25000.0,50000.0,75000.0}){
         double values[3]={frame,0,0};
         Check(SendMessageW(editor,WM_APP+396,0,reinterpret_cast<LPARAM>(values))!=0,"sample native bone position graph");
         Check(std::abs(values[2]-.001)<1e-10,"long native bone position speed remains constant");
-        SendMessageW(editor,WM_APP+396,3,reinterpret_cast<LPARAM>(values));
+        Check(SendMessageW(editor,WM_APP+396,3,reinterpret_cast<LPARAM>(values))!=0,"sample native bone rotation graph");
         Check(values[2]>.0003&&values[2]<.001,"long native quaternion rotation speed remains nonzero and finite");
-        SendMessageW(editor,WM_APP+396,6,reinterpret_cast<LPARAM>(values));
+        Check(SendMessageW(editor,WM_APP+396,6,reinterpret_cast<LPARAM>(values))!=0,"sample native bone scale graph");
         Check(values[2]>.000008&&values[2]<.000012,"long native scale speed remains nonzero and finite");
     }
     SetDlgItemTextW(editor,1024,L"50");SendMessageW(editor,WM_COMMAND,MAKEWPARAM(1025,BN_CLICKED),0);
@@ -1069,6 +1210,7 @@ void BakedMorphKeepsBoneEditing() {
         auto& display = displayKeys[0];
         unsigned char selected = 1, dirty = 0;
         bone.type = mdl::BoneType::Move;
+        bone.flags = mdl::kBoneFlagVisible | mdl::kBoneFlagRotatable | mdl::kBoneFlagMovable;
         bone.parent = bone.slotIndex = bone.tailIdx = -1;
         bone.rotQuat[3] = boneKey.rotation[3] = 1;
         for (int i : {0, 5, 10, 15}) bone.matInit[i] = bone.matWorld[i] = 1;
@@ -1085,7 +1227,7 @@ void BakedMorphKeepsBoneEditing() {
         MMDApp* previousApp = mikumikustudio::g_Block;
         mikumikustudio::g_Block = app.get();
         ch::OpenMorph(app.get(), 0, false);
-        HWND editor = FindWindowW(L"MikuMikuStudioCurveEditorWindow", nullptr);
+        HWND editor = OwnedCurveEditor(parent);
         Check(editor != nullptr, "the expression bake editor opens hidden");
         HWND canvas = GetDlgItem(editor, 1020);
         const LPARAM key = SendMessageW(editor, WM_APP + 300, 1, 0);

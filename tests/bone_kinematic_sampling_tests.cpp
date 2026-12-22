@@ -500,7 +500,17 @@ void RationalContinuousChannels() {
     BoneMotionSample exactBefore,rounded;
     CHECK(motion->PrepareKinematicChannelsAt(0,NearIntegerTime(20,-1),*display,exactBefore)==Status::Ok);
     CHECK(motion->PrepareKinematicChannels(0,20,*display,rounded)==Status::Ok);
-    CHECK(Bits(exactBefore.position,rounded.position)&&Bits(exactBefore.rotation,rounded.rotation)&&Bits(exactBefore.scale,rounded.scale));
+    CHECK(Bits(exactBefore.position,rounded.position)&&Bits(exactBefore.rotation,rounded.rotation));
+    // Free scale sets row lengths at the continuous time but preserves the
+    // native basis. The eased left interval and key 20 have different shear.
+    Model oracle; Mirror(source,oracle);
+    bone_scale::Evaluate(oracle.raw(),std::nextafter(20.,0.));
+    bc::Evaluate(oracle.raw(),20.);
+    CHECK(Bits(exactBefore.scale,bone_scale::Pose(oracle.raw(),0)));
+    bone_scale::Evaluate(oracle.raw(),20.);
+    bc::Evaluate(oracle.raw(),20.);
+    CHECK(Bits(rounded.scale,bone_scale::Pose(oracle.raw(),0)));
+    CHECK(!Bits(exactBefore.scale,rounded.scale));
     CHECK(Near(exactBefore.position[0],120)&&!exactBefore.physicsDisabled&&rounded.physicsDisabled);before.Check(source);
 }
 }

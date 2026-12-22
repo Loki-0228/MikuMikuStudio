@@ -182,7 +182,7 @@ void Equal(const std::vector<mdl::PmxVertex>& expected,
 
 void BoundedStatistics(const prep::Statistics& statistics, std::size_t count,
                        unsigned requestedWorkers, bool complete) {
-    const auto limit = count >= 131072 ? std::min(2u, requestedWorkers) : 0u;
+    const auto limit = count >= 32768 ? std::min(2u, requestedWorkers) : 0u;
     Check(statistics.workers <= limit, "reported worker count respects threshold and two-worker cap");
     Check(statistics.temporaryBytes <= kTemporaryBound,
           "reported packed batch and offset storage remains within the fixed three-batch bound");
@@ -238,7 +238,7 @@ void LayoutsAndBoundaries() {
         const auto wire = MakeWire(7, 4, width);
         CompleteCase(wire, Expected(wire), 2);
     }
-    const std::array<std::size_t, 9> counts{0,1,8191,8192,8193,131071,131072,131073,155665};
+    const std::array<std::size_t, 12> counts{0,1,8191,8192,8193,131071,131072,131073,155665,32767,32768,32769};
     for (std::size_t index = 0; index < counts.size(); ++index) {
         const auto wire = MakeWire(counts[index], static_cast<unsigned>(index % 5),
                                    std::array<unsigned,3>{1,2,4}[index % 3]);
@@ -551,7 +551,7 @@ void operator delete[](void* memory, std::size_t) noexcept { ObserveDeleteThread
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     static_assert(prep::kBatchVertices == 8192 && prep::kBatchCount == 3
-        && prep::kMinimumParallelVertices == 131072 && prep::kMaxRecordBytes == 149);
+        && prep::kMinimumParallelVertices == 32768 && prep::kMaxRecordBytes == 149);
     Run("independent-layouts-and-batch-thresholds", LayoutsAndBoundaries);
     Run("all-short-read-offsets-and-early-rejection", EveryShortReadAndEarlyRejection);
     Run("cancel-exception-and-worker-lifetime", CancellationAndExceptions);

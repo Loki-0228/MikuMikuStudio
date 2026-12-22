@@ -280,7 +280,7 @@ static std::wstring MenuText(HMENU menu, unsigned id, bool position = false) {
 }
 static void NativeResizeIdentity() {
     Fixture x; const auto revision = x.registry.Revision(), preferences = x.registry.PreferencesRevision();
-    RefreshClient client{&x.registry.Refresh(), x.owner.id}; auto refresh = x.registry.Refresh().Api(client);
+    RefreshClient client{&x.registry.Refresh(), x.owner.id, &x.owner}; auto refresh = x.registry.Refresh().Api(client);
     MmsUiRefreshTargetV1 target{}; target.h = Header<MmsUiRefreshTargetV1>();
     CHECK(refresh.getTarget(refresh.context, x.buttons[2], &target) == MMS_OK && target.ready);
     const auto original = target.target;
@@ -385,7 +385,7 @@ static void NativeGroupAndStateContent() {
         CHECK(GetMenuItemCount(menu) == 1); const auto group = GetSubMenu(menu, 0); CHECK(group && GetMenuItemCount(group) == 3);
         CHECK(MenuText(menu, 0, true) == L"Grouped commands");
         const auto id = unsigned(GetDlgCtrlID(x.controls[2]));
-        RefreshClient client{&x.registry.Refresh(), x.owner.id}; auto refresh = x.registry.Refresh().Api(client);
+        RefreshClient client{&x.registry.Refresh(), x.owner.id, &x.owner}; auto refresh = x.registry.Refresh().Api(client);
         auto content = x.registry.StateContentApi(x.owner); MmsUiRefreshTargetV1 target{}; target.h = Header<MmsUiRefreshTargetV1>();
         CHECK(refresh.getTarget(refresh.context, x.buttons[2], &target) == MMS_OK && target.ready);
         struct Context { MmsUiRefreshStateContentApiV1* api; } context{&content};
@@ -436,6 +436,24 @@ static void GroupLeafContracts() {
     CHECK(!input.menu && input.hidden.empty());
     CHECK(root.children[0].children[0].id == button.id && root.children[0].children[1].id == extra.id);
 }
+static void SequentialOverflowExtentContracts() {
+    using native_ui::Node;
+    Node root; root.id = "root"; root.hints.flow = native_ui::Flow::Row;
+    for (float& value : root.hints.padding) value = 0;
+    root.hints.gap[0] = root.hints.gap[1] = 0;
+    for (int i = 0; i < 4; ++i) {
+        Node btn; btn.id = "btn" + std::to_string(i);
+        btn.measuredMinimum = btn.measuredPreferred = {80, 24};
+        root.children.push_back(btn);
+    }
+    std::map<std::string, toolbar_overflow::Policy> policy;
+    policy[root.id] = {false, false, false, true};
+    for (int i = 0; i < 4; ++i) policy["btn" + std::to_string(i)] = {false, true, false};
+    auto arranged = toolbar_overflow::Arrange(root, policy, 120, 32);
+    CHECK(!arranged.menu && arranged.hidden.empty());
+    const auto extent = toolbar_overflow::ContentExtent(arranged.layout);
+    CHECK(extent.width >= 320.0f - 0.01f || extent.height >= 48.0f - 0.01f);
+}
 static void NativeEmptyGroupAndInput() {
     {
         Fixture x(true); const auto windows = x.controls; const auto handles = x.buttons;
@@ -485,6 +503,7 @@ static void NativeEmptyGroupAndInput() {
 }
 static void OverflowMenuChecks() {
     overflow_menu_checks::GroupLeafContracts();
+    overflow_menu_checks::SequentialOverflowExtentContracts();
     overflow_menu_checks::NativeEmptyGroupAndInput();
     overflow_menu_checks::NativeResizeIdentity();
     overflow_menu_checks::NativeMenuStateAndLifetime();

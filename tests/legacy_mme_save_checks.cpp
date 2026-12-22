@@ -25,6 +25,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "save_journal_fixture.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/project_storage.hpp"
 #endif
@@ -36,13 +37,17 @@ namespace {
 unsigned checks = 0, notifications = 0, consumed = 0, renderCalls = 0, commitFaults = 0;
 bool mockPresent = false, mockAutoSave = true, failCommit = false, freezeClock = false;
 std::vector<fs::path> pending;
-std::vector<fs::path> removed;
+struct Retirement {
+    fs::path project;
+    HANDLE pmm = INVALID_HANDLE_VALUE, emm = INVALID_HANDLE_VALUE;
+    bool pmmRemoved = false, emmRemoved = false;
+} retirement;
 DWORD uiThread = 0;
 fs::path root;
 fs::path blockedRotation, externalEffect;
 decltype(&GetModuleHandleW) realModule = nullptr;
 decltype(&CreateFileW) realCreate = nullptr;
-decltype(&DeleteFileW) realDelete = nullptr;
+decltype(&SetFileInformationByHandle) realSetInfo = nullptr;
 decltype(&GetLocalTime) realTime = nullptr;
 decltype(&_commit) realCommit = nullptr;
 decltype(&ShowWindow) realShow = nullptr;
@@ -93,13 +98,12 @@ HANDLE WINAPI Create(LPCWSTR filename, DWORD access, DWORD share, LPSECURITY_ATT
             "the notification observes a complete published real PMM, never a temporary write");
         pending.emplace_back(filename); ++notifications;
     }
-    SetLastError(error); return file;
-}
-BOOL WINAPI Delete(LPCWSTR path) {
-    const BOOL result = realDelete(path);
-    const DWORD error = GetLastError();
-    if (result && mockPresent && path) removed.emplace_back(path);
-    if (!result && path && !blockedRotation.empty() && blockedRotation == path) {
+    if ((access & DELETE) && creation == OPEN_EXISTING && filename && !retirement.project.empty()) {
+        if (retirement.project == filename) retirement.pmm = file;
+        if (Emm(retirement.project) == filename) retirement.emm = file;
+    }
+    if (file == INVALID_HANDLE_VALUE && error == ERROR_SHARING_VIOLATION && (access & DELETE) &&
+        filename && !blockedRotation.empty() && blockedRotation == filename && externalEffect.empty()) {
         const auto candidates = as::Backups(blockedRotation.parent_path());
         Check(candidates.size() == 2, "observe the newly published backup before rotation rollback");
         const auto candidate = std::find_if(candidates.begin(), candidates.end(), [](const auto& backup) {
@@ -109,7 +113,30 @@ BOOL WINAPI Delete(LPCWSTR path) {
         externalEffect = Emm(*candidate);
         Text(externalEffect, "external assignment created while the backup was writing\n");
     }
-    SetLastError(error); return result;
+    SetLastError(error); return file;
+}
+BOOL WINAPI ObserveRetirement(HANDLE file, FILE_INFO_BY_HANDLE_CLASS type, LPVOID data, DWORD size) {
+    // Schema 5 renames the entire group reversibly. Only the committed private
+    // members may be discarded, through the same handles that pinned the originals.
+    const bool pmm = file == retirement.pmm && !retirement.pmmRemoved;
+    const bool emm = file == retirement.emm && !retirement.emmRemoved;
+    const bool deleting = file != INVALID_HANDLE_VALUE && (pmm || emm) && type == FileDispositionInfo &&
+        data && size == sizeof(FILE_DISPOSITION_INFO) && static_cast<FILE_DISPOSITION_INFO*>(data)->DeleteFile;
+    if (deleting) {
+        const DWORD incoming = GetLastError();
+        const auto& original = retirement.project;
+        const auto journal = save_journal_fixture::Parse(Bytes(original.native() + L".mms-save.json"));
+        const auto id = journal.At("saveId").String();
+        const auto stage = original.parent_path() / (L".mms-retire-" + std::wstring(id.begin(), id.end()) +
+            (pmm ? L".project" : L".emm"));
+        Check(journal.At("schemaVersion").UInt() == 5 && journal.At("decision").String() == "forward" &&
+            !fs::exists(original) && !fs::exists(Emm(original)) && save_journal_fixture::MatchesHandlePath(file, stage),
+            "discard a private PMM or EMM only after committing retirement of the owned pair");
+        SetLastError(incoming);
+    }
+    const BOOL result = realSetInfo(file, type, data, size);
+    if (result && deleting) (pmm ? retirement.pmmRemoved : retirement.emmRemoved) = true;
+    return result;
 }
 void WINAPI Time(LPSYSTEMTIME time) {
     if (!freezeClock) { realTime(time); return; }
@@ -188,12 +215,6 @@ void QueueNames(const fs::path& path, unsigned before) {
         "exactly one native notification names the retained backup, including its directory and stem");
     Check(!fs::exists(Emm(path)), "enqueuing alone is not reported as completed EMM serialization");
 }
-void DeletedPairInOrder(const fs::path& path) {
-    const auto pmm = std::find(removed.begin(), removed.end(), path);
-    const auto emm = std::find(removed.begin(), removed.end(), Emm(path));
-    Check(pmm != removed.end() && emm != removed.end() && pmm < emm,
-        "rotation removes the matching EMM only after its owned PMM was successfully deleted");
-}
 } // namespace
 
 extern "C" __declspec(dllexport) void __cdecl LegacyMockConsumePmmSaves() { ConsumeMockQueue(); }
@@ -219,7 +240,7 @@ int main() {
     Hook(&MessageBoxW, &MessageW); Hook(&MessageBoxA, &MessageA); Hook(&MessageBeep, &NoBeep);
     Hook(&GetModuleHandleW, &Module, reinterpret_cast<void**>(&realModule));
     Hook(&CreateFileW, &Create, reinterpret_cast<void**>(&realCreate));
-    Hook(&DeleteFileW, &Delete, reinterpret_cast<void**>(&realDelete));
+    Hook(&SetFileInformationByHandle, &ObserveRetirement, reinterpret_cast<void**>(&realSetInfo));
     Hook(&GetLocalTime, &Time, reinterpret_cast<void**>(&realTime));
     Hook(&_commit, &Commit, reinterpret_cast<void**>(&realCommit));
     Hook(&BeginEffectObjectRegistration, &Registration, reinterpret_cast<void**>(&realRegistration));
@@ -267,9 +288,11 @@ int main() {
     consume();
     Check(pending.empty() && Bytes(Emm(first)) == "original-mock-live-assignment\n",
         "explicit mock consumption writes the corresponding EMM beside its retained PMM");
-    removed.clear(); before = notifications;
+    retirement = Retirement{first}; before = notifications;
     Check(as::BackupNow(app) == as::Result::Saved, "successful rotation queues only the new retained backup");
-    auto second = SoleBackup(settings); QueueNames(second, before); DeletedPairInOrder(first);
+    auto second = SoleBackup(settings); QueueNames(second, before);
+    Check(retirement.pmmRemoved && retirement.emmRemoved && !fs::exists(first.native() + L".mms-save.json"),
+        "rotation discards both committed members and completes the recovery journal");
     Check(!fs::exists(first) && !fs::exists(Emm(first)), "rotation removes both the old owned PMM and its same-name EMM");
 #if !MMD_ORIGINAL_PROFILE
     Check(!fs::exists(plugins::PluginSidecar(first)), "rotation also retains the existing plugin-sidecar cleanup");
@@ -281,12 +304,12 @@ int main() {
     const auto keptPmm = Bytes(second), keptEmm = Bytes(Emm(second));
     HANDLE lock = CreateFileW(second.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     Check(lock != INVALID_HANDLE_VALUE, "prevent deletion of the previous owned PMM");
-    before = notifications; removed.clear();
+    before = notifications; retirement = Retirement{second};
     Check(as::BackupNow(app) == as::Result::Full, "failed rotation rejects and removes the new candidate");
     CloseHandle(lock);
     Check(notifications == before && pending.empty() && SoleBackup(settings) == second &&
         Bytes(second) == keptPmm && Bytes(Emm(second)) == keptEmm &&
-        std::find(removed.begin(), removed.end(), Emm(second)) == removed.end(),
+        retirement.emm == INVALID_HANDLE_VALUE,
         "failed PMM deletion keeps its EMM and does not queue an abandoned candidate");
     for (bool queued : {false, true}) {
         lock = CreateFileW(second.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -305,7 +328,7 @@ int main() {
         }
         blockedRotation.clear();
         CloseHandle(lock);
-        Check(notifications == before && pending.empty() && SoleBackup(settings) == second &&
+        Check(retirement.emm == INVALID_HANDLE_VALUE && notifications == before && pending.empty() && SoleBackup(settings) == second &&
             Bytes(second) == keptPmm && Bytes(Emm(second)) == keptEmm,
             "withdraw only the new PMM and its plugin data without notifying MME");
         Check(!externalEffect.empty() && Bytes(externalEffect) == "external assignment created while the backup was writing\n",
@@ -316,6 +339,7 @@ int main() {
         Check(!fs::exists(plugins::PluginSidecar(rejected)), "withdraw the rejected backup's plugin sidecar");
 #endif
     }
+    retirement = {};
     failCommit = true; before = notifications;
     Check(as::BackupNow(app) == as::Result::Failed, "a real PMM commit failure cannot publish a backup");
     failCommit = false;

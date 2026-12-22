@@ -139,13 +139,9 @@ void FrozenIkPreference(MMDApp* app, const MmsEvaluationApiV1& api) {
 }
 void Run(MMDApp* app) {
     using Getter=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
-    const auto module=GetModuleHandleW(L"mms_evaluation_host_probe.dll");const auto getter=reinterpret_cast<Getter>(GetProcAddress(module,"MmsEvaluationHostGetApi14"));
-    MmsEvaluationApiV1 api{};Check(getter&&getter(&api)==MMS_OK,"real plugin negotiates evaluation 1.4");
-    using Getter15=MmsResult(MMS_CALL*)(MmsEvaluationApiV1*);
-    const auto getter15=reinterpret_cast<Getter15>(GetProcAddress(module,"MmsEvaluationHostGetApi15"));MmsEvaluationApiV1 meshApi{};
-    Check(getter15&&getter15(&meshApi)==MMS_OK,"real plugin negotiates evaluation 1.5 through manager");
-    Check(std::memcmp(&api.context,&meshApi.context,sizeof(api)-offsetof(MmsEvaluationApiV1,context))==0,"negotiated 1.5 retains the exact 1.4 function prefix");
-    MmsEvaluationMeshCapsV1 meshCaps{};Check(meshApi.getMeshCapabilities(meshApi.context,&meshCaps)==MMS_OK&&
+    const auto module=GetModuleHandleW(L"mms_evaluation_host_probe.dll");const auto getter=reinterpret_cast<Getter>(GetProcAddress(module,"MmsEvaluationHostGetApi"));
+    MmsEvaluationApiV1 api{};Check(getter&&getter(&api)==MMS_OK&&api.getMeshCapabilities&&api.createMeshSceneSource,"real plugin negotiates evaluation 1.0");
+    MmsEvaluationMeshCapsV1 meshCaps{};Check(api.getMeshCapabilities(api.context,&meshCaps)==MMS_OK&&
         (meshCaps.flags&(MMS_EVALUATION_MESH_TOPOLOGY|MMS_EVALUATION_MESH_CPU_VERTICES))==(MMS_EVALUATION_MESH_TOPOLOGY|MMS_EVALUATION_MESH_CPU_VERTICES)&&
         meshCaps.maxItemsPerRead>=5,"production reports real frozen mesh capabilities");
     MmsEvaluationSceneCapsV1 caps{};Check(api.getSceneCapabilities(api.context,&caps)==MMS_OK&&(caps.flags&MMS_EVALUATION_SCENE_SKELETON),"production advertises independent skeleton scene");
@@ -172,7 +168,7 @@ void Run(MMDApp* app) {
     {
         auto& vertex=mdl::Mdl(app->ModelSlot(0))->pmxVertices[0];const auto savedType=vertex.weightType;
         MmsHandle rejected=0x123456;MmsResult status=MMS_E_FAILED;
-        try {vertex.weightType=static_cast<mdl::PmxWeightType>(197);status=meshApi.createMeshSceneSource(meshApi.context,&query,&rejected);}
+        try {vertex.weightType=static_cast<mdl::PmxWeightType>(197);status=api.createMeshSceneSource(api.context,&query,&rejected);}
         catch(...) {vertex.weightType=savedType;throw;}
         vertex.weightType=savedType;
         Check(status==MMS_E_UNSUPPORTED&&rejected==0x123456,"unknown weight type is rejected without publishing a mesh source");
@@ -184,10 +180,10 @@ void Run(MMDApp* app) {
     {const Proof proof(app);Check(create(source)==MMS_OK,"capture complete public scene");proof.Verify();}
     const auto ids=Identities(app,api,source);MmsEvaluationSceneInfoV1 info{};
     Check(api.describeSceneSource(api.context,source,&info)==MMS_OK&&info.modelCount==3&&info.captureId,"describe public scene source");
-    MmsEvaluationMeshInfoV1 unsupported{};Check(meshApi.describeMesh(meshApi.context,source,0,&unsupported)==MMS_E_UNSUPPORTED,"1.4 skeleton-only source does not acquire implicit mesh capability");
+    MmsEvaluationMeshInfoV1 unsupported{};Check(api.describeMesh(api.context,source,0,&unsupported)==MMS_E_UNSUPPORTED,"skeleton-only source does not acquire implicit mesh capability");
     MmsHandle meshSource=0,meshFrame=0,meshAlias=0;
-    {const Proof proof(app);Check(meshApi.createMeshSceneSource(meshApi.context,&query,&meshSource)==MMS_OK,"capture real 1.5 mesh scene");
-        SourceGeometryMatches(app,meshApi,meshSource,ids);proof.Verify();}
+    {const Proof proof(app);Check(api.createMeshSceneSource(api.context,&query,&meshSource)==MMS_OK,"capture real mesh scene");
+        SourceGeometryMatches(app,api,meshSource,ids);proof.Verify();}
     {const Proof proof(app);
         using SdkMesh=MmsResult(MMS_CALL*)(MmsEvaluationMeshInfoV1*,uint32_t*,MmsEvaluationMeshMaterialV1*,MmsEvaluationMeshVertexV1*,MmsEvaluationMeshVertexV1*,MmsEvaluationSceneModelV1*);
         const auto sdkMesh=reinterpret_cast<SdkMesh>(GetProcAddress(module,"MmsEvaluationHostSdkMesh"));
@@ -206,9 +202,9 @@ void Run(MMDApp* app) {
         for(unsigned u=0;u<oracle.uvCount;++u)Check(!std::memcmp(vertex.additionalUv+u*4,native+8+u*4,16),"real SDK frame preserves actual additional UV");
         proof.Verify();
     }
-    Check(meshApi.retain(meshApi.context,meshSource,&meshAlias)==MMS_OK&&meshApi.release(meshApi.context,meshSource)==MMS_OK,"retain mesh source aliases the same capture");meshSource=meshAlias;
+    Check(api.retain(api.context,meshSource,&meshAlias)==MMS_OK&&api.release(api.context,meshSource)==MMS_OK,"retain mesh source aliases the same capture");meshSource=meshAlias;
     MmsEvaluationFrameQueryV1 meshRequest{};meshRequest.h=Header<MmsEvaluationFrameQueryV1>();meshRequest.source=meshSource;meshRequest.time={10,30};
-    {const Proof proof(app);Check(meshApi.evaluateFrame(meshApi.context,&meshRequest,&meshFrame)==MMS_OK&&PublicMeshFrameMatches(meshApi,meshFrame,meshExpected),"public mesh frame matches actual CPU vertices of three externally parented models");proof.Verify();}
+    {const Proof proof(app);Check(api.evaluateFrame(api.context,&meshRequest,&meshFrame)==MMS_OK&&PublicMeshFrameMatches(api,meshFrame,meshExpected),"public mesh frame matches actual CPU vertices of three externally parented models");proof.Verify();}
     {const Proof proof(app);using SdkFrame=MmsResult(MMS_CALL*)(MmsEvaluationSceneModelV1*,MmsEvaluationScenePoseV1*);
         const auto sdkFrame=reinterpret_cast<SdkFrame>(GetProcAddress(module,"MmsEvaluationHostSdkFrame"));MmsEvaluationSceneModelV1 model{};MmsEvaluationScenePoseV1 pose{};
         Check(sdkFrame&&sdkFrame(&model,&pose)==MMS_OK&&Same(model.object,ids[0].object)&&Same(pose.bone,ids[0].bones[0])&&
@@ -235,26 +231,26 @@ void Run(MMDApp* app) {
         request.source=source;Check(api.evaluateFrame(api.context,&request,&oldFrame)==MMS_OK&&FrameMatches(api,oldFrame,ids,expected),"old source keeps registered target motion frozen");
         Check(api.release(api.context,newFrame)==MMS_OK&&api.release(api.context,oldFrame)==MMS_OK&&api.release(api.context,newer)==MMS_OK,"release independent updated captures");
         MmsHandle meshNew=0,meshNewFrame=0,meshOldFrame=0;
-        Check(meshApi.createMeshSceneSource(meshApi.context,&query,&meshNew)==MMS_OK,"capture changed target as a new mesh source");
-        meshRequest.source=meshNew;Check(meshApi.evaluateFrame(meshApi.context,&meshRequest,&meshNewFrame)==MMS_OK&&PublicMeshFrameMatches(meshApi,meshNewFrame,meshChanged),"new public mesh frame follows target changes and native CPU skinning");
-        meshRequest.source=meshSource;Check(meshApi.evaluateFrame(meshApi.context,&meshRequest,&meshOldFrame)==MMS_OK&&PublicMeshFrameMatches(meshApi,meshOldFrame,meshExpected),"retained public mesh source keeps old geometry");
-        Check(meshApi.release(meshApi.context,meshNewFrame)==MMS_OK&&meshApi.release(meshApi.context,meshOldFrame)==MMS_OK&&meshApi.release(meshApi.context,meshNew)==MMS_OK,"release changed mesh resources");proof.Verify();}
+        Check(api.createMeshSceneSource(api.context,&query,&meshNew)==MMS_OK,"capture changed target as a new mesh source");
+        meshRequest.source=meshNew;Check(api.evaluateFrame(api.context,&meshRequest,&meshNewFrame)==MMS_OK&&PublicMeshFrameMatches(api,meshNewFrame,meshChanged),"new public mesh frame follows target changes and native CPU skinning");
+        meshRequest.source=meshSource;Check(api.evaluateFrame(api.context,&meshRequest,&meshOldFrame)==MMS_OK&&PublicMeshFrameMatches(api,meshOldFrame,meshExpected),"retained public mesh source keeps old geometry");
+        Check(api.release(api.context,meshNewFrame)==MMS_OK&&api.release(api.context,meshOldFrame)==MMS_OK&&api.release(api.context,meshNew)==MMS_OK,"release changed mesh resources");proof.Verify();}
     targetModel.boneKeys[key]=originalKey;
     MmsHandle alias=0;Check(api.retain(api.context,frame,&alias)==MMS_OK&&api.release(api.context,frame)==MMS_OK,"retain and release frame using shared lease");frame=alias;
     Check(api.release(api.context,source)==MMS_OK&&FrameMatches(api,frame,ids,expected),"frame survives its source handle");
-    Check(meshApi.release(meshApi.context,meshSource)==MMS_OK&&PublicMeshFrameMatches(meshApi,meshFrame,meshExpected),"public mesh frame survives releasing every source handle");
+    Check(api.release(api.context,meshSource)==MMS_OK&&PublicMeshFrameMatches(api,meshFrame,meshExpected),"public mesh frame survives releasing every source handle");
     for(unsigned slot=0;slot<3;++slot)SeekModelFrame(app->ModelSlot(slot),0,0);app->CurrentFrame()=0;
     const auto project=std::filesystem::absolute(L"scene-evaluation-abi.pmm");Check(SaveSceneCopy(app,project.c_str()),"save actual PMM before deletion");ResetAppState(app);
-    Check(FrameMatches(api,frame,ids,expected)&&PublicMeshFrameMatches(meshApi,meshFrame,meshExpected),"skeleton and mesh frames survive all model deletion");load();MmsHandle replacement=0;
+    Check(FrameMatches(api,frame,ids,expected)&&PublicMeshFrameMatches(api,meshFrame,meshExpected),"skeleton and mesh frames survive all model deletion");load();MmsHandle replacement=0;
     {const Proof proof(app);Check(create(replacement)==MMS_OK,"capture replacement model slots");const auto changed=Identities(app,api,replacement);Check(!Same(changed[1].object,ids[1].object),"reused model slot gets new object identity");Check(FrameMatches(api,frame,ids,expected),"old frame stays frozen after replacement");proof.Verify();}
     Check(api.release(api.context,replacement)==MMS_OK,"release replacement source");ResetAppState(app);
     wcscpy_s(app->state.envFileName,project.c_str());LoadSceneFile();Check(app->ModelSlot(0)&&app->ModelSlot(1)&&app->ModelSlot(2),"reload actual PMM");
     Check(mdl::Mdl(app->ModelSlot(1))->displayKeys[1].visible==1,"PMM stores the visibility byte as a standard boolean");
-    Check(FrameMatches(api,frame,ids,expected)&&PublicMeshFrameMatches(meshApi,meshFrame,meshExpected),"old frames retain original identities, matrices and vertices after PMM reload");
+    Check(FrameMatches(api,frame,ids,expected)&&PublicMeshFrameMatches(api,meshFrame,meshExpected),"old frames retain original identities, matrices and vertices after PMM reload");
     {const Proof proof(app);Check(create(replacement)==MMS_OK,"capture reloaded scene");const auto reloaded=Identities(app,api,replacement);request.source=replacement;MmsHandle fresh=0;
         Check(api.evaluateFrame(api.context,&request,&fresh)==MMS_OK&&FrameMatches(api,fresh,reloaded,expected,{1,3},1),"reloaded PMM produces native-equivalent scene frame");Check(api.release(api.context,fresh)==MMS_OK,"release reloaded frame");proof.Verify();}
-    Check(api.release(api.context,replacement)==MMS_OK&&api.release(api.context,frame)==MMS_OK&&meshApi.release(meshApi.context,meshFrame)==MMS_OK,"release all public scene leases");ResetAppState(app);
-    std::puts("Production evaluation 1.4: BIND identities, native skeleton scene and independent frame lifetime passed");
+    Check(api.release(api.context,replacement)==MMS_OK&&api.release(api.context,frame)==MMS_OK&&api.release(api.context,meshFrame)==MMS_OK,"release all public scene leases");ResetAppState(app);
+    std::puts("Production evaluation 1.0: BIND identities, native skeleton scene and independent frame lifetime passed");
 }
 }
 #endif

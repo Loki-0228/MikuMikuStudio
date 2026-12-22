@@ -52,6 +52,113 @@ void Globals() {
     fresh();++f.app->LastRegisteredFrame();Check(!guard->IsCurrent(),"global range metadata change ignored");--f.app->LastRegisteredFrame();
     fresh();f.app->AdvanceSceneGeneration();Check(!guard->IsCurrent(),"scene replacement reused press snapshot");
 }
+void AccessoryPools() {
+    // Four copies of the four global tracks and 27 accessory tracks at
+    // PMM's default capacity alone exceed the 64 MiB press budget.
+    struct Fixture : g::Fixture {
+        std::array<mdl::AccessoryRecord,25> extra{};
+        Fixture() {
+            ClearMarks();
+            app->CurrentFrame()=0;
+            app->LastRegisteredFrame()=33;
+            Check(mdl::KeyPoolEnsure(app->CameraKeys(),mdl::kTimelineKeyCapacity)&&
+                  mdl::KeyPoolEnsure(app->LightKeys(),mdl::kTimelineKeyCapacity)&&
+                  mdl::KeyPoolEnsure(app->ShadowKeys(),mdl::kTimelineKeyCapacity)&&
+                  mdl::KeyPoolEnsure(app->GravityKeys(),mdl::kTimelineKeyCapacity),
+                  "retain the four full-sized global pools during the accessory drag");
+            for(unsigned i=0;i<extra.size();++i){
+                auto& object=extra[i];
+                object.parentModel=-1;
+                object.scale=object.opacity=1;
+                app->AccessorySlot(9+i)=&object;
+                plugins::SceneObjectIdentity(&object);
+            }
+            for(unsigned slot=7;slot<=33;++slot){
+                auto& keys=app->AccessoryKeys(slot);
+                Check(mdl::KeyPoolEnsure(keys,mdl::kTimelineKeyCapacity),"allocate a PMM-sized accessory track");
+                global_key_delete_checks::Chain(keys);
+                for(unsigned k=0;k<3;++k){
+                    keys[k].frame=k==0?0:k==1?4:slot;
+                    keys[k].parentModel=-1;
+                    keys[k].scale=keys[k].opacity=1;
+                    keys[k].position[0]=float(slot)+float(k)*.25f;
+                    keys[k].selected=k==1;
+                }
+            }
+            // The final track has holes rather than a contiguous prefix.
+            auto* sparse=app->AccessoryKeys(33);
+            sparse[9999]=sparse[2];sparse[2]={};sparse[1].next=9999;
+            auto* moved=app->AccessoryKeys(32);
+            moved[9]=moved[1];moved[1]={};moved[0].next=9;moved[2].previous=9;
+        }
+        ~Fixture() {
+            history.Reset();history.Collect();
+            for(unsigned i=0;i<extra.size();++i){
+                plugins::ForgetSceneObject(&extra[i]);
+                app->AccessorySlot(9+i)=nullptr;
+            }
+        }
+    } f;
+    auto& app=*f.app;
+    auto bytes=allowance;
+    std::unique_ptr<plugins::KeyMoveSource> guard;
+    Check(plugins::CaptureGlobalKeyMoveSource(app,bytes,guard)==MMS_OK&&guard&&guard->IsCurrent(),
+          "the full multi-accessory press fits the native gesture budget");
+    std::printf("Multi-accessory press: %llu bytes charged\n",static_cast<unsigned long long>(allowance-bytes));
+    auto& tail=app.AccessoryKeys(7)[9999];
+    tail.reservedSelection[1]=23;
+    Check(!guard->IsCurrent(),"a changed reserved byte in an implicit spare slot invalidates the press");
+    tail.reservedSelection[1]=0;
+    Check(guard->IsCurrent(),"restoring the spare slot restores exact source equality");
+    guard.reset();
+    const auto expect=[&](unsigned frame){
+        for(unsigned slot=7;slot<=33;++slot){
+            const auto* keys=app.AccessoryKeys(slot);
+            const unsigned last=slot==33?9999:2;
+            const auto first=keys[0].next;
+            Check(first&&first<mdl::KeyPoolCapacity(keys)&&keys[first].frame==frame&&keys[first].selected&&keys[first].next==last&&
+                  keys[last].frame==slot&&keys[last].previous==first&&keys[last].position[0]==float(slot)+.5f&&
+                  keys[first].position[0]==float(slot)+.25f&&keys[first].scale==1&&keys[first].opacity==1&&keys[first].parentModel==-1,
+                  "all 27 tracks retain their sparse slots, spacing and neighbours");
+        }
+    };
+    plugins::NativePoseTestBinding binding(app,f.history);
+    negative_frames::BeginDrag(&app);negative_frames::Drag(&app,3);
+    Check(negative_frames::NativeDragOffset(&app)==2&&!f.history.UndoCount(),
+          "the nearest accessory neighbour limits a private group preview");
+    expect(4);
+    negative_frames::EndDrag(&app);
+    Check(f.history.UndoCount()==1,"commit the complete group in one history entry");
+    Check(app.AccessoryKeys(32)[0].next==9,"a same-side move preserves the sparse selected slot");
+    expect(6);
+    tail.position[2]=.5f;
+    Check(f.history.History(false)==MMS_E_STALE&&f.history.UndoCount()==1,
+          "a newly occupied part of a previously empty tail blocks undo atomically");
+    expect(6);
+    tail.position[2]=0;
+    Check(f.history.History(false)==MMS_OK,"undo all PMM-sized tracks");
+    expect(4);
+    Check(f.history.History(true)==MMS_OK,"redo all PMM-sized tracks");
+    expect(6);
+    negative_frames::BeginDrag(&app);negative_frames::Drag(&app,-8);
+    Check(negative_frames::NativeDragOffset(&app)==-8,"all 27 PMM-sized tracks preview a signed move");
+    negative_frames::EndDrag(&app);
+    Check(f.history.UndoCount()==2&&negative_frames::Count(&app)==27,
+          "one transaction moves all accessories to negative storage");
+    for(unsigned slot=7;slot<=33;++slot){
+        const auto* keys=app.AccessoryKeys(slot);
+        const unsigned last=slot==33?9999:2;
+        Check(keys[0].next==last&&!keys[last].previous&&keys[last].frame==slot&&!keys[last].selected,
+              "crossing zero preserves every stationary sparse neighbour");
+    }
+    Check(f.history.History(false)==MMS_OK&&!negative_frames::Count(&app),"undo full-size signed accessory move");
+    Check(app.AccessoryKeys(32)[0].next==9,"undo recreates the sparse source slot");
+    expect(6);
+    Check(f.history.History(true)==MMS_OK&&negative_frames::Count(&app)==27,"redo full-size signed accessory move");
+    negative_frames::BeginDrag(&app);negative_frames::Drag(&app,8);negative_frames::EndDrag(&app);
+    Check(f.history.UndoCount()==3&&!negative_frames::Count(&app),"move the full group back over zero");
+    expect(6);
+}
 void Models() {
     n::Fixture f;n::Seed(f,true);signed_key_move_checks::ModelSelectorRoot(f);
     n::Owner owner(f.app.get());const n::Snapshot before(f);
@@ -109,5 +216,5 @@ void Authors() {
         Check(!guard->IsCurrent(),"authored global edit did not invalidate press source");
     }
 }
-void Run(){Globals();Models();Authors();}
+void Run(){Globals();AccessoryPools();Models();Authors();}
 }

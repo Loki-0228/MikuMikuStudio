@@ -269,9 +269,18 @@ void TransformDirectionalAndCrossModel() {
         PoseRingDigest(f.first)==firstRing&&PoseRingDigest(f.second)==secondRing,
         "mixed cross-model transforms redo in order without changing selection or native rings");
 }
+void TransformSeedRedo(BoneRegistrationFixture& f) {
+    // Use the current bone's numeric editor to seed history. The batch
+    // editor filters translation on this fixture's legacy RotateMove bones.
+    f.first.selected[0] = 0;
+    f.Commit(panel::kReadoutPosXEdit, "31");
+    Check(f.history.UndoCount() == 1 && f.history.History(false) == MMS_OK && f.history.RedoCount() == 1,
+        "seed a redo record before testing transform rejection");
+    f.first.selected[0] = 1;
+}
 void TransformNoOpAndRejections() {
     BoneRegistrationFixture f;TransformSeed(f.first);plugins::NativePoseTestBinding binding(*f.app,f.history);
-    f.Commit(panel::kReadoutPosXEdit,"31");Check(f.history.History(false)==MMS_OK,"seed redo before transform no-op checks");
+    TransformSeedRedo(f);
     f.first.m->boneKeys[3].allocated=1;f.first.m->morphKeys[0].allocated=2;f.first.m->displayKeys[0].allocated=3;
     const auto before=f.first.Digest();const auto redo=f.history.RedoCount();
     for(auto options:std::array<plugins::BoneRangeScaleOptions,3>{{{10,30,1,false},{41,50,2,false},{10,40,1.00001,false}}}) {
@@ -468,7 +477,7 @@ void TransformCommandFailure() {
     for(bool range:{false,true}) {
         BoneRegistrationFixture f;TransformSeed(f.first);TransformRangeDialog dialog(f);
         plugins::NativePoseTestBinding binding(*f.app,f.history);
-        f.Commit(panel::kReadoutPosXEdit,"31");Check(f.history.History(false)==MMS_OK,"seed redo for real transform fault sweep");
+        TransformSeedRedo(f);
         f.first.m->boneKeys[3].allocated=1;f.app->SceneModified()=0;f.app->RecordedFrameCountByte1()=0;
         f.app->FrameRangeStartFrame()=123;const auto before=f.first.Digest();
         unsigned failures=0;bool committed=false;

@@ -19,9 +19,12 @@ void ProjectBoundary(MMDApp* app, const wchar_t* modelPath, const wchar_t* acces
             RetainSceneObject(*app,MMS_OBJECT_MODEL,0), RetainSceneObject(*app,MMS_OBJECT_ACCESSORY,0)};
         const std::weak_ptr<RetainedSceneObject> modelOwner = owners[0], accessoryOwner = owners[1];
         std::unique_ptr<SharedHistory::NativeTransaction> tx;
+        // Charge the actual retained resources against the application's configured budget.
         Check(journal->PrepareNative("project boundary removal",
-            RetainedSceneObject::CaptureRemovalBatch(owners,128ull*1024*1024),tx)==MMS_OK &&
-            journal->CommitNative(std::move(tx))==MMS_OK, "application journal retains removed native resources");
+            RetainedSceneObject::CaptureRemovalBatch(owners),tx)==MMS_OK,
+            "prepare measured removal in the application journal");
+        Check(journal->CommitNative(std::move(tx))==MMS_OK && journal->RetainedBytes()>0 &&
+            journal->RetainedBytes()<=journal->MaxBytes(), "application journal retains removed native resources");
         owners.clear();
         Check(!modelOwner.expired() && !accessoryOwner.expired(), "history is the final retained object owner");
         Check(PrepareProjectLoad(app,project.c_str()), "prepare project serializers with existing history");
@@ -44,7 +47,7 @@ void ProjectBoundary(MMDApp* app, const wchar_t* modelPath, const wchar_t* acces
     auto holder = RetainSceneObject(*app,MMS_OBJECT_MODEL,0);
     const std::weak_ptr<RetainedSceneObject> shutdownOwner = holder;
     std::unique_ptr<SharedHistory::NativeTransaction> pending;
-    Check(journal->PrepareNative("pending at shutdown",holder->CaptureRemoval(64ull*1024*1024),pending)==MMS_OK,
+    Check(journal->PrepareNative("pending at shutdown",holder->CaptureRemoval(),pending)==MMS_OK,
           "prepare native candidate before closing");
     holder.reset();
     Check(PrepareProjectLoad(app,project.c_str()), "prepare serializers before closing");
@@ -146,6 +149,9 @@ void Run(MMDApp* app) {
     insert(modelOwner,"import model");
     LoadAccessoryFile(accessoryPath);auto* accessory=app->AccessorySlot(0);
     Check(accessory && accessory->mesh,"load production X mesh");auto* mesh=accessory->mesh;
+    // Include the parent and initial key in the state recorded by the import.
+    accessory->parentModel=0;accessory->parentBone=0;
+    app->AccessoryKeys(0)[0].parentModel=0;app->AccessoryKeys(0)[0].parentBone=0;
     auto accessoryOwner=RetainSceneObject(*app,MMS_OBJECT_ACCESSORY,0);insert(accessoryOwner,"import accessory");
     resource_budget::Report accessoryBudget{}, duplicateBudget{};
     Check(accessoryOwner->MeasureResources(accessoryBudget)==MMS_OK && accessoryBudget.d3d9Bytes>0,
@@ -153,9 +159,9 @@ void Run(MMDApp* app) {
     Check(RetainedSceneObject::MeasureResourcesBatch({accessoryOwner,accessoryOwner},duplicateBudget)==MMS_OK &&
           duplicateBudget.totalBytes==accessoryBudget.totalBytes && duplicateBudget.missing==accessoryBudget.missing,
           "duplicate owner in a measurement batch is charged once");
-    accessory->parentModel=0;accessory->parentBone=0;
-    app->AccessoryKeys(0)[0].parentModel=0;app->AccessoryKeys(0)[0].parentBone=0;
     auto store=CreateSceneStore(app);SceneClient client;auto api=([&]{ MmsSceneApiV1 value{}; if (store->Api(client, value) != MMS_OK) throw std::runtime_error("scene API binding failed"); return value; }());
+    const auto originalSplit=app->AccessoryRenderSplitOrder();
+    app->AccessoryRenderSplitOrder()=0;
     MmsSceneQueryV1 query{};query.h=Header<MmsSceneQueryV1>();query.channels=MMS_CHANNEL_MESH|MMS_CHANNEL_BONES;query.time={0,1};
     MmsSnapshotV1 snapshot{};MmsSpan objects{};
     Check(api.acquire(api.context,&query,&snapshot)==MMS_OK && api.objects(api.context,snapshot.handle,&objects)==MMS_OK && objects.count==2,
@@ -165,7 +171,12 @@ void Run(MMDApp* app) {
         std::unique_ptr<SharedHistory::NativeTransaction> tx;
         Check(journal.PrepareNative(label,object->CaptureRemoval(64ull*1024*1024),tx)==MMS_OK && journal.CommitNative(std::move(tx))==MMS_OK,"publish real object deletion");
     };
-    remove(modelOwner,"delete model");remove(accessoryOwner,"delete accessory");
+    remove(modelOwner,"delete model");
+    MmsSceneRevisionsV1 pending{Header<MmsSceneRevisionsV1>()};
+    Check(api.queryRevisions(api.context,oldAccessory,MMS_OBJECT_ACCESSORY,0,&pending)==MMS_OK &&
+          (pending.dirtyChannels & MMS_CHANNEL_DRAW_ORDER),"deleting the preceding model invalidates live accessory rank");
+    app->AccessoryRenderSplitOrder()=originalSplit;
+    remove(accessoryOwner,"delete accessory");
     resource_budget::Report parkedModel{}, parkedAccessory{};
     Check(modelOwner->MeasureResources(parkedModel)==MMS_OK && accessoryOwner->MeasureResources(parkedAccessory)==MMS_OK &&
           parkedModel.d3d9Bytes==modelBudget.d3d9Bytes && parkedAccessory.d3d9Bytes==accessoryBudget.d3d9Bytes &&
@@ -193,10 +204,16 @@ void Run(MMDApp* app) {
     const auto restoredModel=SceneObjectIdentity(raw),restoredAccessory=SceneObjectIdentity(accessory);
     Check(Same(oldModel.id,restoredModel.id) && Same(oldAccessory.id,restoredAccessory.id) &&
           oldModel.generation!=restoredModel.generation && oldAccessory.generation!=restoredAccessory.generation,"real object restore renews generations and keeps IDs");
-    Check(journal.History(false)==MMS_OK && journal.History(false)==MMS_OK && !app->ModelSlot(0) && !app->AccessorySlot(0),
-          "shared history undoes both earlier imports");
-    Check(journal.History(true)==MMS_OK && journal.History(true)==MMS_OK && app->ModelSlot(0)==raw && app->AccessorySlot(0)==accessory,
-          "redo both imports without reopening source files");
+    Check(journal.History(false)==MMS_OK && app->ModelSlot(0)==raw && !app->AccessorySlot(0),
+          "undo accessory import and retain the model");
+    Check(journal.History(false)==MMS_OK && !app->ModelSlot(0) && !app->AccessorySlot(0),
+          "undo model import after accessory removal");
+    Check(journal.History(true)==MMS_OK && app->ModelSlot(0)==raw && !app->AccessorySlot(0),
+          "redo model import without reopening the source");
+    Check(journal.History(true)==MMS_OK && app->AccessorySlot(0)==accessory && app->ModelSlot(0)==raw &&
+          accessory->parentModel==0 && accessory->parentBone==0 &&
+          app->AccessoryKeys(0)[0].parentModel==0 && app->AccessoryKeys(0)[0].parentBone==0,
+          "redo accessory import with the original parent and initial key");
     Check(journal.History(true)==MMS_OK && journal.History(true)==MMS_OK && !app->ModelSlot(0) && !app->AccessorySlot(0),"redo both real deletions");
     api.release(api.context,snapshot.handle);
     modelOwner.reset();accessoryOwner.reset();Check(journal.Reset()==MMS_OK,"reset resource history");journal.Collect();
