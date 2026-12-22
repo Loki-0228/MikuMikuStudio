@@ -46,9 +46,7 @@ cmake --preset win7-x64 -DMIKUMIKUSTUDIO_BUILD_UI_TESTS=ON `
   -DMIKUMIKUSTUDIO_PRECOMPILE_EFFECTS=ON 2>&1 | Tee-Object "$job/configure.log"
 cmake --build --preset win7-x64-release --target MikuMikuStudio legacy_mmd_menu_tests `
   legacy_observer_export_tests native_media_tests image_sequence_tests 2>&1 | Tee-Object "$job/build.log"
-python -B tools/package-adaptive-ui-template.py --output build/packages/mms-adaptive-ui-template-candidate1
-python -B tests/run_windows_abi_candidate.py --build build/cmake `
-  --ui-template build/packages/mms-adaptive-ui-template-candidate1.zip --evidence "$job/checks"
+python -B tests/run_windows_abi_candidate.py --build build/cmake --evidence "$job/checks"
 ```
 
 `--build=*` 强制从锁定 recipe 重建依赖，以免下载的同一 `compiler.version=194` 库实际来自其他 MSVC 补丁版本。检查配置记录中的实际编译器和 SDK，再看 `checks/summary.json`。如果无法从官方远程构建依赖，可由已验证的同一 Conan 版本导出当前锁定的 Windows x64 `/MD` Release 缓存，在独立缓存 `conan cache restore` 后用 `--no-remote`（去掉 `-r conancenter` 和 `--build=*`）运行安装；不要拷贝旧 CMake 缓存。禁止用假 DLL、放宽 lock 或静默切换 MSVC 版本来换取通过。

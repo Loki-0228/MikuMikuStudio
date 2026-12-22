@@ -1,6 +1,8 @@
 # Win7 x64 基础构建
 
-`win7-x64` preset 固定 x64 MSVC 19.44.35229 和 Windows SDK 10.0.19041.0，使用 Win7 目标宏，并关闭可选 DX12 后端。`profiles/win7-x64.lock` 固定依赖 recipe；依赖的运行库部署和实际系统支持仍须单独验收。
+[架构与需求查询](../SKILL.md) · [部署与静态审计](../reference/win7-deployment.md) · [原版插件布局](../MMDFACADE.md) · [Windows 合入条件](pipeline-and-platforms.md#windows-合入与打包条件)
+
+`win7-x64` 完整档固定 x64 MSVC 19.44.35229 和 Windows SDK 10.0.19041.0，使用 Win7 目标宏并关闭 DX12。[各平台分别构建](pipeline-and-platforms.md)，Windows 全部版本保持 Win32 和 DirectX，不带 Qt、Vulkan 或其他系统的运行库。`profiles/win7-x64.lock` 固定依赖配方，运行库部署和真机支持仍待验收。
 
 从干净源码配置自己的构建目录：
 
@@ -16,7 +18,7 @@ cmake --build --preset win7-x64-release --target MikuMikuStudio
 
 完整档在构建时会先用 D3DX9 预编译内嵌效果再生成资源（`MIKUMIKUSTUDIO_PRECOMPILE_EFFECTS` 默认开启）。本机实测 117 号效果瞬时完成，118 号约 5 分钟，120 号约 11 分钟，整轮约 16 分钟，期间没有输出，不要当成卡死中断。产物在 `build/cmake/generated/resources`，比资源输入新时该步骤会跳过。
 
-`build/release` 是专用 ABI 发布预备目录。它包含主程序、随当前产品构建的兼容组件、默认扫描配置、许可文件和 GUI 源码模板。用 PowerShell 7 和 PATH 上的 Python 3.10+（`python` 命令）重建：
+`build/release` 是专用 ABI 发布预备目录，包含主程序、兼容组件、Alembic 读写组件、默认扫描配置和许可文件。用 PowerShell 7 和 PATH 上的 Python 3.10+（`python` 命令）重建。
 
 ```powershell
 ./scripts/package_abi_release.ps1 -Force
@@ -24,11 +26,13 @@ cmake --build --preset win7-x64-release --target MikuMikuStudio
 
 脚本不编译、不安装到系统，也不发布。默认读取 `build/cmake`，可用 `-BuildDirectory` 指向当前源码的另一份完整档 x64 构建。下列各项都必须存在：
 
-- 同一构建的 `Release/MikuMikuStudio.exe`、`Release/MMDFacade.dll` 和 `Release/PLUGINS/first-person-camera/MMSFirstPersonCamera.dll`。发布预备目录保留它们相对 `Release/` 的布局。`MMDFacade.dll` 包含 MMDPlugin 提供者和内置 MME 桥。第一人称相机由宿主按 DLL 标记自动发现，发布时一并复制许可和说明。缺文件时重新构建 `MikuMikuStudio` 目标。
-- 源码中的根 `LICENSE`、`PLUGINS/config.json` 和 `licenses/` 中列入清单的许可文件。
-- `mms-adaptive-ui-template.zip`。默认路径使用当前工程的[模板打包器](../guides/cpp-adaptive-ui-template.md)刷新源码包。若 `-UiTemplateArchive` 指向另一个路径，须事先生成该 ZIP。根 `LICENSE` 为本体许可，`licenses/native_ui-LICENSE.txt` 和模板包内的 `LICENSE` 为模板许可。
+- 同一构建的 `Release/MikuMikuStudio.exe` 和 `Release/MMDFacade.dll`。两个文件配套更新。Facade 集成 MMDPlugin 提供者和 MME 桥，支持 [9.32 与 9.26 的目录选择](../MMDFACADE.md)。发布脚本不要求单独的相机插件。
+- 同一构建的 `Release/plugins/MmsAlembicIO.dll`。完整档从主程序所在目录下的 `plugins/MmsAlembicIO.dll` 按需加载 Alembic 读写组件。根目录中的旧副本不参与加载。
+- 源码中的根 `LICENSE`、`PLUGINS/config.json` 和 `licenses/` 中列入清单的许可文件。发布包把配置放到 `plugins/config.json`。随包分发的 `plugins` 目录及各级子目录使用小写，保留文件原名。
 
-脚本校验三个产品文件的 x64 PE 头，并核对待发布的 `MMDFacade.dll` 直接导出 MMDPlugin 与内置 MME 的关键入口，同时检查 EXE 与 Facade 的普通和延迟导入。依赖独立 `MMDPlugin.dll` 或 `MMHack.dll` 的构建会在替换既有目录前被拒绝。脚本打印全部打包文件的 SHA-256、字节数和相对路径。`-Force` 保留含工程、日志或用户插件的目录，包括仍含 `PLUGINS/LEGACY` 的旧发布目录。构建树、PDB、开发插件、测试产物和验证证据不入包。
+默认打包不会生成或附带 GUI 源码模板。只有需要单独验证模板时才使用[模板打包器](../guides/cpp-adaptive-ui-template.md)，并通过 `-UiTemplateArchive` 指定 ZIP。根 `LICENSE` 和 `licenses/native_ui-LICENSE.txt` 始终随包分发。
+
+[打包脚本](../../tools/package-abi-release.py)核对三个产品文件的 x64 PE 头、Facade 关键导出、Alembic 读写入口及普通和延迟导入。必需组件不能依赖独立 `MMDPlugin.dll` 或 `MMHack.dll`。按清单生成独立目录，核对相对路径、字节数和 SHA-256。保留既有用户目录，禁止合入其他目标、PDB、开发插件、测试产物或证据。
 
 此脚本生成专用 ABI 发布目录。旧 MME 的安装步骤见[安装说明](../LEGACY_MME_PACKAGES.md#安装)。VC/UCRT/OpenMP 与 DirectX 运行库以及老系统实机验证见[部署审计](../reference/win7-deployment.md)。
 

@@ -74,6 +74,14 @@ REC-03 的“新建”异常边界已先复现再修复。真实 `MainWndProc �
 
 ### 保存恢复与历史记录的边界
 
+#### SAVE-01 保存期间的外部写入
+
+普通 PMM 和插件记录成对保存时，[文件发布器](../../src/plugins/project_storage.cpp)在写暂存文件前记下目标 PMM 和插件旁车的摘要与存在状态。替换 PMM 前检查两者，替换旁车前再次核对旁车。若原先没有对应文件，实际重命名也禁止覆盖。恢复时逐项核对当前内容，回滚需要移除未完成的新文件时，在同一文件句柄上校验和标记删除。发生冲突后保留恢复记录，避免在下一次打开时静默覆盖外部编辑。
+
+2026-12-13 的 x64 Release [存储回归](../../tests/plugins/storage_checks.inc)在旧实现复现了 PMM 落盘后被外部创建的旁车遭覆盖。修复后，普通保存、保留旧版和新建目标的七组冲突均保留外部文件。连续两次恢复拒绝后，移开冲突并放回原成员，重复恢复可读回新插件值，历史只轮转一次。另在 Win32 重命名调用前分别模拟保存和恢复时抢先创建同名旁车，两次均保留外部内容。复测入口为 CTest 的 `plugin_abi_storage_capture` 和[硬中断用例](../../tests/plugins/version_storage_crash_checks.inc)的 `plugin_abi_tests --version-storage-crash-only`。[真实序列化插件测试](../../tests/plugins/run_storage_probe.py)在两个程序名下通过 PMM 保存、重开和失败保护。
+
+这组结果覆盖普通两文件事务。对已经存在的目标，摘要复核与最终替换仍是两次系统调用，未证明能排除两者之间的任意外部改写。带原生效果快照的三文件事务沿用 SAVE-02。
+
 SAVE-01 的目录联接回归覆盖恢复清理中的 PMM 和插件旁车暂存项。完整配置实际创建 NTFS 联接，分别连续两次恢复均被拒绝，哨兵、恢复记录和公开各代字节及属性保持；放回原暂存后恢复和下一次保存只轮转一次。存储捕获专项通过 707 项检查，文件符号链接分支仍因 Win32 1314 跳过。[完整配置回归](../../tests/plugins/storage_junction_checks.inc) · [运行日志](../../build/save-reparse-recovery-20261130/storage-full.log)
 
 原始兼容配置在生产保存进程被硬中断后，用目录联接替换新 PMM 暂存。生产加载预检两次成功打开联接本体并拒绝，联接、目标目录和哨兵的删除及属性写入尝试均为零。解除联接后，两个新进程各进行两次预检，恢复记录和暂存被清理，当前与历史 PMM／EMM 保持预期字节。这组验收覆盖恢复预检，父目录联接、文件符号链接及完整场景加载继续跟踪。[原始配置用例](../../tests/original_version_crash_checks.inc) · [逐次文件身份及写入观察](../../build/save-reparse-recovery-20261130/original-junction/newmain-junction.txt) · [构建和验收汇总](../../build/save-reparse-recovery-20261130/verification.json)

@@ -20,7 +20,9 @@
 
 旧模型读数刷新假定所选模型和骨骼有效，还可能为非单位缩放建立变换缓存。因此本批在首次编辑和每次预览前检查读数来源：空模型槽、骨表缺失或非负骨索引越界时拒绝；负骨索引保留空读数。`bone_scale::TransformsApplied` 只查询已有缓存，不分配或应用变换。所选骨缩放非单位且尚未应用时暂拒绝，防止纯视图操作隐式改写骨矩阵；已应用缩放继续支持。首次候选发布再次检查这些条件，历史重放不受最初的选择限制。
 
-共同历史的 `RefreshBoundPoseReadout` 同样检查缩放缓存，覆盖取消尾、提交失败和撤销重做后的派生刷新。未应用缩放时只跳过此次读数，不拒绝已经成立的历史重放，也不为刷新调用 `ApplyTransforms`。正常求值应用变换后，读数恢复更新。
+共同历史的 `RefreshBoundPoseReadout` 同样检查缩放缓存，覆盖取消尾、提交失败和撤销重做后的派生刷新。选中骨骼有待应用缩放时，绑定编辑保留位置和缩放读数。普通编辑调用 `PostViewRefreshPoseOnly` 更新位置与旋转，保留缩放读数。两者均不拒绝已成立的历史重放，也不为刷新调用 `ApplyTransforms`。正常求值应用变换后，读数恢复更新。
+
+2026 年 12 月 17 日，[模型视口读数专项](../../build/modern/global-rows-01a26bf5/modelread-readout-retry.log)区分普通编辑、绑定编辑、已应用缩放、选中骨骼保持单位缩放和无活动骨骼。对照[当前刷新实现](../../src/plugins/native_history_commands.cpp)和[具体断言](../../tests/native_model_viewport_history_checks.inc)，复核显示文字及变换缓存未被刷新改写。 最后将无活动骨骼样本的选择标记也清空，[模型视口专项](../../build/modern/global-rows-01a26bf5/modelview-final-retry.log)通过 3393 项。
 
 普通启动的 `mms.edit` 继续关闭。HUD、完整跟随开关及其他未迁移写入仍按剩余清单推进。跟随开关会覆盖相机、灯光、阴影、重力和附件的未登记值，其完整事务范围另见[待实现方案](abi-follow-toggle-plan-2026-10-18.md)。
 

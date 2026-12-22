@@ -6,7 +6,117 @@
 
 ### UI生产迁移、刷新及布局能力缺口
 
-临时布局1.2同挂载根换组已实现；DOCK、跨根、更多原生控件语义迁移、通用事件自动传播、绘制层与输入/呈现方案须与当前SDK逐项比对。status挂载等旧缺口可能过期。
+当前只使用 1.0 服务。布局提示与停靠参数、临时换组、目录、刷新、样式、CPU 画布和组件几何均有正式入口。原生模块替换、完整工作区拓扑、跨屏浮窗、通用输入与呈现仍按[自由界面规范](../PLUGIN_UI_PRESENTATION.md)逐项验收。
+
+### Windows 触控手势
+
+**UI-04 / UI-TOUCH-01 部分实现。** [现代 Windows x64 完整档](windows-gestures.md#如何运行正式版)默认开启 `MMS_ENABLE_UI_GESTURES`，Win7 和 `mmd932` 档关闭。主视口支持点选模型、空白处单指旋转、双指平移与捏合。时间轴支持标尺定位、网格横移、轨道纵移、双指平移与捏合。[曲线编辑器](../guides/animation-curves.md#移动和缩放视野)的主绘图区支持双指平移与捏合，操作中按 Esc 恢复原视野。
+
+自有工作区面板用 `mms.ui.gesture` 1.0 绑定触屏、笔和精确触控板。[示例面板 DLL](../../sdk/mms/examples/gesture_panel/README.md)只用于插件回归，正式版不部署。主视口和自有独立透明窗、桌宠窗用 [`mms.ui.hud` 1.0](../../sdk/mms/ui-hud.md) 绑定鼠标与手势。主视口拾取复用 Alt 的几何检测，可只读查询模型身份、三角形和顶点投影。触控移动关键帧和调整曲线手柄待接入。
+
+正式版已在精确触控板上验证主视口和示例面板无需按下即可双指平移。原生曲线编辑器和时间轴的手势、捏合缩放与两种 Facade 同场输入仍待实机验收。
+
+### 临时布局的跨区移动
+
+[布局会话 1.0](../../sdk/mms/layout-session.md) 的完整表统一提供工作区面板和父组字段。用户拖动分隔线时，宿主核对已保存、当前生效和本批申请的挂载根，先判断父子关系，再一起撤回冲突字段。工具栏和属性区之间移动的原生按钮、输入框保留原窗口。详见[跨区验收](../records/abi-ui-layout-mounts-2026-12-16.md)。下方历史记录中的旧次版本只反映当时的接口。
+
+### 时间轴和插值区的组件几何
+
+普通插件可通过 [`mms.ui.geometry`](../../sdk/mms/ui-geometry.md) 读取组件身份并批量转换局部 DIP、主客户区 DIP 和客户区像素。原生时间轴的标尺、名称列、网格使用 [TimelineHits](../../include/mikumikustudio/main_panel_layout.hpp) 与点击路径共用的边界。插值区采用 [BottomCurveRect](../../include/mikumikustudio/bottom_panel_resize.hpp) 的方形区域。插件控件沿用刷新服务发布的几何修订号。仅有浮窗局部坐标的 HUD 暂不开放主窗口映射。
+
+[几何验收](../records/abi-ui-geometry-2026-12-16.md)覆盖普通 DLL 的只读几何查询、缩放、重排、过期和隐藏，以及独立的宿主交互回归。
+
+### 按组件注册输入区域
+
+[`mms.ui.input` 1.0](../../sdk/mms/ui-input.md) 使用与几何查询相同的目标、实例代次、工程代次和几何修订。宿主开放时间轴三处区域、启用的插值曲线及插件自己挂载的工作区面板。面板从根窗口按下，子控件保留原有输入。插件按局部 DIP 注册，按下可放行或请求焦点和捕获。捕获失效时撤下预览、释放捕获并通知仍可接收事件的所有者。[输入验收](../records/abi-ui-input-2026-12-16.md)区分原生 DLL 手势、内置编辑和旧头文件消息回归。
+
+[`mms.ui.pointer` 1.0](../../sdk/mms/ui-input.md#编辑器鼠标采样)允许普通插件在 UI 线程同时读回编辑器的有符号像素位置与拖动基准。保留位置可滞后于移动事件，缺少组件身份和几何修订。手势命中依赖 `mms.ui.input` 的事件，滚轮分流依赖消息点、当前遮挡与捕获。[定向验收](../records/abi-pointer-state-2026-12-17.md)覆盖只读 DLL、旧插件后台读回和跨窗滚轮。
+
+面板内部行序、缩放或滚动改变前，所有者调用 `invalidatePanelMapping`，以原目标和几何修订一次性撤销旧输入区域与坐标转换。原窗口和实例保持不变。见[重排、重新挂载与释放期间的撤销](../records/abi-panel-remount-2026-12-17.md)。
+
+[切换工作区面板](../records/abi-panel-handoff-2026-12-17.md)会取消原页手势并拦截原挂载区迟到的释放。注册项、临时布局、几何与后台刷新均校验实例。隐藏、显示或聚焦失败时，只恢复仍有效的原页。
+
+[`mms.ui.workspace` 1.0](../../sdk/mms/ui-workspace.md)允许有 `ui.workspace.replace` 与 `ui.input` 权限的插件在原生插值画布中同时接管绘制和输入。接管令牌绑定插件实例、工程、几何和曲线内容修订。首帧不完整时保留原生界面。详见[手柄、取消和回退测试](../records/abi-curve-takeover-2026-12-17.md)。
+
+[`mms.ui.canvas.geometry` 1.0](../../sdk/mms/ui-workspace.md) 提供接管画布当前帧的只读手柄矩形与双向查询。只有发布者主动提交的手柄可用。独立插件通过几何、内容和呈现三项修订排除过期位置。见[插件间定位验收](../records/abi-canvas-parts-2026-12-17.md)。
+
+### 组件绘制与临时预览
+
+[`mms.ui.paint` 1.0](../../sdk/mms/ui-paint.md) 使用独立的绘制授权，提供持久显示列表和捕获期间的临时图形。主窗口只回放已校验并缓存的结果。区域裁剪使用组件几何，重绘通过 `UiRefreshQueue` 的主客户区局部损伤入口提交。窗口不会在绘制时向插件索取命令。详见[绘制验收](../records/abi-ui-paint-2026-12-16.md)。
+
+### 时间轴单元与滚动
+
+[`mms.timeline.readView`](../../sdk/mms/timeline-marquee.md#全局行名选择) 的 `globalRowMask` 给出四个全局行名的高亮。它和附件行、活动附件、模型成员、关键帧选区各有独立含义。行名的组件几何由 `mms.ui.timeline` 的 `TRACKS` 视图提供。[实测记录](../records/abi-global-rows-2026-12-17.md)包含普通 DLL 的组合选择、同帧后台发布与原版读回。
+
+[`mms.timeline.readModelTracks`](../../sdk/mms/timeline-marquee.md#模型的完整行和业务键) 提供活动模型、行修订、源分组和同批有符号键。没有可见键也能解析空组、重复成员和被折叠或滚出的轨道。普通插件按 `kind` 与业务索引关联键，结合当前网格做命中。兼容视图独立恢复原版分组。
+
+[`mms.ui.timeline` 1.0](../../sdk/mms/ui-timeline.md) 在标尺、网格和轨道名称列中双向查询局部点、帧号、可视行与单元矩形。与几何服务共用实例和工程代次。内部分隔线、窄窗裁剪随几何发布，横向首帧和可视轨道各有独立修订号。可选的 `bindPointer` 把视图绑定到当前按下事件，滚动后停止回放旧预览并在安全的输入边界取消捕获。偏移 48 的 [`applyScroll`](../../sdk/mms/ui-timeline.md#受控视口滚动与播放头跳转)、偏移 56 的 `seekFrame`、偏移 64 的 `setEditMode` 与偏移 72 的 `selectActiveModel`（完整表 80 字节）分别允许具备 `ui.timeline.scroll` / `ui.timeline.seek` / `ui.timeline.mode` 与 `ui.command` 的插件在直接命令中滚动原生视口、跳转有符号播放头、切换视口编辑模式或切换活动模型/相机模式（均不产生撤销历史，详见[编辑器模式与活动模型切换验收](../records/abi-editor-mode-2026-12-18.md)）；`mms.timeline` 的 `MmsTimelineViewV1`（56 字节）同步暴露只读 `currentFrame` 与 `editMode`。详见[时间轴验收](../records/abi-ui-timeline-2026-12-16.md)、[受控视口滚动验收](../records/abi-timeline-scroll-2026-12-18.md)与[播放头跳转验收](../records/abi-timeline-seek-2026-12-18.md)。`mms.catalog.main.hotspot.timeline.{grid,ruler,tracks}` 同时支持通过 `mms.ui.workspace` 1.0 独立并发接管（与插值画布共 4 槽隔离，时间轴三部件支持按槽 `MMS_UI_TIMELINE_PART_*` 语义部件 ID，详见[时间轴三件套接管验收](../records/abi-workspace-timeline-trio-2026-12-18.md)与[语义部件验收](../records/abi-workspace-timeline-parts-2026-12-18.md)）。`mms.ui.workspace` 1.0（160 字节）另提供 `queryRegions`/`acquireRegion`/`releaseRegion`（开放 `MMS_UI_WORKSPACE_REGION_SIDEBAR` 与 `MMS_UI_WORKSPACE_REGION_BOTTOM` 隐藏与视口空间释放）、`openFloatingWindow`/`closeFloatingWindow`/`setFloatingBounds`/`queryFloatingWindow`（支持自有 `MMS_UI_PANEL` 拆离为宿主拥有的独立顶层浮窗、负虚拟屏幕坐标与动态 Per-Monitor V2 `WM_DPICHANGED` 同步），以及 `savePreset`/`applyPreset`/`deletePreset`/`listPresets`/`exportPresetJson`/`importPresetJson`（工作区预设与未加载插件无损 Tombstone 恢复，详见[区域租约验收](../records/abi-workspace-regions-2026-12-18.md)、[独立浮窗验收](../records/abi-workspace-floating-2026-12-18.md)与[工作区预设验收](../records/abi-workspace-presets-2026-12-18.md)），`mms.ui.geometry` 1.0 支持 `MMS_UI_GEOMETRY_SCREEN_PX` 虚拟屏幕物理像素转换。L3 完整 UI 壳服务 [`mms.ui.shell` 1.0](../../sdk/mms/include/mms/ui_shell.h)（96 字节，`MmsUiShellDescV1` 72 字节，需 `ui.input` + `ui.workspace.replace` + `ui.shell`）提供唯一壳注册/激活/停用、原生 Chrome 隐藏联动、嵌入视口矩形与显隐声明、自定义非客户区命中回调（`MMS_UI_SHELL_CUSTOM_NCHITTEST` + `onNcHitTest`，白名单校验并安全回退）、嵌入视口输入透传仲裁（`MMS_UI_SHELL_VIEWPORT_INPUT_POLICY` + `onViewportInput` / 声明式 `MMS_UI_SHELL_VIEWPORT_INPUT_BLOCKED`）、跨插件 `MMS_UI_PANEL` 发现与容器托管（`listPanels`/`mountPanel`/`unmountPanel`/`focusPanel`），以及 `--safe-ui`/故障/卸载强制回退（详见[L3 壳基础验收](../records/abi-ui-shell-2026-12-18.md)、[L3 跨插件面板托管验收](../records/abi-ui-shell-hosting-2026-12-18.md)与[L3 壳非客户区命中与视口输入仲裁验收](../records/abi-ui-shell-input-nchittest-2026-12-18.md)）。
+
+[`mms.ui.timeline.edit` 1.0](../../sdk/mms/ui-timeline-edit.md) 要求 `ui.timeline.edit`，在已绑定的网格按下事件中发起选中键的移动。`readKey` 读取已提交状态，`readDraft` 读取受邻键与根键约束的实际预览位置。宿主复核选区、来源、工程及历史，释放捕获后以同一位移提交一次。空格、汇总行和固定根键无法通过单键入口发起移动。折叠组允许通过 `mms.selection.beginTimelineMove` 显式指定全部命中成员，按下时和捕获后各核对一次。详见[时间轴草稿验收](../records/abi-ui-timeline-draft-2026-12-16.md)。
+
+[`mms.selection` 1.0](../../sdk/mms/selection.md) 读取当前时间轴完整选区，按轨道、所有者、索引和有符号帧号寻址。`selection.timeline.read` 只读，`selection.timeline.edit` 与 `ui.command` 可在本插件直接命令中替换、增减或清空。`beginTimelineMove` 允许在同一次按下中选择并移动，需另有时间轴编辑权限，成功捕获后才发布临时选择。失败和取消时复核来源并还原。详见[选区验收](../records/abi-timeline-selection-2026-12-16.md)。
+
+[模型列表选择](../../sdk/mms/selection.md#模型列表选择)按模型代次和行修订区分重复引用。`selection.members.read` 和 `selection.members.edit` 独立授权，写入还需 `ui.command`。成员、活动骨骼和面板目标变化使用显式事件 19，关键帧变化继续使用事件 18。单击表情使用 `MMS_SELECTION_ACTIVATE_MORPH`，联动数值面板。只换面板目标时使用 `MMS_SELECTION_SET_MORPH_PANEL`，保留原多选。查询非活动模型和保留焦点见[按模型读取编辑标记](../../sdk/mms/selection.md#按模型读取编辑标记)。
+
+[自有面板整组移动](../records/abi-panel-timeline-2026-12-17.md)由 `mms.selection.beginPanelMove` 接收面板自己的捕获请求和业务锚点，沿用同一选区与移动权限。局部命中由插件处理。两类手势均可在 `readResult` 确认成功后，用 `mms.ui.timeline.edit.readCommittedFrame` 取得最终有符号帧。该表在 x64 下为 80 字节。
+
+[全局与附件行名](../../sdk/mms/selection.md#全局行与附件行选择)用 `readRows` 和 `applyRows` 联合读写。以附件对象代次和完整选择头校验目标，支持单选、切换、增减和跨行范围。事件 20 显式订阅，权限与模型成员相同。见[行名事务验收](../records/abi-row-selection-2026-12-17.md)。[模型显示分组折叠与展开](../../sdk/mms/selection.md#模型显示分组折叠与展开)用 `applyModelGroups`（偏移 168）按来源组头序号批量切换展开位，包含屏外分组，不改动成员勾选、关键帧选区或共同历史。见[分组事务与混合组对照](../records/abi-model-groups-2026-12-17.md)。
+
+[矩形查询和框选](../../sdk/mms/timeline-marquee.md)使用同一张 176 字节的 `mms.selection` 函数表。`readTimelineRange` 在已发布的网格中枚举唯一键。`beginMarquee` 绑定本插件捕获的真实起点，`readMarquee` 用于预览。`commitMarquee` 在松手回调中申请提交，最终结果从 `readMarqueeResult` 读取。`ui.input` 在查询服务时校验，嵌套回调不能借用外层的捕获权限。详见[框选验收](../records/abi-timeline-marquee-2026-12-16.md)。
+
+[自有面板框选](../records/abi-panel-marquee-2026-12-17.md)使用 `readPanelRange` 和 `beginPanelMarquee`，允许不同于原生网格的帧区间、稀疏行和多重引用。插件按面板局部几何命中，在移动和松手时调用 `updatePanelMarquee`。原生网格与插件面板分别验证输入来源，共用候选查询、取消、提交和终态。
+
+普通插件可用 [`readBoneEdits`](../../sdk/mms/selection.md#读取未注册的骨骼编辑) 分别读取各模型当前帧的未注册编辑标记。参见[原版 PMM、撤销及后台读取对照](../records/abi-bone-edits-2026-12-16.md)。
+
+替换面板可通过 [`mms.pose` 1.0](../../sdk/mms/pose.md) 读取非活动模型的局部骨骼姿态，并通过授权的插件命令提交一批位移与旋转。详见[局部姿态读写与旧插件转发验收](../records/abi-local-pose-2026-12-16.md)。
+
+独立参数面板可用 [`previewDisplayKeys`](../records/abi-display-preview-2026-12-17.md) 连续计算修改后的可见性、IK 和外亲区间。候选值由插件呈现。丢弃本地输入即可取消，最终命令经写权限检查后提交一次。此接口不接管视口或捕获。
+
+[显示键手势服务](../../sdk/mms/ui-display-edit.md)要求 `ui.input`、`ui.command` 和 `pose.keys.edit`。插件从自己的输入区域发起，锁定一个模型的登记槽和指定列。只在成功处理移动消息后显示候选，松开时重采样并显式提交。捕获期仍能读取原始键。覆盖情况见[显示键草稿验收](../records/abi-display-draft-2026-12-17.md)。
+
+[捕获失效和视口对照](../records/abi-display-lifetime-2026-12-17.md)覆盖同步释放、其他控件接管、调整尺寸、PMM 重载和 DLL 停用。[自有面板验收](../records/abi-panel-input-2026-12-17.md)进一步覆盖面板授权、裁剪、根窗口销毁与重新挂载。普通 DLL 在自有面板预览模型可见性，取消保留重做，成功提交只写一次共同历史。
+
+同一服务的 `readBoneKeys` 可按模型复制已注册的稀疏骨骼键。对照当前局部姿态时，应按帧和骨骼索引定位，复核两次采样的对象与修订。见[关键帧读回与提交校验](../records/abi-registered-bone-keys-2026-12-17.md)。
+
+替换面板可申请 `pose.batch.edit` 与 `ui.command`，按模型调用 `readLocalMorphs` 并用 `applyPoseBatch` 一次同步当前姿态、对应的已有骨骼键和未注册表情权重。共同历史、旧菜单来源及拒绝行为见[姿态组合命令](../records/abi-pose-batch-2026-12-17.md)。
+
+同一动作同时修改已登记表情键和当前权重时，另申请 `pose.keys.edit`，在模型行设置 `morphKeys`。当前权重可以与登记值不同。参见[跨模型提交及保存重开](../records/abi-mixed-morph-pose-2026-12-17.md)。
+
+面板只改编辑标记时申请 `pose.flags.edit` 和 `ui.command`，用 `readLocalBones` 取得完整原值，`readBoneKeys` 取得骨骼池代次。通过 `applyPoseBatch` 提交，无需当前帧有注册键。两类操作合并时须同时取得两种写权限。见[操作边界和原版对照](../records/abi-bone-edit-flags-2026-12-17.md)。
+
+独立关键帧面板可申请 `pose.keys.edit` 与 `ui.command`，先以 `readBoneKeys` 取得模型和完整键行，再以 `applyBoneKeys` 同步提交选择、载荷、插删或同轨重排。槽只在本次采样内有效。此命令不提供持续拖动的预览会话。参见[键池命令及校验](../records/abi-bone-key-batch-2026-12-17.md)。
+
+物理接管由插件显式请求。位置和欧拉角可按来源标志显示备份，四元数输入仍显示原始局部量。普通同值输入保留重做。详见[物理读数与同值接管](../records/abi-pose-physics-readout-2026-12-16.md)。
+
+[时间轴选择变更](../../sdk/mms/selection-events.md)使用 `mms.events` 1.0 显式订阅。宿主按 `selection.timeline.read` 或 `selection.timeline.edit` 授权，稳定后先发一次当前结果，再合并同批次变更。`MMS_EVENT_TIMELINE_SELECTION_CHANGED` 只携带回调期间有效的选区头，明细由 `readTimeline` 读取。拖动过程中使用各自的草稿。详见[通知和原生命令验收](../records/abi-timeline-selection-events-2026-12-16.md)。
+
+插值区可在选区回调里读取[精确参数](../../sdk/mms/ui-curve-parameters.md)。原生换选后返回原集合也会淘汰已失效的手柄。见[选区联动验收](../records/abi-timeline-selection-curve-2026-12-16.md)。
+
+[负帧速率手柄](../records/abi-signed-rate-2026-12-16.md)支持使用原生控制点的相机和骨骼键。正负帧混选和邻键联动只提交一次。视图和参数中的 `MMS_UI_CURVE_FIRST_BLOCKED`、`MMS_UI_CURVE_SECOND_BLOCKED` 分别标识不能联动的方向，手柄仍可命中。没有完整原生控制点的旧线性键、由自由曲线求值的负帧键和负帧数值区间仍有限制。一次请求不能跳过不支持的键，也不能改写播放头附近的其他区间。
+
+[负帧数值手柄](../records/abi-signed-value-2026-12-16.md)复用 1.0 服务。在相邻负帧之间，原生插件可以精确修改相机和骨骼位移或相机旋转，未编辑的轴沿用既有求值方式。支持范围和拒绝条件见[参数契约](../../sdk/mms/ui-curve-parameters.md)。
+
+[完整相机曲线](../records/abi-authored-camera-2026-12-16.md)进一步支持隐藏点两侧的精确手柄、距离及视角。插件应在切换通道或播放头越过隐藏点后重取参数。正交距离的预览和提交共用区间极值检查。
+
+[骨骼数值覆盖查询](../records/abi-bone-value-query-2026-12-16.md)让面板独立读取未选中的负帧平移手柄。区分已保存和生效的轴，修改当前手柄时仍须重新获取 UI 参数。
+
+[非负帧骨骼曲线](../records/abi-positive-bone-curves-2026-12-16.md)按采样来源和骨骼 ID 读取独立轴。插件在带外亲选择器的骨骼上也可核对提交和撤销后的手柄。键页不授予修改权。
+
+[指定骨骼手柄和跨区输入框](../records/abi-target-bone-handle-2026-12-16.md)分别核对业务身份与呈现实例。面板可以在活动轴不同、目标键未选中时提交一次修改。跨区临时移动保留输入草稿，持久移动使原呈现实例及票据失效。
+
+[`mms.ui.curve` 1.0](../../sdk/mms/ui-curve.md) 发布主窗口插值组件的速率或数值曲线视图。命中与绘制共用设计坐标，控件重排使用几何修订，通道、区间和选区另有曲线修订。插件能绑定捕获和绘制预览，放行时由宿主处理原生拖动。原生草稿使用共同历史，公开查询接口不授予业务写权限。详见[插值区验收](../records/abi-ui-curve-2026-12-16.md)。
+
+[速率状态只读快照](../records/abi-curve-rate-state-2026-12-17.md)允许普通插件和 Facade 从同一服务读取缓存、原生速率拖动点及复制缓冲。无可见画布时也可以读取。旧版 Y 方向和数据行列仅在隔离视图转换。
+
+[`mms.ui.curve.edit` 1.0](../../sdk/mms/ui-curve-edit.md) 为声明 `ui.curve.edit` 的普通插件提供指针编辑草稿。起点必须是已绑定捕获的真实手柄。每次回调结束后在隔离副本中更新曲线预览，期间保留原视图并阻止冲突的共同历史写入。释放捕获后复核目标、选区、通道和历史修订，通过受控命令合并为一次提交。取消和停用丢弃草稿。详见[曲线草稿验收](../records/abi-ui-curve-draft-2026-12-16.md)。
+
+相机或骨骼的[自有面板手势](../records/abi-panel-curve-2026-12-17.md)可以在按下时用 `readParameters` 绑定当前业务选区。面板以同一局部几何绘制和命中，宿主冻结来源、手柄及历史，接受连续预览并在释放捕获后重新核对。原生插值区仍须绑定原生曲线并通过实际命中检查。
+
+同一张表的[数值编辑入口](../../sdk/mms/ui-curve-parameters.md)另需 `ui.curve.parameters`。读取时从业务选区解析两个精确手柄、原始权重、端点和联动状态，允许原画布暂停绘制。插件自行显示受约束的预览，确认时仅能在自己的直接命令回调里请求一次修改。宿主入队前和命令成功退出后分别复核。重新绘制前，过期画面不提供指针命中。详见[独立参数验收](../records/abi-ui-curve-parameters-2026-12-16.md)和[业务选区验收](../records/abi-ui-curve-source-2026-12-16.md)。
+
+[模式与通道设置](../../sdk/mms/ui-curve-settings.md)独立要求 `ui.curve.settings`。普通插件可以在空选区选择相机或骨骼编辑器的模式、通道、轴及共享联动偏好。命令按工程、场景、活动对象和设置修订校验。设置、选区与手柄修改不能在同一命令内混用。切换设置不增加撤销记录，联动偏好也影响后续原生登记与帧操作。详见[设置验收](../records/abi-ui-curve-settings-2026-12-16.md)。完整替换面板、改选后的插值区联动与通用属性事务仍待验收。
+
+下一步将同样的输入、预览和提交边界用于时间轴键移动，验证选区、滚动、冲突、取消和单步撤销。旧坐标写入仍需经过对应组件的能力验证。
 
 验收要求：单一布局所有者；同几何版本绘制/命中；不重建元素身份；DATA/STATE/LAYOUT/REPAINT原票据一致；纯UI零场景增量；第二宿主与视觉验证分开记录。
 
@@ -98,6 +208,16 @@
 - [临时布局内部接线](../records/abi-layout-preview-2026-10-28.md)
 - [临时换组公共接口 1.2](../records/abi-layout-parent-public-2026-10-29.md)
 - [保留布局、附件 HUD、同模型跟随与滑杆覆盖](../records/abi-layout-follow-slider-2026-10-19.md)
+- [主窗口与设置滑块的实时回显、跨面板滚轮分流和表情目标切换](../records/abi-slider-pairs-2026-12-16.md)
+- [时间轴重复显示行、混合折叠组与同帧后台读取](../records/abi-timeline-rows-2026-12-16.md)
+- [模型选择器只读属性、框选消息顺序、附件身份与重复行的原版对照](../records/abi-timeline-order-2026-12-16.md)
+- [在已有键上框选、验证旧命中有效期和对照非根表情与显示链](../records/abi-timeline-boundary-2026-12-16.md)
+- [多附件列表、滚动后整组移动和后台快照](../records/abi-timeline-accessories-2026-12-16.md)
+- [折叠组显式移键、多附件跨零与原版行序差异](../records/abi-timeline-groups-2026-12-16.md)
+- [完整模型轨道、原版混合组和反向索引](../records/abi-timeline-classic-2026-12-16.md)
+- [时间轴分组名称、原版成员记录和缺失英文名](../records/abi-timeline-labels-2026-12-16.md)
+- [模型列表选择、跨组表情及独立通知](../records/abi-model-member-selection-2026-12-16.md)
+- [按模型读取标记、保留焦点及表情面板切换](../records/abi-model-marks-2026-12-16.md)
 - [共用布局重绘、命令溢出和原生历史迁移](../records/abi-ui-framework-2026-10-19.md)
 - [分层 UI SDK 验证](../records/abi-cpp-sdk-2026-10-17.md)
 - [分隔线实时拖动与测试面板修复](../records/abi-live-divider-fix-2026-10-17.md)

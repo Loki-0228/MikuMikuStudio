@@ -9,15 +9,14 @@
 ```powershell
 cmake --preset win7-x64 -DMIKUMIKUSTUDIO_BUILD_UI_TESTS=ON
 cmake --build --preset win7-x64-release --target MikuMikuStudio legacy_mmd_menu_tests legacy_observer_export_tests native_media_tests image_sequence_tests
-python -B tools/package-adaptive-ui-template.py --output build/packages/mms-adaptive-ui-template-candidate1
-python -B tests/run_windows_abi_candidate.py --build build/cmake --ui-template build/packages/mms-adaptive-ui-template-candidate1.zip --evidence C:/mms-qa/abi-candidate1
+python -B tests/run_windows_abi_candidate.py --build build/cmake --evidence C:/mms-qa/abi-candidate1
 ```
 
 `C:/mms-qa` 须已存在，`abi-candidate1` 必须是新目录，且在源码和构建目录之外。证据目录路径宜短，以免触碰媒体组件的 Windows 路径限制。构建树须允许 `ctest` 写其 `Testing` 日志和 `cmake --install` 写 `install_manifest.txt`。这里的 `cmake --install` 只把产物复制到新证据目录下的 `cmake-install`，不做系统安装；另将脚本发行布局复制到 `release`，不使用 `-Force`。
 
 | 自动检查 | 证据与边界 |
 | --- | --- |
-| 构建与模板身份 | `build.json` 记录配置、候选 EXE、合并后的 `MMDFacade.dll`、自带相机、组件 EXE 和模板等哈希。预检核对 Facade 导出的兼容入口及其导入表。模板清单必须与当前 HEAD、脚本和源码字节对应。前后源码清单记录工作树实际内容，应同时保存本次构建日志。 |
+| 构建身份 | `build.json` 记录配置、候选 EXE、合并后的 `MMDFacade.dll`、`plugins/MmsAlembicIO.dll` 和组件 EXE 的哈希。预检核对 Facade 导出的兼容入口及其导入表。默认包不附模板。仅在显式传入 `--ui-template` 时验证模板清单、当前 HEAD、脚本与源码字节。前后源码清单记录工作树实际内容，应同时保存本次构建日志。 |
 | 发行与安装 | `package-hashes.json` 核对发布布局、EXE 同目录的 `MMDFacade.dll` 和已复制文件的 SHA-256。发行与安装树均不得包含独立的 `MMDPlugin.dll` 或 `MMHack.dll`。安装树可另外有运行库。运行库闭包及 Win7/AMD 真机仍是单独的门槛。 |
 | 菜单与观察者预检 | 运行三个精确匹配的 CTest 名称。未注册的项记 `BLOCKED`，不得把空 CTest 算通过。已注册的预检使用测试观察者，不代替真实审阅 DLL、MME 0.37 或 AA 共存。 |
 | 单张 PNG，原生 Shell 组件 | 在组件自建的非输入桌面运行 `image_sequence_tests --still-shell-only`。真实 Shell 对话框用隔离控件脚本测试。 |

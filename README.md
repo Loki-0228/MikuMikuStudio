@@ -1,20 +1,22 @@
 # MikuMikuStudio (MMS)
 
-当前 ABI 源码生成 `MikuMikuStudio.exe`；旧发布包仍可能使用 `MikuMikuDance.exe`。MME 通过配套的 MMDFacade / MMHack 桥接识别宿主，不再要求主程序使用旧文件名。
+当前 Windows ABI 完整档使用同一构建的 `MikuMikuStudio.exe` 和一个 `MMDFacade.dll`。原版插件仅支持 9.32、9.26 两种 x64 布局，每进程一种。见 [Facade 安装](docs/MMDFACADE.md)与[分平台构建设计](docs/development/pipeline-and-platforms.md)。
 
-Current ABI builds produce `MikuMikuStudio.exe`; older releases may still use `MikuMikuDance.exe`. The bundled MMDFacade / MMHack bridge supports the new host name.
+Windows ABI builds pair `MikuMikuStudio.exe` with a single matching `MMDFacade.dll`. Legacy plugins share one MMD x64 layout per process, 9.32 or 9.26. See [installation](docs/MMDFACADE.md).
 
-現在の ABI ビルドは `MikuMikuStudio.exe` を生成します。旧リリースでは `MikuMikuDance.exe` の場合があります。付属の MMDFacade / MMHack は新しいホスト名に対応しています。
+Windows ABI 完全版では、同じビルドの `MikuMikuStudio.exe` と `MMDFacade.dll` を組み合わせます。旧プラグインの MMD x64 レイアウトは、プロセスごとに 9.32 または 9.26 のどちらか一方です。[導入方法](docs/MMDFACADE.md)
 
 [English](#english) | [中文](#中文) | [日本語](#日本語)
 
 [Release notes / 发布日志 / リリースノート](https://github.com/Loki-0228/MikuMikuStudio/releases/latest)
 
-[Documentation / 文档导航 / ドキュメント](docs/README.md)
+[Documentation / 文档导航 / ドキュメント](docs/README.md) · [Agent guide / 架构与需求查询 / 設計と要件の検索](docs/SKILL.md)
 
-[Linux CPU build / Linux 原生 CPU 构建 / Linux ネイティブ CPU ビルド](docs/development/linux-build.md)
+[Linux builds / Linux 无界面与 GPU 构建设计 / Linux ビルド](docs/development/linux-build.md)
 
-[v2026.10.15.1 正式版 / Release / 正式版](docs/records/releases.md#release-v2026-10-15-1)
+[Platform builds / 分平台编译与验收 / プラットフォーム別ビルド](docs/development/pipeline-and-platforms.md)
+
+[Compact editor prototype / 小屏编辑原型 / 小画面向け試作](docs/ui/compact-editor.html) · [设计规范](docs/ui/compact-editor.md)
 
 ## Downloads and package differences
 
@@ -30,13 +32,13 @@ Current ABI builds produce `MikuMikuStudio.exe`; older releases may still use `M
 | Recent projects, timeline force-paste button, and viewport render scaling | Included | Omitted |
 | FXAA, TAA, SMAA | Included; NVIDIA fix DLL is a separate optional download | Original anti-aliasing switch only |
 | New transparency sorting | Optional, disabled by default | Omitted; original single-pass material order |
-| Shadow reconstruction, dynamic precision, filtering | Clipping prevention and dynamic resolution; optional shared shadow-map filtering, disabled by default | Original projection and SM2/SM3 shaders; no enhanced-filter control |
-| Bone scaling, nine-channel bone curves, and morph curves | Included | Omitted; original Bezier interpolation retained |
-| DX12, mesh capture, Alembic, additional baking | Included | Omitted |
+| Shadow reconstruction, dynamic precision, filtering | Clipping prevention, optional dynamic precision and enhanced filtering (on by default) | Original projection and SM2/SM3 shaders; no enhanced-filter control |
+| Bone scaling, nine-channel bone curves, and morph curves | Included | Omitted. Original Bezier interpolation retained. |
+| DX12, mesh capture, Alembic, additional baking | DX12 on modern Windows only. Mesh capture, Alembic and additional baking use the full profile. | Omitted |
 | Media | Modern imports and MP4/MOV export through Windows media components | WAV audio, AVI backgrounds and AVI export |
 | PMM, VMD, VPD saving | Can include MMS extensions | Standard data only; imported MMS extensions are ignored |
 
-Both application ZIPs contain `MikuMikuDance.exe` and licenses. Neither includes models, user settings, MME, or the NVIDIA fix DLL. Starting with `v2026.10.15.1`, `MMSNvidiaAAFix.dll` is a separate optional release asset with [installation instructions in the release notes](docs/records/releases.md#optional-nvidia-fix).
+Choose one package and keep its executable and licenses together. Models, user settings and MME are supplied separately. The optional `MMSNvidiaAAFix.dll` has [separate installation instructions](docs/records/releases.md#optional-nvidia-fix).
 
 The minimal build checks names and file references during import and rejects text that cannot fit the standard CP932 fields. Compatible PMX models remain available for scenes and animation. Model editing supports PMD only and rejects PMX before opening an editor. Save-time checks remain as a safeguard for later edits. Save extended full-build projects as separate copies when using the minimal build, because scale, curve, and mesh-cache extensions are discarded. Round-trip loading and saving with the actual MMD 9.32 executable has not yet been validated. See [minimal build limits](docs/reference/minimal-build.md).
 
@@ -59,7 +61,7 @@ startup. They are not stored in project files.
 
 ## 下载与版本区别
 
-[GitHub Releases](https://github.com/Loki-0228/MikuMikuStudio/releases/latest) 同时提供 Windows x64 完整包和最小包，实际收录内容见发布页面的日志。需要 MMS 新增功能时选择文件名含 `full` 的 ZIP；主要使用 MMD 原有功能时选择含 `minimal` 的 ZIP。下表描述当前源码的两种构建档，包含尚未发布的改动。两档均保留 `MikuMikuDance.exe` 文件名。
+[GitHub Releases](https://github.com/Loki-0228/MikuMikuStudio/releases/latest) 同时提供 Windows x64 完整包和最小包，实际收录内容见发布页面的日志。需要 MMS 新增功能时选择文件名含 `full` 的 ZIP；主要使用 MMD 原有功能时选择含 `minimal` 的 ZIP。下表描述当前源码的两种构建档，包含尚未发布的改动。完整档和最小档是独立的功能配置，`mmd932` 不决定 Facade 的布局。
 
 | 项目 | 完整包 `full` | 最小包 `minimal`（构建档 `mmd932`） |
 | --- | --- | --- |
@@ -72,20 +74,20 @@ startup. They are not stored in project files.
 | 最近工程、时间轴强制粘贴按钮、视口渲染比例 | 保留 | 不包含 |
 | FXAA、TAA、SMAA | 保留；NVIDIA 补丁 DLL 另行按需下载 | 仅保留原抗锯齿开关 |
 | 新透明排序 | 可选低、标准、高、最高；默认关闭 | 不编入排序与剥层实现，使用原始单遍材质顺序 |
-| 阴影重构、动态精度和滤波 | 保留防裁切与动态精度；可选「滤波加强」，默认关闭 | 使用原版投影及 SM2/SM3 着色器，无「滤波加强」 |
+| 阴影重构、动态精度和滤波 | 保留防裁切与动态精度，「滤波加强」默认开启 | 使用原版投影及 SM2/SM3 着色器，无「滤波加强」 |
 | 骨骼缩放、九通道骨骼曲线和表情曲线 | 保留 | 不编入，保留原有 Bezier 插值 |
-| DX12、通用 mesh 捕获、Alembic 和新增烘焙 | 保留 | 不编入对应实现 |
+| DX12、通用 mesh 捕获、Alembic 和新增烘焙 | DX12 仅限现代档。完整功能档保留网格捕获、Alembic 和新增烘焙。 | 不编入对应实现 |
 | 音视频 | 保留现代音视频导入与 MP4/MOV 输出，依赖 Windows 媒体组件 | WAV 音频、AVI 背景与 AVI 输出 |
 | PMM、VMD、VPD 保存 | 可写 MMS 扩展数据 | 仅写标准内容，忽略读取到的 MMS 扩展 |
 | MME | 保留原生 DX9 接口，插件需另行安装 | 保留原生 DX9 接口，插件需另行安装 |
 
-完整包和最小包 ZIP 均包含 `MikuMikuDance.exe` 与许可文件，不附带用户配置、模型、MME 或 NVIDIA 修复 DLL。从 `v2026.10.15.1` 起，`MMSNvidiaAAFix.dll` 作为独立附件按需下载，见[Release Notes 中的安装说明](docs/records/releases.md#nvidia-修复安装可选)。
+按目标选择单个包。用户配置、模型和 MME 另行准备，`MMSNvidiaAAFix.dll` 按需单独下载，见[安装说明](docs/records/releases.md#nvidia-修复安装可选)。
 
 最小包仍保留三语界面等便利修复，并非原版 MMD 的逐字节复刻。它在导入时检查名称和文件内引用：须能完整表示为 CP932，并符合标准字段的字节上限，超出范围时拒绝导入。合规 PMX 仍可用于场景和动画；模型编辑仅支持 PMD，PMX 在进入模型编辑时即被拦截。保存端保留校验，防止后续编辑产生无法表示的内容。
 
 含缩放、曲线或 mesh 缓存等扩展的完整包工程，经最小包保存后会丢失这些扩展，请另存为副本。真实 MMD 9.32 程序的双向载入及再保存尚未完成验证，不能据此保证任意工程无损互导。选择下载前可查看[最小包范围与格式限制](docs/reference/minimal-build.md)及[透明排序验收记录](docs/records/rendering/transparency.md#record-transparent-sort-validation)。
 
-两档解压到不同目录，分别运行各自的 `MikuMikuDance.exe`。有旧版配置和插件时，先保留旧目录；不要把两个 ZIP 解压到同一目录后相互覆盖。
+各版本分别解压到独立目录，运行各自的主程序。更新前保留旧目录和用户插件，不要相互覆盖。
 
 ### PMM 与 VMD 的区别和兼容性
 
@@ -115,13 +117,13 @@ PMM `0002` 在保留标准文件头的前提下，通过扩展保存骨骼曲线
 | 最近使ったプロジェクト、タイムラインの強制貼り付けボタン、ビューポート描画倍率 | 含む | 含まない |
 | FXAA、TAA、SMAA | 含む。NVIDIA 修正 DLL は任意の別ダウンロード | 従来のアンチエイリアス切り替えのみ |
 | 新しい透明ソート | 任意で有効化、初期設定は無効 | 含まない。従来の単一パスの材質順序を使用 |
-| シャドウ処理の再構成、動的精度、フィルタリング | クリッピング防止、動的精度、共有シャドウマップのフィルター強化（初期設定は無効） | 従来の投影と SM2/SM3 シェーダー。平滑化スイッチなし |
+| シャドウ処理の再構成、動的精度、フィルタリング | クリッピング防止、動的精度、フィルター強化（初期設定は有効） | 従来の投影と SM2/SM3 シェーダー。平滑化スイッチなし |
 | ボーンスケール、9 チャンネルのボーン曲線、モーフ曲線 | 含む | 含まない。従来の Bezier 補間を維持 |
-| DX12、メッシュ取得、Alembic、追加のベイク機能 | 含む | 含まない |
+| DX12、メッシュ取得、Alembic、追加のベイク機能 | DX12 はモダン版のみ。完全版ではメッシュ取得、Alembic、追加のベイク機能を使用可能。 | 含まない |
 | 音声・動画 | Windows メディアコンポーネントによる各種形式の読み込みと MP4・MOV 出力 | WAV 音声、AVI 背景、AVI 出力 |
 | PMM・VMD・VPD 保存 | MMS 拡張を保存可能 | 標準データのみ保存。読み込んだ MMS 拡張は無視 |
 
-両方のアプリ ZIP に `MikuMikuDance.exe` とライセンスを含みます。モデル、ユーザー設定、MME、NVIDIA 修正 DLL は同梱しません。`v2026.10.15.1` 以降、`MMSNvidiaAAFix.dll` は任意の独立ダウンロードです。[リリースノートの導入手順](docs/records/releases.md#nvidia-修正の導入任意)を参照してください。
+使用するパッケージを一つ選び、モデル、設定、MME は別途用意してください。`MMSNvidiaAAFix.dll` は任意の[個別ダウンロード](docs/records/releases.md#nvidia-修正の導入任意)です。
 
 最小版は読み込み時に名前と参照先の CP932 表現およびフィールド長を確認し、表現できない内容の読み込みを拒否します。条件を満たす PMX はシーンやアニメーションで利用できます。モデル編集は PMD のみ対応し、PMX は編集画面を開く前に拒否します。読み込み後の編集に備え、保存時の確認も残しています。完全版の拡張を含むプロジェクトを最小版で保存すると、スケール、曲線、メッシュキャッシュの拡張が失われるため、別名で保存してください。実際の MMD 9.32 を使った双方向の読み込みと再保存は、まだ検証できていません。[最小版の制限](docs/reference/minimal-build.md)も参照してください。
 
@@ -190,17 +192,19 @@ Frame numbers use checked arithmetic through 2,147,483,646, with precise playbac
 
 Both packages support image sequence export with a directory, filename prefix, image format, and frame range. The format choices match single-image export, and numbering width follows the output range.
 
-Auto-save settings control the interval in minutes, backup directory, maximum count, and replacement of older backups. The default is `backups` beside the executable, without overwriting manually saved projects. Crash handling also attempts a backup; completion depends on the crash state and destination access.
+Auto-save settings control the interval in minutes, backup directory, maximum count, and replacement of older backups. The default is `data/backups` under the program directory. Backups leave manually saved projects intact.
+
+Crash recovery remains active when periodic backups are off. Look in `data/backups` for the crash PMM and in `cache/logs/error-*.log` for `crash_backup=`. When MMS catches a fatal error, including a plugin crash, it first tries to write the latest safe snapshot. This can omit recent edits. Plugins may defer snapshot updates while their state is changing. Recovery can fail if no safe scene is available, the process terminates abruptly, memory is corrupted, or the backup folder cannot accept another file.
 
 #### Viewport and shadow controls
 
 The full build can match the viewport to the window, render a lower-resolution preview, or use supersampling without changing export dimensions. Lower-resolution previews use nearest-neighbor upscaling. The HUD and toolbars render at display resolution across the full preview area, including letterbox bars. Numeric input fields shorten before text shrinks. When a toolbar does not fit on one row, it uses two rows if the adjacent letterbox bar has enough room. FPS text and HUD controls keep their normal size, shrinking only when the preview area cannot fit them. FPS counts completed, successfully submitted scene frames.
 
-Self-shadowing restores MMD 9.32 projection and depth sampling. Dynamic resolution and fixed resolution share the same shadow-range setting. Optional stronger filtering, disabled by default, applies two B-spline passes to the shadow map before native materials and MME receive it. A failed filter falls back to the current frame's original map.
+The self-shadow slider sets the baseline sampling density for both fixed and dynamic precision. Fine Shadow doubles the reference resolution. Enhanced filtering is on by default unless you have saved a preference. Turning it off restores ordinary depth sampling without changing precision.
 
 #### Anti-aliasing and project settings
 
-The full build defaults to classic MMD outlines. In **Settings → Rendering & Devices → Model appearance → Model outlines**, choose **Outline overflow control** to retract the front-facing part of the hull. Push-back is a percentage of each vertex's extrusion distance (0–100%, default 25%). Reduce it if thin hair or clothing loses its outline. The installation remembers this choice independently of scene AA.
+The full build defaults to classic MMD outlines. In **Settings → Rendering & Devices → Model appearance → Model outlines**, choose **Outline overflow control** to retract the front-facing part of the hull. Push-back defaults to 25% of each vertex's extrusion distance. Negative values bring the outline closer to the camera. At 200% it moves back twice the extrusion distance. The slider starts at −200% to 200% and extends to match typed integers from −9999 to 9999. The installation remembers this choice independently of scene AA.
 
 The full build offers original MMD anti-aliasing (MSAA), FXAA, motion-vector TAA,
 and SMAA. In the current source, **SMAA** only opens its submenu; it has no default choice.
@@ -223,7 +227,7 @@ image. Sampling does not advance animation or physics and does not add files.
 PMM v2 extensions store the AA switch, algorithm, and last SMAA choice. Loading
 a project does not overwrite local defaults. See [PMM settings](docs/reference/pmm-extensions.md).
 
-Download the optional `MMSNvidiaAAFix.dll` separately if you need the fix. Place it beside the full build's `MikuMikuDance.exe` to manage the fix from **Help**. Copying the DLL does not install the driver setting. When the menu opens, the DLL checks this program's setting and offers **Install** or **Uninstall**. Either operation requests Windows administrator approval and takes effect the next time MMS starts.
+Download the optional `MMSNvidiaAAFix.dll` separately if you need the fix. Place it beside the full build's `MikuMikuStudio.exe` to manage the fix from **Help**. Copying the DLL does not install the driver setting. When the menu opens, the DLL checks this program's setting and offers **Install** or **Uninstall**. Either operation requests Windows administrator approval and takes effect the next time MMS starts.
 
 The fix applies to NVIDIA only. Installation stops if no usable NVIDIA driver is available; AMD and Intel do not receive this setting. Uninstalling warns that MSAA may show white edges or seams again and removes only this program's setting. Deleting the DLL hides the menu entry without undoing an installed setting.
 
@@ -239,52 +243,30 @@ Dependencies: Windows 10/11, Visual Studio 2022 (v143 toolset + Desktop
 development with C++ workload), [CMake](https://cmake.org/) ≥ 3.21,
 [Conan](https://conan.io/) 2.x.
 
-```bat
-:: 1) Get the Bullet 2.75 sources (used by the local Conan recipe)
-::    Download https://github.com/bulletphysics/bullet3/archive/refs/tags/2.75.zip
-::    and extract to recipes/bullet275/bullet-src/
-
-:: 2) Register the local recipe and install dependencies (x64 reference)
-conan export recipes/bullet275
-conan install . --profile:all profiles/x64 --build=missing -s build_type=Release
-
-:: 3) Configure and build
-cmake --preset conan-default
-cmake --build build --config Release
-```
-
-Machines that cannot run D3D12 can keep the DX9/MME renderer and CPU skinning
-while omitting the optional DX12 runtime dependency. Configure a separate build:
+Choose a [Windows preset](CMakePresets.json). Prepare the [modern Bullet dependencies](recipes/bullet275-softbody/README.md) or follow the [Win7 instructions](docs/development/win7-build.md). Keep separate build trees and package manifests. Windows uses Win32 and DirectX. Qt and Vulkan are excluded.
 
 ```bat
-cmake -S . -B build/dx12-disabled -G "Visual Studio 17 2022" -A x64 ^
-  -DCMAKE_TOOLCHAIN_FILE=D:/MMD-Next/MMS/build/generators/conan_toolchain.cmake ^
-  -DMIKUMIKUSTUDIO_ENABLE_DX12=OFF
-cmake --build build/dx12-disabled --config Release --target MikuMikuStudio
+cmake --preset modern-x64
+cmake --build --preset modern-x64-release --target MikuMikuStudio
 ```
 
-This build hides DX12 compute adapters, keeps vertex processing on the CPU,
-and skips native DX12 preview. The normal build keeps DX12 enabled. See
-[DX12 compatibility build details](docs/records/performance/devices.md#record-dx12-optional-compat).
+The modern presets use Windows SDK 10.0.26100.0 and enable [gestures and HUD input](docs/abi/windows-gestures.md) by default. Use a touchscreen or a supported precision touchpad to pan with two fingers or pinch to zoom in the viewport, timeline and [native curve editor](docs/guides/animation-curves.md#移动和缩放视野).
 
-The final MMS package is `D:/MMD-Next/MMS/build/Release/`, with
-`MikuMikuDance.exe` as its GUI application. After moving the checkout, rerun
-`conan install` before using CMake presets to regenerate absolute build paths. The
+The modern target writes `build/modern/Release/MikuMikuStudio.exe` and `MMDFacade.dll`. The separate Win7 target uses `build/cmake/Release/`, DX9 and CPU skinning. Regenerate Conan files when moving the checkout. The
 DirectShow push source used for AVI is linked into the executable, and MP4
 recording uses Windows Media Foundation; neither recording path requires an
 external `MMDxShow.dll`. Other build products stay out of the runtime directory
-(static/import libraries in `build/lib`, PDBs in `build/symbols`). Default Toon
+with static libraries, import libraries and debug symbols kept in the build tree. Default Toon
 textures are embedded in the executable, so no extra Toon files are required.
 To change the default rendering style, place any of `toon01.bmp` through
-`toon10.bmp` in the `Data/` directory next to `MikuMikuDance.exe`, then restart
+`toon10.bmp` in the `Data/` directory next to `MikuMikuStudio.exe`, then restart
 MMS. Each readable file overrides its corresponding embedded texture.
 Missing or unreadable files fall back to the embedded defaults. Models with
 their own Toon textures continue to use those textures. A release tree
 contains the shipped files only:
 
 ```bat
-cmake --install build --config Release --prefix build/Release
-:: build\Release\MikuMikuDance.exe
+cmake --install build/modern --config Release --prefix build/install/modern-x64
 ```
 
 The source repository does not contain compiled release packages. Archives
@@ -296,29 +278,16 @@ Regression tests are never part of a release artifact (excluded from the default
 build, no install rule). To run them:
 
 ```bat
-cmake --preset conan-default -DMIKUMIKUSTUDIO_BUILD_INPUT_TESTS=ON
-cmake --build build --config Release
-cmake --build build --config Release --target keyboard_input_tests
-ctest --test-dir build -C Release --output-on-failure
+cmake --preset modern-x64 -DMIKUMIKUSTUDIO_BUILD_INPUT_TESTS=ON
+cmake --build build/modern --config Release --target keyboard_input_tests
+ctest --test-dir build/modern -C Release -R keyboard_input_regressions --output-on-failure
 ```
 
-> Note: the Conan profiles under `profiles/` assume a Windows + MSVC host; if
-> your default profile is already set up that way, you can simply
-> `include(default)`.
+For another target, use its own dependency lock and build directory. See [platform builds](docs/development/pipeline-and-platforms.md).
 
 ### MikuMikuEffect (MME)
 
-The executable keeps the original name `MikuMikuDance.exe` and meets MME's three
-host requirements: the 37 `Exp*` exports by ordinal 1..37
-(`exports/MikuMikuDance.def`); **static** imports of the `d3dx9_43.dll` entries
-MMHack.dll patches - it rewrites the _host's_ IAT, so a host that resolved D3DX
-at runtime exposed no slot and MME aborted with `Initialize error`
-(`res/imports/d3dx9_43.def`, import library generated at build time); and the
-exact module name, from which MMHack.dll's import table binds those `Exp*`
-functions. Copy the x64 `d3d9.dll`, `MMHack.dll` and `MMEffect.dll` next to it
-and the `MMEffect` menu appears; `.fx` effects are then assigned as usual. No
-DirectX SDK, at runtime or at build time. See
-[MME compatibility](docs/guides/effects.md).
+Keep the matching `MMDFacade.dll` beside the Windows ABI executable. Install one compatible x64 `MMEffect.dll` in `plugins/legacy932/MME/`, or use `plugins/legacy926/MME/` in a separate installation for 9.26. Restart MMS. The built-in bridge works without renaming the EXE or adding a startup proxy. See [MME packages](docs/LEGACY_MME_PACKAGES.md) and [effect assignment](docs/guides/effects.md).
 
 ### Personal usage changes
 
@@ -410,17 +379,19 @@ MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌�
 
 两个版本均支持图片序列输出，可设置目录、文件名前缀、图片格式和帧范围。格式与单帧图片输出一致，连号位数随输出范围调整。
 
-「自动保存设置…」可配置分钟间隔、备份目录、数量上限和覆盖旧备份。默认写入程序同级的 `backups`，不覆盖手动保存的工程。崩溃处理也会尝试备份，能否完成取决于当时的程序状态及目录可写性。
+「自动保存设置…」可配置分钟间隔、备份目录、数量上限和覆盖旧备份。默认写入程序目录下的 `data/backups`，不覆盖手动保存的工程。
+
+关闭定时备份后，崩溃恢复仍然生效。可在 `data/backups` 查找崩溃备份 PMM，或在 `cache/logs/error-*.log` 搜索 `crash_backup=` 查看路径。MMS 捕获到致命异常时，包括插件触发的崩溃，会优先写出最近的安全快照。插件在状态切换期间可以请求暂缓刷新，备份可能缺少最近的编辑。尚无可用场景、进程被强制终止、内存损坏或目录无法写入新备份时，恢复可能失败。
 
 #### 视口与阴影控制
 
 完整包支持自动匹配窗口、低比例预览和超采样，不改变导出尺寸。低比例画面使用最近邻放大；HUD 和工具条在放大后按显示分辨率绘制，包含黑边区域。数值输入框会优先缩短，尽量保留文字大小。工具条一行排布不下时，若相邻黑边有足够空间，则改为两行。帧率文字和 HUD 保持正常大小，仅在预览区域容纳不下时缩小。FPS 统计实际完成并成功提交的场景帧。
 
-自阴影恢复 MMD 9.32 的投影和深度采样。动态精度与固定精度共用阴影范围设置。「滤波加强」默认关闭，开启后先对阴影图进行两遍基础样条滤波，再交给原生材质和 MME；失败时使用当帧原始阴影图。
+固定精度和动态精度共用自阴影滑块。「美影」将基准分辨率从 2048 提高到 4096。未保存滤波偏好时默认开启「滤波加强」。关闭后恢复普通深度采样，其他精度设置保持不变。
 
 #### 抗锯齿与工程设置
 
-完整版本默认使用经典 MMD 轮廓线。在「设置 → 视口与编辑 → 显示与缩放 → 模型轮廓线」中选择 **轮廓线溢出控制**，可收回朝向相机的顶点挤出。后推比例按每个顶点的挤出距离计算，范围为 0–100%，默认 25%。头发或衣摆的细线出现断口时可调低比例。这项偏好随安装保存，可独立于场景抗锯齿切换。
+完整版本默认使用经典 MMD 轮廓线。在「设置 → 渲染与设备 → 模型外观 → 模型轮廓线」中选择 **轮廓线溢出控制**，可收回朝向相机的顶点挤出。视线后推默认是每个顶点挤出距离的 25%。负值让轮廓线向相机靠近，200% 表示向后移动两倍挤出距离。滑块初始范围为 −200% 到 200%，手动输入 −9999 到 9999 之间的整数时，滑块会按需扩展。这项偏好随安装保存，可独立于场景抗锯齿切换。
 
 完整版本提供 MMD 原始（MSAA）、FXAA、带运动矢量的 TAA 和 SMAA。
 当前源码中的「SMAA」只展开子菜单，不设默认档位；只能在三级菜单中选择具体档位。
@@ -446,7 +417,7 @@ MME 着色器和透明贴图保留覆盖检查。程序按实际能力检测 NVI
 本机默认设置。临时硬件回退和未知档位不会覆盖工程原记录，用户重新选择后才更新。
 具体格式见 [PMM v2 项目扩展](docs/reference/pmm-extensions.md)。
 
-需要此修复时，单独下载 `MMSNvidiaAAFix.dll`，放到完整版的 `MikuMikuDance.exe` 同目录，通过「帮助」菜单管理补丁。放置 DLL 不会自动安装驱动设置。打开菜单时，DLL 查询当前程序的设置，并显示安装或卸载选项。两种操作均请求 Windows 管理员授权，下次启动 MMS 时生效。
+需要此修复时，单独下载 `MMSNvidiaAAFix.dll`，放到完整版的 `MikuMikuStudio.exe` 同目录，通过「帮助」菜单管理补丁。放置 DLL 不会自动安装驱动设置。打开菜单时，DLL 查询当前程序的设置，并显示安装或卸载选项。两种操作均请求 Windows 管理员授权，下次启动 MMS 时生效。
 
 此设置只应用于 NVIDIA；没有可用 NVIDIA 驱动时停止安装，AMD、Intel 不应用该设置。卸载前会提示 MSAA 白边或接缝可能再次出现，卸载仅移除当前程序的设置。删除 DLL 会隐藏菜单入口，但不会撤销已安装的驱动设置。
 
@@ -464,37 +435,27 @@ MME 着色器和透明贴图保留覆盖检查。程序按实际能力检测 NVI
 - Visual Studio 2022：安装 **C++ 桌面开发**工作负载和 **v143** 工具集。
 - [CMake](https://cmake.org/) ≥ 3.21、[Conan](https://conan.io/) 2.x。
 
-以下命令均在仓库根目录执行，构建目标为 x64 Release。
-`profiles/x64` 会通过 `include(default)` 继承 Conan 默认配置，再指定 x64 架构；
-请先确保默认 profile 已配置为 Windows + MSVC。
+从仓库根目录选择一个[构建预设](CMakePresets.json)。现代档按[软体版 Bullet 配方](recipes/bullet275-softbody/README.md)准备锁定依赖。Win7 使用[独立的基础配置与依赖锁](docs/development/win7-build.md)。两档均保留 Win32 和 DirectX，不引入 Qt、Vulkan 或其他平台的运行库。
 
 #### 1. 准备 Bullet 源码
 
-下载 [Bullet 2.75 源码压缩包](https://github.com/bulletphysics/bullet3/archive/refs/tags/2.75.zip)，
-将其中的源码目录内容解压到 `recipes/bullet275/bullet-src/`。
-确认目录结构为 `recipes/bullet275/bullet-src/src/`，不要多套一层压缩包目录。
-本地 Conan 配方会使用这些源码构建依赖。
+按[源码与依赖核对说明](docs/development/windows-abi-build-readiness.md)验证 Bullet 2.75。现代档使用 `profiles/modern-x64.lock` 和 `build/conan-modern`，Win7 使用 `profiles/win7-x64.lock` 和 `build/conan`。移动工作区后重新生成对应工具链文件。
 
 #### 2. 安装依赖并编译
 
+完成对应配方的依赖安装后，以现代档为例执行以下命令。
+
 ```bat
-conan export recipes/bullet275
-conan install . --profile:all profiles/x64 --build=missing -s build_type=Release
-cmake --preset conan-default
-cmake --build build --config Release
+cmake --preset modern-x64
+cmake --build --preset modern-x64-release --target MikuMikuStudio
 ```
 
-MMS 最终发布包固定在 `D:/MMD-Next/MMS/build/Release/`。移动仓库目录后，先重新运行
-`conan install`，再使用 CMake 预设，避免沿用旧目录的绝对路径。构建完成后，主要文件如下：
+现代档预设使用 Windows SDK 10.0.26100.0，默认启用[手势和 HUD 输入](docs/abi/windows-gestures.md)。使用触屏或受支持的精确触控板，可在主视口、时间轴和[原生曲线编辑器](docs/guides/animation-curves.md#移动和缩放视野)中双指平移、捏合缩放。
 
-| 路径                              | 用途                                 |
-| --------------------------------- | ------------------------------------ |
-| `build/Release/MikuMikuDance.exe` | GUI 主程序                           |
-| `build/lib/`                      | 静态库和导入库                       |
-| `build/symbols/`                  | 用于调试和崩溃定位的 PDB 符号文件    |
-
-运行前，还需将 `toon01.bmp` 至 `toon10.bmp` 等 toon 纹理放在**工作目录**的 `Data/` 下。
-例如，以 `build/Release/` 为工作目录启动时，纹理应放在 `build/Release/Data/`。
+| 目标 | Release 目录 | 运行组件 |
+| --- | --- | --- |
+| `modern-x64` | `build/modern/Release/` | 同一构建的 `MikuMikuStudio.exe` 和 `MMDFacade.dll` |
+| `win7-x64` | `build/cmake/Release/` | 对应该构建的 EXE 和 Facade，关闭 DX12 |
 
 AVI 使用的 DirectShow 推源过滤器已静态链接进主程序；MP4 使用 Windows
 Media Foundation。AVI 和 MP4 录制都不要求用户另行放置或注册 `MMDxShow.dll`。
@@ -502,20 +463,14 @@ Media Foundation。AVI 和 MP4 录制都不要求用户另行放置或注册 `MM
 #### 3. 整理发布目录
 
 ```bat
-cmake --install build --config Release --prefix build/Release
+cmake --install build/modern --config Release --prefix build/install/modern-x64
 ```
 
-正式发布目录为 `build/Release/`，安装命令也使用同一路径：
-
-```text
-build/Release/
-├── MikuMikuDance.exe
-└── Data/
-```
+安装树按目标分开。ABI 完整档用[发布清单](tools/package-abi-release.py)核对运行组件、配置和许可。不要把不同平台、Win7、现代档、最小档和用户插件打成一个通用包。
 
 默认 Toon 贴图已内置，无需额外放置 Toon 文件。
 如需改变默认渲染风格，可将 `toon01.bmp` 至 `toon10.bmp` 中任意所需的文件放入
-`MikuMikuDance.exe` 同目录下的 `Data/`，然后重启 MMS。
+`MikuMikuStudio.exe` 同目录下的 `Data/`，然后重启 MMS。
 程序优先读取这些同名文件，分别覆盖对应的内置 Toon；缺失或读取失败时使用内置贴图。
 模型自带并指定的 Toon 贴图仍按模型设置加载。
 静态库、导入库、PDB 和回归测试程序不随此命令安装。
@@ -526,36 +481,20 @@ build/Release/
 测试程序不参与默认构建，需启用选项并显式构建测试目标：
 
 ```bat
-cmake --preset conan-default -DMIKUMIKUSTUDIO_BUILD_INPUT_TESTS=ON
-cmake --build build --config Release --target keyboard_input_tests
-ctest --test-dir build -C Release -R keyboard_input_regressions --output-on-failure
+cmake --preset modern-x64 -DMIKUMIKUSTUDIO_BUILD_INPUT_TESTS=ON
+cmake --build build/modern --config Release --target keyboard_input_tests
+ctest --test-dir build/modern -C Release -R keyboard_input_regressions --output-on-failure
 ```
 
 ### MikuMikuEffect（MME）支持
 
 #### 安装与使用
 
-将 **x64 版 MME** 的以下三个文件放到 `MikuMikuDance.exe` 同一目录：
-
-- `d3d9.dll`
-- `MMHack.dll`
-- `MMEffect.dll`
-
-启动后，菜单栏会出现 `MMEffect` 菜单，可按 MME 的常规方式为模型和配件分配 `.fx` 特效。
-请保留主程序名 `MikuMikuDance.exe`，MME 依赖这个名称识别宿主。
-本项目的构建与运行均不要求安装 DirectX SDK。
+将配套的 `MMDFacade.dll` 放在 Windows ABI 主程序旁。把可信来源的 x64 `MMEffect.dll` 放入 `plugins/legacy932/MME/` 并重启。全套旧插件需 9.26 时在独立安装中使用 `plugins/legacy926/MME/`。不要混用两种布局。默认桥无需改名或另装启动代理。详见[旧 MME 插件包](docs/LEGACY_MME_PACKAGES.md)。
 
 #### 兼容实现说明
 
-本移植为 MME 提供了以下宿主接口：
-
-- **导出函数**：提供 37 个 `Exp*` 函数，导出序号为 1–37，定义见
-  [`exports/MikuMikuDance.def`](exports/MikuMikuDance.def)。
-- **D3DX 静态导入**：为 `MMHack.dll` 提供可挂钩的导入地址表（IAT）条目，
-  导入库由 [`res/imports/d3dx9_43.def`](res/imports/d3dx9_43.def) 在构建时生成。
-- **宿主名称**：使用 `MikuMikuDance.exe`，与 `MMHack.dll` 引用的模块名一致。
-
-对象登记、效果分配及已验证的兼容范围，见 [MME 使用与兼容说明](docs/guides/effects.md)。
+[MMDFacade](docs/MMDFACADE.md) 提供旧宿主导出、MMDPlugin 接口和内置 MME 桥。开启旧效果时保留 D3D9 绘制路径。效果分配、预览与重载见 [MME 使用与兼容说明](docs/guides/effects.md)。
 
 ### 个人习惯更改
 
@@ -641,17 +580,19 @@ MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・�
 
 両パッケージで連番画像を出力できます。保存先、ファイル名の接頭辞、画像形式、フレーム範囲を設定でき、形式は単一画像出力と共通です。連番の桁数は出力範囲に合わせて調整します。
 
-自動保存設定では、間隔（分）、保存先、保存数の上限、古いバックアップの上書きを設定できます。既定の保存先は実行ファイルと同じ場所の `backups` で、手動保存したプロジェクトは上書きしません。クラッシュ時にもバックアップを試みますが、完了するかどうかはプログラムの状態や保存先への書き込み可否に依存します。
+自動保存設定では、間隔（分）、保存先、保存数の上限、古いバックアップの上書きを設定できます。既定の保存先はプログラムフォルダー内の `data/backups` で、手動保存したプロジェクトは上書きしません。
+
+定期バックアップをオフにしてもクラッシュ時の復旧機能は有効です。復旧用の PMM は `data/backups` に保存され、パスは `cache/logs/error-*.log` の `crash_backup=` で確認できます。プラグインなどで致命的な例外が発生した場合、MMS は直近の安全なスナップショットの保存を優先します。プラグインは状態が変化している間、更新の延期を要求できます。直前の編集が含まれない場合があります。安全なシーンがない場合や、プロセスの強制終了、メモリ破損、保存先への書き込み失敗が発生した場合は復旧できないことがあります。
 
 #### ビューポートと影の設定
 
 完全版はウィンドウサイズへの自動調整、低解像度プレビュー、スーパーサンプリングに対応し、出力サイズは変更しません。低解像度画像は最近傍補間で拡大し、HUD とツールバーは黒帯を含む領域に表示解像度で描画します。数値入力欄の幅を先に詰め、文字の大きさをできるだけ保ちます。ツールバーが一行に収まらず、隣接する黒帯に余裕がある場合は二行に配置します。FPS 表示と HUD は通常の大きさを保ち、プレビュー領域に収まらない場合に限り縮小します。FPS は描画が完了し、正常に送出されたシーンフレームを数えます。
 
-セルフシャドウは MMD 9.32 の投影と深度サンプリングを復元し、動的精度と固定精度で同じ影範囲設定を使います。「フィルター強化」は既定で無効です。有効時は影マップに 2 パスの B スプラインフィルターを適用してから、標準材質と MME に渡します。失敗時はそのフレームの元の影マップを使います。
+固定精度と動的精度は同じセルフシャドウのスライダーを使います。「美影」は基準解像度を 2048 から 4096 に上げます。「フィルター強化」は設定が保存されていない場合に有効です。オフにすると精度設定を保ったまま通常の深度サンプリングに戻ります。
 
 #### アンチエイリアスとプロジェクト設定
 
-完全版の既定は MMD 標準の輪郭線です。「設定 → 表示と編集 → 表示と拡大 → モデルの輪郭線」で **輪郭線のはみ出し抑制** を選ぶと、カメラ側を向いた頂点の押し出しを抑えます。奥へ押し込む距離は各頂点の押出量の 0–100%（既定 25%）です。髪や裾の細い輪郭が途切れるときは割合を下げてください。この設定はインストール先ごとに保存され、シーンのアンチエイリアスと個別に切り替えられます。
+完全版の既定は MMD 標準の輪郭線です。「設定 → 描画とデバイス → モデルの外観 → モデルの輪郭線」で **輪郭線のはみ出し抑制** を選ぶと、カメラ側を向いた頂点の押し出しを抑えます。視線方向の押し込みは各頂点の押出量の 25% が既定値です。負の値では輪郭線が手前に移動し、200% では押出量の 2 倍だけ奥に移動します。スライダーの初期範囲は −200% から 200% で、−9999 から 9999 までの整数を入力すると必要に応じて範囲が広がります。この設定はインストール先ごとに保存され、シーンのアンチエイリアスと個別に切り替えられます。
 
 完全版は MMD オリジナル（MSAA）、FXAA、モーションベクトルを使う TAA、SMAA に対応します。
 現在のソースでは、「SMAA」はサブメニューを開くだけで、既定の選択はありません。
@@ -670,7 +611,7 @@ T2x の最初の画像は 2 回、以後は画像ごとに 1 回だけシーン�
 AA の有効状態、方式、前回の SMAA 選択は PMM v2 拡張に保存されます。
 読み込み時にローカルの既定設定を書き換えません。
 
-必要な場合のみ `MMSNvidiaAAFix.dll` を別途ダウンロードし、完全版の `MikuMikuDance.exe` と同じフォルダーに置いてください。配置しただけではドライバー設定は変更されません。ヘルプメニューを開くと DLL が現在の設定を確認し、インストールまたはアンインストールを表示します。どちらも Windows の管理者権限を要求し、次回の MMS 起動時に反映されます。
+必要な場合のみ `MMSNvidiaAAFix.dll` を別途ダウンロードし、完全版の `MikuMikuStudio.exe` と同じフォルダーに置いてください。配置しただけではドライバー設定は変更されません。ヘルプメニューを開くと DLL が現在の設定を確認し、インストールまたはアンインストールを表示します。どちらも Windows の管理者権限を要求し、次回の MMS 起動時に反映されます。
 
 この設定は NVIDIA 専用です。利用可能な NVIDIA ドライバーがない場合はインストールを中止し、AMD・Intel には適用しません。アンインストール前に MSAA の白い縁や継ぎ目が再発する可能性を表示し、現在のプログラムの設定だけを解除します。DLL の削除はメニュー項目を非表示にするだけで、適用済みの設定は解除しません。
 
@@ -686,27 +627,22 @@ AA の有効状態、方式、前回の SMAA 選択は PMM v2 拡張に保存さ
 デスクトップ開発」ワークロード）、[CMake](https://cmake.org/) ≥ 3.21、
 [Conan](https://conan.io/) 2.x。
 
+[モダン版の依存関係](recipes/bullet275-softbody/README.md)または[Win7 版の手順](docs/development/win7-build.md)に従い、ビルド先を分けてください。Windows 版は Win32 と DirectX を使い、Qt と Vulkan は含めません。
+
 ```bat
-:: 1) Bullet 2.75 のソースを入手（ローカル Conan レシピで使用）
-::    https://github.com/bulletphysics/bullet3/archive/refs/tags/2.75.zip をダウンロードし、
-::    recipes/bullet275/bullet-src/ に展開
-
-:: 2) ローカルレシピを登録して依存関係をインストール（x64 版に対応）
-conan export recipes/bullet275
-conan install . --profile:all profiles/x64 --build=missing -s build_type=Release
-
-:: 3) 構成してビルド
-cmake --preset conan-default
-cmake --build build --config Release
+cmake --preset modern-x64
+cmake --build --preset modern-x64-release --target MikuMikuStudio
 ```
 
-成果物は `build/Release/MikuMikuDance.exe`（GUI アプリケーション）です。AVI 用の
+モダン版のプリセットでは Windows SDK 10.0.26100.0 を使用し、[ジェスチャーと HUD 入力](docs/abi/windows-gestures.md)が標準で有効です。タッチスクリーンまたは対応する高精度タッチパッドでは、ビューポート、タイムライン、[カーブエディター](docs/guides/animation-curves.md#移动和缩放视野)で 2 本指のパンとピンチズームを使えます。
+
+モダン版の出力先は `build/modern/Release/`、Win7 版は `build/cmake/Release/` です。AVI 用の
 DirectShow プッシュソースは実行ファイルに静的リンクされ、MP4 録画は Windows Media
 Foundation を使用します。いずれも外部の `MMDxShow.dll` を配置・登録する必要はありません。
-静的／インポートライブラリ（`build/lib`）と PDB（`build/symbols`）は実行ディレクトリに入りません。
+静的ライブラリ、インポートライブラリと PDB は配布対象外です。
 既定のトゥーンテクスチャは実行ファイルに内蔵されているため、追加の配置は不要です。
 既定の描画スタイルを変更する場合は、`toon01.bmp` から `toon10.bmp` のうち必要なファイルを
-`MikuMikuDance.exe` と同じディレクトリの `Data/` に配置し、MMS を再起動してください。
+`MikuMikuStudio.exe` と同じディレクトリの `Data/` に配置し、MMS を再起動してください。
 読み込める同名ファイルが対応する内蔵テクスチャより優先されます。
 ファイルがない場合や読み込みに失敗した場合は、内蔵テクスチャを使用します。
 モデル独自のトゥーンテクスチャは、引き続きモデルの設定に従って読み込まれます。
@@ -714,28 +650,18 @@ Foundation を使用します。いずれも外部の `MMDxShow.dll` を配置�
 配布ディレクトリには配布ファイルのみが含まれます：
 
 ```bat
-cmake --install build --config Release --prefix build/Release
-:: build\Release\MikuMikuDance.exe
+cmake --install build/modern --config Release --prefix build/install/modern-x64
 ```
+
 ソースリポジトリにはビルド済みの配布パッケージを含めません。GitHub Releases に添付する
 アーカイブはソースではなくバイナリ配布物です。`res/assets/` はアプリケーションのリソース、
 `docs/images/` はドキュメント用の画像です。
 
-> 注：`profiles/` 配下の Conan プロファイルはホストが Windows + MSVC であることを
-> 前提としています。デフォルトプロファイルが既にその設定であれば、そのまま
-> `include(default)` できます。
+ビルドごとに依存関係と出力先を分けます。[構成一覧](docs/development/pipeline-and-platforms.md)を参照してください。
 
 ### MikuMikuEffect（MME）対応
 
-実行ファイルはオリジナルと同じ `MikuMikuDance.exe` 名で、MME がホストに要求する 3 点を
-満たします：37 個の `Exp*` エクスポート（序数 1..37）、MMHack.dll が書き換える
-`d3dx9_43.dll` の IAT スロットを**静的インポート**で用意（`res/imports/d3dx9_43.def` から
-ビルド時にインポートライブラリを生成。以前は D3DX を動的解決していたため書き換え先がなく
-`Initialize error` になっていました）、そしてモジュール名そのもの（MMHack.dll のインポート表が
-`MikuMikuDance.exe` から `Exp*` を束縛します）。x64 版の `d3d9.dll`、`MMHack.dll`、
-`MMEffect.dll` を同じフォルダに置くとメニューバーに `MMEffect` 欄が出て、あとは通常どおり
-`.fx` を割り当てるだけです。実行時もビルド時も DirectX SDK は不要です。詳細は
-[MME の使い方と互換性](docs/guides/effects.md)。
+同じビルドの `MMDFacade.dll` を本体の隣に置きます。対応する x64 版 `MMEffect.dll` を `plugins/legacy932/MME/` に置いて再起動してください。9.26 が必要な場合は別のインストール先で `plugins/legacy926/MME/` を使用します。内蔵ブリッジでは EXE の改名や起動用プロキシの追加は不要です。[導入方法](docs/LEGACY_MME_PACKAGES.md)と[エフェクトの割り当て](docs/guides/effects.md)を参照してください。
 
 ### 個人的な使用習慣による変更
 

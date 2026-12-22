@@ -228,7 +228,7 @@ typedef struct MmsDataEditApiV1 {
 | `MmsFormatApiV1` | `enumerate`、`probe`、`read`、`assessExport`、`createExportPlan`、`write`、`queryJob`、`cancelJob`；耗时入口返回作业句柄。 |
 | `MmsFormatProviderV1` | `describe`、`probe`、`read`、`assess`、`write`；接收输入资源、候选构建器或冻结快照，不接收 `MMDApp*`。 |
 | `MmsToolsApiV1` | `registerTool`、`activate`、`deactivate`；注册输入、命中、操纵器与面板关联，不创建第二套 UI。 |
-| `MmsSelectionApiV1` | `acquire`、`createSet`、`replace`、`subscribe`、`release`；具文档身份、类型、稳定子元素 ID 和选择修订。 |
+| `MmsSelectionApiV1` | [已发布的时间轴范围](../sdk/mms/selection.md)提供完整选区、选择命令、同次按下移动和[可见矩形查询及框选草稿](../sdk/mms/timeline-marquee.md)。[稳定选择通知](../sdk/mms/selection-events.md)通过 `mms.events` 订阅。具文档身份和子元素 ID 的通用选择集合及租约仍为提案。 |
 
 数据读取、查询字段和资源映射允许在持有租约的工作线程进行。`createCandidate` 将候选绑定到创建线程，stage、validate 和 freeze 在该线程执行，不允许多个写者。
 `freeze` 成功后结束全部写入，候选可跨线程只读并交给 UI。stage 冻结候选返回 `CONFLICT`；需要继续修改时从冻结内容创建另一个候选。`attach`、共同事务及 UI 注册只在 UI 安全点执行，attach 拒绝尚未冻结的候选。

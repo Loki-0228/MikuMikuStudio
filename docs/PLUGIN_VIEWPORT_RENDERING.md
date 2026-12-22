@@ -1,78 +1,38 @@
 # 插件多视口与渲染器接口方案
 
-本文说明多视口、渲染器提供者和独立场景求值的设计边界。
-除「当前实现」外，本文的服务、结构和函数均为待实现提案，尚未加入 SDK。
-本方案不改变普通宿主的 `mms.edit` 开放状态，也不要求 MMS 自带下文列出的全部渲染器。
-界面样式、动画和绘制层沿用[插件界面呈现方案](PLUGIN_UI_PRESENTATION.md)。本页只规定这些界面如何承载场景图像。
-一套 C ABI 与多层 SDK 的共同约束见[统一扩展架构](PLUGIN_EXTENSION_ARCHITECTURE.md)；源数据与专用编辑器见[数据扩展方案](PLUGIN_DATA_EXTENSIONS.md)。
+本页区分已实现接口与多视口、独立时钟和完整渲染器提供者的目标设计。后文的建议服务和结构以[正式 SDK](../sdk/mms/README.md)为准，尚未开放的接口不能作为插件依赖。
+
+[界面与呈现](PLUGIN_UI_PRESENTATION.md) · [统一扩展架构](PLUGIN_EXTENSION_ARCHITECTURE.md) · [数据扩展](PLUGIN_DATA_EXTENSIONS.md) · [管线问题与分平台验收](development/pipeline-and-platforms.md)
 
 ## 当前实现
 
-2026-10-27：`mms.scene.evaluate` 1.6 可按需捕获同源材质数值与稳定 ID，包含 PMX 材质表情和 PMD 静态材质；它不提供纹理采样、最终像素或物理。范围与验证见[材质记录](records/abi-public-material-2026-10-27.md)。
+| 模块 | 已实现 | 待完成或限制 |
+| --- | --- | --- |
+| [场景](../sdk/mms/include/mms/scene.h) | 对象身份、绑定快照、按需通道及可独立保留的纹理像素。 | 绑定数据不能当作任意时刻的最终形变。 |
+| [DX12 显示姿态](../src/render/viewport_object_frame.hpp) | 宿主按帧固定时间、模型与附件、显示骨骼、表情、材质名及灯光。内部四个 CPU 读取者可跨帧保留同一对象表。 | 插件回调借用的数据仅在本次回调有效。CPU 姿态的保留不会延长 GPU 缓冲区的借用期限。 |
+| [宿主同帧相机](../include/mikumikustudio/d3d12_views.hpp) | 现代档在主视口之外可用显式矩阵绘制同一帧。各相机独立维护 BGRA8、深度、材质排序、经典描边、MSAA、自阴影、地影和上一帧图像。可按需保留颜色租约。 | 仅供宿主调用。独立窗口、插件选择、矢量轮廓、时域抗锯齿、命中及独立时间仍待实现。 |
+| [插件同帧相机](../sdk/mms/dx12-viewport.md#同帧副相机) | 原生 DX12 1.0 通过 `recordSceneView` 提交副相机、镜面或监视器所需的矩阵和对象排除表。结果可在同帧采样或发布为图层。 | 返回原生材质颜色。深度、阴影、描边、跨材质排序、独立时间、跨帧租约和嵌套效果未开放。 |
+| [独立求值](../sdk/mms/include/mms/evaluation.h) | 冻结骨骼、表情、显示、父级等数据，按请求读取骨架、拓扑、绑定、CPU 蒙皮和材质。可异步读取一组无物理的动画骨架帧。保持主播放头、编辑姿态及历史不变。 | 每种来源按能力处理。材质数值不能代替最终光照、着色和图像。 |
+| [独立仿真](../sdk/mms/include/mms/physics_simulation.h) | 支持独立刚体世界、候选步进、姿态驱动和烘焙。 | 未提供任意外部求解器及跨模型布料的通用状态克隆。 |
+| [图像租约](../sdk/mms/render-image.md)与[图像面板](../sdk/mms/image-panel.md) | 后台可读取已发布的 CPU 图像，面板可展示；CPU 图像不随设备重置失效。 | 独立图像显示不自动产生第二个可交互 3D 视口。 |
+| [原生视口](../sdk/mms/dx12-viewport.md)与[窗口外壳](../sdk/mms/include/mms/ui_shell.h) | Windows 已有 DX9 回调、DX12 视口录制、图层、有序后处理、嵌入区域与共享纹理接口。 | 通用主渲染器替换和插件创建独立视口仍在设计中。真实设备移除待验收。 |
+| [主视口 HUD 与拾取](../sdk/mms/ui-hud.md) | [现代 Windows x64 完整档](abi/windows-gestures.md)的 `mms.ui.hud` 1.0 复用 Alt 拾取的 CPU 姿态网格检测。`pick` 只读返回最近命中的模型身份、三角形、重心坐标和三个顶点的客户区投影，不触发骨骼吸附。 | 仅查询主视口。GPU 特效变形、贴图透明孔洞及任意独立图像的命中不在此接口范围内。 |
 
-现有接口已经提供稳定对象身份和只读快照，但完整的多视口渲染还需要新增服务。
+**摄像机视图找模型**。原生 DX12 可以从指定骨骼的显示姿态投影并发布箭头图层。DX9 和原生 DX12 还缺少共用的按身份正向投影和最终预览绘制入口。见[现有调用步骤与接口设计](abi/viewport-hud.md)。
 
-2026-10-27：`mms.scene.evaluate` 1.5 已公开同一来源捕获的拓扑、绑定顶点和独立帧 CPU 蒙皮顶点，并提供基于相同句柄的 C++ 封装。拓扑需要保留来源句柄；独立时钟、物理、最终材质及多视口渲染仍未完成。实现和验证范围见[公开网格记录](records/abi-public-mesh-2026-10-27.md)。以下较早批次描述只代表各自阶段。
+### 实现约束
 
-`mms.render.image` 1.0 已提供[CPU 图像租约](../sdk/mms/render-image.md)：插件可复制发布 RGBA8/BGRA8 图像、读取描述、保留图像及独立读取映射。它有线程安全与内存限额，CPU 像素不随设备重置失效。此阶段没有视口挂载、GPU 图像、渲染器提供者或独立场景求值，不能将其视为完整多视口已实现。
+- [场景绘制](../src/render/frame_scene.cpp)仍依赖活动 `MMDApp` 和 D3D9 设备，[DX12](../src/render/d3d12_native.cpp#L4880)也读取 D3D9 矩阵。独立视口须从不可变帧获得相机、光照和姿态。同步借用的烘焙副本不能被异步任务长期持有。
+- 骨骼和表情连续采样，显示、IK 开关和外亲按有理时间取离散键。先解析稳定身份和外部目标，再按既定次序处理局部姿态、附着、IK 和尺度。对未实现的权重、表达式或物理策略明确报告。绑定、动画和物理后网格各自标明来源。
+- 视口复用同一时刻的几何，分别持有相机、时域历史、抗锯齿、阴影和目标缓存。物理只推进一次。显示插值与路径追踪续采不得修改下一物理步的输入。已提交帧的历史在本次录制期间保持不变。
 
-[ImagePanel SDK](../sdk/mms/image-panel.md) 已复用原 surface 将这些图像显示在插件 PANEL 中，无需插件手写窗口绘制。此显示路径有实际挂载与像素测试；仍不等同于下述场景 view、renderer provider 或独立 3D 视口。
+### 各平台的渲染实现
 
-独立求值的前置修复见[离线曲线复制记录](records/abi-detached-curve-copy-2026-10-26.md)：骨骼自由曲线在私有候选中同步，复制不再修改源作者，失败保留目标。现有 `physics_bake::ModelCopy` 仍借用源运动关键帧及表情载荷，仅适用于当前同步调用期，不能作为跨线程或源模型删除后仍有效的场景源。
+Windows 现代档走原生 D3D12，并为 MMD 插件和 MME 保留 D3D9。Win7 档仅使用 D3D9 与 CPU 计算。所有 Windows 目标排除 Qt、Vulkan 及跨平台图形转译层。保留 Windows 现有直接调用和资源复用，拒绝因抽象层引入的体积增量、额外同步或性能退化。
 
-内部 [BoneMotionSnapshot](records/abi-frozen-bone-motion-2026-10-27.md) 已冻结可达原生关键帧、尺度和自由曲线，支持源删除后的并发非负时间采样。[`mms.scene.evaluate` 1.1](../sdk/mms/evaluation.md) 通过同一 C ABI 提供骨骼通道和表情直接权重，绑定原场景对象及元素身份，提供有额度限制的独立源租约。通道掩码 `1`、`2`、`3` 分别选择骨骼、表情或两者，组合捕获共享身份、计费与生命周期规则。1.0 的函数表和只捕获骨骼的创建语义保持不变。`captureId` 区分每次捕获，`hostRevision` 仅作历史元数据，不能当作动作内容版本。
+[Vulkan 复用设计](development/vulkan-reuse.md)让 Linux 无界面计算、离屏渲染、桌面和 Android 共享各自需要的设备与管线实现。仅有窗口的版本使用表面与呈现。macOS 和 iOS 分别与原生 Metal 对照，Apple Silicon 的新系统优先验证 KosmicKrisp，iOS 对照 MoltenVK。每个目标只发布选定的实现，均待真机验证。
 
-旧通道入口输出模拟前的已注册局部骨骼动作及表情直接权重，对外部父级及不支持的派生骨骼明确拒绝，不包含未注册编辑姿态。1.4 另外提供独立骨架场景来源和帧租约，范围见下文。负帧、独立求值实例、动作层和物理仍须实现和验收。局部通道不能冒充 `ANIMATED` 世界矩阵或 `PHYSICS` 阶段。采样须保持主播放头、编辑姿态及历史不变。原始兼容产品配置尚未开放此求值服务。
-
-[冻结表情权重](records/abi-frozen-morph-motion-2026-10-27.md)由内部 `morph_curve::SamplingState` 持有原生键与私有协调的自由曲线，支持源销毁后的无分配并发读取。[表情求值服务](records/abi-morph-evaluation-service-2026-10-27.md)已将它接入 `mms.scene.evaluate` 1.1，共用原源句柄、额度和停止保护。权重不夹取到 `[0, 1]`，不含组或翻转展开及最终形变。完整姿态求值、独立播放时钟和渲染器提供者继续待实现。
-
-内部 [DisplayMotionSnapshot](records/abi-frozen-display-motion-2026-10-27.md) 已拥有可达显示键、IK 链到骨骼的映射、selector 到骨骼的映射，以及完整的原始外部父级选择对和连续有效窗口。selector 0 保留模型全局外部父级语义。快照在 CPU 上按非负时间阶梯采样，分数帧保持前键状态，源模型销毁后仍可无分配并发读取。
-
-[`mms.scene.evaluate` 1.2](records/abi-display-evaluation-service-2026-10-27.md) 已接入显示快照。通道位 `4` 可与骨骼位 `1`、表情位 `2` 组合，读取显示状态、IK 开关及外部父级选择。捕获在 UI 安全点解析所有可达关键帧的外部目标稳定身份，包括未来键；无效目标使所选通道捕获整体失败。旧源保留目标身份和连续窗口，模型删除及槽位复用不改变旧结果。该 1.2 入口不提供目标动作或 IK 求解；1.4 骨架场景帧另行提供相关结果。
-
-[离散时间及真实 IK 轨道验收](records/abi-display-rational-boundaries-2026-10-27.md)已修复整数键前的浮点提前舍入。显示、IK 开关和父级窗口用精确有理帧取整；骨骼、表情仍连续采样。真实含 IK 链 PMX 已验证链身份、原始开关字节、局部父级及跨删除读取。该验收不包含 IK 求解。
-
-[父级状态 1.3](records/abi-parent-state-2026-10-27.md)在同一源和租约上追加 `sampleParentState`，区分继承、地面和模型目标。修复未来地面键被误判为过期目标的问题。旧 1.2 入口在地面状态返回不支持并保留输出，其他状态仍按旧契约返回；局部地面不再与父骨骼或全局外亲继承混淆。
-
-[骨架场景帧 1.4](records/abi-public-scene-frame-2026-10-27.md)允许插件冻结全部模型的注册动作和身份，在后台求值并保留独立帧。帧提供骨架变形矩阵、两阶段附着矩阵、关节位置及可见字节；它不包含蒙皮几何或物理模拟。场景来源、帧与旧通道共用句柄、额度和停止保护。独立视口、渲染器、时钟和历史物理仍待接入。
-
-骨架来源目前拒绝翻转、冲量及其他未实现的 PMX 表情类型。现有 PMX 加载和 CPU 蒙皮路径也尚未完整实现 QDEF，不能把权重类型枚举或骨架帧当作 QDEF 支持的证据。独立网格求值须对实际支持的权重类型进行能力判断。
-
-[独立网格定义快照](records/abi-mesh-definition-snapshot-2026-10-27.md)已冻结 PMX/PMD 绑定顶点、活动权重、UV 和材质分段，并能从表情修改后的工作数组恢复私有基础数据。它不执行蒙皮，也尚未进入公开来源和帧；下阶段仍须在同一安全点组合骨架与表情数据。
-
-| 代码入口 | 已有范围与限制 |
-| --- | --- |
-| `sdk/mms/include/mms/plugin.h` | 提供 `queryService`、`registerProvider`、版本头、不透明句柄和设备事件定义。V1 面向 Windows x64。 |
-| `src/plugins/manager.cpp` | 已发布 UI、场景和存储服务。`registerProvider` 当前只接受 `mms.serializer`，渲染器注册尚未开放。 |
-| `sdk/mms/include/mms/scene.h` | 定义对象、网格、材质、纹理描述、骨骼及各求值阶段。定义阶段枚举不等于宿主已经提供对应结果。 |
-| `src/plugins/scene_host.cpp::Capture` | 当前只发布 `MMS_STAGE_BIND`。请求其他阶段或其他时间会拒绝，不临时移动主播放头。 |
-| `src/plugins/scene_store.cpp` | UI 线程获取快照，冻结后用租约保留数据。读取与释放可在其他线程执行，数据不暴露原生模型指针。 |
-| `sdk/mms/include/mms/evaluation.h` | `mms.scene.evaluate` 1.4：原通道采样之外，提供全模型骨架场景来源和独立帧。骨骼身份与 BIND 一致，来源和帧可跨删除读取。旧函数前缀及 1.0 骨骼创建语义不变；尚未提供蒙皮或物理帧。 |
-| `sdk/mms/include/mms/surface.h` | 支持插件子窗口与多视图工厂。`MMS_SURFACE_MULTIPLE_VIEWS` 不代表多个独立 3D 渲染上下文。 |
-| `src/render/frame_scene.cpp::RenderFrameScene` | 依赖活动 `MMDApp`、DX9 设备和每帧缓存，也会更新变形、效果和叠加层。不能直接当作无副作用的任意视口函数。 |
-| `src/render/frame_presentation.cpp`、`viewport_render_scale.cpp` | 已区分部分场景图像与界面呈现，并支持预览缩放。渲染目标仍按 `MMDApp*` 保存。 |
-| `src/render/device_reset.cpp` | Reset 前等待原 `mms.render` 设备租约安全释放，并可靠投递设备状态；新增 CPU 图像独立于设备。GPU 图像及互操作代次协议仍未开放。 |
-
-目前的 DX12 预览、MMV 路径和默认效果入口不等于新 ABI 的渲染器提供者。
-完整范围与验收状态仍以[插件 ABI 实施记录](PLUGIN_ABI_IMPLEMENTATION.md)为准。
-
-内部 [BoneDefinitionSnapshot](records/abi-bone-definition-snapshot-2026-10-27.md) 已独立持有已加载骨架、PMX 原 IK 链、运行 IK 链及 selector 定义。保留原顺序与类型语义，父链环和非法引用在捕获时拒绝，源销毁后可并发无分配读取。真实 PMX/PMD 及 PMM 生命周期验证通过。该定义已参与内部骨架求值，并通过 1.4 场景帧发布骨架结果；完整定义仍通过 BIND 数据获取。
-
-内部 [MorphDefinitionSnapshot](records/abi-morph-definition-snapshot-2026-10-27.md) 已独立持有 PMD 顶点表情和 PMX 0–8 类载荷，以及顶点、UV、材质恢复基准。源删除后可并发读取，PMD 已映射索引、组条目顺序及未启用浮点位保持不变。该定义本身不展开组或生成形变；其中骨骼表情数据经内部求值参与 1.4 骨架帧，其他形变尚未接入公开帧。翻转和冲量表情尚缺加载与求值实现，捕获会明确拒绝；宽字符长名仍不属于该求值载荷快照。
-
-内部 [MorphEvaluationFrame](records/abi-morph-evaluation-2026-10-27.md) 已将冻结表情定义和直接权重计算为稀疏位置、五族 UV、骨骼表情偏移及材质通道。真实注册运动快照可在后台提供不同时间的权重，模型与输入快照销毁后结果仍可独立读取。原生运算逐位对照及真实 PMX/PMD 生命周期验证通过。其中骨骼表情已参与 1.4 骨架帧及其层级和 IK 求值；顶点、UV 和材质结果仍须与基础几何、蒙皮及物理组合并公开，不能当作最终场景或渲染图像。
-
-独立骨架求值准备阶段已修复[根骨骼在 IK 后继承时的负索引读取](records/abi-bone-root-inheritance-2026-10-27.md)。内部 [BoneTransformContext](records/abi-bone-transform-context-2026-10-27.md) 已持有独立 CPU 数学函数，`BoneFrameTransformPrivate` 在自有工作区复用原五阶段，隔离全局数学表、尺度缓存与诊断。双配置均通过重构前源码逐位对照、并发和生命周期验证。该函数负责单层，现由内部骨架工作区安排完整层级和前后两轮。
-
-内部 [PrepareKinematicChannels](records/abi-bone-kinematic-input-2026-10-27.md) 已从同次捕获的动作与显示快照准备局部姿态，按原生窗口边界处理 selector，并为类型 7／9 提供新工作区默认姿态。尺度与自由曲线按原顺序应用。真实 Seek 逐位对照、PMX/PMD 导入及 PMM 重载验证通过；旧公开通道接口的拒绝规则不变。此入口仍不解析外部目标矩阵，不计算层级、IK 或物理。
-
-内部 [BonePreparePosePrivate](records/abi-bone-pose-preparation-2026-10-27.md) 已复用原姿态来源选择和骨骼表情合成循环，使用独立 CPU 数学上下文。调用方须在物理前后各轮开始时重置姿态，再执行全部层级；来源模式与模型格式字段分别控制物理备份和表情，不可混用。双配置专项及原生调用链回归通过，内部骨架工作区已按此顺序装配。
-
-内部 [BuildTransformsPrivate](records/abi-private-bone-scale-2026-10-27.md) 已从显式刚性矩阵和完整尺度计算父子变形，不访问宿主尺度缓存或当前 matInit。专项验证缓存隔离、失败保留输出及并发，原生尺度和物理回归通过。
-
-[BoneEvaluationSource 与 BoneEvaluationFrame](records/abi-owned-bone-evaluation-2026-10-27.md) 已按[工作区装配方案](records/abi-owned-bone-workspace-plan-2026-10-27.md)同次捕获五类数据，从确定初值执行局部动作、骨骼表情、两轮层级与 IK 和完整尺度。结果自有刚性、尺度、分阶段附着矩阵与关节位置，不修改主播放头或编辑状态。真实 PMX/PMD 及原生对照验证通过。该单模型入口由调用方显式提供外部目标的每轮矩阵，完整模型集合的组合见下述场景入口。1.4 通过场景入口公开骨架结果，1.2 的原有通道范围保持不变。
-
-[BoneSceneSource 与 BoneSceneFrame](records/abi-bone-scene-evaluation-2026-10-27.md) 已在内部补齐完整模型集合捕获、目标动作冻结、现有对象身份复制和两轮全场调度。单模型入口继续接受显式依赖，场景入口直接连接真实自有工作区，保留原计算顺序及循环、自引用语义。三模型传递、仅目标动作改变、真实身份、PMM 重载和删除后的旧结果读取均已验证。1.4 已公开骨架来源、帧租约及骨骼身份；蒙皮、历史物理及视口渲染仍待接入。1.3 父级状态入口仍仅采样注册状态。
+[小屏工作区](ui/compact-editor.md)切换编辑视口、纯预览和浮动小视口时复用相同的场景时刻。按需重配视口尺寸，隔离视口历史及工具叠加层，禁止额外推进物理或改变导出分辨率。
 
 ## 预期交互
 
@@ -90,12 +50,12 @@
 | 二维动画式洋葱皮 | 多个过去及未来时间点各自求值；用指定颜色、透明度、轮廓或骨骼轨迹叠加，主播放头保持不变。 |
 | 无限工作台 | 相机画布控制多个可见视图，只有可见区域请求图像；数据、求值实例和资源不随面板复制。 |
 
-桌宠只是独立场景图像的一种消费者。相同接口也用于材质工作台、镜头比较、动作诊断和多工程参考窗口。
+桌宠只是独立场景图像的一种消费者。相同接口也用于材质工作台、镜头比较、动作诊断和多工程参考窗口。[现代 Windows x64 完整档](../sdk/mms/ui-hud.md)已允许插件通过 `mms.ui.overlay` 提交自绘预乘 BGRA 帧，用 `mms.ui.hud` 接收透明窗上非透明区域的鼠标和手势。独立画面中的对象命中由绘制插件处理。
 
 ## 同一套对象与 ABI
 
 底层沿用 `MmsHeader`、`MmsHandle`、`MmsObjectRef`、`MmsTime`、`MmsSpan`、`MmsResult` 和 `MMS_CALL`。
-新增函数表通过 `queryService` 查询，保留已发布 V1 表的前缀和语义。
+服务通过 `queryService` 查询。宿主和插件只使用当前完整的 1.0 函数表。调整布局时同步验证全部受影响的插件和契约测试。
 跨 DLL 不传 STL、异常、分配器或 `MMDApp*`。可变长度数据声明长度、步长、版本和所有权。
 宿主校验插件归属、句柄类型和代次。不同项目中的对象必须同时携带场景身份，不能只按模型槽位寻址。
 
@@ -138,13 +98,14 @@
 
 | 服务 ID | 建议入口 | 责任 |
 | --- | --- | --- |
-| `mms.scene.evaluate` | `createSource`、`createInstance`、`requestFrame`、`requestSamples`、`queryJob`、`acquireFrame`、`cancelJob`、`release` | 创建来源与评估实例，发布完整只读帧；多时间请求共用同一求值服务。 |
+| `mms.scene.evaluate` | 已开放 `createSceneSource`、`createSignedSceneSource`、`evaluatePoseFrame` 和下文的[批量求值](#时间与请求结构) | 从同一冻结来源发布独立姿态帧。其他阶段需分别查询能力。 |
 | `mms.scene.clock` | `create`、`bind`、`update`、`acquireState`、`release` | 管理独立时钟，或只读跟随宿主时钟；更改独立时钟不移动主播放头。 |
 | `mms.render.camera` | `create`、`update`、`bind`、`acquire`、`release` | 管理相机及修订；绑定工程相机为只读跟随，写回另走编辑。 |
 | `mms.render.view` | `createView`、`updateView`、`bindCamera`、`bindClock`、`requestRender`、`acquireImage`、`destroyView` | 管理视口配置、请求渲染与保留最新结果。 |
 | `mms.render.catalog` | `enumerateProviders`、`queryCapabilities`、`queryProfileSchema` | 查询已安装的渲染器及配置，不假定宿主含特定后端。 |
 | `mms.render.image` | 已实现 `getCapabilities`、`createCpu`、`describe`、`retain`、`mapRead`、`unmap`、`release`；`queryInterop` 仍为提案 | 当前只支持本插件不可变 CPU 图像；没有原生资源访问与跨插件共享。 |
 | `mms.render.pick` | `requestPick`、`queryResult`、`releaseResult` | 基于指定图像和相机修订返回命中信息。 |
+| [`mms.render.hud`（提案）](abi/viewport-hud.md) | `queryCaps`、`registerLayer`、`unregisterLayer`、`requestRedraw`、`projectAnchors`、`submit` | 从本次主视口显示帧按模型和骨骼身份求投影、屏边方向及落点，在后处理后叠加预览图元。 |
 
 `registerProvider("mms.render.provider", id, table, ...)` 注册渲染器函数表，需先扩展现有 manager 的白名单和生命周期管理。
 建议提供者表包含 `queryCapabilities`、`createSession`、`submit`、`poll`、`cancel`、`destroySession`。
@@ -184,33 +145,12 @@ GPU 时间预算是调度目标，不承诺抢占已经提交给驱动的工作�
 来源记录明确采用已提交工程、冻结编辑候选，还是插件私有数据。当前尚未提交的编辑姿态只有通过专门的冻结候选能力才能参与，不能直接借用主模型的可变数组。
 超出动画或物理可采样范围时返回逐样本状态。是否夹取到边界、循环、跳过或保留空样本，由插件显式选择，宿主不静默改时间。
 
-以下为建议结构，尚未加入 SDK：
+Windows 完整档已在 [1.0 求值表](../sdk/mms/include/mms/evaluation.h)开放[异步多时间姿态](../sdk/mms/evaluation.md#异步多时间姿态)。当前支持已提交的冻结场景、动画骨架阶段和 `MMS_SAMPLE_NO_PHYSICS`。先按场景依赖完整求值，插件再筛选骨骼。编辑候选、显式选择租约、任务优先级和历史物理输入尚未开放。
 
-```c
-typedef struct MmsSampleTimeV1 {
-	MmsHeader h;
-	uint64_t sampleId;
-	MmsTime time;
-} MmsSampleTimeV1;
-
-typedef struct MmsSampleRequestV1 {
-	MmsHeader h;
-	MmsHandle source, evaluation;
-	uint64_t expectedSourceRevision;
-	MmsSpan times;
-	MmsHandle objectSelection;
-	uint64_t channels;
-	uint32_t stage, physicsPolicy;
-	MmsHandle physicsState;
-	uint32_t priority, flags;
-	uint64_t maximumBytes;
-} MmsSampleRequestV1;
-```
-
-`times` 的元素为 `MmsSampleTimeV1`。`sampleId` 由请求方在一次请求内唯一分配，用于对应结果，不能当作帧句柄。宿主可去重相同时间的计算，但保持每个样本的结果映射。
-`objectSelection` 是冻结的对象或子元素选择租约，不读取任务完成时的当前选择；零句柄表示全对象。阶段、通道和物理策略均需查询能力。
-`physicsState` 引用已校验的缓存、烘焙或独立模拟描述，不能填主世界指针。`maximumBytes` 是调用方愿意使用的上限，宿主全局预算仍有约束力。
-`requestSamples` 返回作业句柄，全部输出是冻结帧租约。请求结构整体无效时不排队；有效请求中的个别样本失败时保留明确状态，由插件决定显示部分结果或等待完整集合。
+1. 用 `createSceneSource` 或 `createSignedSceneSource` 冻结来源。后者支持负时间。记录 `describeSceneSource` 返回的捕获身份和修订，查询 `sampleCapabilities`。
+2. `MmsSampleRequestV1` 指定来源、预期修订、调用方请求代次、通道、阶段、物理策略及帧与工作区预算。每条 `MmsSampleTimeV1` 均带请求内唯一的非零编号和有理时间。`requestSamples` 同步复制最多 64 条记录，保留来源并返回作业。结构无效时整批拒绝。同一请求中相等的规约时间只计算一次。
+3. 在后续回调中用 `querySamples` 取得进度，核对 `captureId`、`hostRevision` 和 `requestId`。用 `readSample` 按输入顺序读取已完成项。逐项检查 `status`，失败项没有帧。每次成功取得的帧独立调用 `release`。插件可以渐进显示或等到整批结束。
+4. 过时的作业可以取消并用 `releaseSamples` 释放。释放作业后，已读出的帧仍然有效。插件停止时，正在求值的样本保留来源并推迟 DLL 卸载，界面线程无需等待该样本。
 同一个样本只有完整帧才能发布。渐进预览允许逐个发布完成样本，不允许把半更新的骨骼与旧网格混合成一个成功帧。
 
 ### 历史物理的支持范围
@@ -223,6 +163,8 @@ typedef struct MmsSampleRequestV1 {
 | `CACHED_STATE` | 读取同来源修订、求值器版本与模拟参数下已经保留的历史状态；没有该时间或合法插值策略时返回 `NOT_READY`。 |
 | `BAKED_STATE` | 读取冻结烘焙或几何缓存；注明采样步长、插值和所包含的通道，超范围或拓扑不匹配时拒绝。 |
 | `INDEPENDENT_SIMULATION` | 从明确初态或检查点构造私有物理世界，以声明步长推进到目标时间；不复制未声明可克隆的外部插件状态。 |
+
+**宿主已验证的范围。** [私有刚体重放](../src/plugins/physics_simulation.cpp)从冻结工程的已提交或暂存状态出发，在建域线程按固定步推进，只保留指定时间的姿态。请求可以乱序、含重复或负时间，必须落在初态及以后的整数步上。一次最多 64 个样本，最多推进调用方指定的步数且不超过 30,000 步。失败或取消不发布任何结果。此路径与异步烘焙共用步进逻辑，不改变现场 Bullet 世界或现有 `evaluatePoseFrame` 的语义。公开的 `requestSamples` 尚不接入这条物理路径。仍待实现编辑器跳转时自动恢复、外部求解器克隆或软体重放。
 
 历史缓存只覆盖实际保存的范围。未来采样不能凭过去缓存凭空生成结果，须有烘焙数据或独立模拟能力。
 独立模拟把时间排序后前向推进，并保留所需结果；回到更早时间要恢复私有检查点或重建实例，不能把运行中的主世界倒退。
@@ -246,7 +188,13 @@ typedef struct MmsSampleRequestV1 {
 
 ## 渲染器提供者
 
-下列提供者是接口能够承载的示例，均不是本次交付承诺。
+Windows 默认保留原生 DX12 和原版 DX9/MME 路径。提供者让用户给指定视口另选整套绘制方式，例如渐进路径追踪。普通材质、变形、图层和后处理各用自己的回调，无需取得整个视口的控制权。
+
+**已实现的 DX12 图层调度。** [图层计划](../src/plugins/layer_plan.hpp)按[清单读写声明](../sdk/mms/dx12-viewport.md#图层依赖声明)编排普通图层、预请求和当前视口录制者的回放。[宿主管理器](../src/plugins/manager.cpp)复用稳定计划，按帧检查必需资源来自哪个已成功提交录制的节点。失败时还原同名覆盖前的发布者。单独登记回放不会启动普通图层。该范围尚未覆盖主渲染器替换、通用屏障推导或跨提交的资源租约。
+
+**设计中。** 每个视口只启用一个主渲染器。每个阶段声明依赖、读写资源、能力和失败策略。稳定场景缓存编排结果，按提交结果统一发布命令、资源引用、图层、历史与续采。避免通过插件 ID 判断执行顺序。预览允许明确提示后回退，离线输出不可静默丢失必需阶段。
+
+下表列出渲染器提供者的设计用途，实际交付范围按目标平台及插件能力确定。
 
 | 提供者示例 | 输入与输出约束 |
 | --- | --- |
@@ -279,7 +227,7 @@ typedef struct MmsSampleRequestV1 {
 默认可互通路径是 CPU 可读颜色平面。提供者内部可以用 GPU，再异步完成读回。
 `mapRead` 只映射已完成的平面。尚在传输时返回 `NOT_READY`，不能在 UI 线程等待 GPU 完成。
 映射数据在匹配的 `unmap` 前有效，图像在最后一个 `release` 后回收。不能向消费者交付仍在被写入的累积缓冲区。
-纹理描述保留在场景快照中。原生插件可用 `mms.scene` 1.1 的 `acquireTextureImage` 在 UI 线程取得具名四通道纹理的第 0 级像素，通过 `mms.render.image` 在后台持有和读取。获取后的图像跨工程切换有效。采样器、其他像素格式、其他 mip 级与 GPU 互操作仍需分别描述。[场景纹理租约](../sdk/mms/render-image.md#读取场景纹理)
+纹理描述保留在场景快照中。原生插件可用 `mms.scene` 1.0 的 `acquireTextureImage` 在 UI 线程取得具名四通道纹理的第 0 级像素，通过 `mms.render.image` 在后台持有和读取。获取后的图像跨工程切换有效。采样器、其他像素格式、其他 mip 级与 GPU 互操作仍需分别描述。[场景纹理租约](../sdk/mms/render-image.md#读取场景纹理)
 
 `queryInterop` 是可选加速入口，描述后端、设备标识、设备代次、线程要求和同步协议。
 DX9 纹理访问只能在双方确认同一兼容设备及同步方式后使用，不能把任意 COM 指针交给另一驱动后端。
@@ -291,7 +239,7 @@ CPU 图像复制只解决传输和界面合成，不代表 MMS 承诺提供 CPU 
 同一视口图像可以挂载到插件子窗口、浮动窗口或 UI 画布。窗口管理与渲染会话分离。
 窗口尺寸采用逻辑单位，渲染目标采用物理像素。DPI 变化生成新的尺寸修订，旧任务不得覆盖新尺寸图像。
 Win7 路径用现有窗口与 GDI 能力完成基本呈现。较新系统的 DPI 或合成接口只作为可查询的增强能力。
-画布按裁剪、变换、Alpha 和颜色空间合成图像，标注及过渡动画使用 UI 呈现服务。
+画布按裁剪、变换、Alpha 和颜色空间合成图像。画布标注及过渡动画使用 UI 呈现服务。跟随主视口当前姿态的引擎内标注见[实时 HUD 提案](abi/viewport-hud.md)。
 视口输入先经过画布逆变换，再换算到实际图像矩形。黑边、裁剪和渲染比例不能改变命中坐标语义。
 每个视口保存自己的悬停对象、操作相机和输入捕获。插件可选择把命中结果交给宿主选择命令，但不能自动改主选择。
 
@@ -329,6 +277,40 @@ DX9 设备操作继续服从设备所属线程。工作线程可以准备 CPU �
 句柄借用与所有权移交必须分开。包装析构不应销毁已经转交给其他消费者的资源。
 快捷创建不隐式启动独立物理或导入工程；描述必须区分共享活动帧与独立实例，资源费用也分别可见。
 `OnionSkinSpec` 只组合时间列表、求值请求、视口和辅助层。插件可以取出相同 sample job、帧租约和 layer 句柄，改成局部轨迹或其他显示规则；不维护专用的第二套洋葱皮求值器。
+
+## 同帧相机的实现与限制
+
+插件在当前命令列表上使用 [`recordSceneView`](../sdk/mms/dx12-viewport.md#同帧副相机)，无需创建窗口或移动播放头。使用当前采样的蒙皮顶点、原始索引和时间线世界光向量。同一帧每次请求有独立的颜色和深度资源。帧槽的上次提交围栏完成后，按请求顺序复用尺寸、采样数匹配的目标，重建变化的目标，释放不再使用的尾项。调用前检查设备采样能力和显存预算。放弃录制时收回本列表消耗的名额，丢弃未执行状态转换的目标，已接受的图层保持有效。
+
+[独立 DLL](../tests/plugins/scene_view_probe.cpp) 连续六帧各发布三张 96 × 64 图层，后处理读回左右两个视角的模型像素分别为 481 和 531，排除模型后为零。该测试还检查非法矩阵、跨线程调用与失败时保留输出。用私有资源标记验证后续三次帧槽复用，两个稳定视图共复用六次，切换采样数的视图重建三次。
+
+[显卡回归](../tests/d3d12_layer_checks.inc)在成功图层和放弃的图层中分别请求 1 和 15 个视图，随后另一图层可以再取 15 个，超限不改输出。主录制者的独立命令列表还在显存预检通过后模拟一次颜色分配失败。无论插件上报还是忽略错误，预览都丢弃受影响的列表，后处理读取原生画面，下一帧在同一设备代次恢复。预处理使用共享场景列表，录制中断时拒绝整帧。导出测试分别在预处理和主录制期间模拟颜色分配失败，插件忽略错误也没有帧交给编码器。这里使用受控的 `E_OUTOFMEMORY`，真实显存耗尽和设备移除仍待验证。
+
+下文的批量相机、历史图和租约属于宿主私有接口。
+
+`POST_SKIN` 插件可在骨骼不变时移动几何。开启自阴影时，宿主在变形器写完顶点后用同一命令列表计算每个模型的当前边界，并将主视口和额外相机的阴影范围分别拟合。只读回每个模型 32 字节的边界键。需要跨材质排序时共用深度键的提交与等待。无 GPU 变形的骨骼动画保留原有历史和异步路径。静态骨骼下把模型平移 0、64、−64、0 个单位，两种排序设置的主光投影均覆盖模型，两台相机的阴影中心通道值始终为 64。
+
+变形命令进入队列时记录求解时间，后续插件失败不会撤销已提交的工作。尚未提交的列表可以丢弃，重试时继续使用上一次实际提交的时间。阴影矩阵和比较贴图[分阶段发布](../sdk/mms/dx12-viewport.md)。帧准备只借用已经拟合的矩阵。预处理在阴影绘制后可以读取与主材质相同的比较资源，ZPlot 路径使用颜色槽 0，关闭时不返回旧贴图。
+
+[主视口](../src/render/frame_scene.cpp)在绘制边界固定 WORLD、VIEW 和投影矩阵，随帧传入 DX12。导出从首张样本继承相机和尺寸，续采不再从 D3D9 重新读取。独立调用旧入口时仍在边界读取一次设备状态。[显卡回归](../tests/d3d12_layer_checks.inc)在两张续采样本间改变设备矩阵，确认捕获相机保持不变。相机参数以外的光照、阴影和资源生命周期另行验证。
+
+[宿主入口](../include/mikumikustudio/d3d12_views.hpp)只在活动工程的窗口线程接受请求。相机身份必须非零且在同批中唯一。提供 WORLD、VIEW、投影矩阵和计算 MMD 描边距离的视点参数。入口拒绝非有限矩阵、非法尺寸、重入、跨线程和不可用的主视口。该入口未加入插件 ABI。
+
+[绘制](../src/render/d3d12_native_views.inc)从完成 `POST_SKIN` 的同一顶点流和未排序的作者索引开始。额外相机仅在需要描边时生成自己的顶点副本，沿用最终位置和法线。各相机根据视深排列索引，跨材质混合复用主视口已有的深度键读回和等待。图像通过录制回调在同一显卡队列使用。回调结束前还原资源状态，不能保存借用指针。显式读回需等待 GPU 完成。
+
+传入可选的 `D3D12SceneCapture` 时，整批呈现成功才替换 `images`。取消、异常或拒绝时保留调用方原有结果。开启 `nonblocking` 后，预览可在队列忙时推迟。提交到 GPU 后仍以呈现成功作为发布条件。`D3D12SceneLease` 保存场景代次、修订、时刻、物理步、矩阵及颜色。帧槽复用时跳过仍有读者的颜色目标。设备代次不符、围栏未完成或设备移除时，`ReadyColor` 返回空。GPU 读取限同一队列，读者须保留租约至自身最后一次读取的围栏完成。请求前设置 `readback` 才会录制 CPU 副本，`CopyBgra` 不等待 GPU，成功后返回逐行紧排、自上而下的 BGRA8。未申请或未就绪时不修改目标数组。当前未开放跨设备互操作、任意帧几何缓冲、深度与 ID 租约。
+
+相机 `samples` 允许 1、2、4、8。未支持的档位拒绝整组额外视口，输出始终为单采样。切换档位只丢弃该相机的历史。开启 `groundShadow` 时遵循场景地影开关、光向和材质投射规则。投影复用作者索引，按视点在地面上方或下方确定偏移。只有地影生效的相机使用 D32S8，按相机清空模板，避免重叠投影重复混合。其他相机保留 D32。开启 `selfShadow` 时遵循场景自阴影开关和模式，按各视锥裁剪接受区域并保留场景光空间深度。独立深度图按帧槽分配，同一队列依次完成各相机的绘制与采样，再重用深度空间。主相机的投影和 ZPlot 资源保持独立。额外相机使用原生深度通道，不重复调用插件 ZPlot。
+
+RTX 4070 Laptop 的 `dx12_layer_submission` 通过 1×、2×、4× 混合采样和恢复后的全图比较，另测 1× 和 8× 同帧地影及切回 4×。两层重叠投影在白底中心只混合一次，通道值由 255 降到 89。[自阴影用例](../tests/d3d12_view_shadow_checks.inc)中遮挡物在相机近裁面之外，两台相机接收面的中心通道值均由 255 降至 64，旁侧保持 255。禁投材质、关闭场景开关或将模式归零均恢复原图。另测跨提交使用旧图、带行填充的读回、取消后保留旧结果、释放最后引用及模型重置后后台读图。宿主、窗口和渲染器销毁后，后台线程仍可读回与关闭前逐字节一致的旧图。真实设备移除仍待验收。
+
+[图层显卡测试](../tests/d3d12_layer_checks.inc)在主视口外同时绘制三台相机，核对变形器、图层和主视口各调用一次。读回当前图和前图的中间行，对照相机矩阵、重排、缩放和时间倒退。最后一台相机取消或抛异常时，整组额外命令丢弃，主视口继续呈现，下次仍可读原历史。[透明排序回归](../tests/d3d12_view_alpha_checks.inc)用两块不同材质的半透明三角形核对相反视向的混合颜色和关闭排序后的恢复。
+
+[真实物理回归](../tests/playback_timing_tests.cpp)的 `--four-view-step` 让 Bullet 球体驱动 PMD 根骨。60 Hz 下连续求出两个物理端点，每个端点重复提交两组四视口。实测四组绘制共两次物理步，重复提交未改变骨骼姿态、刚体速度、编辑光标及工程修订。
+
+请求使用 `maximumImageBytes` 限制每张 BGRA8 输出的字节数，超限在主视口录制前拒绝。设备支持 DXGI 预算查询时，另根据新增颜色、深度、索引、排序键和描边缓冲估计本地显存需求。已验证图像恰好满额和差一个字节时的行为。该估算不含所有驱动开销，尚未实测设备内存耗尽。额外视口不沿用主视口的 GPU 计时结论。
+
+跨材质透明排序还检查 `maximumSortBytes` 和额外排序缓冲的显存需求。[排序测试](../tests/d3d12_view_alpha_checks.inc)覆盖 64 字节需求下的 0、63、64 字节边界。预算不足时保留原历史。[呈现测试](../tests/d3d12_view_present_checks.inc)在真实 GPU 提交后注入 `DXGI_ERROR_WAS_STILL_DRAWING` 和 `E_FAIL`，检查推迟、旧画面保留和恢复，未模拟实际硬件移除。
 
 ## 实施边界与验收
 

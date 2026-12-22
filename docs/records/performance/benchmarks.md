@@ -3,6 +3,7 @@
 本页按功能归并实现、诊断与验收资料。各记录中的「当前」「已完成」只适用于其注明的源码、构建和测试条件；当前使用入口见[文档导航](../../README.md)。
 
 ## 记录索引
+- [DX12 与 DXFX12 连续导出（2026-12-14）](#record-dx12-continuous-export)
 - [MMS 与 MMD 9.26 的 MME 性能对照](#record-mme-926-performance)
 - [Stage.pmm: MME buffer access and repeated transparent sorting](#record-mme-frame-performance)
 - [Stage.pmm frame performance](#record-stage-frame-performance)
@@ -11,6 +12,34 @@
 - [分阶段性能测量（2026-09-20）](#record-performance-phases)
 - [Performance comparison, 2026-09-20](#record-performance)
 - [MMD / NexGiMa 性能逆向笔记（2026-09-20）](#record-reverse-performance)
+
+<a id="record-dx12-continuous-export"></a>
+## DX12 与 DXFX12 连续导出（2026-12-14）
+
+在 RTX 4070 Laptop GPU 上用 Release 版 MMS 导出湿透范例。固定同一份 DXFX12、32,641 顶点测试球、`01_Skin.hlsl` 及贴图，开启 8× MSAA。每次通过导出对话框输出 1920×1080、30 fps、0 至 67 帧。按旧、新、新、旧顺序启动四个隔离进程，每个进程依次导出默认 MP4、系统 H.264 自动模式和 PNG 序列。
+
+| 格式 | 旧版平均帧间隔 | 新版平均帧间隔 | 连续吞吐量提升至 | 旧版整段耗时 | 新版整段耗时 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 默认 MP4 | 24.97 ms | 11.63 ms | 2.15 倍 | 3.29 s | 2.01 s |
+| 系统 H.264 自动 | 25.88 ms | 5.95 ms | 4.35 倍 | 2.77 s | 1.48 s |
+| PNG 序列 | 108.98 ms | 9.31 ms | 11.70 倍 | 8.17 s | 1.60 s |
+
+表中为两轮均值。开启 `MIKUMIKUSTUDIO_TRACE_FILE`，用第 68 帧与第 4 帧的提交或写盘完成时间差除以 64，排除首批帧的准备开销。整段从确认设置计至录制窗口关闭且输出可用，包含初始化、效果编译、队列排空和封装。默认 MP4 两轮旧版帧间隔分别为 31.86 和 18.08 ms，新版为 10.36 和 12.91 ms。短片总耗时受启动开销和系统负载影响较大。系统自动模式允许编码器回退，未限定具体厂商。
+
+### 改动范围
+
+- 原先每帧同步等待 GPU、复制像素并用 GDI 高质量缩放整个预览。改为先复制全分辨率输出，再用 GPU 缩放预览，长边上限 1280 像素，每秒最多刷新 10 次。独立交换链不可用时保留限频的 GDI 预览。
+- 按完成的输出帧轮转三个读回缓冲区。按提交顺序检查 GPU 完成信号，队列满时等待最早一帧，正常结束时排空尾帧。单张图片、传统 DirectShow 以及未启用后台写入的格式保留同步读回。
+- DX12 的 PNG、BMP、JPG 序列最多使用四个后台线程，原始像素缓存上限为八帧且不超过 192 MiB。各线程独立编码临时文件，按序发布且禁止覆盖。初始化失败或单帧超预算时改用同步路径。
+- H.264 和透明 MOV 直接读取带行距的映射数据。硬件输入在 CPU 上直接转换到 Media Foundation 的 NV12 缓冲区，保留标量实现和 RGB32 回退。仍需 GPU 到 CPU 的读回。插件 ABI 和着色器保持不变。
+
+### 验证与边界
+
+两轮中，逐一比对每个 MP4 的 68 帧解码校验值，以及每个 PNG 的文件名、尺寸和 RGBA 校验值，均与各自旧版相同。PNG 序列总大小从 6,154,221 字节变为 6,595,774 字节。960×540 补测中，BMP 改用 24 位 BGR，BMP 与透明 MOV 的解码像素均与旧版相同。JPG 的 WIC 质量参数设为 0.95，在四帧样本中量化表、色度采样、解码像素和总文件大小均与旧版相同。
+
+将测试插件 `dx12_video_export_probe` 的 `MMS_TEST_DX12_VIDEO_MODE` 设为 `sequence`，让每个输出帧请求三次采样。PNG、BMP、透明 MOV 和两种 MP4 各输出 13 帧，解码后检查顶部白条和交替红绿帧，未出现中间采样的蓝色画面。另测 60 帧带音频视频，两种 MP4 的 AAC 音轨与视频时长差均小于 6 ms。
+
+用图片序列测试的 `--async-writer-only`、`--sequence-lifecycle-only`、`--sequence-write-failures`、`--sequence-save-retry` 覆盖后台写入、取消、文件冲突、目录失效和导出前保存失败后重试。中途取消会保留已发布图片。新建 MP4 按原规则保留可解码的已编码片段，已有目标文件不被取消的任务覆盖。
 
 <a id="record-mme-926-performance"></a>
 ## MMS 与 MMD 9.26 的 MME 性能对照

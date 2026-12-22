@@ -1,12 +1,24 @@
 # 场景求值、骨骼、网格与材质
 
-模型骨骼数的对照：旧插件快照的 MMDModelData::bone_count 和 DX9 材质服务 readObject 返回模型记录中的骨骼数。原生求值服务 describeSource 返回此次捕获的骨骼数，仅捕获表情时为 0。Release 测试 plugin_abi_evaluation_channels 覆盖骨骼、表情和双通道三种组合，并校验旧版描述结构的写入边界。DX9 路径在此项仅核对宿主源码。
+模型骨骼数的对照：旧插件快照从 `mms.selection.readModelMarks` 取得 `bone_count` 和 `morph_count`，在遍历成员表之前核对。DX9 材质服务 `readObject` 返回模型记录中的骨骼数。原生求值服务 describeSource 返回此次捕获的骨骼数，仅捕获表情时为 0。Release 测试 plugin_abi_evaluation_channels 覆盖骨骼、表情和双通道三种组合，并校验旧版描述结构的写入边界。DX9 路径在此项仅核对宿主源码。
+
+2026-12-17，普通插件可同时从绑定快照和权重源发现翻转及冲量表情。两个服务的身份、类型和面板一致。参见[PMX 2.1 实际文件、VMD 读数和生命周期](../records/abi-morph21-2026-12-17.md)。
 
 Release 回归：plugin_abi_evaluation_store 与 plugin_abi_evaluation_parent_state 通过。evaluation_lifecycle_tests 在私有桌面加载原生测试 DLL，通过 700 项断言，覆盖读取进行中延迟卸载、释放最后句柄后的内存计费及最终销毁。普通 CTest 本轮以 0xc0000142 退出。私有桌面运行日志位于 build/modern/tests/evaluation-lifecycle-private/result.log。
 
 [返回功能总览](README.md)
 
 ## 当前推进范围
+
+当前宿主对 `mms.scene.evaluate` 仅接受单一 1.0 表。下列分阶段验证记录中的次版本和旧前缀只描述当时的行为。[完整相机曲线验收](../records/abi-authored-camera-2026-12-16.md)已按当前契约更新独立 DLL，覆盖负帧单柄、整条曲线、冻结求值与真实外亲。
+
+Windows x64 的 `MmsEvaluationApiV1` 为 848 字节。使用该表的 DLL 须与宿主一起更新。[异步多时间姿态](../../sdk/mms/evaluation.md#异步多时间姿态)从同一个已提交的冻结场景发布无物理的动画骨架。作业与已读出的帧分别释放。停用先拒绝新调用并取消作业，最后一个在途样本和公开租约退出后才可卸载。调用约定、预算和逐项错误见 SDK，验证入口见[管线定向回归](../development/testing.md#管线定向回归)。
+
+[负帧骨骼数值覆盖](../../sdk/mms/evaluation.md#负帧骨骼数值覆盖)通过 `queryData` 读取同一动作来源内的平移曲线。相邻登记帧与两个端值决定每一轴是否生效。独立 DLL 验证了登记摘要相同而实际手柄不同的两份工程，见[后台快照及重开验收](../records/abi-bone-value-query-2026-12-16.md)。
+
+[非负帧骨骼自由曲线](../../sdk/mms/evaluation.md#非负帧骨骼自由曲线)在同一采样来源上读取九轴标量键、控制点和四元数模式。与登记快照的负帧查询共用 1.0 函数表，索引各自独立。[独立轴与生命周期验收](../records/abi-positive-bone-curves-2026-12-16.md)包含普通 DLL、编辑器、PMM 及后台在途读取。
+
+同一来源可以交给 [`mms.animation.bone_curve` 1.0](../../sdk/mms/bone-curve-edit.md)。预览返回拟合后的完整双键。正式暂存按身份、修订、相邻键、九轴和旋转模式复核，通过 `mms.edit` 发布。见[指定目标验收](../records/abi-target-bone-handle-2026-12-16.md)。
 
 ### 独立场景求值剩余能力
 
@@ -16,19 +28,19 @@ Release 回归：plugin_abi_evaluation_store 与 plugin_abi_evaluation_parent_st
 
 SDK 1.8 对公开来源新增有符号的登记骨骼关键帧、选区和当前 IK 快照。1.11 提供 PMX／PMD 的有符号登记表情权重、选择器及 BIND 身份，免清单插件在普通启动和工程重载中验证了精确键值、后台读取与旧快照存续。1.7 及之前提供骨架、CPU 蒙皮网格、材质及引用。[编辑阶段记录](history.md#原生动作插件的读取与写回) · [1.11 验证](../../build/morph-motion-abi-20261119/verification.json)
 
-1.13 公开相机登记键快照，对应参考头的 `camera_key_frame` 和 MMS 的负帧登记数据。宿主在 `CaptureCameraMotion` 捕获精确镜头字段、原生插值、选中标记和 BIND 外亲身份。免清单原生插件从普通启动加载跨零工程，再打开带外亲的 ToonGrass 工程。测试验证旧快照保留原场景代次和键值，工作线程可读取和释放引用，退出时释放保留句柄。独立登记轨道采样见下方 1.15，逐通道自由曲线接口仍待接线。[SDK 契约](../../sdk/mms/evaluation.md#113-已登记相机键快照) · [运行验收](../../build/camera-motion-abi-20261120/verification.json)
+1.13 公开相机登记键快照，对应参考头的 `camera_key_frame` 和 MMS 的负帧登记数据。宿主在 `CaptureCameraMotion` 捕获精确镜头字段、原生插值、选中标记和 BIND 外亲身份。免清单原生插件从普通启动加载跨零工程，再打开带外亲的 ToonGrass 工程。测试验证旧快照保留原场景代次和键值，工作线程可读取和释放引用，退出时释放保留句柄。独立登记轨道采样见下方 1.15，逐通道自由曲线接口仍待接线。[SDK 契约](../../sdk/mms/evaluation.md#已登记相机键快照) · [运行验收](../../build/camera-motion-abi-20261120/verification.json)
 
-1.14 允许原生插件通过一个事务替换有符号相机登记键区间。写请求使用最新的自有快照；同帧替换保留选中状态，区间内省略的非零帧删除。独立 C ABI 插件通过普通启动验证了免清单发现、1.13 前缀协商、跨零增删改、无效批次不改变场景、原样写回不改变修订、撤销重做和 PMM 重开后的负帧原生控制点。相机自由曲线写回、与 `mms.edit` 混合提交及真实外亲写回用例仍待验收。[SDK 契约](../../sdk/mms/evaluation.md#114-有符号相机登记键区间写回) · [运行验收](../../build/camera-motion-write-abi-20261120/verification.json)
+1.14 允许原生插件通过一个事务替换有符号相机登记键区间。写请求使用最新的自有快照；同帧替换保留选中状态，区间内省略的非零帧删除。独立 C ABI 插件通过普通启动验证了免清单发现、1.13 前缀协商、跨零增删改、无效批次不改变场景、原样写回不改变修订、撤销重做和 PMM 重开后的负帧原生控制点。相机自由曲线写回、与 `mms.edit` 混合提交及真实外亲写回用例仍待验收。[SDK 契约](../../sdk/mms/evaluation.md#有符号相机登记键区间写回) · [运行验收](../../build/camera-motion-write-abi-20261120/verification.json)
 
-1.15 对参考头 `CameraKeyFrameData` 的登记通道提供冻结后的有符号有理时间采样。独立原生插件在普通启动验证后台采样、原生非线性曲线、负帧到零的线性衔接、极靠近硬切点时的精确边界和 PMM 重载后新旧快照结果。[SDK 契约](../../sdk/mms/evaluation.md#115-冻结相机登记轨道采样) · [运行验收](../../build/camera-motion-sample-abi-20261120/verification.json)
+1.15 对参考头 `CameraKeyFrameData` 的登记通道提供冻结后的有符号有理时间采样。独立原生插件在普通启动验证后台采样、原生非线性曲线、负帧到零的线性衔接、极靠近硬切点时的精确边界和 PMM 重载后新旧快照结果。[SDK 契约](../../sdk/mms/evaluation.md#冻结相机登记轨道采样) · [运行验收](../../build/camera-motion-sample-abi-20261120/verification.json)
 
-1.16 新增显式捕获，用相同采样入口求值冻结的相机自由曲线。免清单独立插件在普通启动验证隐藏键、阶跃、负帧到零的衔接、预算拒绝和后台采样；重开仅修改隐藏点的 PMM 后，新旧快照分别取回各自的结果。负帧作者离散边界另有独立内核测试。外亲世界变换仍待开放。[SDK 契约](../../sdk/mms/evaluation.md#116-冻结相机自由曲线采样) · [运行验收](../../build/camera-authored-sample-abi-20261120/verification.json) · [负帧内核验收](../../build/camera-authored-sample-abi-20261120/signed-curve-unit.log)
+1.16 新增显式捕获，用相同采样入口求值冻结的相机自由曲线。免清单独立插件在普通启动验证隐藏键、阶跃、负帧到零的衔接、预算拒绝和后台采样；重开仅修改隐藏点的 PMM 后，新旧快照分别取回各自的结果。负帧作者离散边界另有独立内核测试。外亲世界变换仍待开放。[SDK 契约](../../sdk/mms/evaluation.md#冻结相机自由曲线采样) · [运行验收](../../build/camera-authored-sample-abi-20261120/verification.json) · [负帧内核验收](../../build/camera-authored-sample-abi-20261120/signed-curve-unit.log)
 
 负帧相机自由曲线随 PMM 的可选记录 `org.mikudancestudio.timeline.negative_camera_authored.v1` 保存。原有负帧登记键和选择记录的格式不变。曲线记录按基础负帧行的 CRC32 和行序号绑定，保存完整 11 通道、作者原生控制点及保形区间；任一条损坏或记录过期时，整份曲线层回退到登记键。模型替换后的外亲骨骼按模型和骨骼阶跃轨的时间点并集重映射。独立插件继续使用 1.16，在普通保存与重开后验证新旧来源均能精确采样负帧隐藏点及阶跃。[运行验收](../../build/camera-negative-author-pmm-20261120/verification.json)
 
-1.17 可在一次共享历史事务中替换多个负帧登记键的自由曲线，或清除自由曲线并保留登记端点。独立插件普通启动验证了坏尾项、区间内正交距离奇点、工作线程拒绝、原样重放、普通撤销重做、移除和 PMM 保存重开。旧来源保留采样结果，实际编辑后不能继续写回。外亲世界变换仍待开放。[SDK 契约](../../sdk/mms/evaluation.md#117-负帧相机自由曲线写回) · [运行验收](../../build/camera-negative-curve-edit-abi-20261120/verification.json)
+1.17 可在一次共享历史事务中替换多个负帧登记键的自由曲线，或清除自由曲线并保留登记端点。独立插件普通启动验证了坏尾项、区间内正交距离奇点、工作线程拒绝、原样重放、普通撤销重做、移除和 PMM 保存重开。旧来源保留采样结果，实际编辑后不能继续写回。外亲世界变换仍待开放。[SDK 契约](../../sdk/mms/evaluation.md#负帧相机自由曲线写回) · [运行验收](../../build/camera-negative-curve-edit-abi-20261120/verification.json)
 
-1.18 通过编辑器的镜像规则替换整条非负相机自由曲线。普通启动的独立插件从负播放头写回、检查独立稀疏插值和登记代理、用菜单撤销重做，并验证清除作者后原生登记和插值保留。PMM 重开后新来源保留写入的曲线，旧来源仍可采样但不能写入。用已有负帧自由曲线的工程重复验收后，PMM 中负帧登记和自由曲线记录均逐字节一致。[SDK 契约](../../sdk/mms/evaluation.md#118-非负帧相机自由曲线写回) · [运行验收](../../build/camera-positive-curve-edit-abi-20261120/verification.json) · [负帧记录比对](../../build/camera-positive-curve-edit-abi-20261120/mixed-negative-records.json)
+1.18 通过编辑器的镜像规则替换整条非负相机自由曲线。普通启动的独立插件从负播放头写回、检查独立稀疏插值和登记代理、用菜单撤销重做，并验证清除作者后原生登记和插值保留。PMM 重开后新来源保留写入的曲线，旧来源仍可采样但不能写入。用已有负帧自由曲线的工程重复验收后，PMM 中负帧登记和自由曲线记录均逐字节一致。[SDK 契约](../../sdk/mms/evaluation.md#非负帧相机自由曲线写回) · [运行验收](../../build/camera-positive-curve-edit-abi-20261120/verification.json) · [负帧记录比对](../../build/camera-positive-curve-edit-abi-20261120/mixed-negative-records.json)
 
 同一份 1.18 Release 使用原有 1.17 探针 DLL 通过了负帧写回、撤销重做、清除覆盖和 PMM 重开。[二进制兼容验收](../../build/camera-positive-curve-edit-abi-20261120/compatibility-1.17.json)
 

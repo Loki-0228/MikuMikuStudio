@@ -1,8 +1,12 @@
 # MMS 自由界面、呈现与可扩展壳（UI Shell）接口规范
 
-本文是 MMS 宿主界面（UI）架构、插件界面扩展、自由工作区、呈现与可替换 UI 壳的**唯一权威需求与接口规范**，取代早期 `文档/MMS设计/` 下的旧版 Win32 布局与排版草案。
+本文规定 Windows 宿主的界面、工作区、呈现与可替换 UI 壳。原生默认界面继续使用 Win32，保留真实窗口、消息、焦点、菜单和旧插件操作。可选外壳不改变发行依赖。
 
-跨 UI、视口和数据工具的统一扩展约束见[统一扩展架构](PLUGIN_EXTENSION_ARCHITECTURE.md)；多视口、渲染器提供者与多时间采样见[场景与视口渲染](PLUGIN_VIEWPORT_RENDERING.md)；实际已发布与可编译接口以 [SDK README](../sdk/mms/README.md) 及各 1.0 头文件为准。本文明确区分**当前已实现基线**与**后续演进设计**，不改变普通宿主的 `mms.edit` 开放状态，也不把界面过渡动画或临时布局记入场景撤销历史。
+**平台边界。** 所有 Windows 目标都不得引入 Qt、Vulkan 或其他系统的界面与渲染库。Linux 桌面拟用 Qt 6 Widgets，macOS 拟用 AppKit，移动端按平台构建视图。跨平台共享命令、属性、编辑事务、布局约束及命中语义。窗口、输入法、设备、绘制与视口嵌入由目标平台实现。合入条件见[分平台构建设计](development/pipeline-and-platforms.md)。
+
+**小屏适配范围仅含 iOS、Android 和低分辨率 Linux。** [小屏规范](ui/compact-editor.md)列出[触控手势](ui/compact-editor.md#触控手势操作)和误触处理。[原型](ui/compact-editor.html)演示分区拖动、浮窗让位和快速预览。[界面语言包](development/ui-language-packs.md)以纯数据替换文案，与[脚本执行](development/script-providers.md)分开。以下 Win32 交互和宿主 ABI 范围保持不变。
+
+界面和数据的共同约定见[统一扩展架构](PLUGIN_EXTENSION_ARCHITECTURE.md)。多视口和渲染器提供者见[场景与视口渲染](PLUGIN_VIEWPORT_RENDERING.md)。已可调用的接口以 [SDK](../sdk/mms/README.md) 及 1.0 头文件为准。完整配置可查询 [mms.edit](../sdk/mms/edit.md)。界面过渡和临时布局不记入场景撤销历史。
 
 ---
 
@@ -14,7 +18,7 @@ MMS 宿主不应把界面写死在传统 MMD 的固定 Win32 布局里。界面�
 | :--- | :--- | :--- | :--- |
 | **L1 扩展挂载** | 宿主默认壳 + 插件扩展 | 工具栏按钮、属性行、侧栏、页签面板、局部样式/绘制层与过渡动效 | 宿主管理主窗体与默认面板；插件向开放挂载点注册语义控件、面板或装饰层。 |
 | **L2 模块级自由替换与隐藏** | 宿主壳 + 自由接管原生功能区 | 替换时间轴、骨骼操作、表情面板、模型/附件列表、相机/灯光区或菜单栏 | 允许插件声明接管或隐藏指定原生模块；宿主停用被接管原生控件的绘制与消息，并将空间全部释放给新布局与视口。 |
-| **L3 完整 UI 壳提供者（`mms.ui.shell`）** | 外部自由 UI 壳接管整套主界面 | Blender/现代 DCC 风格自由工作区、ImGui/DX12、Direct2D、Skia、自绘 Win32 或 WebView2 完整换壳 | 单个激活的 UI 壳插件接管主窗口客户区、顶层多窗口与停靠树；**宿主退化为无头核心引擎 + 视口渲染/呈现宿主**。 |
+| **L3 完整 UI 壳提供者（`mms.ui.shell`）** | 用户选择一个外部壳接管主界面 | 自绘 Win32、Direct2D 或单独安装的其他兼容实现 | 插件管理客户区与工作区，宿主保留业务、原生视口、旧插件消息和故障回退。第三方界面库由插件自行提供，不能成为 Windows 发行包依赖。 |
 
 ### 强制安全回退协议（针对 L2 / L3）
 - 任何时候最多只有一个激活的 `L3` UI 壳提供者；第二个壳注册返回 `CONFLICT`。
@@ -25,7 +29,7 @@ MMS 宿主不应把界面写死在传统 MMD 的固定 Win32 布局里。界面�
 
 ## 2. ABI 共通约定与工程约束
 
-1. **ABI 1.0 拍扁与版本重置规范**：严格遵守根目录 [AGENTS.md](../../AGENTS.md) 规范。新增或调整 `sdk/mms/include/mms/` 下的宿主 UI 服务时，**直接拍扁合并进当前唯一的 `1.0` 结构体与函数表**，不叠加 `V1_1`/`V1_2` 或 `*_MINOR` 历史兼容结构，不保留旧版前缀降级分支；每次结构调整必须同步更新 `static_assert` 布局断言，并编译验证工作区内全部受影响插件与契约测试。
+1. **ABI 1.0 拍扁与版本重置规范**：严格遵守宿主 ABI 规范。新增或调整 `sdk/mms/include/mms/` 下的宿主 UI 服务时，**直接拍扁合并进当前唯一的 `1.0` 结构体与函数表**，不叠加 `V1_1`/`V1_2` 或 `*_MINOR` 历史兼容结构，不保留旧版前缀降级分支；每次结构调整必须同步更新 `static_assert` 布局断言，并编译验证工作区内全部受影响插件与契约测试。
 2. **跨 DLL 内存与类型边界**：沿用 `MmsHeader`、`MmsResult`、`MmsHandle`、`MmsString`（带字节数 UTF-8）、`MmsSpan`、`MMS_CALL` 和 8 字节对齐。跨 DLL 不传 STL、异常、分配器、`MMDApp*` 或长期有效的 `HDC`。描述、字符串和绘制指令由宿主校验后复制。
 3. **线程与生命周期**：除 `enqueueUi`、明确允许跨线程的刷新入队及不可变租约读取外，UI 对象修改均限定在 UI 线程。所有成功注册返回归属调用插件的句柄；插件停止时统一撤销，未释放租约或正在执行的回调返回 `BUSY` 并阻止 DLL 卸载。
 4. **Win7 / CPU 兼容基线与现代 GPU 双轨**：
@@ -43,10 +47,22 @@ MMS 宿主不应把界面写死在传统 MMD 的固定 Win32 布局里。界面�
 
 | 已实现服务 / 模块 | 当前实际范围与代码依据 | 当前边界（尚未覆盖） |
 | :--- | :--- | :--- |
-| `mms.ui` 1.0 | [ui.h](../sdk/mms/include/mms/ui.h)：命令、元素、属性注册、声明式 INPUT 与布局事务；[C++17 SDK](../sdk/mms/cpp-ui.md) 提供 `CommandUi` / `RegistrationBundle`。 | 仅开放扩展槽；属性写入仅在受控共同历史宿主启用，普通启动只读。 |
-| `mms.ui.surface` 1.0 | [surface.h](../sdk/mms/include/mms/surface.h)：插件原生子窗口工厂（创建、尺寸、显隐、焦点、销毁）与锚点查询。 | 仅支持 `WS_CHILD` 挂载，未开放 Dock/浮窗/整壳接管。 |
-| `mms.ui.layout` / `layout.session` 1.0 | [layout.h](../sdk/mms/include/mms/layout.h)、[layout_session.h](../sdk/mms/include/mms/layout_session.h)：保留树布局提示、工具栏命令溢出（`MMS_UI_OVERFLOW_MENU=3`）、布局撤销/重做历史、同根临时布局预览与换组。 | 仅覆盖工具栏、属性扩展行与左右侧栏；DOCK、分屏树、浮窗未开放。 |
+| `mms.ui` 1.0 | [ui.h](../sdk/mms/include/mms/ui.h) 提供命令、元素、属性注册与布局事务。[C++17 SDK](../sdk/mms/cpp-ui.md) 提供 `CommandUi` 和 `RegistrationBundle`。 | [声明式输入](../sdk/mms/input.md)的写入取决于暂存能力、来源和编辑状态，缺少编辑宿主时只读。 |
+| `mms.ui.surface` 1.0 | [surface.h](../sdk/mms/include/mms/surface.h)：插件原生子窗口工厂（创建、尺寸、显隐、焦点、销毁）与锚点查询。 | `surface` 负责 `WS_CHILD` 挂载，完整外壳接管由 `mms.ui.shell` 单独管理。完整停靠树与浮窗待验收。 |
+| `mms.ui.layout` / `layout.session` 1.0 | 保留树布局提示、工具栏命令溢出、布局历史、工作区面板和[临时布局换组](../sdk/mms/layout-session.md)。自有控件可在工具栏、属性扩展行和左右侧栏之间换组。 | 已验收工具栏到属性区的按钮及输入框。DOCK 偏好可保存，完整停靠树、分屏、浮窗仍待验收。 |
 | `mms.ui.catalog` 1.0 | [ui_catalog.h](../sdk/mms/include/mms/ui_catalog.h)：只读枚举注册树、已物化主菜单与已登记主控件，返回稳定句柄、状态与 DIP 边界。 | 明确标有 `MMS_UI_CATALOG_INCOMPLETE_NATIVE`，未覆盖全部原生业务命令与隐藏状态。 |
+| `mms.ui.geometry` 1.0 | [组件几何与坐标转换](../sdk/mms/ui-geometry.md)复用原生目录与刷新目标，校验实例、工程和几何修订，支持局部 DIP、主客户区 DIP、客户区像素与虚拟屏幕物理像素（`MMS_UI_GEOMETRY_SCREEN_PX`，含负坐标）。 | 尚未提供桌面工作区坐标、浮窗局部 HUD 到主窗口的转换或 UI 写入权限。 |
+| `mms.ui.input` 1.0 | [组件输入和指针捕获](../sdk/mms/ui-input.md)按目标与几何修订注册局部区域，支持放行、主窗口焦点、左键捕获和失效取消。 | 当前开放时间轴三处区域、可用的插值曲线和[插件自己的工作区面板](records/abi-panel-input-2026-12-17.md)。面板内部滚动和重排前可[作废旧映射](records/abi-panel-remount-2026-12-17.md)。已验证[两个工作区面板交接捕获与焦点](records/abi-panel-handoff-2026-12-17.md)。浮窗及替换组件待验收。 |
+| `mms.ui.paint` 1.0 | [组件绘制层与拖动预览](../sdk/mms/ui-paint.md)复用目标和几何修订，支持裁剪、透明合成、分层回放、局部刷新和随捕获取消的临时图形。 | 当前仅开放主窗口时间轴和插值区。字体、位图与路径资源、其他面板及整壳回放待实现。 |
+| `mms.ui.workspace` 1.0 | [原生画布接管](../sdk/mms/ui-workspace.md)支持独立并发接管可编辑插值画布与原生时间轴三件套（`grid`/`ruler`/`tracks`，4 槽）、原生区域隐藏与空间释放（`SIDEBAR`/`BOTTOM`）、L2 独立浮窗（`FloatingWindow`，含负虚拟屏幕坐标与动态 Per-Monitor V2 DPI）、L2 自由空间停靠树（`Split`/`TabGroup`/`Dock`、分隔条比例、页签切换与无损 Tombstone 休眠/唤醒），以及工作区预设联动（完整表 200 字节）。 | 已验收[插值画布](records/abi-curve-takeover-2026-12-17.md)、[时间轴网格](records/abi-workspace-timeline-grid-2026-12-18.md)、[时间轴三件套](records/abi-workspace-timeline-trio-2026-12-18.md)、[语义部件](records/abi-workspace-timeline-parts-2026-12-18.md)、[底部区域租约](records/abi-workspace-regions-2026-12-18.md)、[左侧栏租约](records/abi-workspace-sidebar-2026-12-18.md)、[独立浮窗及 PMv2 DPI](records/abi-workspace-floating-2026-12-18.md)、[工作区预设及 Tombstone](records/abi-workspace-presets-2026-12-18.md)与[L2 自由空间停靠树](records/abi-ui-workspace-dock-tree-2026-12-20.md)。真实桌面拖拽停靠视觉预览仍待验收。 |
+| `mms.ui.shell` 1.0 | [ui_shell.h](../sdk/mms/include/mms/ui_shell.h)（120 字节）：L3 完整 UI 壳唯一注册/激活/停用、原生 Chrome 隐藏联动、无边框自定义 `WM_NCHITTEST` 与视口输入穿透仲裁、主客户区嵌入式 3D 视口矩形与显隐声明、DX12 共享纹理零拷贝视口表面协商与租约（Win7/DX9 自动返回 `UNSUPPORTED`）、跨插件 `MMS_UI_PANEL` 发现与容器托管（含 DPI 同步与停用自动回归停靠页签），以及 `--safe-ui` / 激活失败 / 卸载强制安全回退。 | 已验收[L3 壳基础与嵌入视口](records/abi-ui-shell-2026-12-18.md)、[L3 跨插件面板托管](records/abi-ui-shell-hosting-2026-12-18.md)与[L3 DX12 零拷贝视口直通](records/abi-ui-shell-dx12-surface-2026-12-20.md)。真实 DX12 显卡真机直通采样与独立示范壳待验收。 |
+| `mms.ui.canvas.geometry` 1.0 | [只读手柄映射](../sdk/mms/ui-workspace.md)与画面同步发布，支持跨插件定位、反查和预览失效。 | [两份独立 DLL](records/abi-canvas-parts-2026-12-17.md)验证插值手柄。旧坐标转发、完整替代面板与跨屏待验收。 |
+| `mms.ui.timeline` 1.0 | [时间轴坐标与轨道身份](../sdk/mms/ui-timeline.md)支持标尺、网格和名称列的双向查询，偏移 48 的[受控视口滚动](../sdk/mms/ui-timeline.md#受控视口滚动与播放头跳转)（`ui.timeline.scroll` + `ui.command`，[验收](records/abi-timeline-scroll-2026-12-18.md)）及偏移 56 的 `seekFrame`（`ui.timeline.seek` + `ui.command`，[验收](records/abi-timeline-seek-2026-12-18.md)）、偏移 64 的 `setEditMode` 与偏移 72 的 `selectActiveModel`（`ui.timeline.mode` + `ui.command`，[验收](records/abi-editor-mode-2026-12-18.md)）。捕获可绑定可视行和滚动修订，过期时撤掉预览并取消。 | 当前仅覆盖原生主窗口的坐标映射、视口滚动与播放头跳转。替换面板的语义发布与旧坐标转发待实现。 |
+| `mms.ui.timeline.edit` 1.0 | [时间轴选区移动](../sdk/mms/ui-timeline-edit.md)支持以选中键为锚点，约束、预览、取消、单次提交和落点读回。[自有面板](records/abi-panel-timeline-2026-12-17.md)可用 `mms.selection.beginPanelMove` 发起手势。 | 真实 DLL 已验证原生网格的八种固定根键、相机跨零和骨骼混合选区，以及自有面板的相机、灯光、阴影与骨骼。其他轨道和完整替换待验收。 |
+| `mms.ui.display.edit` 1.0 | [显示键手势](../sdk/mms/ui-display-edit.md)支持可见性、IK 和外亲列的实时预览、取消与一次提交。 | [真实 DLL](records/abi-display-draft-2026-12-17.md)验证显示根键捕获和共同历史。[主窗验收](records/abi-display-lifetime-2026-12-17.md)覆盖 DX9 可见性、捕获转移、重载和停用。[自有面板](records/abi-panel-input-2026-12-17.md)已验证可见性，其他后端、跨屏及实时物理待补。 |
+| `mms.selection` 1.0 | [时间轴选区](../sdk/mms/selection.md)提供完整读回、受控替换、增减、清空、同次按下选择并移动、全局/附件行名联合选择、模型显示分组批量折叠/展开，以及[原生网格与自绘面板的矩形查询和框选](../sdk/mms/timeline-marquee.md)。 | [选择和移动](records/abi-timeline-selection-2026-12-16.md)、[框选](records/abi-timeline-marquee-2026-12-16.md)、[选区通知](records/abi-timeline-selection-events-2026-12-16.md)、[行名联合选择](records/abi-row-selection-2026-12-17.md)和[模型分组折叠](records/abi-model-groups-2026-12-17.md)覆盖视区外选择、正负帧、折叠组、临时预览与稳定结果投递。[独立面板](records/abi-panel-marquee-2026-12-17.md)支持自定义行序、空行、重复成员和汇总行。完整替换待验收。 |
+| `mms.ui.curve` 1.0 | [插值曲线坐标与控制点](../sdk/mms/ui-curve.md)支持速率和数值曲线的双向查询、手柄命中、捕获绑定及原生预览读回。[速率快照](records/abi-curve-rate-state-2026-12-17.md)另提供无活动画布时的保留缓存和复制状态。 | 读取接口不授予写权限。替换面板和旧坐标写入待实现。 |
+| `mms.ui.curve.edit` 1.0 | [指针草稿](../sdk/mms/ui-curve-edit.md)、[独立数值编辑](../sdk/mms/ui-curve-parameters.md)和[编辑器设置](../sdk/mms/ui-curve-settings.md)共享一张表。可在空选区切换模式、通道、轴与共享联动。数值操作由插件预览，命令成功后复核选区并提交一次。 | 已验证[无原画布读写](records/abi-ui-curve-source-2026-12-16.md)、[独立设置授权](records/abi-ui-curve-settings-2026-12-16.md)、[自有面板上的相机与骨骼手柄](records/abi-panel-curve-2026-12-17.md)、缩放多选和相邻联动。替换面板和 3D 视口随动仍需验收。 |
 | `mms.ui.refresh*` 1.0 | [refresh.h](../sdk/mms/include/mms/refresh.h)、[refresh_binding.h](../sdk/mms/include/mms/refresh_binding.h) 等：跨线程票据、SELF/SUBTREE/DEPENDENTS 的 `DATA`/`STATE`/`LAYOUT`/`REPAINT`、来源绑定、状态内容与范围自动订阅。 | 通用事件自动传播、通用菜单/面板完整 STATE 与插件量测提供者待接入。 |
 | `ImagePanel` & `mms.render.image` 1.0 | [render_image.h](../sdk/mms/include/mms/render_image.h)、[ImagePanel SDK](../sdk/mms/image-panel.md)：不可变 CPU 图像租约与面板显示。 | 仅 CPU 图像拷贝，无 GPU 共享纹理零拷直通。 |
 | 宿主侧栏/底栏实时拖动与高 DPI 缩放 | 侧栏与底栏分隔线已支持实时拖动与 Esc 恢复；应用内 100%–200% 缩放模板已覆盖底栏、时间轴、视口 HUD 与部分弹窗。 | 仍属宿主内置 Win32 模板，未对外开放自由工作区与整壳替换。 |
@@ -67,6 +83,21 @@ MMS 宿主不应把界面写死在传统 MMD 的固定 Win32 布局里。界面�
 - 每项原生命令具备稳定字符串 ID、三语（中/英/日）标签与说明、实时 `enabled`/`checked`/`visible`/`disabledReason` 状态查询，以及明确的参数 Schema（无参数命令标 `INVOKE_ONLY`）。
 
 ### 4.2 统一编辑器实时状态与选区服务（`mms.editor.state` / `mms.selection`）
+
+当前已提供活动时间轴的有符号关键帧选区。读取头会复核可达键和活动对象。框选在按下时建立可见键索引，指针移动只查询草稿，松手后再次核对可见成员。面板可用[选区通知](../sdk/mms/selection-events.md)在结果稳定后同步。显式读取仍需扫描可达键，骨骼本体、表情本体等其他选择集合仍属下列规划。
+
+[选区与插值区联动](records/abi-timeline-selection-curve-2026-12-16.md)已验证普通插件在回调里取参数，并在独立命令里编辑相机和骨骼手柄。布局变化会取消依赖旧几何的捕获。业务来源未变时，数值编辑可继续。[负帧速率手柄](records/abi-signed-rate-2026-12-16.md)支持完整原生控制点和正负帧混选。面板应按视图标志分别提示受限的联动方向，并在读取不支持的选区时禁用提交。
+
+[负帧数值编辑](records/abi-signed-value-2026-12-16.md)使用绝对帧与单轴值。原生控制点和旧线性区间都能保留未编辑的通道。输入框须接受负数及小数，先核对当前选区和轴，再显示 `previewParameter` 返回的有效坐标。
+
+面板批量展示负帧骨骼平移时，按骨骼身份和目标帧读取[冻结数值轴](records/abi-bone-value-query-2026-12-16.md)。同一键的 X 轴手柄可能已经休眠，Y 轴手柄仍在生效。按轴区分，绘制当前轨迹时只应用生效的手柄。切换工程后重新捕获来源。
+
+展示[正帧独立轴](records/abi-positive-bone-curves-2026-12-16.md)时，保留每条轴自己的键序列和两侧权重。旋转模式取冻结来源的标志，四元数插值只按三个旋转轴的帧并集切分。切换目标后重新核对骨骼 ID，不能复用其他快照的页序号。
+
+面板用[指定骨骼手柄服务](../sdk/mms/bone-curve-edit.md)预览和提交单轴编辑。输入框随布局临时跨区后回退时保留草稿，正式换区时重取呈现实例和刷新目标。业务提交须另行核对来源及修订，不由控件挂载或像素位置决定。[验收记录](records/abi-target-bone-handle-2026-12-16.md)
+
+对于[完整相机曲线](records/abi-authored-camera-2026-12-16.md)，同一对登记键之间的各轴可以有不同的中间点。替换面板以当前数值快照的 `xMin`、`xMax` 绘制一个实际子段。修改距离时应先预览，宿主会检查包括隐藏投影切换在内的所有相关正交区间。
+
 - 以只读快照 + **细粒度脏版本**（`modeRevision`、`selectionRevision`、`playbackRevision`、`viewportRevision`、`projectRevision`）暴露编辑器全部实时上下文：
   - 当前编辑模式（模型模式 / 相机模式）、活动模型与活动附件 `MmsObjectRef`；
   - 当前骨骼选区集合（含主选骨骼）、表情选区、时间轴选中关键帧范围与当前帧/播放光标/播放状态；
@@ -114,7 +145,7 @@ MMS 宿主不应把界面写死在传统 MMD 的固定 Win32 布局里。界面�
 
 ### 6.3 视口输入穿透仲裁与自定义 3D 叠加
 - **命中仲裁**：UI 壳与宿主共享明确的指针/键盘路由协议——覆盖在视口上方的悬浮工具栏、圆角菜单或半透明面板按透明/实心区域返回 `HANDLED` 或 `PASS`，空白透明处自动穿透给 3D 视口（相机旋转平移、骨骼/物体拾取、原生 Gizmo）；用户拖动 UI 面板期间自动锁定视口输入，防止误操作场景。
-- **自定义 Gizmo / HUD 叠加**：UI 壳可结合 [PLUGIN_VIEWPORT_RENDERING.md](PLUGIN_VIEWPORT_RENDERING.md) 的视口相机矩阵、只读深度（或 `mms.render.dx12.postprocess`）与 `mms.render.pick`，在 3D 视口上叠加自定义 2D/3D 操纵器、骨骼标注、运动轨迹与洋葱皮辅助层。
+- **自定义 Gizmo / HUD 叠加**。主视口的 [`mms.ui.hud` 1.0](../sdk/mms/ui-hud.md) 复用 Alt 拾取的只读几何检测，插件可取模型身份、命中三角形和顶点投影，不触发骨骼吸附。已知目标的正向投影和引擎绘制见[模型定位箭头与实时 HUD](abi/viewport-hud.md)。原生 DX12 可用图层实现，跨后端 `mms.render.hud` 和独立渲染图像的 [`mms.render.pick`](PLUGIN_VIEWPORT_RENDERING.md#建议服务与函数) 仍为提案。
 
 ---
 
@@ -137,6 +168,16 @@ MMS 宿主不应把界面写死在传统 MMD 的固定 Win32 布局里。界面�
   - 支持多键修饰、冲突检测与诊断、用户持久化改键与导入/导出；处于 `text_input` 作用域时，普通字母/编辑键优先归文本输入与 IME，不得被视图快捷键误吞。
   - 结合全量命令目录天然支持自由 UI 构建**全局命令面板（Command Palette）**与模糊搜索执行。
 
+#### 视口表面吸取与冲突提示
+
+在「设置 → 快捷键 → 设置快捷键 → 视口表面吸取」中选择按法。默认按住 Alt 并右键单击。可以改用 Ctrl、Shift、Alt 的非空组合加左键或右键，也可以按住 F1～F24 中的一个功能键再单击左键。宿主给菜单保留 F10。选择「未设置」可关闭吸取。保存后主窗和浮窗立即生效。
+
+选中骨骼后，在另一模型的表面单击才会吸附。按下鼠标时确定组合，释放鼠标时提交。按 Esc 取消，移动超过 4 像素后不再吸附。右拖保留视图操作。在骨骼选择模式下，Shift 或 Ctrl 加左拖仍能框选，绑定到同一组合的单击优先吸取。模型下拉框的「视口吸取」独立于表面吸取。
+
+插件在 `mms.ui.keymap` 1.0 中使用鼠标虚拟键和 `MMS_UI_KEYMOD_*` 修饰位。以 F8 加左键为例，设置 `virtualKey = VK_LBUTTON` 和 `modifiers = MMS_UI_KEYMOD_FUNCTION(8)`。功能键编号为 1～24，只与左键配合，不能再叠加修饰位。插件应使用 SDK 常量，宿主设置文件采用单独的 Win32 编码。
+
+同一作用域内，不同命令占用相同组合时，`MMS_UI_KEYMAP_FLAG_CONFLICT` 标记精确冲突。`conflictCount` 表示获胜作用域内其他可触发命令的数量，同一命令的多个绑定只计一次。裸 F8 与 F8 加左键会在按下 F8 时重叠，单独以 `MMS_UI_KEYMAP_FLAG_PREFIX_CONFLICT` 标记。Ctrl 加 F8 可以与 F8 加左键共存。`queryBindings` 提供各作用域的潜在冲突，`resolveKey` 按焦点顺序和文本输入权限筛选，优先采用用户覆盖，其次比较优先级。
+
 ### 7.4 自绘控件的 IME、字体与三语本地化
 - 自由 UI 自绘文本框必须通过宿主输入桥（或标准 IMM32/TSF 适配）上报光标矩形与字体度量，确保中/日文输入法（IME）候选窗与组合串精确锚定在光标处，支持剪贴板、全选、撤销及 Tab 焦点导航。
 - 宿主向所有 UI 插件公开统一的三语（中/英/日）本地化查询与语言切换事件，保证原生命令、属性名称与错误提示在自由 UI 中自动同步语言。
@@ -152,14 +193,16 @@ MMS 宿主不应把界面写死在传统 MMD 的固定 Win32 布局里。界面�
 | `mms.ui.shell` | **L3 完整 UI 壳提供者**：注册/激活唯一壳、接管主客户区与 Chrome、托管插件面板、声明视口矩形/GPU 合成模式、安全回退。 |
 | `mms.ui.workspace` | **自由空间拓扑**：Split/TabGroup/Dock/FloatingWindow 管理、工作区预设读写、未知插件占位、L2 原生模块接管与隐藏。 |
 | `mms.editor.state` / `mms.selection` | **无头编辑器状态与选区**：模式、活动对象、骨骼/帧选区、播放头与分通道脏版本，以及业务属性交互草稿（Scrub/Drag）。 |
-| `mms.ui.theme` / `mms.ui.keymap` | **全局语义主题与分层快捷键**：主题 Token 查询/覆写/通知，按作用域分层的快捷键绑定、冲突诊断与命令搜索支持。 |
+| `mms.ui.theme` / `mms.ui.keymap` | **全局语义主题与分层快捷键**：主题 Token 查询/覆写/通知（已落地于 `mms.ui.style` 1.0，[验收](records/abi-ui-style-theme-2026-12-20.md)），按作用域分层的快捷键绑定、IME/`text_input` 保护、冲突诊断与用户改键覆盖（已落地于 [ui_keymap.h](../sdk/mms/include/mms/ui_keymap.h) 1.0，[验收](records/abi-ui-keymap-2026-12-20.md)）。 |
 | `mms.events` | **解耦事件总线**：`subscribe(filter, callback, ctx, outToken)`、`unsubscribe`、`publish`；按主题与对象过滤，支持后台任务、场景、属性、主题、DPI 等非控件触发。 |
 | `mms.ui.refresh` / `.bind` / `.subscribe` | **统一刷新与数据绑定（已实现核心）**：跨线程票据、SELF/SUBTREE/DEPENDENTS 的 `DATA`/`STATE`/`LAYOUT`/`REPAINT` 合并执行与因果防循环。 |
 | `mms.ui.geometry` | **不可变几何与坐标映射**：`resolve`、`acquire`、`releaseSnapshot`、`mapPoints`（局部 DIP / 宿主客户区 DIP / 窗口物理像素 / 可选桌面工作区）。 |
 | `mms.ui.paint` / `mms.ui.style` | **受控绘制层与局部样式**：创建显示列表层、不透明资源句柄（字体/位图/路径）、损伤合并提交至 `mms.ui.refresh`，`WM_PAINT` 仅回放已校验列表。 |
 | `mms.ui.presentation` | **临时视觉呈现与按需帧**：`acquireTargets`（单属性互斥，冲突返回 `CONFLICT`）、`submit`（整批校验替换）、`requestFrame`（按单调时钟推进，隐藏/最小化自动暂停）、`end`。 |
-| `mms.ui.input` | **显式输入区域路由**：`registerRegion`、`updateRegion`、`capturePointer`、`releasePointer`、`requestFocus`；绘制层默认穿透，捕获随隐藏/销毁/停止自动释放。 |
-| `mms.ui.overlay` | **覆盖层与独立透明窗口（含桌宠模式）**：区分 `CLIENT_OVERLAY` 与 `DETACHED_WINDOW`；Win7 可用宿主拥有的预乘 ARGB 顶层窗口回退；全窗口桌宠模式须保留一键恢复常规编辑界面的操作。 |
+| `mms.ui.input` | **显式输入区域路由**。使用 `registerRegion`、`updateRegion`、`unregisterRegion`、`capturePointer`、`releasePointer`、`requestFocus`。绘制层默认穿透，捕获随隐藏、销毁或停止自动释放。 |
+| `mms.ui.gesture` 1.0（现代 Windows x64 完整档） | [UI-TOUCH-01](abi/windows-gestures.md) 在插件自有根面板的输入区域绑定触屏、笔和精确触控板手势。主视口、时间轴和[原生曲线编辑器](guides/animation-curves.md#移动和缩放视野)的双指平移与捏合由宿主处理。独占画布的插件手势接管待接入。 |
+| [`mms.ui.hud` 1.0](../sdk/mms/ui-hud.md)（现代 Windows x64 完整档） | 主视口或自有独立透明窗、桌宠窗可按优先级接收鼠标和手势，按下时放行或接管。与面板手势一同由 `MMS_ENABLE_UI_GESTURES` 默认开启，Win7 和精简档关闭。 |
+| [`mms.ui.overlay` 1.0](../sdk/mms/include/mms/ui_overlay.h) | 区分客户区覆盖层、独立窗口与桌宠，桌宠必须提供恢复编辑器的回调。[接口验收](records/abi-ui-overlay-2026-12-20.md)覆盖状态与帧提交。独立透明窗和桌宠窗的实际呈现及交互限启用手势的现代完整档，插件提交预乘 BGRA 帧，透明像素穿透。 |
 | `mms.ui.layout.session` | **可撤回临时布局会话（已实现核心）**：临时移动或换组并支持一键回退；用户主动拖拽立即抢占并撤回冲突临时布局。 |
 
 ### 关键调度与安全不变量
@@ -177,21 +220,22 @@ MMS 宿主不应把界面写死在传统 MMD 的固定 Win32 布局里。界面�
 
 ## 9. 与 `MMDFacade.dll` 旧插件的兼容桥接
 
-MMS 必须确保启用自由 UI（L2 / L3）后，经 [MMDFacade.dll](MMDFACADE.md) 托管的旧 MME、MMHack 与旧 MMDPlugin 依然能正常工作：
+Windows 自由 UI 壳须继续支持 [MMDFacade](MMDFACADE.md) 托管的原版 MME 和 MMDPlugin。每进程只使用 9.32 或 9.26 一种布局，按对应目录分别复测菜单、输入、视口和状态恢复。
 
 1. **旧插件菜单自动镜像**：旧 MME 或旧 MMDPlugin 通过 Win32 API 动态插入主菜单栏的条目，由 `MMDFacade.dll` 捕获并自动镜像为统一命令/菜单节点（标明来源与 `INVOKE_ONLY` 语义），交由当前自由 UI 壳的自定义标题栏或菜单组件渲染；用户点击后经桥回派发原始命令。
 2. **主视口矩形与坐标映射**：旧插件调用 `getHWND()`、读取视口尺寸或通过 `WndProc`/`MouseProc` 处理视口鼠标坐标时，宿主与 `MMDFacade.dll` 负责将其映射到自由 UI 当前主视口的实际显示矩形与坐标空间，避免 MME 离屏、Effekseer 粒子或相机插件错位。
 3. **焦点与消息隔离**：自由 UI 壳的自定义文本框、命令面板或模态弹窗获得焦点时，拦截发往旧插件的键盘快捷键回调，避免输入文字时触发旧插件热键；旧插件销毁或异常不破坏自由 UI 壳的布局状态。
+4. **旧坐标写入对应组件**。先按[全量映射目标](abi/mmd-plugin-goal.md)验证通用 UI ABI 和框架，再转发旧版操作。原版布局用于识别组件与局部位置，当前布局决定实际落点。模块替换、停靠或换壳后仍须命中同一业务目标。布局写入、命令、属性和自绘操作分别校验权限，无法唯一解析时不得改动其他组件。
 
 ---
 
 ## 10. 分阶段落地路径与验收门槛
 
-结合 [docs/abi/remaining.md](abi/remaining.md) 中的 `ABI-05`（`UI-01`~`UI-07`），自由 UI 能力按低风险到高自由度分四阶段推进，每阶段独立验收：
+[ABI-05 的 UI-01 至 UI-07](abi/remaining.md)分四阶段独立验收。[Windows 触控手势子项](abi/windows-gestures.md#执行顺序与验收门槛)随各阶段验证输入契约、面板和编辑草稿、视口接管以及 Win7 与两种 Facade 布局的兼容性。
 
 | 阶段 | 核心交付 | 必须通过的验收门槛 |
 | :--- | :--- | :--- |
 | **Phase 1：无头语义闭环（L1 补全）** | 补全 `mms.ui.catalog` 全部原生命令覆盖；落地 `mms.editor.state`/`mms.selection`（带脏版本）与业务属性交互草稿（Scrub/Drag）；补齐 `mms.events` 与 `mms.ui.theme` Token。 | 纯插件可完全不靠 Win32 控件读取并驱动核心编辑流程（模型/骨骼/表情/时间轴/视图开关）；滑条拖动高频预览 0 撤销膨胀、松手单步撤销、Esc 原子回滚；纯 UI 刷新场景帧增量为 0。 |
 | **Phase 2：自由工作区与模块替换（L2）** | 落地 `mms.ui.workspace`（Split/TabGroup/Dock/FloatingWindow 多屏 DPI、预设与未知插件占位）及原生面板隐藏/接管协议；升级分层 `mms.ui.keymap`。 | 原生时间轴/底部参数区可被独立插件面板完整替换并释放空间；拖拽停靠、撕出独立多屏浮窗、Esc 取消、关闭/重载插件占位恢复全部通过真实桌面视觉验收（无残影、无错位）。 |
 | **Phase 3：GPU 零拷贝视口嵌入与完整壳（L3）** | 落地 `mms.ui.shell`、无边框自定义 Chrome（含 Windows Snap）、DX12 视口共享纹理零拷直通、视口输入穿透仲裁、自绘 IME 锚定与 `--safe-ui` 自动回退。 | 独立免清单自由 UI 壳插件（如 DX12/ImGui 或自绘 Win32 壳）完整接管主界面，3D 视口零 GPU→CPU 读回且帧率无退化；同时托管另一个第三方插件的面板；故意令壳初始化失败可无损回退原生界面。 |
-| **Phase 4：旧插件联调与多平台收口** | 打通自由 UI 壳与 `MMDFacade.dll` 的菜单镜像和视口坐标映射；完成 Win7 SP1、AMD 真机、高 DPI（100%–200% 多屏）及长时稳定性验收。 | 在自由 UI 壳下加载真实 MME 0.37、Effekseer 与 AINakawari，菜单可见可点、视口渲染对齐、导出无额外 UI 污染；Win7 下自动走 CPU/GDI 回退轨无缺失 API 崩溃。 |
+| **旧插件与 Windows 系统验收** | 两套 Facade 布局分别验证菜单镜像、坐标映射、DPI、Win7 和 AMD 设备。 | 分开验收原版 MME、Effekseer 和相机插件支持的操作。导出无 UI 污染，DX9 无需 DX12，默认界面与可选壳均满足性能和体积约束。 |

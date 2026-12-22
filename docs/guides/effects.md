@@ -1,6 +1,6 @@
 # MME 特效
 
-MME 需要另行安装。将对应的 `d3d9.dll`、`MMEffect.dll`、`MMHack.dll` 及其配置放在 `MikuMikuDance.exe` 所在目录，保留插件要求的程序文件名。安装与构建条件见[仓库的 MME 说明](../../README.md#mikumikueffectmme支持)。
+Windows 完整档将同一构建的 `MikuMikuStudio.exe` 和 `MMDFacade.dll` 放在一起。将兼容的 x64 `MMEffect.dll` 放入 `plugins/legacy932/MME/` 后重启。整套旧插件需要 9.26 时在独立安装中改用 `plugins/legacy926/MME/`。默认内置桥无需改名或另放 `d3d9.dll`、`MMHack.dll`。详见[安装与可选外部桥](../LEGACY_MME_PACKAGES.md)和[布局选择](../MMDFACADE.md)。
 
 ## 分配与保存效果
 

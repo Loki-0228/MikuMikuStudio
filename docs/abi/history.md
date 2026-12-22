@@ -198,9 +198,17 @@ PMX 和 PMD 普通窗口实测三轨同时双向跨零、纯负视区三条命�
 
 ### 普通模型对象导入
 
+2026-12-13 更新。导入、复制、删除及其撤销和重做按模型的源路径计入静态资源预算。每个对象按实际 UTF-16 路径长度加一个终止符计费。同一路径的多个模型各自保留独立身份。顶点、索引、渲染缓存和贴图像素不再挤占撤销额度。可编辑名称、关键帧池、曲线、纹理引用、物理切换和外亲关系等状态仍单独计费。无路径或路径未终止的模型及附件沿用完整资源计量。历史步数上限和超额提示保持原有行为。
+
+撤销和重做沿用原对象，源文件被移动、替换后仍可恢复当时的模型。未显示的模型仍可能占用内存和显存，最后一个历史引用回收后才释放。诊断用的 `MeasureResources` 继续报告完整资源。现代 PMD 沿用 PMX 的初始关键帧池策略，骨骼键至少 4,096 槽、表情键至少 1,024 槽，分别按骨骼或表情数量的四倍取较大值，写入时按需增长。原版配置的初始容量保持不变。
+
+[16 MiB 大网格回归](../../build/modern/model-path-undo-01a26ff2/review.json)使用 98,304 顶点的 PMX，单个工作顶点表为 18,481,152 字节。修改前插件导入返回 `MMS_E_MEMORY`，窗口导入后不可撤销。修改后 DX9 插件、窗口、拖放与 DX12 插件均能保留导入、移除和同槽 PMD 替换的历史，源文件失效时可撤销重做，恢复文件后通过 PMM 保存和重开。复跑 [导入探针](../../tests/plugins/run_model_import_probe.py) 时加入 `--path-budget`。另在[普通编辑器](../../build/modern/model-path-undo-01a26ff2/editor-load.log)连续导入三次 Luka PMD，历史共计 1,319,202 字节，缩至 16 MiB 后三条记录均保留。
+
+同一 11 模型 AllStar 工程在 DX12 非输入桌面按正反顺序交错播放，前后各四轮。播放前进程私有字节均值从 1,960.26 MiB 降至 1,210.57 MiB，工作集均值从 1,238.24 MiB 降至 866.88 MiB。合并帧间隔 P95 从 22.805 ms 变为 22.626 ms，GPU 均值从 3.088 ms 变为 3.154 ms，蒙皮均值从 0.347 ms 变为 0.358 ms。两组都出现了慢帧，修改后一轮出现 172.555 ms 的间隔。测量期间有其他构建，所有 Present 返回 `DXGI_STATUS_OCCLUDED`，不能据此判断可见窗口帧率或认定加速。见[逐轮样本](../../build/modern/model-path-undo-01a26ff2/play-results.json)。
+
 `mms.scene.edit` 1.3 按指定的 UTF-8 路径导入 PMD 或 PMX，先在独立场景准备物理资源，再把模型和纹理一并发布。普通文件对话框及拖放共用提交入口。启用旧 MME 或 MMHack 时仍使用原窗口加载路径。可撤销的导入占一条历史记录，撤销恢复原编辑选区，重做分配新的运行时代次。通过文件对话框或拖放载入的模型若超出历史预算，或其资源无法计入历史，宿主仍将模型加入场景。这次导入不占撤销记录，此前的撤销记录继续可用，旧重做分支在成功载入后清除。超出预算时，视口上方的保存提示区会短暂显示“导入无法撤销（超出撤销预算）”。[SDK](../../sdk/mms/edit.md#模型导入) · [私有加载](../../src/model/model_import.cpp) · [共享历史](../../src/plugins/native_object_commands.cpp)
 
-原生 DX12 的免清单 DLL 导入带中文路径的 PMX，再导入 PMD 到同一槽位。DX9 通过窗口和拖放重复验证。三组均核对实际来源路径、菜单状态、冻结网格、刚体和关节、导入与删除的撤销顺序、源文件失效后的重做及 PMM 重开。完整历史链使用隔离测试的 256 MiB 预算，默认 64 MiB 会裁剪较早记录。[原生 DX12 插件](../../build/scene-model-import-final-20261121/plugin-dx12/model-import-9bjujdc1/verification.json) · [DX9 窗口](../../build/scene-model-import-final-20261121/window-dx9/model-import-6drll5ug/verification.json) · [DX9 拖放](../../build/scene-model-import-final-20261121/drop-dx9/model-import-s2i2dg42/verification.json)
+原生 DX12 的免清单 DLL 导入带中文路径的 PMX，再导入 PMD 到同一槽位。DX9 通过窗口和拖放重复验证。三组均核对实际来源路径、菜单状态、冻结网格、刚体和关节、导入与删除的撤销顺序、源文件失效后的重做及 PMM 重开。当时按完整网格计费，隔离测试使用 256 MiB 预算，默认 64 MiB 会裁剪较早记录。[原生 DX12 插件](../../build/scene-model-import-final-20261121/plugin-dx12/model-import-9bjujdc1/verification.json) · [DX9 窗口](../../build/scene-model-import-final-20261121/window-dx9/model-import-6drll5ug/verification.json) · [DX9 拖放](../../build/scene-model-import-final-20261121/drop-dx9/model-import-s2i2dg42/verification.json)
 
 模型导入期间保留已有 DX12 设备，发布后按新几何请求刷新。原 1.20 求值探针在同一 Release 通过负帧前后外亲、IK 和实时 DX12 矩阵回归。C11 与 C++17 验证了先前版本的表前缀和新增函数位置。原生 1.0 DLL 与实际 MMEffect 0.37 通过嵌套离屏效果回归。[负帧回归](../../build/scene-model-import-final-20261121/dx12-signed/signed-dependency-4cu7b35o/verification.json) · [布局](../../build/scene-model-import-final-20261121/probe-build.log) · [旧 MME](../../build/scene-model-import-final-20261121/old-mme/summary.json)
 
