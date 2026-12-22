@@ -129,6 +129,7 @@ static void JournalEntryChecks(const fs::path& root) {
 #include "storage_junction_checks.inc"
 static void VersionStorageChecks(const fs::path& root){
     storage_junction::CheckCleanup(root);
+    storage_junction::CheckParentDirectory(root);
     JournalEntryChecks(root);
     const auto directory=root/L"retained-pair-recovery";fs::create_directories(directory);
     const auto group=VersionMembers;

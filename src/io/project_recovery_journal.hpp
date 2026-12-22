@@ -22,10 +22,11 @@ inline bool JournalAbsent(const std::filesystem::path& journal, std::error_code&
     if (status.type() != std::filesystem::file_type::not_found ||
         (error && error != std::errc::no_such_file_or_directory)) return false;
 #ifdef _WIN32
-    // Windows reports PATH_NOT_FOUND for both missing directories and paths
-    // that cross a regular file. Check the nearest existing ancestor.
-    const std::error_code pathNotFound(ERROR_PATH_NOT_FOUND, std::system_category());
-    if (error == pathNotFound) {
+    // Windows reports FILE_NOT_FOUND when the parent exists (even if it is a
+    // reparse point) and PATH_NOT_FOUND for missing directories or paths that
+    // cross a regular file. Check the nearest existing ancestor in both cases
+    // so recovery preflight matches Lock's parent reparse rejection.
+    if (error) {
         for (auto parent = journal.parent_path(); !parent.empty(); parent = parent.parent_path()) {
             auto parentStatus = std::filesystem::symlink_status(parent, error);
             if (parentStatus.type() == std::filesystem::file_type::not_found &&

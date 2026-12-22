@@ -163,4 +163,42 @@ static void CheckCleanup(const fs::path& root) {
     }
     std::cout << "PASS recovery cleanup junction stage=new-pmm,new-json rejected=2 retries=2\n";
 }
+
+static void CheckParentDirectory(const fs::path& root) {
+    const auto dir = fs::canonical(root) / L"junction-parent-project";
+    CHECK(fs::create_directory(dir));
+    const auto destination = dir / L"destination", caller = destination / L"stage.pmm";
+    CHECK(fs::create_directory(destination));
+    const auto realTarget = destination / L"scene.pmm";
+    const auto seed = SeedRetainedPair(realTarget, caller);
+    const auto originalChain = PublicChain(realTarget);
+    const auto sidecar = PluginSidecar(realTarget);
+    CHECK(fs::exists(realTarget) && fs::exists(sidecar));
+    CHECK(!fs::exists(realTarget.native() + L".mms-save.json"));
+
+    Junction junction(dir, dir / L"linked-dir");
+    junction.Connect(destination);
+    const auto linkAttributes = GetFileAttributesW(junction.path.c_str());
+    CHECK(linkAttributes != INVALID_FILE_ATTRIBUTES && (linkAttributes & FILE_ATTRIBUTE_REPARSE_POINT));
+    const auto linkedTarget = junction.path / L"scene.pmm";
+    const auto linkedAbsent = junction.path / L"absent.pmm";
+    CHECK(fs::equivalent(linkedTarget, realTarget));
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        CHECK(!RecoveryError(linkedTarget).empty());
+        CHECK(!RecoveryError(linkedAbsent).empty());
+        CHECK(Throws([&] { (void)ReadPluginProject(linkedTarget); }));
+        CHECK(GetFileAttributesW(junction.path.c_str()) == linkAttributes);
+        CHECK(PublicChain(realTarget) == originalChain);
+        CHECK(!fs::exists(realTarget.native() + L".mms-save.lock"));
+        CHECK(!fs::exists(realTarget.native() + L".mms-save.json"));
+        CHECK(!fs::exists(destination / L"absent.pmm.mms-save.lock"));
+    }
+    CHECK(junction.Remove());
+
+    RecoverProjectPair(realTarget);
+    const auto loaded = ReadPluginProject(realTarget);
+    CHECK(loaded.saveId == seed.middleSave && PublicChain(realTarget) == originalChain);
+    std::cout << "PASS recovery parent directory junction rejected=2 retries=2\n";
+}
 }
