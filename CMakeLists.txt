@@ -2266,7 +2266,7 @@ target_include_directories(MMSNvidiaAAFix PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/in
 target_compile_features(MMSNvidiaAAFix PRIVATE cxx_std_17)
 target_link_libraries(MMSNvidiaAAFix PRIVATE shell32 advapi32)
 set_target_properties(MMSNvidiaAAFix PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/plugins"
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     target_link_options(MMSNvidiaAAFix PRIVATE "/EXPORT:DllRegisterServer=_DllRegisterServer@0,PRIVATE"
@@ -2376,7 +2376,7 @@ if(MIKUMIKUSTUDIO_WIN7_BASELINE)
     target_link_options(MikuMikuStudio PRIVATE /SUBSYSTEM:WINDOWS,6.01)
 endif()
 # The NVIDIA driver-setting helper is an explicit, separate download/install.
-install(TARGETS MMSNvidiaAAFix RUNTIME DESTINATION . COMPONENT NvidiaAAFix EXCLUDE_FROM_ALL)
+install(TARGETS MMSNvidiaAAFix RUNTIME DESTINATION plugins COMPONENT NvidiaAAFix EXCLUDE_FROM_ALL)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/licenses/" DESTINATION licenses)
 install(FILES LICENSE DESTINATION .)
 install(FILES third_party/native_ui/LICENSE DESTINATION licenses RENAME native_ui-LICENSE.txt)
@@ -2615,7 +2615,7 @@ if(MSVC AND MIKUMIKUSTUDIO_DEPLOYMENT_INSTALL)
     include(InstallRequiredSystemLibraries)
     install(TARGETS MikuMikuStudio RUNTIME DESTINATION .)
     if(TARGET MMSNvidiaAAFix)
-        install(TARGETS MMSNvidiaAAFix RUNTIME DESTINATION .)
+        install(TARGETS MMSNvidiaAAFix RUNTIME DESTINATION plugins)
     endif()
     install(CODE [[
         file(GLOB vcomp_candidates

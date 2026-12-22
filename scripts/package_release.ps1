@@ -106,7 +106,7 @@ Source: https://github.com/Loki-0228/MikuMikuStudio/tree/$commit
 }
 # Ship the optional helper as its own release asset, never inside either ZIP.
 $helper = Join-Path $output 'MMSNvidiaAAFix.dll'
-Copy-Item -LiteralPath (Join-Path $builds[0].Path 'Release/MMSNvidiaAAFix.dll') -Destination $helper
+Copy-Item -LiteralPath (Join-Path $builds[0].Path 'Release/plugins/MMSNvidiaAAFix.dll') -Destination $helper
 $helperHash = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant()
 $optionalComponents = @([ordered]@{File='MMSNvidiaAAFix.dll'; Bytes=(Get-Item -LiteralPath $helper).Length; SHA256=$helperHash; SourceProfile='full'; Optional=$true})
 # Licenses stay inside packages; the build manifest records asset hashes.

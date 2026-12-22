@@ -3572,7 +3572,7 @@ struct Native {
     void ReadViewportObjects(MMDApp& app, const ViewportFrameTime& time) {
         const auto frame = viewportFrames.Capture(app, time);
         if (mmeModulationScene != time.scene) {
-            mmeObjectModulation = {};
+            for (auto& entry : mmeObjectModulation) entry = {};
             mmeModulationScene = time.scene;
         }
         viewportCarrierModulations.clear();
@@ -5925,6 +5925,36 @@ struct Native {
                 if (reason != lastViewportDiscardReason) {
                     lastViewportDiscardReason = reason;
                     runtime_log::Write("DX12 viewport pass discarded: %s", reason.c_str());
+                    static SRWLOCK discardLogLock = SRWLOCK_INIT;
+                    AcquireSRWLockExclusive(&discardLogLock);
+                    static wchar_t exePath[32768]{};
+                    exePath[0] = L'\0';
+                    const DWORD len = GetModuleFileNameW(nullptr, exePath, _countof(exePath));
+                    if (len && len < _countof(exePath)) {
+                        if (wchar_t* slash = std::wcsrchr(exePath, L'\\')) {
+                            if (wcscpy_s(slash + 1, _countof(exePath) - (slash + 1 - exePath), L"cache") == 0) {
+                                CreateDirectoryW(exePath, nullptr);
+                                if (wcscat_s(exePath, L"\\logs") == 0) {
+                                    CreateDirectoryW(exePath, nullptr);
+                                    if (wcscat_s(exePath, L"\\dx12-viewport-discard.log") == 0) {
+                                        FILE* logFile = nullptr;
+                                        if (_wfopen_s(&logFile, exePath, L"a") == 0 && logFile) {
+                                            SYSTEMTIME now{};
+                                            GetLocalTime(&now);
+                                            std::fprintf(logFile,
+                                                "%04u-%02u-%02u %02u:%02u:%02u.%03u [tid=%lu] DX12 viewport pass discarded: %s\n",
+                                                now.wYear, now.wMonth, now.wDay,
+                                                now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
+                                                GetCurrentThreadId(), reason.c_str());
+                                            std::fflush(logFile);
+                                            std::fclose(logFile);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ReleaseSRWLockExclusive(&discardLogLock);
                 }
             }
             if (FAILED(closed)) {
@@ -6723,7 +6753,7 @@ static D3D12ViewportResult RenderViewportBatch(MMDApp* app, const float world[16
             try { native->WaitAll(); } catch (...) {}
             native->viewHistory.clear();
             native->frameDataContexts = {};
-            native->mmeObjectModulation = {};
+            for (auto& entry : native->mmeObjectModulation) entry = {};
             native->mmeModulationScene = UINT64_MAX;
             native->mmeShaderModulation = {};
             native->pendingPlaybackSample = {};

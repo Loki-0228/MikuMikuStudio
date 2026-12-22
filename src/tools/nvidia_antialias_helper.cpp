@@ -9,7 +9,11 @@ bool SiblingApplication(std::wstring& application) {
         reinterpret_cast<LPCWSTR>(&SiblingApplication), &module)) return false;
     std::wstring helper;
     if (!detail::CanonicalFile(detail::ModulePath(module), helper)) return false;
-    const auto requested = helper.substr(0, helper.find_last_of(L'\\') + 1) + detail::kApplicationName;
+    const auto pluginDirEnd = helper.find_last_of(L'\\');
+    if (pluginDirEnd == std::wstring::npos || pluginDirEnd == 0) return false;
+    const auto appDirEnd = helper.find_last_of(L'\\', pluginDirEnd - 1);
+    if (appDirEnd == std::wstring::npos) return false;
+    const auto requested = helper.substr(0, appDirEnd + 1) + detail::kApplicationName;
     return detail::CanonicalFile(requested, application) &&
         detail::NormalizePath(requested) == detail::NormalizePath(application) &&
         detail::IsSiblingApplication(helper, application);

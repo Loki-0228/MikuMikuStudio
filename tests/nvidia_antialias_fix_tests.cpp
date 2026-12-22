@@ -97,12 +97,13 @@ int main(int argc,char** argv){
     std::wstring error;
     // Loading the intentionally malformed fixture must not open a system dialog.
     SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
-    const auto patch=std::filesystem::path(ModulePath()).parent_path()/kHelperName;
+    const auto patch=std::filesystem::path(ModulePath()).parent_path()/kPluginFolder/kHelperName;
+    std::filesystem::create_directories(patch.parent_path());
     Check(!std::filesystem::exists(patch),"test directory starts without a patch DLL");
     Check(!ShouldOfferInstall(),"missing patch hides installation");
-    Check(!InstallForCurrentExecutable(nullptr,error,1) && error==L"MMSNvidiaAAFix.dll is not in the program folder.",
+    Check(!InstallForCurrentExecutable(nullptr,error,1) && error==L"MMSNvidiaAAFix.dll is not in the plugins folder.",
         "missing DLL reports English error without elevation");
-    Check(!InstallForCurrentExecutable(nullptr,error,0) && error==L"プログラムのフォルダーに MMSNvidiaAAFix.dll がありません。",
+    Check(!InstallForCurrentExecutable(nullptr,error,0) && error==L"plugins フォルダーに MMSNvidiaAAFix.dll がありません。",
         "missing DLL reports Japanese error without elevation");
     { std::ofstream file(patch); file << "presence-only fixture, not a DLL"; }
     Check(ShouldOfferInstall(),"DLL presence alone offers install without loading it or querying a GPU");
@@ -176,10 +177,11 @@ int main(int argc,char** argv){
     Check(!InspectEffective(api,path,state)&&state.driverStatus==-175&&!state.enabled,"read failure cannot become a success record");
     db={};db.appFound=false;
     Check(InspectEffective(api,path,state)&&!state.enabled&&!db.sets&&!db.saves,"missing patch remains visible without driver writes");
-    Check(IsSiblingApplication(L"D:\\MMS only\\MMSNvidiaAAFix.dll",path),"helper accepts only its sibling host");
-    Check(!IsSiblingApplication(L"C:\\Other\\MMSNvidiaAAFix.dll",path),"helper rejects a different directory");
-    Check(!IsSiblingApplication(L"D:\\MMS only\\MMSNvidiaAAFix.dll",L"D:\\MMS only\\other.exe"),"helper rejects another executable name");
-    Check(!IsSiblingApplication(L"D:\\MMS only\\MMSNvidiaAAFix.dll",L"D:\\MMS only\\..\\MikuMikuDance.exe"),"helper rejects uncanonical parent traversal");
+    Check(IsSiblingApplication(L"D:\\MMS only\\plugins\\MMSNvidiaAAFix.dll",path),"helper accepts only its plugins host");
+    Check(!IsSiblingApplication(L"D:\\MMS only\\MMSNvidiaAAFix.dll",path),"helper rejects root placement");
+    Check(!IsSiblingApplication(L"C:\\Other\\plugins\\MMSNvidiaAAFix.dll",path),"helper rejects a different directory");
+    Check(!IsSiblingApplication(L"D:\\MMS only\\plugins\\MMSNvidiaAAFix.dll",L"D:\\MMS only\\other.exe"),"helper rejects another executable name");
+    Check(!IsSiblingApplication(L"D:\\MMS only\\plugins\\MMSNvidiaAAFix.dll",L"D:\\MMS only\\..\\MikuMikuDance.exe"),"helper rejects uncanonical parent traversal");
     std::wstring canonical;
     const bool canonicalValid=CanonicalFile(ModulePath(),canonical);
     if(!canonicalValid)std::printf("canonical diagnostics: module=%ls result=%ls windows=%lu\n",ModulePath().c_str(),canonical.c_str(),GetLastError());

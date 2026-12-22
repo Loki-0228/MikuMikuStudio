@@ -14,7 +14,7 @@ std::wstring PatchPath() {
     const auto length = GetModuleFileNameW(nullptr, path, 32768);
     if (!length || length >= 32768) return {};
     const std::wstring module(path, length);
-    return module.substr(0, module.find_last_of(L"\\/") + 1) + L"MMSNvidiaAAFix.dll";
+    return module.substr(0, module.find_last_of(L"\\/") + 1) + L"plugins\\MMSNvidiaAAFix.dll";
 }
 }
 
@@ -54,9 +54,9 @@ namespace {
 bool ChangeForCurrentExecutable(void* window, bool install, std::wstring& error, int language) {
     error.clear();
     if (!ShouldOfferInstall()) {
-        error = Localized(language, L"程序目录中没有 MMSNvidiaAAFix.dll。",
-            L"MMSNvidiaAAFix.dll is not in the program folder.",
-            L"プログラムのフォルダーに MMSNvidiaAAFix.dll がありません。");
+        error = Localized(language, L"plugins 目录中没有 MMSNvidiaAAFix.dll。",
+            L"MMSNvidiaAAFix.dll is not in the plugins folder.",
+            L"plugins フォルダーに MMSNvidiaAAFix.dll がありません。");
         return false;
     }
     wchar_t system[32768]{};

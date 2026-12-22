@@ -3,6 +3,7 @@
 
 namespace mikumikustudio::nvidia_antialias_fix::detail {
 constexpr wchar_t kHelperName[] = L"MMSNvidiaAAFix.dll";
+constexpr wchar_t kPluginFolder[] = L"plugins";
 constexpr wchar_t kApplicationName[] = L"MikuMikuDance.exe";
 
 inline std::wstring ModulePath(HMODULE module = nullptr) {
@@ -37,9 +38,14 @@ inline bool IsSiblingApplication(const std::wstring& helper, const std::wstring&
         h.find(L"/./") != std::wstring::npos || a.find(L"/./") != std::wstring::npos)
         return false;
     const auto hp = h.find_last_of(L'/'), ap = a.find_last_of(L'/');
+    if (hp == std::wstring::npos || ap == std::wstring::npos) return false;
+    const auto hDir = h.substr(0, hp);
+    const auto hParent = hDir.find_last_of(L'/');
+    if (hParent == std::wstring::npos || hDir.substr(hParent + 1) != NormalizePath(kPluginFolder))
+        return false;
     return h.substr(hp + 1) == NormalizePath(kHelperName) &&
         a.substr(ap + 1) == NormalizePath(kApplicationName) &&
-        h.substr(0, hp) == a.substr(0, ap);
+        hDir.substr(0, hParent) == a.substr(0, ap);
 }
 inline bool IsElevated() {
     HANDLE token = nullptr;
