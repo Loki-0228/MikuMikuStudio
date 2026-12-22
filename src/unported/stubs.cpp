@@ -19,6 +19,7 @@
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/wic_mov_recorder.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include <Windows.h>
 #include <d3d9.h>
 #include <mmsystem.h>   // timeEndPeriod
@@ -35,6 +36,7 @@
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/progress_dialog.hpp"
 #include "mikumikustudio/mf_h264_recorder.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/recording_state.hpp"
@@ -90,6 +92,7 @@ void FinishAviRecord(MMDApp* app, bool reachedRequestedEnd) {  // was Sub464A00
     if (!finishing) return;
     if (image_sequence::CancelStillCapture(app)) return;
     FinishD3D12VideoExport(app);
+    progress_dialog::CloseOwner(0x5649444F455850ull);
     auto& s = *app;
     // Capture the start scene before the token is cleared. Direct callers
     // (token 0) finish the scene they currently see; a stale attempt keeps the
@@ -247,12 +250,17 @@ void FinishAviRecord(MMDApp* app, bool reachedRequestedEnd) {  // was Sub464A00
             MessageBoxW(s.MainWindow(), message.c_str(), L"H.264", MB_OK | MB_ICONERROR);
         } else {
             wchar_t message[192]{};
-            swprintf_s(message, L"Media Foundation 视频编码失败（0x%08lX）。",
+            swprintf_s(message, UiText3(app,
+                L"Media Foundation の動画エンコードに失敗しました（0x%08lX）。",
+                L"Media Foundation video encoding failed (0x%08lX).",
+                L"Media Foundation 视频编码失败（0x%08lX）。"),
                        static_cast<unsigned long>(mfFailure));
-            MessageBoxW(s.MainWindow(), message, L"H.264 导出", MB_OK | MB_ICONERROR);
+            MessageBoxW(s.MainWindow(), message,
+                        UiText3(app, L"H.264 出力", L"H.264 export", L"H.264 导出"), MB_OK | MB_ICONERROR);
         }
     }
-    if (!movError.empty()) MessageBoxW(static_cast<HWND>(s.Hwnd()), movError.c_str(), L"MOV export", MB_OK | MB_ICONERROR);
+    if (!movError.empty()) MessageBoxW(static_cast<HWND>(s.Hwnd()), movError.c_str(),
+        UiText3(app, L"MOV 出力", L"MOV export", L"MOV 导出"), MB_OK | MB_ICONERROR);
     if (aviRateFailed) MessageBoxW(s.MainWindow(), image_sequence::Text(app,
         L"无法写入所选 AVI 帧率。请检查输出文件并重试。",
         L"Could not write the selected AVI frame rate. Check the output file and try again.",

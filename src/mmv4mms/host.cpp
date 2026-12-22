@@ -23,6 +23,7 @@
 #include "../plugins/scene_resource_budget.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
 #include "mikumikustudio/physics_scene.hpp"
@@ -134,7 +135,7 @@ void CanonicalizeBoneAffine(float matrix[16]) {
 }
 std::unique_ptr<Snapshot> ModelSnapshot(unsigned char* source,uint32_t instance,const float world[16],uint32_t demand) {
     auto* renderSource=native_mesh::RenderModel(source);auto& rendered=*mdl::Mdl(renderSource);auto& m=*mdl::Mdl(source);auto s=std::make_unique<Snapshot>();auto& o=s->object;
-    o.structureSize=sizeof(o);o.kind=MMV_MODEL;o.instance=instance;o.visible=m.loadComplete!=0;
+    o.structureSize=sizeof(o);o.kind=MMV_MODEL;o.instance=instance;o.visible=display_preview::Visible(m)!=0;
     o.id=reinterpret_cast<uintptr_t>(source);o.generation=Generation(source);s->path=m.path;
     o.name=s->Keep(Utf8(text_encoding::ModelName(m,false).c_str()));mmv::Identity(o.world);
     const bool pmx=m.physicsMode==2;const uint32_t uv=pmx?m.pmxAdditionalUvCount:0;
@@ -206,9 +207,16 @@ std::unique_ptr<Snapshot> ModelSnapshot(unsigned char* source,uint32_t instance,
         }
     }
     s->bones.resize(m.boneCount);
+    const auto* palette=display_preview::Bones(m);
     for(uint32_t i=0;i<m.boneCount;++i){const auto& a=m.boneTable[i];auto& b=s->bones[i];b.name=s->Keep(Utf8(text_encoding::BoneName(a,false).c_str()));
         b.parent=a.parent;memcpy(b.origin,a.position,12);
-        if(demand&MMV_INPUT_DEMAND_BONES){memcpy(b.world,a.matInit,64);for(int c=0;c<3;++c)b.world[12+c]+=a.position[0]*a.matInit[c]+a.position[1]*a.matInit[4+c]+a.position[2]*a.matInit[8+c];CanonicalizeBoneAffine(b.world);b.valid=1;}}
+        if(demand&MMV_INPUT_DEMAND_BONES){
+            const auto* matrix=palette[i].matInit;
+            memcpy(b.world,matrix,64);
+            for(int c=0;c<3;++c)b.world[12+c]+=a.position[0]*matrix[c]+a.position[1]*matrix[4+c]+a.position[2]*matrix[8+c];
+            CanonicalizeBoneAffine(b.world);b.valid=1;
+        }
+    }
     s->morphs.resize(m.morphCount);for(uint32_t i=0;i<m.morphCount;++i){const auto& a=m.morphs[i];s->morphs[i]={s->Keep(Utf8(text_encoding::MorphName(a,false).c_str())),(demand&MMV_INPUT_DEMAND_MORPHS)?a.value:0.f,(demand&MMV_INPUT_DEMAND_MORPHS)?a.type:0u};}
     if(demand&MMV_INPUT_DEMAND_RIGIDS)s->rigids.resize(m.rigidCount);
     // Native keyframes temporarily set mode=0 when a bone disables native
