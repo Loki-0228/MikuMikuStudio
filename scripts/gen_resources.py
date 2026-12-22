@@ -41,10 +41,6 @@ import struct
 import sys
 
 import dialog_rc  # sibling script: rc.exe location + .rc compile + .res parse
-import argparse
-import os
-import struct
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "res")
@@ -194,20 +190,21 @@ def render_res(records):
     return bytes(out)
 
 
-_effect_cache = {}
-
-
 def compress_lznt1_effect(blob):
     """Wrap precompiled D3DX9 bytecode in an LFX1 (LZNT1) container."""
     if os.name != "nt" or len(blob) < 64:
         return blob
     import ctypes
     ntdll = ctypes.windll.ntdll
-    fmt = 0x0002  # COMPRESSION_FORMAT_LZNT1 | COMPRESSION_ENGINE_STANDARD
+    # Spend more time packing at build time. Both engines produce LZNT1
+    # streams for the same runtime decoder and preserve the FX bytecode.
+    fmt = 0x0102  # COMPRESSION_FORMAT_LZNT1 | COMPRESSION_ENGINE_MAXIMUM
     ws = ctypes.c_ulong()
     fs = ctypes.c_ulong()
     if ntdll.RtlGetCompressionWorkSpaceSize(fmt, ctypes.byref(ws), ctypes.byref(fs)) != 0:
-        return blob
+        fmt = 0x0002
+        if ntdll.RtlGetCompressionWorkSpaceSize(fmt, ctypes.byref(ws), ctypes.byref(fs)) != 0:
+            return blob
     work = ctypes.create_string_buffer(ws.value)
     out = ctypes.create_string_buffer(len(blob))
     out_size = ctypes.c_ulong()
@@ -218,7 +215,7 @@ def compress_lznt1_effect(blob):
     return b"LFX1" + struct.pack("<I", len(blob)) + out.raw[:out_size.value]
 
 
-def build_records(manifest, profile="full", compile_effects=False):
+def build_records(manifest, profile="full", compile_effects=False, cache_dir=None, verify_only=False):
     ico_images, ico_group = load_ico_images(os.path.join(RES, APP_ICON))
     images = {rid: blob for rid, blob in ico_images}
     tmpl = templates()
@@ -244,12 +241,8 @@ def build_records(manifest, profile="full", compile_effects=False):
                 raise ValueError(f"{extension_path}: invalid peeling shader literal")
             blob = blob.rstrip(b"\0") + extension[len(opening):-len(closing)]
         if compile_effects and t == RT_RCDATA and n in (117, 118, 120):
-            cached = _effect_cache.get(blob)
-            if cached is None:
-                from compile_effect import compile_effect
-                cached = compress_lznt1_effect(compile_effect(blob))
-                _effect_cache[blob] = cached
-            blob = cached
+            from compile_effect import compile_effect
+            blob = compress_lznt1_effect(compile_effect(blob, cache_dir, verify_only))
         records.append((t, n, lang, blob))
     return records
 
@@ -321,14 +314,17 @@ def cmd_init():
     print(f"init: wrote res/assets/, res/mmd_manifest_x64.xml")
 
 
-def run_gen(verify_only=False, output_dir=None, profile="full", compile_effects=False):
+def run_gen(verify_only=False, output_dir=None, profile="full", compile_effects=False, use_cache=True):
     output_dir = output_dir or RES
+    cache_dir = None
+    if compile_effects and use_cache and os.path.normcase(os.path.realpath(output_dir)) != os.path.normcase(os.path.realpath(RES)):
+        cache_dir = os.path.join(output_dir, "effect-cache")
     if not verify_only:
         os.makedirs(output_dir, exist_ok=True)
     ok = True
     for manifest, out in (("mmd_manifest.xml", "gen_resources.res"),
                           ("mmd_manifest_x64.xml", "gen_resources_x64.res")):
-        want = render_res(build_records(manifest, profile, compile_effects))
+        want = render_res(build_records(manifest, profile, compile_effects, cache_dir, verify_only))
         out_path = os.path.join(output_dir, out)
         try:
             with open(out_path, "rb") as existing:
@@ -358,13 +354,14 @@ def main():
     ap.add_argument("--output-dir", help="Generated resource directory; defaults to res/")
     ap.add_argument("--profile", choices=["full", "mmd932"], default="full")
     ap.add_argument("--compile-effects", action="store_true", help="Embed precompiled D3DX9 effects")
+    ap.add_argument("--no-effect-cache", action="store_true", help="Ignore the build directory's FX cache")
     args = ap.parse_args()
     if args.cmd == "init":
         cmd_init()
         return 0
     return 0 if run_gen(verify_only=(args.cmd == "verify"),
                        output_dir=args.output_dir, profile=args.profile,
-                       compile_effects=args.compile_effects) else 1
+                       compile_effects=args.compile_effects, use_cache=not args.no_effect_cache) else 1
 
 
 if __name__ == "__main__":

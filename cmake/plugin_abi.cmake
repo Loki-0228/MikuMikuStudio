@@ -44,6 +44,24 @@ add_executable(legacy_auto_discovery_tests EXCLUDE_FROM_ALL tests/plugins/legacy
 target_include_directories(legacy_auto_discovery_tests PRIVATE src/plugins)
 target_link_libraries(legacy_auto_discovery_tests PRIVATE mms_plugin_runtime)
 set_target_properties(legacy_auto_discovery_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+foreach(sample complete incomplete)
+    add_library(legacy_mme_exports_${sample} MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_mme_exports_fixture.cpp)
+    set_target_properties(legacy_mme_exports_${sample} PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/mme-discovery/$<CONFIG>"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/mme-discovery/$<CONFIG>")
+    add_dependencies(legacy_auto_discovery_tests legacy_mme_exports_${sample})
+endforeach()
+target_compile_definitions(legacy_mme_exports_incomplete PRIVATE MMS_TEST_MME_INCOMPLETE)
+add_test(NAME legacy_mme_callback_discovery COMMAND legacy_auto_discovery_tests --mme-callbacks
+    $<TARGET_FILE:legacy_mme_exports_complete> $<TARGET_FILE:legacy_mme_exports_incomplete>)
+foreach(sample wrapper child)
+    add_library(legacy_mme_${sample}_fixture MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_mme_wrapper_fixture.cpp)
+    target_compile_features(legacy_mme_${sample}_fixture PRIVATE cxx_std_17)
+    target_compile_options(legacy_mme_${sample}_fixture PRIVATE /utf-8)
+endforeach()
+target_compile_definitions(legacy_mme_child_fixture PRIVATE MMS_TEST_MME_CHILD)
+target_sources(legacy_mme_wrapper_fixture PRIVATE src/legacy_mmhack/callbacks.cpp)
+add_dependencies(legacy_mme_wrapper_fixture legacy_mme_child_fixture)
 add_executable(legacy_image_tests EXCLUDE_FROM_ALL
     tests/plugins/legacy_image_tests.cpp src/plugins/legacy_image.cpp)
 target_compile_features(legacy_image_tests PRIVATE cxx_std_17)
@@ -347,6 +365,7 @@ add_library(mms_plugin_runtime STATIC
     src/plugins/legacy_runtime.cpp
     src/plugins/mme_render_startup.cpp
     src/plugins/legacy_discovery.cpp
+    src/plugins/legacy_ui_coord_forward.cpp
     src/plugins/manifest.cpp
     src/plugins/native_discovery.cpp
     src/plugins/loader_win32.cpp
@@ -354,9 +373,13 @@ add_library(mms_plugin_runtime STATIC
     src/plugins/ui_layout_preview.cpp
     src/plugins/workspace_layout_preview.cpp
     src/plugins/render_service.cpp
+    src/plugins/localization_service.cpp
     src/plugins/render_image_store.cpp
     src/plugins/evaluation_store.cpp
     src/plugins/ui_catalog.cpp
+    src/plugins/ui_curve.cpp
+    src/plugins/ui_input.cpp
+    src/plugins/ui_paint.cpp
     src/plugins/native_ui_catalog.cpp
     src/plugins/native_menu_snapshot.cpp
     src/plugins/ui_property_value.cpp
@@ -367,6 +390,7 @@ add_library(mms_plugin_runtime STATIC
     src/plugins/ui_property_refresh.cpp
     src/plugins/ui_preferences_file.cpp
     src/plugins/manager.cpp
+    src/window/progress_dialog.cpp
     src/plugins/physics_solver_registry.cpp
     src/plugins/scene_store.cpp
     src/plugins/scene_identity.cpp
@@ -377,7 +401,27 @@ add_library(mms_plugin_runtime STATIC
     src/plugins/native_ui.cpp src/plugins/native_property_input.cpp)
 target_include_directories(mms_plugin_runtime PUBLIC sdk/mms/include include PRIVATE src/plugins)
 target_link_libraries(mms_plugin_runtime PUBLIC mms_system_settings mikumikustudio_runtime_log native_ui::win32 user32 gdi32 comctl32 imm32 bcrypt)
-target_compile_definitions(mms_plugin_runtime PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+set(_mms_gestures_default OFF)
+if(WIN32 AND NOT MIKUMIKUSTUDIO_WIN7_BASELINE AND MIKUMIKUSTUDIO_PROFILE STREQUAL "full"
+        AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(_mms_gestures_default ON)
+endif()
+option(MMS_ENABLE_UI_GESTURES "Enable Windows editor gestures and plugin HUD input" ${_mms_gestures_default})
+if(MMS_ENABLE_UI_GESTURES)
+    if(NOT _mms_gestures_default)
+        message(FATAL_ERROR "MMS_ENABLE_UI_GESTURES requires the modern Windows x64 full profile")
+    endif()
+    if(CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION AND CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION VERSION_LESS "10.0.26100.0")
+        message(FATAL_ERROR "Precision touchpad input requires Windows SDK 10.0.26100.0 or newer. Use the modern-x64 preset or set MMS_ENABLE_UI_GESTURES=OFF.")
+    endif()
+    target_compile_definitions(mms_plugin_runtime PUBLIC MMS_ENABLE_UI_GESTURES=1)
+    target_compile_definitions(mikumikustudio_curve_editor PRIVATE MMS_ENABLE_UI_GESTURES=1)
+    target_include_directories(mikumikustudio_curve_editor PRIVATE sdk/mms/include)
+    target_compile_definitions(mikumikustudio_runtime_log PRIVATE MMS_ENABLE_UI_GESTURES=1)
+    target_compile_definitions(mms_plugin_runtime PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+else()
+    target_compile_definitions(mms_plugin_runtime PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+endif()
 target_compile_definitions(mms_plugin_runtime PRIVATE MMD_ENABLE_DX12=$<BOOL:${MIKUMIKUSTUDIO_ENABLE_DX12}>)
 if(NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
     target_sources(mms_plugin_runtime PRIVATE src/plugins/physics_simulation.cpp)
@@ -476,6 +520,12 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_link_libraries(legacy_scene_memory_tests PRIVATE legacy_accessory_mesh)
     target_compile_features(legacy_scene_memory_tests PRIVATE cxx_std_17)
     add_test(NAME legacy_scene_memory COMMAND legacy_scene_memory_tests)
+    add_executable(legacy_file_callbacks_tests EXCLUDE_FROM_ALL tests/plugins/legacy_file_callbacks_tests.cpp
+        src/plugins/legacy_file_callbacks.cpp src/plugins/legacy_rewrite_owner.cpp)
+    target_include_directories(legacy_file_callbacks_tests PRIVATE src/plugins include)
+    target_compile_features(legacy_file_callbacks_tests PRIVATE cxx_std_17)
+    target_link_libraries(legacy_file_callbacks_tests PRIVATE shell32 user32)
+    add_test(NAME legacy_file_callbacks COMMAND legacy_file_callbacks_tests)
     set(MMS_MMD_REFERENCE_HEADER "${CMAKE_SOURCE_DIR}/../refs/mmd_plugin.h" CACHE FILEPATH "Audited MMDPlugin memory layout reference")
     if(EXISTS "${MMS_MMD_REFERENCE_HEADER}")
         foreach(_caller_variant first second)
@@ -540,11 +590,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             "$<TARGET_FILE:mms_legacy_mmd_provider>" "$<TARGET_FILE_DIR:legacy_hook_binder_tests>/MMDPlugin.dll")
         add_test(NAME legacy_hook_binder COMMAND legacy_hook_binder_tests)
         set_tests_properties(legacy_hook_binder PROPERTIES TIMEOUT 30)
-        foreach(_legacy_layout_target legacy_memory_layout_tests legacy_memory_layout_d3dx_tests)
+        foreach(_legacy_layout_target legacy_memory_layout_tests legacy_memory_layout_d3dx_tests legacy_memory_layout_nod3dx_tests)
             add_executable(${_legacy_layout_target} EXCLUDE_FROM_ALL tests/legacy_memory_layout_tests.cpp)
             target_compile_definitions(${_legacy_layout_target} PRIVATE MAKE_MMD_PLUGIN NOMINMAX WIN32_LEAN_AND_MEAN
                 "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
-            target_include_directories(${_legacy_layout_target} PRIVATE include third_party/dxsdk-d3dx/include)
+            target_include_directories(${_legacy_layout_target} PRIVATE include sdk/mms/include)
+            if(NOT _legacy_layout_target STREQUAL "legacy_memory_layout_nod3dx_tests")
+                target_include_directories(${_legacy_layout_target} PRIVATE third_party/dxsdk-d3dx/include)
+            endif()
             target_compile_features(${_legacy_layout_target} PRIVATE cxx_std_17)
             # The external SDK asserts offsetof on reference-to-array members;
             # use the compiler intrinsic rather than the host's legacy CRT macro.
@@ -553,8 +606,18 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             set_property(TARGET ${_legacy_layout_target} PROPERTY COMPILE_OPTIONS "${_legacy_layout_options}")
         endforeach()
         target_compile_definitions(legacy_memory_layout_d3dx_tests PRIVATE MMDPLUGIN_D3DX9_HOOK)
+        target_compile_definitions(legacy_memory_layout_nod3dx_tests PRIVATE MMS_TEST_EXPECT_NO_D3DX)
         add_test(NAME legacy_memory_layout COMMAND legacy_memory_layout_tests)
         add_test(NAME legacy_memory_layout_d3dx COMMAND legacy_memory_layout_d3dx_tests)
+        add_test(NAME legacy_memory_layout_nod3dx COMMAND legacy_memory_layout_nod3dx_tests)
+        add_executable(legacy_ui_coord_forward_tests EXCLUDE_FROM_ALL
+            tests/legacy_ui_coord_forward_tests.cpp
+            src/plugins/legacy_ui_coord_forward.cpp)
+        target_compile_definitions(legacy_ui_coord_forward_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_include_directories(legacy_ui_coord_forward_tests PRIVATE src/plugins sdk/mms/include)
+        target_compile_features(legacy_ui_coord_forward_tests PRIVATE cxx_std_17)
+        add_test(NAME legacy_ui_coord_forward COMMAND legacy_ui_coord_forward_tests)
+        set_tests_properties(legacy_ui_coord_forward PROPERTIES TIMEOUT 30)
         foreach(_legacy_getter_variant optimized unoptimized)
             add_library(legacy_main_data_fixture_${_legacy_getter_variant} MODULE EXCLUDE_FROM_ALL
                 tests/plugins/legacy_main_data_fixture.cpp)
@@ -636,26 +699,30 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             add_test(NAME legacy_scene_history COMMAND legacy_scene_history_tests
                 "$<TARGET_FILE:legacy_main_data_fixture_optimized>" "$<TARGET_FILE:legacy_main_data_fixture_unoptimized>")
             set_tests_properties(legacy_scene_history PROPERTIES TIMEOUT 30)
-            add_library(legacy_scene_dispatch_fixture MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_scene_dispatch_fixture.cpp)
-            target_compile_definitions(legacy_scene_dispatch_fixture PRIVATE "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
-            target_include_directories(legacy_scene_dispatch_fixture PRIVATE third_party/dxsdk-d3dx/include)
-            target_compile_features(legacy_scene_dispatch_fixture PRIVATE cxx_std_17)
-            target_compile_options(legacy_scene_dispatch_fixture PRIVATE /utf-8)
-            target_link_options(legacy_scene_dispatch_fixture PRIVATE /NODEFAULTLIB:MMDPlugin)
-            target_link_libraries(legacy_scene_dispatch_fixture PRIVATE native_auto_dependency mms_legacy_mmd_provider)
+            # Keep the ordinary getter fixture free of listener wait imports.
+            foreach(_fixture IN ITEMS legacy_scene_dispatch_fixture legacy_scene_listener_fixture)
+                add_library(${_fixture} MODULE EXCLUDE_FROM_ALL tests/plugins/legacy_scene_dispatch_fixture.cpp)
+                target_compile_definitions(${_fixture} PRIVATE "MMS_MMD_REFERENCE_HEADER=\"${MMS_MMD_REFERENCE_HEADER}\"")
+                target_include_directories(${_fixture} PRIVATE third_party/dxsdk-d3dx/include)
+                target_compile_features(${_fixture} PRIVATE cxx_std_17)
+                target_compile_options(${_fixture} PRIVATE /utf-8)
+                target_link_options(${_fixture} PRIVATE /NODEFAULTLIB:MMDPlugin)
+                target_link_libraries(${_fixture} PRIVATE native_auto_dependency mms_legacy_mmd_provider)
+                get_target_property(_legacy_dispatch_options ${_fixture} COMPILE_OPTIONS)
+                list(REMOVE_ITEM _legacy_dispatch_options /Zc:offsetof-)
+                set_property(TARGET ${_fixture} PROPERTY COMPILE_OPTIONS "${_legacy_dispatch_options}")
+            endforeach()
+            target_compile_definitions(legacy_scene_listener_fixture PRIVATE MMS_TEST_SCENE_LISTENER)
             add_dependencies(legacy_auto_discovery_tests legacy_scene_dispatch_fixture)
             add_test(NAME legacy_long_package_discovery COMMAND legacy_auto_discovery_tests --long-package
                 "$<TARGET_FILE:legacy_scene_dispatch_fixture>" "$<TARGET_FILE:native_auto_dependency>")
             set_tests_properties(legacy_long_package_discovery PROPERTIES TIMEOUT 30)
-            get_target_property(_legacy_dispatch_options legacy_scene_dispatch_fixture COMPILE_OPTIONS)
-            list(REMOVE_ITEM _legacy_dispatch_options /Zc:offsetof-)
-            set_property(TARGET legacy_scene_dispatch_fixture PROPERTY COMPILE_OPTIONS "${_legacy_dispatch_options}")
             add_executable(legacy_scene_dispatch_tests EXCLUDE_FROM_ALL tests/plugins/legacy_scene_dispatch_tests.cpp)
             target_include_directories(legacy_scene_dispatch_tests PRIVATE src/plugins third_party/dxsdk-d3dx/include)
             target_compile_options(legacy_scene_dispatch_tests PRIVATE /utf-8)
             target_link_libraries(legacy_scene_dispatch_tests PRIVATE mikumikustudio_core minhook::minhook d3d9 winmm dsound)
             set_target_properties(legacy_scene_dispatch_tests PROPERTIES ENABLE_EXPORTS ON)
-            add_dependencies(legacy_scene_dispatch_tests legacy_scene_dispatch_fixture mms_legacy_mmd_provider)
+            add_dependencies(legacy_scene_dispatch_tests legacy_scene_dispatch_fixture legacy_scene_listener_fixture mms_legacy_mmd_provider)
         endif()
 
     endif()
@@ -665,6 +732,23 @@ add_executable(ui_catalog_tests EXCLUDE_FROM_ALL tests/ui_catalog_tests.cpp)
 target_link_libraries(ui_catalog_tests PRIVATE mms_plugin_runtime)
 set_target_properties(ui_catalog_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME ui_catalog_contracts COMMAND ui_catalog_tests)
+if(MMS_ENABLE_UI_GESTURES)
+    add_executable(ui_gesture_recognizer_tests EXCLUDE_FROM_ALL tests/ui_gesture_recognizer_tests.cpp)
+    set_target_properties(ui_gesture_recognizer_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    target_include_directories(ui_gesture_recognizer_tests PRIVATE sdk/mms/include)
+    add_test(NAME ui_gesture_recognizer COMMAND ui_gesture_recognizer_tests)
+    add_executable(ui_gesture_windows_tests EXCLUDE_FROM_ALL tests/ui_gesture_windows_tests.cpp)
+    set_target_properties(ui_gesture_windows_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    target_include_directories(ui_gesture_windows_tests PRIVATE src/plugins sdk/mms/include)
+    target_compile_definitions(ui_gesture_windows_tests PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    add_test(NAME ui_gesture_windows_contract COMMAND ui_gesture_windows_tests)
+    add_executable(ui_touchpad_context_tests EXCLUDE_FROM_ALL tests/ui_touchpad_context_tests.cpp)
+    set_target_properties(ui_touchpad_context_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    target_include_directories(ui_touchpad_context_tests PRIVATE src/plugins sdk/mms/include)
+    target_compile_definitions(ui_touchpad_context_tests PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    add_test(NAME ui_gesture_touchpad_context COMMAND ui_touchpad_context_tests)
+    set_tests_properties(ui_gesture_touchpad_context PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 set_tests_properties(ui_catalog_contracts PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
 
 add_executable(ui_catalog_sdk_tests EXCLUDE_FROM_ALL tests/ui_catalog_sdk_tests.cpp)
@@ -684,6 +768,7 @@ set_tests_properties(ui_catalog_sdk_contracts ui_catalog_c_layout_contract PROPE
 add_library(mms_plugin_ui_catalog_probe SHARED EXCLUDE_FROM_ALL
     tests/plugins/ui_catalog_probe.cpp tests/plugins/ui_catalog_probe.def)
 target_include_directories(mms_plugin_ui_catalog_probe PRIVATE sdk/mms/include)
+target_link_libraries(mms_plugin_ui_catalog_probe PRIVATE comctl32 gdi32)
 target_compile_definitions(mms_plugin_ui_catalog_probe PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
 target_link_options(mms_plugin_ui_catalog_probe PRIVATE /SUBSYSTEM:WINDOWS,6.01 /DEBUG:NONE)
 set_target_properties(mms_plugin_ui_catalog_probe PROPERTIES PREFIX "" OUTPUT_NAME "ui_catalog_probe"
@@ -768,6 +853,18 @@ set_target_properties(mms_hello_plugin PROPERTIES OUTPUT_NAME hello_menu
 add_custom_command(TARGET mms_hello_plugin POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/examples/hello_menu/plugin.json" "$<TARGET_FILE_DIR:mms_hello_plugin>/plugin.json")
 
+add_library(mms_llm_translator_plugin SHARED EXCLUDE_FROM_ALL
+    sdk/mms/examples/llm_translator/plugin.cpp sdk/mms/examples/llm_translator/plugin.def)
+target_include_directories(mms_llm_translator_plugin PRIVATE sdk/mms/include)
+mms_embed_plugin_manifest(mms_llm_translator_plugin "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/examples/llm_translator/plugin.json")
+target_compile_definitions(mms_llm_translator_plugin PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
+target_link_options(mms_llm_translator_plugin PRIVATE /SUBSYSTEM:WINDOWS,6.01 /DEBUG:NONE)
+set_target_properties(mms_llm_translator_plugin PROPERTIES OUTPUT_NAME llm_translator
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/llm_translator/$<CONFIG>"
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_custom_command(TARGET mms_llm_translator_plugin POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/examples/llm_translator/plugin.json" "$<TARGET_FILE_DIR:mms_llm_translator_plugin>/plugin.json")
+
 add_executable(evaluation_time_tests EXCLUDE_FROM_ALL tests/evaluation_time_tests.cpp)
 add_library(native_auto_dependency SHARED EXCLUDE_FROM_ALL tests/plugins/native_auto_dependency.cpp)
 foreach(variant plain embedded)
@@ -838,6 +935,12 @@ target_link_options(render_callback_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG
 set_target_properties(render_callback_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME plugin_abi_render_callbacks COMMAND render_callback_tests)
 set_tests_properties(plugin_abi_render_callbacks PROPERTIES TIMEOUT 30)
+add_executable(localization_tests EXCLUDE_FROM_ALL tests/plugins/localization_tests.cpp src/plugins/localization_service.cpp src/plugins/json.cpp)
+target_include_directories(localization_tests PRIVATE src/plugins sdk/mms/include)
+target_link_options(localization_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
+set_target_properties(localization_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME plugin_abi_localization COMMAND localization_tests)
+set_tests_properties(plugin_abi_localization PROPERTIES TIMEOUT 30)
 add_executable(render_lifecycle_tests EXCLUDE_FROM_ALL tests/plugins/render_lifecycle_tests.cpp)
 add_executable(render_image_tests EXCLUDE_FROM_ALL tests/plugins/render_image_tests.cpp src/plugins/render_image_store.cpp)
 target_include_directories(render_image_tests PRIVATE src/plugins sdk/mms/include)
@@ -985,6 +1088,10 @@ target_compile_definitions(topology_schema_tests PRIVATE _WIN32_WINNT=0x0601 WIN
 target_link_options(topology_schema_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
 set_target_properties(topology_schema_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME topology_schema COMMAND topology_schema_tests)
+add_executable(layer_plan_tests EXCLUDE_FROM_ALL tests/plugins/layer_plan_tests.cpp)
+target_compile_features(layer_plan_tests PRIVATE cxx_std_17)
+set_target_properties(layer_plan_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME dx12_layer_plan COMMAND layer_plan_tests)
 add_executable(format_compute_tests EXCLUDE_FROM_ALL tests/plugins/format_compute_tests.cpp)
 target_link_libraries(format_compute_tests PRIVATE mms_plugin_runtime)
 target_compile_features(format_compute_tests PRIVATE cxx_std_17)
@@ -992,6 +1099,10 @@ target_compile_definitions(format_compute_tests PRIVATE _WIN32_WINNT=0x0601 WINV
 target_link_options(format_compute_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
 set_target_properties(format_compute_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME format_compute COMMAND format_compute_tests)
+if(MIKUMIKUSTUDIO_ENABLE_DX12)
+    add_test(NAME dx12_deformer_chain COMMAND format_compute_tests --gpu-chain)
+    set_tests_properties(dx12_deformer_chain PROPERTIES LABELS "hardware-manual" TIMEOUT 60)
+endif()
 add_executable(layers_parameters_tests EXCLUDE_FROM_ALL tests/plugins/layers_parameters_tests.cpp)
 target_link_libraries(layers_parameters_tests PRIVATE mms_plugin_runtime)
 target_compile_features(layers_parameters_tests PRIVATE cxx_std_17)
@@ -1046,6 +1157,27 @@ add_dependencies(layout_session_input_tests mms_plugin_edit_probe)
 add_test(NAME layout_session_input COMMAND layout_session_input_tests $<TARGET_FILE:mms_plugin_edit_probe>)
 add_test(NAME layout_session_overflow COMMAND layout_session_overflow_tests)
 add_test(NAME layout_session_surface COMMAND layout_session_surface_tests)
+if(MMS_ENABLE_UI_GESTURES)
+    set(gesture_sample "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/examples/gesture_panel")
+    add_library(mms_gesture_panel_example MODULE EXCLUDE_FROM_ALL
+        "${gesture_sample}/plugin.cpp" "${gesture_sample}/plugin.def")
+    target_include_directories(mms_gesture_panel_example PRIVATE sdk/mms/include)
+    target_link_libraries(mms_gesture_panel_example PRIVATE user32 gdi32)
+    set_target_properties(mms_gesture_panel_example PROPERTIES OUTPUT_NAME gesture_panel
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/gesture-panel/$<CONFIG>"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/plugins/gesture-panel/$<CONFIG>"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_dependencies(layout_session_surface_tests mms_gesture_panel_example)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME ui_gesture_panel COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gesture_panel.py" "$<TARGET_FILE:layout_session_surface_tests>"
+            "$<TARGET_FILE:mms_gesture_panel_example>" "${gesture_sample}/plugin.json")
+        set_tests_properties(ui_gesture_panel PROPERTIES TIMEOUT 90)
+        add_test(NAME ui_gesture_host COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/run_gesture_candidate.py" "$<TARGET_FILE_DIR:MikuMikuStudio>")
+        set_tests_properties(ui_gesture_host PROPERTIES TIMEOUT 120)
+    endif()
+endif()
 add_test(NAME layout_session_panel COMMAND layout_session_panel_tests)
 set_tests_properties(layout_session_panel PROPERTIES TIMEOUT 90)
 set_tests_properties(layout_session_input layout_session_overflow layout_session_surface PROPERTIES TIMEOUT 90)
@@ -1271,6 +1403,40 @@ add_dependencies(render_lifecycle_tests mms_lifecycle_plugin)
 add_test(NAME plugin_abi_render_lifecycle COMMAND render_lifecycle_tests
     "${CMAKE_BINARY_DIR}/tests/render-lifecycle" "$<TARGET_FILE:mms_lifecycle_plugin>")
 set_tests_properties(plugin_abi_render_lifecycle PROPERTIES TIMEOUT 90)
+add_executable(ui_gesture_service_tests EXCLUDE_FROM_ALL tests/plugins/ui_gesture_service_tests.cpp)
+target_link_libraries(ui_gesture_service_tests PRIVATE mms_plugin_runtime)
+if(MMS_ENABLE_UI_GESTURES)
+    target_compile_definitions(ui_gesture_service_tests PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    target_sources(mikumikustudio_core PRIVATE src/app/viewport_gestures.cpp)
+    if(Python3_Interpreter_FOUND)
+        add_executable(ui_gesture_editor_tests EXCLUDE_FROM_ALL tests/ui_gesture_editor_tests.cpp
+            res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES})
+        target_link_options(ui_gesture_editor_tests PRIVATE "/MANIFEST:NO" "${MIKUMIKUSTUDIO_GEN_RES}")
+        target_link_libraries(ui_gesture_editor_tests PRIVATE mikumikustudio_core minhook::minhook winmm dsound)
+        target_include_directories(ui_gesture_editor_tests PRIVATE src/plugins)
+        add_dependencies(ui_gesture_editor_tests mms_lifecycle_plugin)
+        set_target_properties(ui_gesture_editor_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+        add_test(NAME ui_gesture_editor COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gesture_editor.py" "$<TARGET_FILE:ui_gesture_editor_tests>"
+            "$<TARGET_FILE:mms_lifecycle_plugin>")
+        set_tests_properties(ui_gesture_editor PROPERTIES TIMEOUT 90)
+    endif()
+    foreach(area IN ITEMS viewport timeline)
+        set(test ui_gesture_${area}_tests)
+        add_executable(${test} EXCLUDE_FROM_ALL tests/${test}.cpp)
+        target_link_libraries(${test} PRIVATE mikumikustudio_core minhook::minhook winmm dsound d3d9)
+        target_include_directories(${test} PRIVATE src/plugins)
+        set_target_properties(${test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+        add_test(NAME ui_gesture_${area} COMMAND ${test})
+    endforeach()
+endif()
+target_include_directories(ui_gesture_service_tests PRIVATE src/plugins)
+target_link_options(ui_gesture_service_tests PRIVATE /SUBSYSTEM:CONSOLE,6.01 /DEBUG:NONE)
+set_target_properties(ui_gesture_service_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_dependencies(ui_gesture_service_tests mms_lifecycle_plugin)
+add_test(NAME ui_gesture_service COMMAND ui_gesture_service_tests
+    "${CMAKE_BINARY_DIR}/tests/ui-gesture-service" "$<TARGET_FILE:mms_lifecycle_plugin>")
+set_tests_properties(ui_gesture_service PROPERTIES TIMEOUT 90)
 add_test(NAME plugin_abi_dx12_depth_transfer COMMAND render_lifecycle_tests
     "${CMAKE_BINARY_DIR}/tests/depth-transfer" "$<TARGET_FILE:mms_lifecycle_plugin>"
     "$<IF:$<BOOL:${MIKUMIKUSTUDIO_ENABLE_DX12}>,--depth-transfer,--depth-transfer-absent>")
@@ -1314,6 +1480,10 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
     set_tests_properties(plugin_abi_frame_phases PROPERTIES TIMEOUT 120)
 endif()
 target_link_libraries(business_event_tests PRIVATE mms_plugin_runtime)
+foreach(manager_test IN ITEMS business_event_tests image_lifecycle_tests image_panel_example_tests
+                              layout_preview_native_tests settings_manager_tests storage_lease_manager_tests)
+    target_sources(${manager_test} PRIVATE tests/plugins/no_viewport_device.cpp)
+endforeach()
 add_executable(device_lease_host_tests EXCLUDE_FROM_ALL tests/plugins/device_lease_host_tests.cpp
     res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES} exports/MikuMikuDance.def)
 target_include_directories(device_lease_host_tests PRIVATE include)
@@ -1675,11 +1845,11 @@ if(TARGET side_mount_host_tests)
 endif()
 # Seed new build outputs as well as installed packages without replacing a
 # user's existing plugin enable/disable choices on subsequent builds.
-set(_plugin_config_directories "${CMAKE_BINARY_DIR}/${CMAKE_BUILD_TYPE}/PLUGINS")
+set(_plugin_config_directories "${CMAKE_BINARY_DIR}/${CMAKE_BUILD_TYPE}/plugins")
 if(CMAKE_CONFIGURATION_TYPES)
     set(_plugin_config_directories)
     foreach(_plugin_configuration IN LISTS CMAKE_CONFIGURATION_TYPES)
-        list(APPEND _plugin_config_directories "${CMAKE_BINARY_DIR}/${_plugin_configuration}/PLUGINS")
+        list(APPEND _plugin_config_directories "${CMAKE_BINARY_DIR}/${_plugin_configuration}/plugins")
     endforeach()
 endif()
 foreach(_plugin_config_directory IN LISTS _plugin_config_directories)
@@ -1688,4 +1858,4 @@ foreach(_plugin_config_directory IN LISTS _plugin_config_directories)
         configure_file(PLUGINS/config.json "${_plugin_config}" COPYONLY)
     endif()
 endforeach()
-install(FILES PLUGINS/config.json DESTINATION PLUGINS)
+install(FILES PLUGINS/config.json DESTINATION plugins)

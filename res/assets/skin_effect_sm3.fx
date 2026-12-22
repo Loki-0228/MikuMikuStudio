@@ -251,13 +251,6 @@ float MdsAdaptiveSplineDepth(float2 uv, float2 uvDx, float2 uvDy)
 // Restore the pre-fit shadow coordinates for the native material ramp.
 float MdsShadowDerivativeOffset = 0;
 float4x4 MdsShadowToNative = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-float MdsNativeShadowRamp(float3 projected, float depth) {
-    float4 receiver=mul(float4(projected,1),MdsShadowToNative);
-    float4 caster=mul(float4(projected.xy,depth,1),MdsShadowToNative);
-    float difference=max(receiver.z/receiver.w-caster.z/caster.w,0);
-    float nativeY=(1-receiver.y/receiver.w)*0.5f;
-    return 1-saturate(difference*(parthf ? SKII2*nativeY : SKII1)-0.3f);
-}
 bool MdsStableShadowGrid = false;
 float4 MdsDetailTexelSize = {0,0,0,0};
 bool MdsDetailEnabled = false;
@@ -320,22 +313,31 @@ bool MdsLayerFilterEnhanced = false;
 float MdsShadowFilterSideWeight = 0.141951218f;
 // Internal regression switch; the UI still uses the enhanced-filter toggle.
 bool MdsDirectionalShadowFilter = true;
-// Compact support reaches zero at the outer crossing, so moving the 8x8
-// window across a texel boundary cannot add or remove a finite contribution.
+// MMS_SHARED_SHADOW_BEGIN
+float MdsNativeShadowRamp(float3 projected, float depth) {
+    float4 receiver=mul(float4(projected,1),MdsShadowToNative);
+    float4 caster=mul(float4(projected.xy,depth,1),MdsShadowToNative);
+    float difference=max(receiver.z/receiver.w-caster.z/caster.w,0);
+    float nativeY=(1-receiver.y/receiver.w)*0.5f;
+    return 1-saturate(difference*(parthf ? SKII2*nativeY : SKII1)-0.3f);
+}
+// Horizontal crossings span 7 columns by 8 rows, vertical ones 8 by 7.
+// Taper to zero at the moving boundary without downweighting the middle
+// of a long texel step relative to its two ends.
 void MdsAccumulateShadowCrossing(float first, float second, float2 edgePoint,
-    float2 axis, float threshold, float inverseRange,
+    float2 axis, float2 gridTaper, float threshold, float inverseRange,
     inout float4 moments, inout float2 moments2, inout float4 signs)
 {
     float delta=second-first;
     if((first<threshold && second>=threshold) || (second<threshold && first>=threshold)) {
-        float radial=max(0,1-dot(edgePoint,edgePoint)/12.25f);
-        float weight=abs(delta)*inverseRange*radial*radial;
+        float2 margin=(4-0.5f*axis-abs(edgePoint))*gridTaper;
+        float support=saturate(min(margin.x,margin.y));
+        float weight=abs(delta)*inverseRange*support;
         moments+=weight*float4(1,edgePoint.x,edgePoint.y,edgePoint.x*edgePoint.x);
         moments2+=weight*float2(edgePoint.x*edgePoint.y,edgePoint.y*edgePoint.y);
         // A faint opposite edge at the footprint rim must still veto a
-        // single-line fit. Broaden only its confidence weight; keep the
-        // fitted contour's quartic moments and continuous support unchanged.
-        weight=abs(delta)*inverseRange*sqrt(radial);
+        // single-line fit. Broaden only its confidence weight.
+        weight=abs(delta)*inverseRange*sqrt(support);
         signs.xy+=weight*(delta>=0?axis:-axis);
         signs.zw+=weight*axis;
     }
@@ -353,22 +355,15 @@ float MdsLinearShadowDepth(sampler source,float2 uv,float2 texel) {
     return lerp(lerp(x,y,f.x),lerp(z,w,f.x),f.y);
 }
 float MdsPlanarFilteredVisibility(sampler source, float3 projected, float2 uv,
-    float2 texel, float2 uvDx, float2 uvDy, float2 depthDxDy)
+    float2 texel, float2 uvDx, float2 uvDy, float2 gradient)
 {
     // Compare raw texel centres before reconstruction. Averaging a nearby
     // caster with a distant surface creates depths that do not exist.
-    float determinant=uvDx.x*uvDy.y-uvDx.y*uvDy.x;
-    float conditioning=max(length(uvDx)*length(uvDy),1.0e-20f);
-    float2 gradient=float2(0,0);
-    if(abs(determinant)>conditioning*0.0001f && conditioning>1.0e-18f) {
-        gradient=float2(depthDxDy.x*uvDy.y-depthDxDy.y*uvDx.y,
-            uvDx.x*depthDxDy.y-uvDy.x*depthDxDy.x)/determinant;
-    } else {
-        return MdsNativeShadowRamp(projected,MdsLinearShadowDepth(source,uv,texel));
-    }
-    // Never extrapolate a plane across a large fraction of the shared Z range.
-    if(!(dot(abs(gradient),2*texel)<0.25f))
-        return MdsNativeShadowRamp(projected,MdsLinearShadowDepth(source,uv,texel));
+    // The rows of the screen-to-texel Jacobian are the two projected grid
+    // normals. Project the pixel square onto each before reading any depth.
+    // The fade spans one texel plus the half footprint along that grid axis.
+    float2 pixelSpan=(abs(uvDx)+abs(uvDy))/texel;
+    float2 gridTaper=1/(1+0.5f*min(pixelSpan,2));
     float2 receiverUV=uv;
     uv=clamp(uv,texel*0.5f,1-texel*0.5f);
     float2 grid=uv/texel-0.5f;
@@ -439,7 +434,7 @@ float MdsPlanarFilteredVisibility(sampler source, float3 projected, float2 uv,
             float gap=projected.z-depth;
             float compared=1-saturate(max(gap*compareScale/(1-gap*compareWarp),0)*strength-0.3f);
             if(x>0) MdsAccumulateShadowCrossing(previousValue,compared,
-                float2(x-3.5f,y-3)-f,float2(1,0),threshold,inverseRange,
+                float2(x-3.5f,y-3)-f,float2(1,0),gridTaper,threshold,inverseRange,
                 moments,moments2,signs);
             if(y>0) {
                 float2 aboveUV=clamp((cell+float2(x,y-1)-2.5f)*texel,texel*0.5f,1-texel*0.5f);
@@ -447,7 +442,7 @@ float MdsPlanarFilteredVisibility(sampler source, float3 projected, float2 uv,
                 float aboveGap=projected.z-aboveDepth;
                 float above=1-saturate(max(aboveGap*compareScale/(1-aboveGap*compareWarp),0)*strength-0.3f);
                 MdsAccumulateShadowCrossing(above,compared,
-                    float2(x-3,y-3.5f)-f,float2(0,1),threshold,inverseRange,
+                    float2(x-3,y-3.5f)-f,float2(0,1),gridTaper,threshold,inverseRange,
                     moments,moments2,signs);
             }
             previousValue=compared;
@@ -474,29 +469,40 @@ float MdsPlanarFilteredVisibility(sampler source, float3 projected, float2 uv,
     float confidence=smoothstep(0.9f,0.995f,coherence)*
         (1-smoothstep(0.04f,0.14f,small/large))*
         smoothstep(0.1f,0.3f,moments.x)*smoothstep(0.05f,0.2f,large)*
-        contrastWeight*(1-smoothstep(0.75f,1.5f,normalTexelsPerPixel));
+        contrastWeight*(1-smoothstep(0.95f,2.0f,normalTexelsPerPixel));
     float signedDistance=-dot(center,edgeNormal);
+    float halfWidth=clamp(max(0.65f*normalTexelsPerPixel,0.35f),0.35f,1.25f);
     float reconstructed=lerp(minimumVisibility,maximumVisibility,
-        smoothstep(-0.65f,0.65f,signedDistance));
+        smoothstep(-halfWidth,halfWidth,signedDistance));
     return saturate(lerp(visibility,reconstructed,confidence));
 }
 
-// Only extrapolate a tangent plane across a locally flat receiver. Measure
-// normal change per shadow texel, so coarse grids cannot extend individual
-// face triangles across an entire character. Planar walls keep their correction.
+// Blend the two visibility estimates, never their slopes. On curved faces
+// a single magnified texel may span multiple distinct receiver planes.
 float MdsLayerFilteredVisibility(sampler source, float3 projected, float2 uv,
     float2 texel, float2 uvDx, float2 uvDy, float2 depthDxDy, float normalVariation)
 {
-    float determinant=abs(uvDx.x*uvDy.y-uvDx.y*uvDy.x);
-    float footprint=max(length(uvDx),length(uvDy))*max(texel.x,texel.y)/max(determinant,1.0e-20f);
-    float curved=smoothstep(0.05f,0.2f,normalVariation*footprint);
+    float determinant=uvDx.x*uvDy.y-uvDx.y*uvDy.x;
+    float conditioning=max(length(uvDx)*length(uvDy),1.0e-20f);
+    float curved=1;
+    float2 gradient=0;
+    // Only predict neighbouring depths on a well-conditioned, local plane.
+    // Share the same native lookup for steep, edge-on and curved receivers.
+    if(abs(determinant)>conditioning*0.0001f && conditioning>1.0e-18f) {
+        gradient=float2(depthDxDy.x*uvDy.y-depthDxDy.y*uvDx.y,
+            uvDx.x*depthDxDy.y-uvDy.x*depthDxDy.x)/determinant;
+        float footprint=max(length(uvDx),length(uvDy))*max(texel.x,texel.y)/abs(determinant);
+        if(dot(abs(gradient),2*texel)<0.25f)
+            curved=smoothstep(0.05f,0.20f,normalVariation*footprint);
+    }
     float nativeVisibility=0;
     [branch] if(curved>0)
         nativeVisibility=MdsNativeShadowRamp(projected,MdsLinearShadowDepth(source,uv,texel));
     [branch] if(curved>=1) return nativeVisibility;
-    float filtered=MdsPlanarFilteredVisibility(source,projected,uv,texel,uvDx,uvDy,depthDxDy);
+    float filtered=MdsPlanarFilteredVisibility(source,projected,uv,texel,uvDx,uvDy,gradient);
     return lerp(filtered,nativeVisibility,curved);
 }
+// MMS_SHARED_SHADOW_END
 
 // Reconstruct intermediate grids from the existing bridge map. Grid nodes
 // are subdivisions of the real coverage grid, not camera-relative offsets.
@@ -605,14 +611,21 @@ float MdsShadowVisibility(float3 projected, float2 uv, float3 normal)
     // lie half a texel later. Correct that mismatch for the stable grid so
     // coarse maps do not invent receiver self-shadow on sloping ground.
     if(MdsStableShadowGrid) uv += 0.5f/MdsShadowMapSize.xy;
-    float depth = MdsLinearShadowDepth(DefSampler,uv,1/MdsShadowMapSize.xy);
+    // Use the original single linear lookup. Some DX9 devices quantize
+    // bilinear weights to 8 bits. Only interpolate the same four depths in
+    // float when one weight step can exceed the native comparison bias.
+    float depth=tex2Dlod(DefSampler,float4(uv,0,0)).r;
+    float2 slope=abs(depthDxDy.x*uvDy.yx-depthDxDy.y*uvDx.yx);
+    float area=abs(uvDx.x*uvDy.y-uvDx.y*uvDy.x);
+    float depthStep=dot(slope,1/MdsShadowMapSize.xy)*abs(MdsShadowToNative[2][2]);
+    [branch] if(!MdsShadowFilterEnhanced && MdsStableShadowGrid &&
+        depthStep*(parthf ? SKII2 : SKII1)>0.3f*256*area)
+        depth=MdsLinearShadowDepth(DefSampler,uv,1/MdsShadowMapSize.xy);
     float visibility;
     [branch] if (MdsShadowFilterEnhanced && MdsLayerFilterEnhanced)
         visibility=MdsLayerFilteredVisibility(MdsNativeCoverageSampler,projected,uv,1/MdsShadowMapSize.xy,uvDx,uvDy,depthDxDy,normalVariation);
-    else {
-        [branch] if (MdsShadowFilterEnhanced) depth=MdsAdaptiveSplineDepth(uv,uvDx,uvDy);
+    else
         visibility=MdsNativeShadowRamp(projected,depth);
-    }
     float detailVisibility = visibility, detailWeight = 0, detailDepth = depth;
     float nearVisibility = visibility, nearWeight = 0, nearDepth = depth;
     [branch] if (MdsDetailEnabled) {

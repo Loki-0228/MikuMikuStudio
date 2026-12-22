@@ -16,9 +16,11 @@ import tempfile
 import zipfile
 
 
+ALEMBIC_IO = "plugins/MmsAlembicIO.dll"
 BUILD_FILES = (
     "MikuMikuStudio.exe",
     "MMDFacade.dll",
+    ALEMBIC_IO,
 )
 inspect_pe = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/plugins/pe_audit.py"))["inspect"]
 FACADE_EXPORTS = {
@@ -27,13 +29,13 @@ FACADE_EXPORTS = {
 }
 STANDALONE_BRIDGES = {"mmdplugin.dll", "mmhack.dll"}
 EXTRA_FILES = {
+    "plugins/config.json": "PLUGINS/config.json",
     "licenses/native_ui-LICENSE.txt": "third_party/native_ui/LICENSE",
     "licenses/Bullet3-LICENSE.txt": "third_party/bullet3/LICENSE.txt",
 }
 # Do not copy entire directories from a development checkout.
 REPO_FILES = (
     "LICENSE",
-    "PLUGINS/config.json",
     "licenses/Alembic-LICENSE.txt",
     "licenses/FXAA-LICENSE.txt",
     "licenses/Imath-LICENSE.md",
@@ -45,15 +47,15 @@ REPO_FILES = (
 DEFAULT_BUILD = Path("build/cmake")
 DEFAULT_RELEASE = Path("build/release")
 DEFAULT_TEMPLATE = Path("build/packages/mms-adaptive-ui-template.zip")
-PACKAGE_FILES = frozenset((*BUILD_FILES, *REPO_FILES, *EXTRA_FILES, DEFAULT_TEMPLATE.name))
-PACKAGE_DIRS = frozenset(("PLUGINS", "licenses"))
-# Recognize only previous package-owned providers and camera package when rebuilding staging.
+PACKAGE_FILES = frozenset((*BUILD_FILES, *REPO_FILES, *EXTRA_FILES))
+PACKAGE_DIRS = frozenset(("plugins", "licenses"))
+# Recognize only previous package-owned paths when rebuilding staging.
 # New output never contains these old locations, and adjacent user files still fail.
 PREVIOUS_PROVIDER_DIRS = ("PLUGINS/legacy-mmdplugin", "legacy-mmdplugin")
 PREVIOUS_CAMERA_DIRS = ("PLUGINS/first-person-camera", "optional-plugins/first-person-camera")
-PREVIOUS_PACKAGE_DIRS = frozenset((*PREVIOUS_PROVIDER_DIRS, "optional-plugins", *PREVIOUS_CAMERA_DIRS))
+PREVIOUS_PACKAGE_DIRS = frozenset(("PLUGINS", *PREVIOUS_PROVIDER_DIRS, "optional-plugins", *PREVIOUS_CAMERA_DIRS))
 PREVIOUS_PACKAGE_FILES = frozenset(
-    ["MikuMikuDance.exe", "MMHack.dll"] +
+    ["MikuMikuDance.exe", "MMHack.dll", "PLUGINS/config.json", DEFAULT_TEMPLATE.name] +
     [f"{directory}/MMDPlugin.dll" for directory in PREVIOUS_PROVIDER_DIRS] +
     [f"{folder}/{name}" for folder in PREVIOUS_CAMERA_DIRS for name in ("MMSFirstPersonCamera.dll", "plugin.json", "LICENSE", "README.md")])
 
@@ -106,8 +108,8 @@ def require_x64_pe(path: Path) -> None:
             raise ValueError(f"不是预期的 Windows x64 PE 文件：{path}")
 
 
-def require_combined_bridge(stage: Path) -> None:
-    for name in ("MikuMikuStudio.exe", "MMDFacade.dll"):
+def require_runtime_contract(stage: Path) -> None:
+    for name in BUILD_FILES:
         path = stage / name
         try:
             image = inspect_pe(path)
@@ -116,8 +118,10 @@ def require_combined_bridge(stage: Path) -> None:
         imports = {entry["dll"].casefold() for entry in image["imports"]}
         if standalone := imports & STANDALONE_BRIDGES:
             raise ValueError(f"{name} 仍依赖独立兼容 DLL：{', '.join(sorted(standalone))}")
+        exports = {entry["name"] for entry in image["exports"] if "forwarded_to" not in entry}
+        if name == ALEMBIC_IO and "MmsGetAlembicIoTable" not in exports:
+            raise ValueError(f"{name} 缺少 Alembic 读写入口：MmsGetAlembicIoTable")
         if name == "MMDFacade.dll":
-            exports = {entry["name"] for entry in image["exports"] if "forwarded_to" not in entry}
             if missing := FACADE_EXPORTS - exports:
                 raise ValueError(f"{name} 缺少合并版兼容导出：{', '.join(sorted(missing))}")
 
@@ -156,15 +160,17 @@ def file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def stage_package(repo: Path, build: Path, release: Path, template: Path, force: bool) -> None:
+def stage_package(repo: Path, build: Path, release: Path,
+                  template: Path | None = None, force: bool = False) -> None:
     build = (repo / build).resolve()
     release = repo / release
     if is_link(release):
         raise ValueError(f"发布路径必须是普通目录：{release}")
     release = release.resolve()
-    template = (repo / template).resolve()
+    if template is not None:
+        template = (repo / template).resolve()
     if (repo.is_relative_to(release) or build.is_relative_to(release)
-            or release.is_relative_to(build) or template.is_relative_to(release)):
+            or release.is_relative_to(build) or (template is not None and template.is_relative_to(release))):
         raise ValueError(f"发布目录不能与源码根、构建目录或模板文件重叠：{release}")
     check_release(release, force)
 
@@ -193,8 +199,9 @@ def stage_package(repo: Path, build: Path, release: Path, template: Path, force:
         path = repo / source
         require_file(path, repo)
         files[name] = path
-    require_template(repo, template)
-    files[DEFAULT_TEMPLATE.name] = template
+    if template is not None:
+        require_template(repo, template)
+        files[DEFAULT_TEMPLATE.name] = template
 
     release.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".mms-abi-stage-", dir=release.parent))
@@ -208,7 +215,7 @@ def stage_package(repo: Path, build: Path, release: Path, template: Path, force:
             shutil.copyfile(source_path, target)
             report.append(f"{file_digest(target)}  {target.stat().st_size}  {name}")
 
-        require_combined_bridge(stage)
+        require_runtime_contract(stage)
         check_release(release, force)
         try:
             if release.exists():
@@ -236,7 +243,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-directory", type=Path, default=DEFAULT_BUILD)
     parser.add_argument("--release-directory", type=Path, default=DEFAULT_RELEASE)
-    parser.add_argument("--ui-template-archive", type=Path, default=DEFAULT_TEMPLATE)
+    parser.add_argument("--ui-template-archive", type=Path,
+                        help="Include the optional adaptive UI source ZIP from the specified path.")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]

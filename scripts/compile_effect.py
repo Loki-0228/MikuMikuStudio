@@ -1,17 +1,73 @@
 """Compile embedded D3DX9 effects at build time, without creating a D3D device."""
 import ctypes as ct
 from functools import lru_cache
+from hashlib import sha256
+import os
+from pathlib import Path
+import tempfile
 
 
-@lru_cache(maxsize=3)
-def compile_effect(source):
-    # Use the same compiler and flags as runtime effect creation. Bytecode is
-    # architecture independent; never load a project-local DLL during a build.
+@lru_cache(maxsize=1)
+def _system_directory():
     system = ct.create_unicode_buffer(32768)
     kernel = ct.WinDLL('kernel32', use_last_error=True)
     if not kernel.GetSystemDirectoryW(system, len(system)):
         raise ct.WinError(ct.get_last_error())
-    dll = ct.WinDLL(system.value + r'\d3dx9_43.dll')
+    return Path(system.value)
+
+
+@lru_cache(maxsize=1)
+def _compiler_id():
+    # Include this script (compiler flags and cache format) and the system
+    # compiler binaries. Resource packing runs separately even on cache hits.
+    system = _system_directory()
+    identity = sha256(bytes([ct.sizeof(ct.c_void_p)]))
+    for path in (Path(__file__), system / 'd3dx9_43.dll', system / 'D3DCompiler_43.dll'):
+        identity.update(sha256(path.read_bytes()).digest())
+    return identity.digest()
+
+
+def _store_effect(path, key, binary):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(sha256(key + binary).digest())
+            tmp.write(binary)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+@lru_cache(maxsize=3)
+def compile_effect(source, cache_dir=None, read_only=False):
+    if cache_dir is None:
+        return _compile_effect(source)
+    try:
+        key = sha256(_compiler_id() + source).digest()
+    except OSError:
+        return _compile_effect(source)
+    path = Path(cache_dir) / (key.hex() + '.fxo')
+    try:
+        entry = path.read_bytes()
+        binary = entry[32:]
+        if binary and entry[:32] == sha256(key + binary).digest():
+            return binary
+    except OSError:
+        pass
+    binary = _compile_effect(source)
+    if not read_only:
+        try:
+            _store_effect(path, key, binary)
+        except OSError:
+            pass  # A read-only or busy cache must not break the build.
+    return binary
+
+
+def _compile_effect(source):
+    # Use the same compiler and flags as runtime effect creation. Never
+    # load a project-local DLL during a build.
+    dll = ct.WinDLL(str(_system_directory() / 'd3dx9_43.dll'))
     ptr = ct.c_void_p
     create = dll.D3DXCreateEffectCompiler
     create.argtypes = [ptr, ct.c_uint, ptr, ptr, ct.c_uint, ct.POINTER(ptr), ct.POINTER(ptr)]

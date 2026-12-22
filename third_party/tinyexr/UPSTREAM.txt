@@ -1,0 +1,7 @@
+https://github.com/syoyo/tinyexr
+v1.0.13, commit 4946b5d92e13bcc8102ac2c8efd129596a90bf75
+
+Unmodified sources: tinyexr.h, exr_reader.hh, streamreader.hh, deps/miniz/miniz.c,
+deps/miniz/miniz.h. Both upstream LICENSE files are preserved. NOTICES.txt
+combines these notices with the OpenEXR and reader credits from the headers
+for distribution alongside the statically linked path tracing plugin.

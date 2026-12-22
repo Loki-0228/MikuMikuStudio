@@ -1,17 +1,16 @@
 from conan import ConanFile
 from conan.tools.cmake import CMake, CMakeToolchain, cmake_layout
-from conan.tools.files import copy, replace_in_file, save
+from conan.tools.files import copy, patch, replace_in_file, save
 import os
 
 
 class Bullet275SoftBodyConan(ConanFile):
-    """Bullet Physics 2.75 with a deterministic soft-body SDF cache key.
+    """Bullet Physics 2.75 with deterministic SDF keys and optimized GJK/EPA.
 
     Based on the version statically linked into
     MikuMikuDance v932 (import-free; MMD compiles Bullet into the EXE).
 
-    Sources are staged from the repo's vendored ``bullet-2.75`` tree by
-    scripts/export_bullet_sources.py before running ``conan create``.
+    Stage the verified source archive with tools/check_win7_bullet_source.py.
     """
 
     name = "bullet275"
@@ -29,6 +28,7 @@ class Bullet275SoftBodyConan(ConanFile):
         tc.generate()
 
     def build(self):
+        patch(self, base_path=self.source_folder, patch_string=GJK_EPA_PATCH)
         # Bullet 2.75 hashes the padding before the pointer on x64. Clear the
         # complete key so identical SDF queries share a stable cache entry.
         sdf = os.path.join(self.source_folder, "bullet-src", "src", "BulletSoftBody", "btSparseSDF.h")
@@ -117,3 +117,46 @@ class Bullet275SoftBodyConan(ConanFile):
         self.cpp_info.set_property("cmake_target_name", "BULLET275::BULLET275")
         self.cpp_info.libs = ["BulletSoftBody", "BulletDynamics", "BulletCollision", "LinearMath"]
         self.cpp_info.includedirs = ["include"]
+
+
+# Both MinkowskiDiff branches call the same nonvirtual support routines.
+# Keep the same margin selection and avoid indirect calls on x64.
+# Recycled EPA faces precede untouched slots in the original free list.
+# With no recycled faces, all previously used slots belong to the hull,
+# so its size gives the next untouched index in the original order.
+GJK_EPA_PATCH = """\
+--- a/bullet-src/src/BulletCollision/NarrowPhaseCollision/btGjkEpa2.cpp
++++ b/bullet-src/src/BulletCollision/NarrowPhaseCollision/btGjkEpa2.cpp
+@@ -65,2 +65,3 @@
+ \t// MinkowskiDiff
++\t// MMS: use direct support calls on x64 and initialize EPA faces on demand.
+ \tstruct\tMinkowskiDiff
+@@ -70,3 +71,3 @@
+ \t\tbtTransform\t\t\t\tm_toshape0;
+-#ifdef __SPU__
++#if defined(__SPU__) || defined(_M_X64)
+ \t\tbool\t\t\t\t\tm_enableMargin;
+@@ -81,3 +82,3 @@
+ \t\t}
+-#ifdef __SPU__
++#if defined(__SPU__) || defined(_M_X64)
+ \t\t\tvoid\t\t\t\t\tEnableMargin(bool enable)
+@@ -589,6 +590,2 @@
+ \t\t\t\tm_nextsv\t=\t0;
+-\t\t\t\tfor(U i=0;i<EPA_MAX_FACES;++i)
+-\t\t\t\t{
+-\t\t\t\t\tappend(m_stock,&m_fc_store[EPA_MAX_FACES-i-1]);
+-\t\t\t\t}
+ \t\t\t}
+@@ -700,6 +697,7 @@
+ \t\t\t{
+-\t\t\t\tif(m_stock.root)
++\t\t\t\tif(m_stock.root || m_hull.count<EPA_MAX_FACES)
+ \t\t\t\t{
+-\t\t\t\t\tsFace*\tface=m_stock.root;
+-\t\t\t\t\tremove(m_stock,face);
++\t\t\t\t\tsFace* face=m_stock.root;
++\t\t\t\t\tif(face) remove(m_stock,face);
++\t\t\t\t\telse face=&m_fc_store[m_hull.count];
+ \t\t\t\t\tappend(m_hull,face);
+"""

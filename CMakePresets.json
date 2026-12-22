@@ -13,6 +13,7 @@
         "CMAKE_SYSTEM_VERSION": "10.0.19041.0",
         "CMAKE_TRY_COMPILE_CONFIGURATION": "Release",
         "MIKUMIKUSTUDIO_WIN7_BASELINE": "ON",
+        "MMS_ENABLE_UI_GESTURES": "OFF",
         "MIKUMIKUSTUDIO_ENABLE_DX12": "OFF",
         "MIKUMIKUSTUDIO_PROFILE": "full"
       }
@@ -24,7 +25,9 @@
       "binaryDir": "${sourceDir}/build/modern",
       "toolchainFile": "${sourceDir}/build/conan-modern/build/generators/conan_toolchain.cmake",
       "cacheVariables": {
+        "CMAKE_SYSTEM_VERSION": "10.0.26100.0",
         "MIKUMIKUSTUDIO_WIN7_BASELINE": "OFF",
+        "MMS_ENABLE_UI_GESTURES": "ON",
         "MIKUMIKUSTUDIO_ENABLE_DX12": "ON",
         "MIKUMIKUSTUDIO_PROFILE": "full"
       }

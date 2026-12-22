@@ -3,3 +3,4 @@ res/assets/original/*.fx -text -diff
 
 # Conan hashes the exact recipe bytes together with the exported Bullet sources.
 recipes/bullet275/conanfile.py text eol=lf
+recipes/bullet275-softbody/conanfile.py text eol=lf

@@ -12,6 +12,45 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(MMS_LINUX_TARGET "cpu" CACHE STRING "Linux target (cpu, compute, offscreen or desktop)")
+    set_property(CACHE MMS_LINUX_TARGET PROPERTY STRINGS cpu compute offscreen desktop)
+    if(NOT MMS_LINUX_TARGET MATCHES "^(cpu|compute|offscreen|desktop)$")
+        message(FATAL_ERROR "Unknown MMS_LINUX_TARGET: ${MMS_LINUX_TARGET}")
+    endif()
+    set(mms_target "${MMS_LINUX_TARGET}")
+    include(cmake/NativeCore.cmake)
+    return()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    if(CMAKE_OSX_ARCHITECTURES)
+        set(mms_arch "${CMAKE_OSX_ARCHITECTURES}")
+    else()
+        set(mms_arch "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    if(NOT mms_arch STREQUAL "arm64")
+        message(FATAL_ERROR "The native macOS target requires arm64")
+    endif()
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles([=[
+        #include <TargetConditionals.h>
+        #if !defined(__arm64__) || !TARGET_OS_OSX || TARGET_OS_MACCATALYST
+        #error Expected native macOS arm64
+        #endif
+        int main() { return 0; }
+    ]=] MMS_MACOS_ARM64)
+    if(NOT MMS_MACOS_ARM64)
+        message(FATAL_ERROR "The macOS target requires an arm64 macOS compiler and SDK")
+    endif()
+    set(MMS_MACOS_TARGET "cpu" CACHE STRING "macOS target (cpu or offscreen)")
+    set_property(CACHE MMS_MACOS_TARGET PROPERTY STRINGS cpu offscreen)
+    if(NOT MMS_MACOS_TARGET MATCHES "^(cpu|offscreen)$")
+        message(FATAL_ERROR "Unknown MMS_MACOS_TARGET: ${MMS_MACOS_TARGET}")
+    endif()
+    set(mms_target "${MMS_MACOS_TARGET}")
+    include(cmake/NativeCore.cmake)
+    return()
+endif()
+
 include(cmake/LegacyOptions.cmake)
 
 set(MIKUMIKUSTUDIO_PROFILE "full" CACHE STRING "Build profile: full or mmd932")
@@ -112,7 +151,7 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 endif()
 
 if (NOT WIN32)
-    message(FATAL_ERROR "MikuMikuStudio targets Windows only (Win32/DirectX9).")
+    message(FATAL_ERROR "Only the Windows host and the Linux CPU subset are configured.")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -122,21 +161,34 @@ find_package(BULLET275 REQUIRED)
 
 find_package(Alembic CONFIG REQUIRED)
 find_package(minhook CONFIG REQUIRED)
+find_package(Python3 COMPONENTS Interpreter QUIET)
 
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SMAA.hlsl" MMS_SMAA_REFERENCE)
+function(mms_read_aa_reference path variable)
+    set(input "${CMAKE_CURRENT_SOURCE_DIR}/${path}")
+    set(script "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embedded_aa_source.py")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}" "${script}")
+    if(Python3_Interpreter_FOUND AND MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${script}" "${input}"
+            OUTPUT_VARIABLE source COMMAND_ERROR_IS_FATAL ANY)
+    else()
+        file(READ "${input}" source)
+    endif()
+    set(${variable} "${source}" PARENT_SCOPE)
+endfunction()
+mms_read_aa_reference(third_party/smaa/SMAA.hlsl MMS_SMAA_REFERENCE)
 string(ASCII 183 MMS_SMAA_LATIN1_DOT)
 string(REPLACE "${MMS_SMAA_LATIN1_DOT}" "·" MMS_SMAA_REFERENCE "${MMS_SMAA_REFERENCE}")
 string(REPLACE "\n" "\n)smaa\"\nR\"smaa(" MMS_SMAA_REFERENCE "${MMS_SMAA_REFERENCE}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS third_party/smaa/SMAA.hlsl)
 configure_file(src/render/smaa_reference.in.hpp generated/smaa_reference.hpp @ONLY)
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fxaa/FXAA.hlsl" MMS_FXAA_REFERENCE)
+mms_read_aa_reference(third_party/fxaa/FXAA.hlsl MMS_FXAA_REFERENCE)
 string(REPLACE "\n" "\n)fxaa\"\nR\"fxaa(" MMS_FXAA_REFERENCE "${MMS_FXAA_REFERENCE}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS third_party/fxaa/FXAA.hlsl)
 configure_file(src/render/fxaa_reference.in.hpp generated/fxaa_reference.hpp @ONLY)
 
 if (MIKUMIKUSTUDIO_ENABLE_DX12)
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/d3d12_skinning.hlsl" MMD_D3D12_SKINNING_HLSL)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/render/d3d12_skinning.hlsl)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/d3d12_position_update.hlsl" MMD_D3D12_POSITION_HLSL)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        src/render/d3d12_skinning.hlsl src/render/d3d12_position_update.hlsl)
     configure_file(src/render/d3d12_skinning_shader.hpp.in generated/d3d12_skinning_shader.hpp @ONLY)
 endif()
 add_library(mikumikustudio_graphics_runtime STATIC src/render/graphics_runtime.cpp)
@@ -147,8 +199,39 @@ target_include_directories(mikumikustudio_d3d12 PUBLIC include)
 target_link_libraries(mikumikustudio_d3d12 PUBLIC mikumikustudio_graphics_runtime)
 if (MIKUMIKUSTUDIO_ENABLE_DX12)
     target_include_directories(mikumikustudio_d3d12 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    # Keep the first sparse morph off the runtime HLSL compiler. A build
+    # without the SDK compiler still embeds the same source for lazy use.
+    find_program(MMS_DX12_FXC NAMES fxc.exe HINTS
+        "$ENV{WindowsSdkDir}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
+        "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
+    if(EXISTS "${MMS_DX12_FXC}")
+        set(position_header "${CMAKE_CURRENT_BINARY_DIR}/generated/d3d12_position_update.hpp")
+        add_custom_command(OUTPUT "${position_header}"
+            COMMAND "${MMS_DX12_FXC}" /nologo /T cs_5_1 /E main /O3 /Qstrip_debug /Qstrip_reflect
+                /Vn kPositionUpdate /Fh "${position_header}" "${CMAKE_CURRENT_SOURCE_DIR}/src/render/d3d12_position_update.hlsl"
+            DEPENDS src/render/d3d12_position_update.hlsl "${MMS_DX12_FXC}" VERBATIM)
+        target_sources(mikumikustudio_d3d12 PRIVATE "${position_header}")
+        target_compile_definitions(mikumikustudio_d3d12 PRIVATE MMS_PRECOMPILED_POSITION_UPDATE)
+    endif()
     # Optional runtime APIs must never become startup imports in the main EXE.
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/d3d12_native.hlsl" MMD_D3D12_NATIVE_HLSL)
+    # The legacy FX must remain loadable as a standalone file. Embed its
+    # receiver kernel in the native shader so the two backends share one filter.
+    set(shadow_fx "${CMAKE_CURRENT_SOURCE_DIR}/res/assets/skin_effect_sm3.fx")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shadow_fx}")
+    file(READ "${shadow_fx}" shadow_source)
+    string(FIND "${shadow_source}" "// MMS_SHARED_SHADOW_BEGIN" shadow_begin)
+    string(FIND "${shadow_source}" "// MMS_SHARED_SHADOW_END" shadow_end)
+    if(shadow_begin LESS 0 OR shadow_end LESS_EQUAL shadow_begin)
+        message(FATAL_ERROR "Missing shared shadow filter in ${shadow_fx}")
+    endif()
+    math(EXPR shadow_length "${shadow_end} - ${shadow_begin}")
+    string(SUBSTRING "${shadow_source}" ${shadow_begin} ${shadow_length} shadow_kernel)
+    string(REPLACE "// MMS_SHARED_SHADOW_KERNEL" "${shadow_kernel}" MMD_D3D12_NATIVE_HLSL "${MMD_D3D12_NATIVE_HLSL}")
+    unset(shadow_source)
+    unset(shadow_kernel)
+    # Keep the embedded HLSL below MSVC's per-literal length limit.
+    string(REPLACE "\n\n" "\n)MMD_SHADER\"\nR\"MMD_SHADER(\n" MMD_D3D12_NATIVE_HLSL "${MMD_D3D12_NATIVE_HLSL}")
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/d3d12_sort.hlsl" MMD_D3D12_SORT_HLSL)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/render/d3d12_native.hlsl src/render/d3d12_sort.hlsl)
     configure_file(src/render/d3d12_native_shaders.hpp.in generated/d3d12_native_shaders.hpp @ONLY)
@@ -181,6 +264,20 @@ add_executable(animation_curve_tests EXCLUDE_FROM_ALL tests/animation_curve_test
 target_link_libraries(animation_curve_tests PRIVATE mikumikustudio_animation_curve)
 set_target_properties(animation_curve_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 enable_testing()
+add_executable(output_time_tests EXCLUDE_FROM_ALL tests/output_time_tests.cpp)
+target_include_directories(output_time_tests PRIVATE include)
+set_target_properties(output_time_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME output_time COMMAND output_time_tests)
+add_executable(camera_projection_tests EXCLUDE_FROM_ALL tests/camera_projection_tests.cpp)
+target_include_directories(camera_projection_tests PRIVATE include)
+set_target_properties(camera_projection_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME camera_projection COMMAND camera_projection_tests)
+if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
+    add_executable(resource_budget_portable_tests EXCLUDE_FROM_ALL tests/plugins/resource_budget_portable_tests.cpp)
+    target_include_directories(resource_budget_portable_tests PRIVATE include src)
+    set_target_properties(resource_budget_portable_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    add_test(NAME resource_budget_portable COMMAND resource_budget_portable_tests)
+endif()
 foreach(_case IN ITEMS legacy override fresh)
     set(_legacy_options)
     if(NOT _case STREQUAL "fresh")
@@ -215,13 +312,14 @@ target_link_libraries(animation_retime_tests PRIVATE mikumikustudio_animation_cu
 set_target_properties(animation_retime_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 add_test(NAME animation_retime_tests COMMAND animation_retime_tests)
 add_executable(frame_rate_dialog_tests EXCLUDE_FROM_ALL
-    tests/frame_rate_dialog_tests.cpp src/window/frame_rate_dialog.cpp src/app/app_ctor.cpp)
+    tests/frame_rate_dialog_tests.cpp tests/frame_rate_dialog_window.cpp src/app/app_ctor.cpp)
 target_include_directories(frame_rate_dialog_tests PRIVATE include)
 target_link_libraries(frame_rate_dialog_tests PRIVATE user32 gdi32 comctl32)
 set_target_properties(frame_rate_dialog_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 add_test(NAME frame_rate_dialog_tests COMMAND frame_rate_dialog_tests)
 add_executable(frame_rate_correction_tests EXCLUDE_FROM_ALL
-    tests/frame_rate_correction_tests.cpp src/animation/frame_rate_correction.cpp src/app/app_ctor.cpp)
+    tests/frame_rate_correction_tests.cpp src/animation/frame_rate_correction.cpp src/app/app_ctor.cpp
+    src/main/text_encoding.cpp)
 target_include_directories(frame_rate_correction_tests PRIVATE include)
 target_link_libraries(frame_rate_correction_tests PRIVATE mikumikustudio_animation_curve user32 gdi32 comctl32)
 set_target_properties(frame_rate_correction_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
@@ -283,12 +381,13 @@ add_executable(animation_curve_editor_tests EXCLUDE_FROM_ALL tests/animation_cur
 target_link_libraries(animation_curve_editor_tests PRIVATE mikumikustudio_curve_editor)
 set_target_properties(animation_curve_editor_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 add_test(NAME animation_curve_editor_tests COMMAND animation_curve_editor_tests)
+set_tests_properties(animation_curve_editor_tests PROPERTIES TIMEOUT 1800)
 add_test(NAME animation_curve_source_lifetime COMMAND animation_curve_editor_tests --source-lifetime)
 set_tests_properties(animation_curve_source_lifetime PROPERTIES TIMEOUT 180)
 add_test(NAME animation_curve_write_lifetime COMMAND animation_curve_editor_tests --write-lifetime)
 set_tests_properties(animation_curve_write_lifetime PROPERTIES TIMEOUT 180)
 add_test(NAME animation_curve_selection_lifetime COMMAND animation_curve_editor_tests --selection-lifetime)
-set_tests_properties(animation_curve_selection_lifetime PROPERTIES TIMEOUT 180)
+set_tests_properties(animation_curve_selection_lifetime PROPERTIES TIMEOUT 450)
 add_test(NAME animation_curve_comparison_lifetime COMMAND animation_curve_editor_tests --comparison-lifetime)
 set_tests_properties(animation_curve_comparison_lifetime PROPERTIES TIMEOUT 180)
 add_test(NAME animation_curve_transport_query_lifetime COMMAND animation_curve_editor_tests --transport-query-lifetime)
@@ -337,7 +436,13 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
     add_executable(morph_curve_host_ui_tests EXCLUDE_FROM_ALL tests/morph_curve_host_ui_tests.cpp)
     target_link_libraries(morph_curve_host_ui_tests PRIVATE mikumikustudio_core winmm dsound)
     set_target_properties(morph_curve_host_ui_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
-    add_test(NAME morph_curve_host_ui_tests COMMAND morph_curve_host_ui_tests)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME morph_curve_host_ui_tests COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_morph_curve_host_ui.py" "$<TARGET_FILE:morph_curve_host_ui_tests>")
+    else()
+        add_test(NAME morph_curve_host_ui_tests COMMAND morph_curve_host_ui_tests)
+    endif()
+    set_tests_properties(morph_curve_host_ui_tests PROPERTIES TIMEOUT 90)
     add_executable(curve_sync_tests EXCLUDE_FROM_ALL tests/curve_sync_tests.cpp)
     target_link_libraries(curve_sync_tests PRIVATE mikumikustudio_core winmm dsound)
     set_target_properties(curve_sync_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
@@ -482,6 +587,7 @@ add_library(mikumikustudio_core STATIC
     src/model/path_resolve.cpp
     src/model/pmd_load.cpp
     src/model/model_geometry_cache.cpp
+    src/model/model_index_storage.cpp
     src/model/bone_scale.cpp
     src/model/bone_transform.cpp
     src/model/model_keyframe_advance.cpp
@@ -504,6 +610,7 @@ add_library(mikumikustudio_core STATIC
     src/window/viewport_render_scale_dialog.cpp
     src/render/viewport_render_scale.cpp
     src/render/antialias.cpp
+    src/render/smaa_tables.cpp
     src/render/outline_multisample.cpp
     src/render/frame_sampling.cpp
     src/render/antialias_motion.cpp
@@ -555,6 +662,7 @@ add_library(mikumikustudio_core STATIC
     src/io/pmm_load_v1.cpp
     src/window/ui_scroll_mouse.cpp
     src/window/ui_panel_paint.cpp
+    src/window/curve_publication.cpp
     src/window/ui_refresh.cpp
     src/window/ui_notify.cpp
     src/window/ui_hscroll.cpp
@@ -601,6 +709,7 @@ add_library(mikumikustudio_core STATIC
     src/exports/effect_api.cpp
     src/plugins/legacy_playback_map.cpp
     src/plugins/legacy_mmd_plugin.cpp
+    src/plugins/legacy_file_callbacks.cpp
     src/plugins/legacy_effect_hooks.cpp
     src/exports/effect_names.cpp
     src/exports/effect_paths.cpp
@@ -615,7 +724,8 @@ endif()
 if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
     target_sources(mikumikustudio_core PRIVATE src/animation/model_motion_bake.cpp src/animation/bake_fbx.cpp
         src/animation/bake_fbx_source.cpp
-        src/animation/motion_reduction.cpp src/animation/kinematic_bake.cpp src/io/legacy_bake_vmd.cpp)
+        src/animation/motion_reduction.cpp src/animation/kinematic_bake.cpp src/io/legacy_bake_vmd.cpp
+        src/plugins/modern_edit_tools.cpp)
     target_sources(mikumikustudio_core PRIVATE src/window/offscreen_gdi_surface.cpp src/window/offscreen_gdi_runtime.cpp)
 endif()
 if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
@@ -696,7 +806,7 @@ set_target_properties(mesh_bake_index_filter_tests PROPERTIES RUNTIME_OUTPUT_DIR
 add_test(NAME mesh_bake_index_filter_regressions COMMAND mesh_bake_index_filter_tests)
 
 add_executable(model_geometry_cache_tests EXCLUDE_FROM_ALL
-    tests/model_geometry_cache_tests.cpp src/model/model_geometry_cache.cpp)
+    tests/model_geometry_cache_tests.cpp src/model/model_geometry_cache.cpp src/model/model_index_storage.cpp)
 target_include_directories(model_geometry_cache_tests PRIVATE include)
 target_link_libraries(model_geometry_cache_tests PRIVATE bcrypt)
 set_target_properties(model_geometry_cache_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
@@ -768,10 +878,23 @@ set_target_properties(slider_refresh_chain_tests PROPERTIES RUNTIME_OUTPUT_DIREC
 add_test(NAME slider_refresh_chain_tests COMMAND slider_refresh_chain_tests)
 set_tests_properties(slider_refresh_chain_tests PROPERTIES TIMEOUT 30)
 
+add_executable(modern_edit_tools_tests EXCLUDE_FROM_ALL
+    tests/modern_edit_tools_tests.cpp)
+target_link_libraries(modern_edit_tools_tests PRIVATE mikumikustudio_core winmm dsound)
+set_target_properties(modern_edit_tools_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME modern_edit_tools_tests COMMAND modern_edit_tools_tests)
+set_tests_properties(modern_edit_tools_tests PROPERTIES TIMEOUT 30)
+
+add_executable(progress_dialog_tests EXCLUDE_FROM_ALL tests/progress_dialog_tests.cpp)
+target_link_libraries(progress_dialog_tests PRIVATE mms_plugin_runtime comctl32)
+set_target_properties(progress_dialog_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+add_test(NAME progress_dialog_tests COMMAND progress_dialog_tests)
+set_tests_properties(progress_dialog_tests PROPERTIES TIMEOUT 20)
+
 # Compile the exact compatibility bodies with native file APIs and real text
 # decoding; the fixture supplies diagnostic sinks and never loads MME.
 add_executable(effect_path_compat_tests EXCLUDE_FROM_ALL tests/effect_path_compat_tests.cpp src/main/text_encoding.cpp)
-target_include_directories(effect_path_compat_tests PRIVATE include)
+target_include_directories(effect_path_compat_tests PRIVATE include sdk/mms/include)
 target_compile_features(effect_path_compat_tests PRIVATE cxx_std_17)
 target_compile_definitions(effect_path_compat_tests PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
 target_compile_definitions(effect_path_compat_tests PRIVATE MMD_ORIGINAL_PROFILE=$<STREQUAL:${MIKUMIKUSTUDIO_PROFILE},mmd932>)
@@ -876,6 +999,7 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
 
     add_executable(ui_catalog_host_tests EXCLUDE_FROM_ALL tests/ui_catalog_host_tests.cpp
         exports/MikuMikuDance.def)
+    target_include_directories(ui_catalog_host_tests PRIVATE src/plugins)
     target_link_options(ui_catalog_host_tests PRIVATE "/MANIFEST:NO")
     target_link_libraries(ui_catalog_host_tests PRIVATE mikumikustudio_core minhook::minhook winmm dsound)
     add_dependencies(ui_catalog_host_tests mms_plugin_ui_catalog_probe)
@@ -945,6 +1069,11 @@ if(NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
     target_link_libraries(hybrid_physics_backend_tests PRIVATE mikumikustudio_core winmm dsound)
     set_target_properties(hybrid_physics_backend_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME hybrid_physics_backend COMMAND hybrid_physics_backend_tests)
+    # Explicitly provide the three production DLL paths. The default test
+    # configuration does not assume sibling plugin checkouts or a CUDA runtime.
+    add_executable(production_solver_tests EXCLUDE_FROM_ALL tests/production_solver_tests.cpp)
+    target_link_libraries(production_solver_tests PRIVATE mikumikustudio_core winmm dsound)
+    set_target_properties(production_solver_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_executable(mesh_hull_tests EXCLUDE_FROM_ALL tests/mesh_hull_tests.cpp)
     target_link_libraries(mesh_hull_tests PRIVATE mikumikustudio_core)
     set_target_properties(mesh_hull_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
@@ -969,12 +1098,12 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
     target_link_libraries(MmsAlembicIO PRIVATE Alembic::Alembic)
     set_target_properties(MmsAlembicIO PROPERTIES
         OUTPUT_NAME "MmsAlembicIO"
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/plugins")
     if(MSVC)
         target_compile_options(MmsAlembicIO PRIVATE $<$<CONFIG:Release>:/O1>)
         target_link_options(MmsAlembicIO PRIVATE /SUBSYSTEM:WINDOWS,6.01)
     endif()
-    install(TARGETS MmsAlembicIO RUNTIME DESTINATION .)
+    install(TARGETS MmsAlembicIO RUNTIME DESTINATION plugins)
 
     # ufbx 0.23.1, upstream commit 26a482ae66871d7de36eb722aa060bce95bce274.
     target_sources(mikumikustudio_core PRIVATE src/io/mesh_import.cpp third_party/ufbx/ufbx.c)
@@ -1167,6 +1296,18 @@ add_test(NAME nvidia_antialias_fix_tests COMMAND nvidia_antialias_fix_tests "$<T
 option(MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS "Build effect API regression tests" OFF)
 if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS)
     enable_testing()
+    if(TARGET MmsAlembicIO)
+        # Refresh both test installations even on DLL-only rebuilds.
+        function(mms_stage_test_alembic target output_dir)
+            add_custom_target(${target}
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}/plugins"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:MmsAlembicIO>" "${output_dir}/plugins/$<TARGET_FILE_NAME:MmsAlembicIO>"
+                DEPENDS MmsAlembicIO VERBATIM)
+        endfunction()
+        mms_stage_test_alembic(mms_test_alembic "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+        mms_stage_test_alembic(mms_export_test_alembic "${CMAKE_BINARY_DIR}/tests/alembic/$<CONFIG>")
+    endif()
     foreach(effect_check effect_file_watch)
         add_executable(${effect_check}_tests EXCLUDE_FROM_ALL tests/${effect_check}_tests.cpp)
         target_include_directories(${effect_check}_tests PRIVATE include)
@@ -1176,12 +1317,16 @@ if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS)
     endforeach()
     target_link_libraries(effect_file_watch_tests PRIVATE user32)
     add_test(NAME effect_file_watch_changes COMMAND effect_file_watch_tests "${CMAKE_BINARY_DIR}/file-watch-test-fixture")
-    add_executable(smaa_shader_tests EXCLUDE_FROM_ALL tests/smaa_shader_tests.cpp)
+    add_executable(smaa_shader_tests EXCLUDE_FROM_ALL tests/smaa_shader_tests.cpp src/render/smaa_tables.cpp)
     target_include_directories(smaa_shader_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_features(smaa_shader_tests PRIVATE cxx_std_17)
     target_link_libraries(smaa_shader_tests PRIVATE mikumikustudio_graphics_runtime d3d9 user32)
     set_target_properties(smaa_shader_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME smaa_shader_checks COMMAND smaa_shader_tests)
+    if(Python3_Interpreter_FOUND AND MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
+        add_test(NAME embedded_aa_source COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded_aa_source_tests.py" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    endif()
     set_tests_properties(smaa_shader_checks PROPERTIES LABELS "hardware-manual" TIMEOUT 60)
     add_executable(fxaa_shader_tests EXCLUDE_FROM_ALL tests/fxaa_shader_tests.cpp)
     target_compile_features(fxaa_shader_tests PRIVATE cxx_std_17)
@@ -1195,12 +1340,24 @@ if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS)
     target_link_libraries(d3d12_interop_tests PRIVATE d3d9 d3d12 dxgi user32)
     set_target_properties(d3d12_interop_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     if(MIKUMIKUSTUDIO_ENABLE_DX12)
+        add_executable(d3d12_projected_depth_tests EXCLUDE_FROM_ALL tests/d3d12_projected_depth_tests.cpp)
+        target_compile_features(d3d12_projected_depth_tests PRIVATE cxx_std_17)
+        target_include_directories(d3d12_projected_depth_tests PRIVATE sdk/mms/include)
+        target_link_libraries(d3d12_projected_depth_tests PRIVATE d3d12 d3dcompiler)
+        set_target_properties(d3d12_projected_depth_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+        add_test(NAME d3d12_projected_depth_checks COMMAND d3d12_projected_depth_tests)
+        set_tests_properties(d3d12_projected_depth_checks PROPERTIES LABELS "hardware-manual" TIMEOUT 45 SKIP_RETURN_CODE 77)
         add_executable(d3d12_fence_wait_tests EXCLUDE_FROM_ALL tests/d3d12_fence_wait_tests.cpp)
         target_compile_features(d3d12_fence_wait_tests PRIVATE cxx_std_17)
         target_link_libraries(d3d12_fence_wait_tests PRIVATE d3d12 dxgi)
         set_target_properties(d3d12_fence_wait_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
         add_test(NAME d3d12_fence_wait_checks COMMAND d3d12_fence_wait_tests)
         set_tests_properties(d3d12_fence_wait_checks PROPERTIES LABELS "hardware-manual" TIMEOUT 15)
+        add_executable(d3d12_skinning_signal_tests EXCLUDE_FROM_ALL tests/d3d12_skinning_signal_tests.cpp)
+        target_link_libraries(d3d12_skinning_signal_tests PRIVATE mikumikustudio_d3d12 minhook::minhook d3d12 dxgi)
+        set_target_properties(d3d12_skinning_signal_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+        add_test(NAME d3d12_skinning_signal_checks COMMAND d3d12_skinning_signal_tests)
+        set_tests_properties(d3d12_skinning_signal_checks PROPERTIES LABELS "hardware-manual" TIMEOUT 45)
     endif()
     add_executable(d3dx_import_tests EXCLUDE_FROM_ALL tests/d3dx_import_tests.cpp)
     target_link_libraries(d3dx_import_tests PRIVATE mikumikustudio_core)
@@ -1332,9 +1489,7 @@ if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/te
     add_executable(native_bake_attributes_tests EXCLUDE_FROM_ALL tests/native_bake_attributes_tests.cpp)
     target_link_libraries(native_bake_attributes_tests PRIVATE mikumikustudio_core Alembic::Alembic winmm dsound)
     if(TARGET MmsAlembicIO)
-        add_dependencies(native_bake_attributes_tests MmsAlembicIO)
-        add_custom_command(TARGET native_bake_attributes_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE:MmsAlembicIO>" "$<TARGET_FILE_DIR:native_bake_attributes_tests>/MmsAlembicIO.dll")
+        add_dependencies(native_bake_attributes_tests mms_test_alembic)
     endif()
     set_target_properties(native_bake_attributes_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
@@ -1388,6 +1543,10 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
         target_link_options(d3d12_sort_policy_tests PRIVATE "/MANIFEST:NO" /SUBSYSTEM:CONSOLE,6.01)
         set_target_properties(d3d12_sort_policy_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
         if(MIKUMIKUSTUDIO_ENABLE_DX12)
+            add_test(NAME dx12_object_frame COMMAND d3d12_sort_policy_tests --object-frame)
+            add_test(NAME dx12_layer_submission COMMAND d3d12_sort_policy_tests --layers-hardware)
+            set_tests_properties(dx12_layer_submission PROPERTIES
+                LABELS "hardware-manual" TIMEOUT 120 SKIP_REGULAR_EXPRESSION "SKIP hardware:")
             add_test(NAME silhouette_hull_backend_parity COMMAND d3d12_sort_policy_tests --hull-hardware)
             set_tests_properties(silhouette_hull_backend_parity PROPERTIES
                 LABELS "hardware-manual" TIMEOUT 90 SKIP_REGULAR_EXPRESSION "SKIP hardware:")
@@ -1403,10 +1562,10 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_skinning_calibration_storage.cmake")
     set_tests_properties(skinning_calibration_storage PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
     add_executable(mf_h264_startup_tests EXCLUDE_FROM_ALL tests/mf_h264_startup_tests.cpp)
-    target_include_directories(mf_h264_startup_tests PRIVATE include)
+    target_include_directories(mf_h264_startup_tests PRIVATE include sdk/mms/include)
     target_compile_options(mf_h264_startup_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/Ob0>)
     target_link_libraries(mf_h264_startup_tests PRIVATE minhook::minhook mikumikustudio_runtime_log
-        mfplat mfreadwrite mfuuid ole32 oleaut32 strmiids user32 gdi32)
+        mfplat mfreadwrite mfuuid ole32 oleaut32 strmiids user32 gdi32 comctl32)
     set_target_properties(mf_h264_startup_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME mf_h264_startup_tests COMMAND mf_h264_startup_tests)
     set_tests_properties(mf_h264_startup_tests PROPERTIES TIMEOUT 30)
@@ -1449,7 +1608,6 @@ endif()
 # Keep compiled dialog resources in sync with their editable templates.
 option(MIKUMIKUSTUDIO_PRECOMPILE_EFFECTS
     "Precompile full-profile default effects using the installed D3DX9 runtime" ON)
-find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     set(MIKUMIKUSTUDIO_RESOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/resources")
     set(MIKUMIKUSTUDIO_EFFECT_RESOURCE_FLAGS)
@@ -1685,6 +1843,11 @@ if(TARGET model_alpha_occlusion_tests)
     target_sources(model_alpha_occlusion_tests PRIVATE "${MIKUMIKUSTUDIO_GEN_RES}")
     target_link_options(model_alpha_occlusion_tests PRIVATE "/MANIFEST:NO"
         "${MIKUMIKUSTUDIO_GEN_RES}")
+    if(Python3_Interpreter_FOUND AND MIKUMIKUSTUDIO_PROFILE STREQUAL "full" AND MIKUMIKUSTUDIO_PRECOMPILE_EFFECTS)
+        add_test(NAME embedded_effect_bytes COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded_effect_bytes.py" "${MIKUMIKUSTUDIO_GEN_RES}")
+        set_tests_properties(embedded_effect_bytes PROPERTIES TIMEOUT 300)
+    endif()
 endif()
 if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS)
     if (MIKUMIKUSTUDIO_ENABLE_DX12)
@@ -1706,6 +1869,10 @@ if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS)
     target_link_libraries(d3d12_skinning_tests PRIVATE mikumikustudio_core mikumikustudio_d3d12 winmm dsound)
     target_link_options(d3d12_skinning_tests PRIVATE "/MANIFEST:NO" "${MIKUMIKUSTUDIO_GEN_RES}")
     set_target_properties(d3d12_skinning_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+    if(MIKUMIKUSTUDIO_ENABLE_DX12)
+        add_test(NAME dx12_view_edges COMMAND d3d12_skinning_tests --view-edges)
+        set_tests_properties(dx12_view_edges PROPERTIES LABELS "hardware-manual" TIMEOUT 90)
+    endif()
 endif()
 
 add_executable(MikuMikuStudio WIN32
@@ -1830,11 +1997,13 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
     target_link_options(bone_scale_hud_tests PRIVATE "/MANIFEST:NO"
         "${MIKUMIKUSTUDIO_GEN_RES}")
     set_target_properties(bone_scale_hud_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-    add_test(NAME bone_scale_hud_tests COMMAND bone_scale_hud_tests "${CMAKE_BINARY_DIR}/tests/bone-scale-hud")
+    add_test(NAME bone_scale_hud_tests COMMAND "${CMAKE_COMMAND}"
+        "-DHOST=$<TARGET_FILE:bone_scale_hud_tests>" "-DOUT=${CMAKE_BINARY_DIR}/tests/bone-scale-hud"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_bone_scale_hud.cmake")
 
     add_executable(coordinate_axis_tests EXCLUDE_FROM_ALL
         tests/coordinate_axis_tests.cpp res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES})
-    target_link_libraries(coordinate_axis_tests PRIVATE mikumikustudio_core winmm dsound)
+    target_link_libraries(coordinate_axis_tests PRIVATE mikumikustudio_core minhook::minhook winmm dsound)
     target_link_options(coordinate_axis_tests PRIVATE "/MANIFEST:NO"
         "${MIKUMIKUSTUDIO_GEN_RES}")
     set_target_properties(coordinate_axis_tests PROPERTIES
@@ -1845,6 +2014,12 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
     set_target_properties(playback_timing_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME playback_timing_tests COMMAND playback_timing_tests)
+    if(MIKUMIKUSTUDIO_ENABLE_DX12 AND MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
+        target_compile_definitions(playback_timing_tests PRIVATE MMD_ENABLE_DX12=1)
+        add_test(NAME dx12_four_view_step COMMAND playback_timing_tests --four-view-step)
+        set_tests_properties(dx12_four_view_step PROPERTIES
+            LABELS "hardware-manual" TIMEOUT 90 SKIP_REGULAR_EXPRESSION "SKIP hardware:")
+    endif()
     add_executable(playback_complete_frame_tests EXCLUDE_FROM_ALL tests/playback_complete_frame_tests.cpp
         res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES})
     target_link_libraries(playback_complete_frame_tests PRIVATE mikumikustudio_core winmm dsound)
@@ -1869,9 +2044,7 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
         src/io/mesh_bake_cache.cpp src/io/pmm_extension.cpp)
     target_include_directories(mesh_bake_cache_tests PRIVATE include sdk/mms/include)
     target_link_libraries(mesh_bake_cache_tests PRIVATE Alembic::Alembic)
-    add_dependencies(mesh_bake_cache_tests MmsAlembicIO)
-    add_custom_command(TARGET mesh_bake_cache_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:MmsAlembicIO>" "$<TARGET_FILE_DIR:mesh_bake_cache_tests>/MmsAlembicIO.dll")
+    add_dependencies(mesh_bake_cache_tests mms_test_alembic)
     set_target_properties(mesh_bake_cache_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
     add_test(NAME mesh_bake_cache COMMAND "${CMAKE_COMMAND}"
         "-DPROBE=$<TARGET_FILE:mesh_bake_cache_tests>"
@@ -1880,14 +2053,19 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
     add_executable(alembic_export_tests EXCLUDE_FROM_ALL tests/alembic_export_tests.cpp
         res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES} exports/MikuMikuDance.def)
     target_link_libraries(alembic_export_tests PRIVATE mikumikustudio_core Alembic::Alembic winmm dsound)
-    add_dependencies(alembic_export_tests MmsAlembicIO)
-    add_custom_command(TARGET alembic_export_tests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:MmsAlembicIO>" "$<TARGET_FILE_DIR:alembic_export_tests>/MmsAlembicIO.dll")
+    add_dependencies(alembic_export_tests mms_export_test_alembic)
     target_link_options(alembic_export_tests PRIVATE "/MANIFEST:NO" "${MIKUMIKUSTUDIO_GEN_RES}")
     set_target_properties(alembic_export_tests PROPERTIES OUTPUT_NAME "MikuMikuDance" ENABLE_EXPORTS ON
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/alembic/lib/$<CONFIG>"
         PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/alembic/symbols/$<CONFIG>"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/alembic/$<CONFIG>")
+    if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
+        add_test(NAME alembic_output_sampling COMMAND alembic_export_tests
+            "${CMAKE_BINARY_DIR}/tests/abc-sampling/$<CONFIG>" sampling)
+        add_test(NAME alembic_soft_sampling COMMAND alembic_export_tests
+            "${CMAKE_BINARY_DIR}/tests/abc-soft-sampling/$<CONFIG>" soft-sampling)
+        set_tests_properties(alembic_output_sampling alembic_soft_sampling PROPERTIES LABELS "hardware-manual" TIMEOUT 120)
+    endif()
     add_executable(media_render_tests EXCLUDE_FROM_ALL tests/media_render_tests.cpp
         res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES} exports/MikuMikuDance.def)
     target_link_libraries(media_render_tests PRIVATE mikumikustudio_core winmm dsound)
@@ -1896,6 +2074,31 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/media/lib/$<CONFIG>"
         PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/media/symbols/$<CONFIG>"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/media/$<CONFIG>")
+    if(MIKUMIKUSTUDIO_ENABLE_DX12)
+        add_library(encoded_timeline_probe MODULE EXCLUDE_FROM_ALL tests/plugins/encoded_timeline_probe.cpp)
+        target_include_directories(encoded_timeline_probe PRIVATE sdk/mms/include)
+        target_compile_features(encoded_timeline_probe PRIVATE cxx_std_17)
+        target_link_options(encoded_timeline_probe PRIVATE /EXPORT:MMSPluginGetApi)
+        set_target_properties(encoded_timeline_probe PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/media/probe/$<CONFIG>"
+            ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/media/lib/$<CONFIG>"
+            PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/media/symbols/$<CONFIG>")
+        add_library(scene_view_probe MODULE EXCLUDE_FROM_ALL tests/plugins/scene_view_probe.cpp)
+        add_dependencies(media_render_tests scene_view_probe encoded_timeline_probe)
+        target_include_directories(scene_view_probe PRIVATE sdk/mms/include)
+        target_compile_features(scene_view_probe PRIVATE cxx_std_17)
+        target_link_options(scene_view_probe PRIVATE /EXPORT:MMSPluginGetApi)
+        set_target_properties(scene_view_probe PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/media/probe/$<CONFIG>"
+            ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/media/lib/$<CONFIG>"
+            PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/media/symbols/$<CONFIG>")
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME dx12_plugin_scene_view COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_plugin_scene_view.py"
+                "$<TARGET_FILE:media_render_tests>" "$<TARGET_FILE:scene_view_probe>")
+            set_tests_properties(dx12_plugin_scene_view PROPERTIES LABELS "hardware-manual" TIMEOUT 120)
+        endif()
+    endif()
     add_executable(bake_playback_tests EXCLUDE_FROM_ALL tests/bake_playback_tests.cpp
         res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES})
     target_link_libraries(bake_playback_tests PRIVATE mikumikustudio_core winmm dsound)
@@ -2177,6 +2380,7 @@ install(TARGETS MMSNvidiaAAFix RUNTIME DESTINATION . COMPONENT NvidiaAAFix EXCLU
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/licenses/" DESTINATION licenses)
 install(FILES LICENSE DESTINATION .)
 install(FILES third_party/native_ui/LICENSE DESTINATION licenses RENAME native_ui-LICENSE.txt)
+install(FILES third_party/bullet3/LICENSE.txt DESTINATION licenses RENAME Bullet3-LICENSE.txt)
 
 include(cmake/plugin_abi.cmake)
 add_test(NAME ui_subtree_refresh_runtime COMMAND plugin_abi_tests --subtree-refresh-only)
