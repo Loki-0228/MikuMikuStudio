@@ -167,8 +167,7 @@
         });
     }
 
-    void BindScriptInputs(Frame& frame, unsigned slot, ID3D12GraphicsCommandList* commands,
-                          const ScriptInputs& inputs) {
+    D3D12_GPU_DESCRIPTOR_HANDLE ScriptInputTable(Frame& frame, unsigned slot, const ScriptInputs& inputs) {
         const auto match = [&](const ScriptInputs& group) { return SameScriptInputs(group, inputs); };
         const auto found = std::find_if(frame.scriptInputs.begin(), frame.scriptInputs.end(), match);
         const unsigned group = static_cast<unsigned>(found - frame.scriptInputs.begin());
@@ -198,7 +197,7 @@
         }
         auto gpu = srvs->GetGPUDescriptorHandleForHeapStart();
         gpu.ptr += UINT64(index) * srvStep;
-        commands->SetGraphicsRootDescriptorTable(7, gpu);
+        return gpu;
     }
 
     static bool ValidScriptSampler(const D3D12_SAMPLER_DESC& state, bool anisoPointMip) {
@@ -278,11 +277,16 @@
     }
 
     void BindScriptSamplers(Frame& frame, ID3D12GraphicsCommandList* commands, unsigned stage,
-                            const ScriptBindings* bindings = nullptr) {
+                            ScriptBindings* bindings = nullptr) {
+        if (bindings && bindings->samplerTables[stage].ptr) {
+            commands->SetGraphicsRootDescriptorTable(12 + stage, bindings->samplerTables[stage]);
+            return;
+        }
         const auto mask = bindings ? bindings->samplerMasks[stage] : 0u;
         if (!mask && !frame.scriptSamplers.empty()) {
-            commands->SetGraphicsRootDescriptorTable(12 + stage,
-                frame.scriptSamplerHeap->GetGPUDescriptorHandleForHeapStart());
+            const auto gpu = frame.scriptSamplerHeap->GetGPUDescriptorHandleForHeapStart();
+            if (bindings) bindings->samplerTables[stage] = gpu;
+            commands->SetGraphicsRootDescriptorTable(12 + stage, gpu);
             return;
         }
         const auto states = ResolveScriptSamplers(bindings, stage);
@@ -306,6 +310,7 @@
         }
         auto gpu = frame.scriptSamplerHeap->GetGPUDescriptorHandleForHeapStart();
         gpu.ptr += UINT64(offset) * samplerStep;
+        if (bindings) bindings->samplerTables[stage] = gpu;
         commands->SetGraphicsRootDescriptorTable(12 + stage, gpu);
     }
 
@@ -373,12 +378,15 @@
         return MMS_OK;
     }
 
-    D3D12_GPU_VIRTUAL_ADDRESS UploadScriptUniforms(Frame& frame, ID3D12GraphicsCommandList* commands,
-        const std::vector<uint8_t>& bytes, const std::vector<ScriptUniformPatch>& patches) {
-        constexpr size_t pageSize = 512 * 1024;
+    // A frame owns all upload pages until its actual submission fence
+    // completes. Vector growth moves the handles, never the mapped bytes.
+    static constexpr size_t uniformPageBytes = 512 * 1024;
+    Frame::UniformPage& ReserveUniforms(Frame& frame, size_t bytes, size_t& offset) {
+        constexpr auto pageSize = uniformPageBytes;
+        if (!bytes || bytes > pageSize) throw std::length_error("invalid constant upload size");
         constexpr size_t alignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
         auto cursor = (frame.scriptUniformCursor + alignment - 1) & ~(alignment - 1);
-        if (cursor % pageSize + bytes.size() > pageSize) cursor = (cursor + pageSize - 1) & ~(pageSize - 1);
+        if (cursor % pageSize + bytes > pageSize) cursor = (cursor + pageSize - 1) & ~(pageSize - 1);
         const auto page = cursor / pageSize;
         if (page == frame.scriptUniformPages.size()) {
             Frame::UniformPage fresh;
@@ -388,12 +396,38 @@
             frame.scriptUniformPages.push_back(std::move(fresh));
         }
         auto& upload = frame.scriptUniformPages.at(page);
-        const auto offset = cursor % pageSize;
+        offset = cursor % pageSize;
+        frame.scriptUniformCursor = cursor + bytes;
+        return upload;
+    }
+
+    MmsResult QueryDeformerConstants(const FrameDataContext& context, void* output, uint32_t size) noexcept {
+        if (!output && !size) return MMS_OK;
+        if (!output || size != sizeof(MmsDx12DeformerConstantsV1)) return MMS_E_ARGUMENT;
+        auto& value = *static_cast<MmsDx12DeformerConstantsV1*>(output);
+        if (value.h.size != sizeof(value) || value.h.major != 1 || value.h.minor) return MMS_E_VERSION;
+        if (!value.bytes || value.bytes > MMS_DX12_DEFORMER_CONSTANT_BYTES || value.reserved) return MMS_E_ARGUMENT;
+        try {
+            size_t offset;
+            auto& page = ReserveUniforms(frames[context.slot], value.bytes, offset);
+            value.cpu = page.bytes + offset;
+            value.gpu = page.resource->GetGPUVirtualAddress() + offset;
+            return MMS_OK;
+        } catch (const std::bad_alloc&) {
+            return MMS_E_MEMORY;
+        } catch (...) {
+            return MMS_E_FAILED;
+        }
+    }
+
+    D3D12_GPU_VIRTUAL_ADDRESS UploadScriptUniforms(Frame& frame, ID3D12GraphicsCommandList* commands,
+        const std::vector<uint8_t>& bytes, const std::vector<ScriptUniformPatch>& patches) {
+        size_t offset;
+        auto& upload = ReserveUniforms(frame, bytes.size(), offset);
         std::memcpy(upload.bytes + offset, bytes.data(), bytes.size());
-        frame.scriptUniformCursor = cursor + bytes.size();
         if (patches.empty()) return upload.resource->GetGPUVirtualAddress() + offset;
         constexpr auto constantState = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
-        if (!upload.gpu) Buffer(upload.gpu, pageSize, D3D12_HEAP_TYPE_DEFAULT, constantState);
+        if (!upload.gpu) Buffer(upload.gpu, uniformPageBytes, D3D12_HEAP_TYPE_DEFAULT, constantState);
         auto begin = Barrier(upload.gpu.Get(), constantState, D3D12_RESOURCE_STATE_COPY_DEST);
         commands->ResourceBarrier(1, &begin);
         size_t next = 0;
@@ -438,7 +472,7 @@
         RecordColorMipDraws(frame, commands, resource, srv, views->second.rtv->GetCPUDescriptorHandleForHeapStart());
     }
 
-    void RecordAssetColorMips(Frame& frame, ID3D12GraphicsCommandList* commands, ID3D12Resource* texture) {
+    void RecordAssetColorMips(Frame& frame, ID3D12GraphicsCommandList* commands, ID3D12Resource* texture, bool wide) {
         // Asset uploads may consume many thousands of views on the first frame.
         // Use independent descriptor pages, retained until the frame fence completes.
         constexpr UINT capacity = 256;
@@ -464,18 +498,52 @@
         mms::dx12::WriteColorMipViews(Device(), texture, cpu, target);
         commands->SetGraphicsRootSignature(drawRoot.Get());
         SetGeometryHeaps(frame, commands, page.srv.Get());
-        RecordColorMipDraws(frame, commands, texture, gpu, target);
+        RecordColorMipDraws(frame, commands, texture, gpu, target, wide);
+    }
+
+    static ComPtr<ID3DBlob> CompileColorMipPixelShader(bool wide) {
+        auto shader = std::string("#define MMS_MIP_TEXTURE t63\n#define MMS_MIP_SAMPLER s15\n") +
+            mms::dx12::ColorMipShader;
+        if (wide) shader += R"(
+float4 WideDownsample(float2 uv : TEXCOORD0) : SV_Target {
+    uint w, h;
+    Source.GetDimensions(w, h);
+    bool wideX = w > 1 && (w & 1) && h > 1;
+    bool wideY = h > 1 && (h & 1);
+    if (!wideX && !wideY) return Downsample(uv);
+
+    // For an odd source length n, output i blends texels 2i, 2i+1 and 2i+2.
+    // The measured middle and last weights are .5 + (uv-.5)/n and (i+1)/n.
+    // Two linear samples per odd axis implement that separable kernel.
+    float2 stepUV = rcp(float2(w, h));
+    float2 lo = uv + (uv * stepUV - .5) * stepUV;
+    float2 hi = uv + ((1 - uv) * stepUV + .5) * stepUV;
+    if (!wideX) return .5 * (Downsample(float2(uv.x, lo.y)) + Downsample(float2(uv.x, hi.y)));
+    if (!wideY) return .5 * (Downsample(float2(lo.x, uv.y)) + Downsample(float2(hi.x, uv.y)));
+    return .25 * (Downsample(lo) + Downsample(hi) +
+                  Downsample(float2(lo.x, hi.y)) + Downsample(float2(hi.x, lo.y)));
+}
+)";
+        return Compile(shader.c_str(), wide ? "WideDownsample" : "Downsample", "ps_5_1");
+    }
+
+    static ID3DBlob* ColorMipPixelShader(bool wide) {
+        if (wide) {
+            static const auto code = CompileColorMipPixelShader(true);
+            return code.Get();
+        }
+        static const auto code = CompileColorMipPixelShader(false);
+        return code.Get();
     }
 
     void RecordColorMipDraws(Frame& frame, ID3D12GraphicsCommandList* commands, ID3D12Resource* resource,
-                             D3D12_GPU_DESCRIPTOR_HANDLE srv, D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
+                             D3D12_GPU_DESCRIPTOR_HANDLE srv, D3D12_CPU_DESCRIPTOR_HANDLE rtv, bool wide = false) {
         const auto format = resource->GetDesc().Format;
-        auto pipeline = scriptMipPipelines.find(format);
-        if (pipeline == scriptMipPipelines.end()) {
-            const auto shader = std::string("#define MMS_MIP_TEXTURE t63\n#define MMS_MIP_SAMPLER s15\n") +
-                mms::dx12::ColorMipShader;
-            const auto vertex = Compile(shader.c_str(), "Fullscreen", "vs_5_1");
-            const auto pixel = Compile(shader.c_str(), "Downsample", "ps_5_1");
+        const auto key = std::make_pair(format, wide);
+        auto pipeline = colorMipPipelines.find(key);
+        if (pipeline == colorMipPipelines.end()) {
+            auto* vertex = FullscreenVertexShader();
+            auto* pixel = ColorMipPixelShader(wide);
             auto state = drawPipelines[0];
             state.VS = {vertex->GetBufferPointer(), vertex->GetBufferSize()};
             state.PS = {pixel->GetBufferPointer(), pixel->GetBufferSize()};
@@ -488,7 +556,7 @@
             state.BlendState.RenderTarget[0].BlendEnable = FALSE;
             ComPtr<ID3D12PipelineState> prepared;
             Check12(Device()->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&prepared)), "native object FX mip pipeline");
-            pipeline = scriptMipPipelines.emplace(format, std::move(prepared)).first;
+            pipeline = colorMipPipelines.emplace(key, std::move(prepared)).first;
         }
         // Keep the active geometry root signature and heaps while downsampling.
         BindScriptSamplers(frame, commands, 1);
@@ -503,6 +571,7 @@
         if (operations.empty()) return;
         for (size_t index = 0; index < operations.size(); ++index) {
             const auto& action = operations[index];
+            auto& binding = bindings[index];
             const auto op = action.op & MMS_DX12_GEOMETRY_SCRIPT_OP_MASK;
             const auto autoMips = (action.op & MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_MASK) >>
                 MMS_DX12_GEOMETRY_SCRIPT_AUTO_MIPS_SHIFT;
@@ -513,7 +582,7 @@
                 Check12(Frame::Retain(&frame, surface.resource), "retain native script target");
                 Check12(Frame::Retain(&frame, surface.heap), "retain native script target view");
             };
-            if (op != MMS_DX12_GEOMETRY_SCRIPT_CLEAR_COLOR) retain(action.depth);
+            if (!binding.simpleReplay && op != MMS_DX12_GEOMETRY_SCRIPT_CLEAR_COLOR) retain(action.depth);
             std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 4> colors{};
             std::array<D3D12_RESOURCE_BARRIER, 4 + MMS_DX12_GEOMETRY_EXTENDED_INPUTS> barriers{};
             unsigned transitions = 0;
@@ -525,8 +594,9 @@
                     colors[i] = NullColorView(action.colors[0].samples.Count);
                     continue;
                 }
-                retain(surface);
                 colors[i] = surface.view;
+                if (binding.simpleReplay) continue;
+                retain(surface);
                 if (surface.resource && std::none_of(std::begin(script.colors), std::end(script.colors),
                         [&](const auto& base) { return SameScriptColor(Device(), base, surface); })) {
                     auto& barrier = barriers[transitions++];
@@ -536,10 +606,10 @@
             }
             const unsigned width = action.colors[0].width, height = action.colors[0].height;
             if (action.pipeline) {
-                frame.materialPipelines.push_back(std::move(bindings[index].pipeline));
-                const auto& inputs = bindings[index].inputs;
-                BindScriptInputs(frame, slot, commands, inputs);
-                for (const auto& input : inputs) {
+                if (binding.pipeline) frame.materialPipelines.push_back(std::move(binding.pipeline));
+                if (!binding.inputTable.ptr) binding.inputTable = ScriptInputTable(frame, slot, binding.inputs);
+                commands->SetGraphicsRootDescriptorTable(7, binding.inputTable);
+                if (!binding.simpleReplay) for (const auto& input : binding.inputs) {
                     if (!input.resource || !(input.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
                         continue;
                     const auto end = barriers.begin() + transitions;
@@ -586,16 +656,19 @@
                 const float pixelSize[]{1.f / width, 1.f / height,
                     float(script.colors[0].width), float(script.colors[0].height)};
                 commands->SetGraphicsRoot32BitConstants(8, 4, pixelSize, 0);
-                const auto& binding = bindings[index];
+                // A split material reuses these frame-local bindings. Passes
+                // which transition a resource still emit both barriers per run.
+                binding.simpleReplay = !transitions;
                 for (unsigned stage = 0; stage < 2; ++stage) {
                     BindScriptSamplers(frame, commands, stage, &binding);
                     const auto& uniforms = binding.uniforms[stage];
                     const auto b0 = stage ? 11u : 1u;
                     const bool useB0 = (binding.register0Stages & (1u << stage)) && !uniforms.empty();
-                    commands->SetGraphicsRootConstantBufferView(b0, useB0 ?
-                        UploadScriptUniforms(frame, commands, uniforms, binding.uniformPatches[stage]) : hostConstants);
-                    if (!useB0 && !uniforms.empty()) commands->SetGraphicsRootConstantBufferView(9 + stage,
-                        UploadScriptUniforms(frame, commands, uniforms, binding.uniformPatches[stage]));
+                    auto& address = binding.uploadedUniforms[stage];
+                    if (!uniforms.empty() && !address)
+                        address = UploadScriptUniforms(frame, commands, uniforms, binding.uniformPatches[stage]);
+                    commands->SetGraphicsRootConstantBufferView(b0, useB0 ? address : hostConstants);
+                    if (!useB0 && !uniforms.empty()) commands->SetGraphicsRootConstantBufferView(9 + stage, address);
                 }
                 const bool blendFactor = op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BLEND_FACTOR ||
                     op == MMS_DX12_GEOMETRY_SCRIPT_DRAW_BUFFER_BLEND_FACTOR;

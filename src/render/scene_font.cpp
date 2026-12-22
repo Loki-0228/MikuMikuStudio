@@ -23,6 +23,8 @@
 #include <Windows.h>
 #include <d3d9.h>
 
+#include "scene_font_revision.hpp"
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 
@@ -394,8 +396,20 @@ bool InitSceneFontTexture(MMDApp* app) {
             }
         }
     }
-    if (SUCCEEDED(dstHr))
-        fontTex->UnlockRect(0);
+    if (SUCCEEDED(dstHr)) {
+        const auto unlocked = fontTex->UnlockRect(0);
+#if !MMD_ORIGINAL_PROFILE
+        if (SUCCEEDED(srcHr) && SUCCEEDED(unlocked)) {
+            // Optional cache hint. A device that rejects private data will
+            // keep the normal per-frame copy path.
+            static std::atomic<std::uint64_t> nextRevision{1};
+            const auto revision = nextRevision.fetch_add(1, std::memory_order_relaxed);
+            fontTex->SetPrivateData(scene_font::revisionKey, &revision, sizeof(revision), 0);
+        }
+#else
+        (void)unlocked;
+#endif
+    }
     if (SUCCEEDED(srcHr))
         sourceTex->UnlockRect(0);
     sourceTex->Release();

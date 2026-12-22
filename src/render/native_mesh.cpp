@@ -23,6 +23,7 @@
 #include "../plugins/scene_resource_budget.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
@@ -122,7 +123,7 @@ void ReadTriangles(IDirect3DIndexBuffer9* ib,uint32_t count,std::vector<mesh_dat
 }
 std::unique_ptr<Snapshot> ModelSnapshot(unsigned char* source) {
  auto& m=*mdl::Mdl(source);auto s=std::make_unique<Snapshot>();auto& o=s->object;
- o.id=reinterpret_cast<uintptr_t>(source);o.generation=Generation(source);o.visible=m.loadComplete!=0;mesh_data::Identity(o.world);
+ o.id=reinterpret_cast<uintptr_t>(source);o.generation=Generation(source);o.visible=display_preview::Visible(m)!=0;mesh_data::Identity(o.world);
  const bool pmx=m.physicsMode==2;const unsigned uv=pmx?m.pmxAdditionalUvCount:0;
  if(uv>4)throw std::runtime_error("Invalid native additional UV count");
  ReadVertices(static_cast<IDirect3DVertexBuffer9*>(m.vertexBuffer),m.vertexCount,32+16*uv,s->mesh.vertices);

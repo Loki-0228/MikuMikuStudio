@@ -26,16 +26,40 @@ struct Output {
     float3 edgePosition; uint edgeColor;
 };
 StructuredBuffer<Vertex> vertices : register(t0);
-StructuredBuffer<Bone> bones : register(t1);
 StructuredBuffer<Material> materials : register(t2);
 RWStructuredBuffer<Output> results : register(u0);
+float3 edgePosition(float3 position, float3 normal, uint enabled, float scale,
+                    float size, uint isPmd, float distanceToModel) {
+    if(enabled==0) return position-normal*.004999999888241291;
+    if(isPmd!=0) return position+normal*distanceToModel;
+    precise float3 amount=distanceToModel*normal;
+    amount*=scale; amount*=size;
+    return position+amount;
+}
+#ifdef MMS_VIEW_EDGES
+// The second SRV holds the final post-skin result for this dispatch.
+StructuredBuffer<Output> deformed : register(t1);
+cbuffer Parameters : register(b0) { uint vertexCount, modelVertexCount, materialCount; };
+[numthreads(64,1,1)]
+void main(uint3 id:SV_DispatchThreadID) {
+    uint i=id.x; if(i>=vertexCount) return;
+    Output o=deformed[i];
+    if(i<modelVertexCount) {
+        Vertex v=vertices[i];
+        Material m=materials[min(v.material,materialCount-1)];
+        o.edgePosition=edgePosition(o.position,o.normal,v.edgeEnabled,v.edgeScale,m.edgeSize,m.pmd,m.edgeDistance);
+    }
+    results[i]=o;
+}
+#else
+StructuredBuffer<Bone> bones : register(t1);
 cbuffer Parameters : register(b0) {
     uint vertexCount, boneCount, materialCount;
     float edgeDistance;
-    uint opaqueEdge, pmd, perVertex;
+    uint opaqueEdge, pmd, perVertex, perVertexCamera;
     float3 cameraPosition;
     float edgeFovFactor;
-    uint perVertexCamera;
+    uint omitAdditionalUv;
 };
 bool validBone(int index) { return index>=0 && (uint)index<boneCount; }
 bool affineBone(int index) {
@@ -53,17 +77,25 @@ float3 transform(float3 p, int index, bool position) {
     if(position) v+=m[3].xyz;
     return v;
 }
-// Per-bone normal transform. A rigid bone is its own inverse transpose, so
-// the legacy product runs untouched; an affine bone uses the precomputed one.
-float3 transformNormal(float3 p, int index) {
-    if (!validBone(index)) return 0;
-    if ((bones[index].flags&1)==0) return transform(p,index,false);
-    float4 r0=bones[index].normalMatrix[0];
-    float4 r1=bones[index].normalMatrix[1];
-    float4 r2=bones[index].normalMatrix[2];
-    precise float3 v=p.x*r0.xyz;
-    v+=p.y*r1.xyz; v+=p.z*r2.xyz;
-    return v;
+// All BDEF variants need both products. Load the rigid rows and flag
+// once per bone, retaining the inverse-transpose path for affine normals.
+bool linearPair(int index, float3 p, float3 n, out float3 pos, out float3 normal) {
+    pos=normal=0;
+    if (!validBone(index)) return false;
+    row_major float4x4 m=bones[index].transformMatrix;
+    precise float3 v=p.x*m[0].xyz;
+    v+=p.y*m[1].xyz; v+=p.z*m[2].xyz; v+=m[3].xyz;
+    pos=v;
+    bool affine=(bones[index].flags&1)!=0;
+    if (affine) {
+        m[0]=bones[index].normalMatrix[0];
+        m[1]=bones[index].normalMatrix[1];
+        m[2]=bones[index].normalMatrix[2];
+    }
+    precise float3 u=n.x*m[0].xyz;
+    u+=n.y*m[1].xyz; u+=n.z*m[2].xyz;
+    normal=u;
+    return affine;
 }
 // Stretch of one bone: identity when the record carries no affine data.
 float3x3 boneStretch(int index) {
@@ -140,26 +172,35 @@ void main(uint3 id:SV_DispatchThreadID) {
     Vertex v=vertices[i]; Output o=(Output)0;
     bool simulatedPosition=(v.type&0x100)!=0;v.type&=0xff;
     if(v.type==0) {
-        o.position=transform(v.position,v.bones.x,true);
-        o.normal=transformNormal(v.normal,v.bones.x);
-        if(affineBone(v.bones.x)) o.normal=normalizeSafe(o.normal);
+        bool affine=linearPair(v.bones.x,v.position,v.normal,o.position,o.normal);
+        if(affine) o.normal=normalizeSafe(o.normal);
     } else if(v.type==1) {
         precise float w1=1-v.weights.x;
-        o.position=transform(v.position,v.bones.y,true)*w1+transform(v.position,v.bones.x,true)*v.weights.x;
-        o.normal=transformNormal(v.normal,v.bones.y)*w1+transformNormal(v.normal,v.bones.x)*v.weights.x;
-        if(affineBone(v.bones.x)||affineBone(v.bones.y)) o.normal=normalizeSafe(o.normal);
+        float3 px,py,nx,ny;
+        bool ay=linearPair(v.bones.y,v.position,v.normal,py,ny);
+        bool ax=linearPair(v.bones.x,v.position,v.normal,px,nx);
+        o.position=py*w1+px*v.weights.x;
+        o.normal=ny*w1+nx*v.weights.x;
+        if(ax||ay) o.normal=normalizeSafe(o.normal);
     } else if(v.type==2) {
-        precise float3 pos=transform(v.position,v.bones.y,true)*v.weights.y;
-        pos+=transform(v.position,v.bones.x,true)*v.weights.x;
-        pos+=transform(v.position,v.bones.z,true)*v.weights.z;
-        pos+=transform(v.position,v.bones.w,true)*v.weights.w;
+        // Position starts with y, normal with x. Keep the original addition
+        // order while consuming each bone's rows once, even at zero weight.
+        float3 p,n,ny;
+        bool ay=linearPair(v.bones.y,v.position,v.normal,p,ny);
+        precise float3 pos=p*v.weights.y;
+        bool ax=linearPair(v.bones.x,v.position,v.normal,p,n);
+        pos+=p*v.weights.x;
+        precise float3 normal=n*v.weights.x;
+        normal+=ny*v.weights.y;
+        bool az=linearPair(v.bones.z,v.position,v.normal,p,n);
+        pos+=p*v.weights.z;
+        normal+=n*v.weights.z;
+        bool aw=linearPair(v.bones.w,v.position,v.normal,p,n);
+        pos+=p*v.weights.w;
+        normal+=n*v.weights.w;
         o.position=pos;
-        precise float3 n=transformNormal(v.normal,v.bones.x)*v.weights.x;
-        n+=transformNormal(v.normal,v.bones.y)*v.weights.y;
-        n+=transformNormal(v.normal,v.bones.z)*v.weights.z;
-        n+=transformNormal(v.normal,v.bones.w)*v.weights.w;
-        o.normal=n;
-        if(affineBone(v.bones.x)||affineBone(v.bones.y)||affineBone(v.bones.z)||affineBone(v.bones.w)) o.normal=normalizeSafe(o.normal);
+        o.normal=normal;
+        if(ax||ay||az||aw) o.normal=normalizeSafe(o.normal);
     } else if(v.type==3) {
         precise float w1=1-v.weights.x;
         float4 q0=quaternion(v.bones.x),q1=quaternion(v.bones.y);
@@ -167,6 +208,10 @@ void main(uint3 id:SV_DispatchThreadID) {
         precise float4 q=signDot>=0 ? (q1-q0)*w1+q0 : (q1+q0)*(-w1)+q0;
         precise float len=sqrt(((q.x*q.x+q.y*q.y)+q.z*q.z)+q.w*q.w);
         q=len>0 ? q*(1/len) : float4(0,0,0,1);
+        // Keep the 48-byte SDEF payload out of the common BDEF load.
+        v.center=vertices[i].center;
+        v.r0=vertices[i].r0;
+        v.r1=vertices[i].r1;
         precise float3 pc=transform(v.center.xyz,v.bones.x,true)*v.weights.x+transform(v.center.xyz,v.bones.y,true)*w1;
         precise float3 arms=transform(v.r0.xyz,v.bones.x,false)*v.weights.x+transform(v.r1.xyz,v.bones.y,false)*w1;
         precise float3 pivot=((arms+pc)+pc)*.5;
@@ -189,21 +234,21 @@ void main(uint3 id:SV_DispatchThreadID) {
     } else if(v.type==5) {
         o.position=v.position; o.normal=v.normal;
     }
-    if(simulatedPosition) o.position=float3(v.center.w,v.r0.w,v.r1.w);
+    [branch] if(simulatedPosition)
+        o.position=float3(vertices[i].center.w,vertices[i].r0.w,vertices[i].r1.w);
     o.uv=v.uv;
-    [unroll] for(uint j=0;j<4;++j) o.additionalUv[j]=v.additionalUv[j];
+    // Keep all four zero writes when skipping reads. The output slot may
+    // contain UVs from a previous model or a post-skin deformer.
+    [branch] if (!omitAdditionalUv) {
+        [unroll] for(uint j=0;j<4;++j) o.additionalUv[j]=vertices[i].additionalUv[j];
+    }
     Material m=materials[min(v.material,materialCount-1)];
     float modelDistance=perVertex!=0 ? m.edgeDistance : edgeDistance;
-    if(perVertex==0 && perVertexCamera!=0) modelDistance=length(o.position-cameraPosition)*edgeFovFactor;
+    if(perVertexCamera!=0) modelDistance=length(o.position-cameraPosition)*edgeFovFactor;
     uint modelPmd=perVertex!=0 ? m.pmd : pmd;
     uint modelOpaque=perVertex!=0 ? m.opaqueEdge : opaqueEdge;
     o.edgeColor=modelPmd!=0 ? 0xff000000 : edgeColor(m.edgeColor,modelOpaque);
-    if(v.edgeEnabled==0) o.edgePosition=o.position-o.normal*.004999999888241291;
-    else if(modelPmd!=0) o.edgePosition=o.position+o.normal*modelDistance;
-    else {
-        precise float3 amount=modelDistance*o.normal;
-        amount*=v.edgeScale; amount*=m.edgeSize;
-        o.edgePosition=o.position+amount;
-    }
+    o.edgePosition=edgePosition(o.position,o.normal,v.edgeEnabled,v.edgeScale,m.edgeSize,modelPmd,modelDistance);
     results[i]=o;
 }
+#endif

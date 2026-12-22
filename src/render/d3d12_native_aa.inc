@@ -11,21 +11,19 @@ struct AaFrame {
 std::array<AaFrame,3> aaFrames;
 ComPtr<ID3D12DescriptorHeap> aaSrvs, aaRtvs;
 ComPtr<ID3D12RootSignature> aaRoot;
-ComPtr<ID3D12PipelineState> aaCopy, aaCopyArray, aaFxaa, aaTemporal;
+ComPtr<ID3D12PipelineState> aaCopy, aaCopyArray, aaOutlineOver, aaFxaa, aaTemporal;
 std::array<std::array<ComPtr<ID3D12PipelineState>,4>,4> aaSmaa;
 ComPtr<ID3D12Resource> aaArea, aaSearch;
 unsigned aaWidth=0,aaHeight=0,aaSamples=0,aaLastSlot=0;
 antialias::Algorithm aaAlgorithm=antialias::Algorithm::Count;
-antialias::OutlineHull aaOutlineHull{};
-float aaOutlinePushBack = 0.f;
+bool aaSilhouetteHull = false;
 bool aaEnabled=false;
-int aaFrame=0;
-std::vector<unsigned> aaIndices;
+ViewportFrameTime aaTime{};
 std::uint64_t aaIndexRevision = 0;
 bool aaBackground=false,aaWireframe=false,aaOutlines=false;
 ComPtr<ID3D12RootSignature> depthResolveRoot;
-ComPtr<ID3D12PipelineState> depthResolvePso;
-ComPtr<ID3D12PipelineState> depthCopyPso;
+ComPtr<ID3DBlob> depthResolveVs;
+ComPtr<ID3D12PipelineState> depthResolvePso, depthCopyPso;
 ComPtr<ID3D12DescriptorHeap> depthResolveSrvs;
 ComPtr<ID3D12RootSignature> namedLayerRoot;
 ComPtr<ID3D12PipelineState> namedLayerPso;
@@ -60,39 +58,48 @@ ID3D12Resource* ResolvePluginDepth(ID3D12GraphicsCommandList* list, Frame& frame
         D3D12_ROOT_PARAMETER parameter{};D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0};
         parameter.ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;parameter.DescriptorTable={1,&range};
         Root(&parameter,1,depthResolveRoot);
+    }
+    if (!depthResolveSrvs) {
         D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         heap.NumDescriptors=3;heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         Check12(Device()->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&depthResolveSrvs)),"native depth resolve SRVs");
-        auto makePso = [&](const char* shader, ComPtr<ID3D12PipelineState>& out, const char* label) {
-            auto vs=Compile(shader,"vs","vs_5_1"),ps=Compile(shader,"ps","ps_5_1");
-            D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=depthResolveRoot.Get();
-            p.VS={vs->GetBufferPointer(),vs->GetBufferSize()};p.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
-            p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;p.RasterizerState.DepthClipEnable=TRUE;
-            p.SampleMask=UINT_MAX;p.SampleDesc.Count=1;p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-            p.DSVFormat=DXGI_FORMAT_D32_FLOAT;p.DepthStencilState.DepthEnable=TRUE;
-            p.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;p.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_ALWAYS;
-            p.DepthStencilState.FrontFace={D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};p.DepthStencilState.BackFace=p.DepthStencilState.FrontFace;
-            auto& blend=p.BlendState.RenderTarget[0];blend.SrcBlend=blend.SrcBlendAlpha=D3D12_BLEND_ONE;
-            blend.DestBlend=blend.DestBlendAlpha=D3D12_BLEND_ZERO;blend.BlendOp=blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;blend.LogicOp=D3D12_LOGIC_OP_NOOP;
-            Check12(Device()->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&out)),label);
-        };
-        const char* msaaShader=R"(
+    }
+
+    // Use the actual source, including redirected surfaces. Compile only
+    // the shader needed for this resource and share the full-screen VS.
+    auto& pipeline = isMsaa ? depthResolvePso : depthCopyPso;
+    if (!pipeline) {
+        if (!depthResolveVs) {
+            constexpr char vertex[] = R"(
 float4 vs(uint id:SV_VertexID):SV_Position {return float4(float2((id<<1)&2,id&2)*float2(2,-2)+float2(-1,1),0,1);}
+)";
+            depthResolveVs = Compile(vertex, "vs", "vs_5_1");
+        }
+        constexpr char msaaShader[] = R"(
 Texture2DMS<float> source:register(t0);
 float ps(float4 position:SV_Position):SV_Depth {
     uint w,h,samples;source.GetDimensions(w,h,samples);float depth=1;
     for(uint i=0;i<samples;++i)depth=min(depth,source.Load(int2(position.xy),i));return depth;
 })";
-        const char* singleShader=R"(
-float4 vs(uint id:SV_VertexID):SV_Position {return float4(float2((id<<1)&2,id&2)*float2(2,-2)+float2(-1,1),0,1);}
+        constexpr char singleShader[] = R"(
 Texture2D<float> source:register(t0);
 float ps(float4 position:SV_Position):SV_Depth {
     uint w,h;source.GetDimensions(w,h);
     int2 xy=clamp(int2(position.xy),int2(0,0),int2(int(w)-1,int(h)-1));
     return source.Load(int3(xy,0));
 })";
-        makePso(msaaShader, depthResolvePso, "native depth resolve pipeline");
-        makePso(singleShader, depthCopyPso, "native depth copy pipeline");
+        const auto& vs = depthResolveVs;
+        const auto ps = Compile(isMsaa ? msaaShader : singleShader, "ps", "ps_5_1");
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=depthResolveRoot.Get();
+        p.VS={vs->GetBufferPointer(),vs->GetBufferSize()};p.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
+        p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;p.RasterizerState.DepthClipEnable=TRUE;
+        p.SampleMask=UINT_MAX;p.SampleDesc.Count=1;p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        p.DSVFormat=DXGI_FORMAT_D32_FLOAT;p.DepthStencilState.DepthEnable=TRUE;
+        p.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;p.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_ALWAYS;
+        p.DepthStencilState.FrontFace={D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};p.DepthStencilState.BackFace=p.DepthStencilState.FrontFace;
+        auto& blend=p.BlendState.RenderTarget[0];blend.SrcBlend=blend.SrcBlendAlpha=D3D12_BLEND_ONE;
+        blend.DestBlend=blend.DestBlendAlpha=D3D12_BLEND_ZERO;blend.BlendOp=blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;blend.LogicOp=D3D12_LOGIC_OP_NOOP;
+        Check12(Device()->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&pipeline)), "native viewport depth pipeline");
     }
     const auto dsv = SingleSampleDepthView(frame, slot);
     auto cpu=depthResolveSrvs->GetCPUDescriptorHandleForHeapStart();cpu.ptr+=slot*srvStep;
@@ -109,7 +116,7 @@ float ps(float4 position:SV_Position):SV_Depth {
     Device()->CreateShaderResourceView(source.resource,&srv,cpu);
     auto barrier=Barrier(source.resource,D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);list->ResourceBarrier(1,&barrier);
     ID3D12DescriptorHeap* heap=depthResolveSrvs.Get();list->SetDescriptorHeaps(1,&heap);
-    list->SetGraphicsRootSignature(depthResolveRoot.Get());list->SetPipelineState((isMsaa ? depthResolvePso : depthCopyPso).Get());
+    list->SetGraphicsRootSignature(depthResolveRoot.Get());list->SetPipelineState(pipeline.Get());
     auto gpu=depthResolveSrvs->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=slot*srvStep;list->SetGraphicsRootDescriptorTable(0,gpu);
     SetScriptViewport(list, width, height);
     list->OMSetRenderTargets(0,nullptr,FALSE,&dsv);list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);list->DrawInstanced(3,1,0,0);
@@ -161,18 +168,30 @@ float4 copyFace(float2 uv : TEXCOORD0) : SV_Target0 {
     return image.SampleLevel(linearClamp, float3(uv, 0), 0);
 }
 )";
-void AaPipeline(ComPtr<ID3D12PipelineState>& pipeline,const char* shader,const char* entry) {
+// Only the bytecode is device-independent. Keep PSOs with their renderer.
+static ID3DBlob* FullscreenVertexShader() {
+    static const auto code = Compile(aaQuad, "vs", "vs_5_1");
+    return code.Get();
+}
+void QuadPipeline(ComPtr<ID3D12PipelineState>& pipeline, ID3D12RootSignature* signature,
+                  const char* shader, const char* entry, bool premultiplied = false,
+                  DXGI_FORMAT format = DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC samples = {1, 0}) {
     if(pipeline)return;
-    const auto vs=Compile(aaQuad,"vs","vs_5_1"),ps=Compile(shader,entry,"ps_5_1");
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=aaRoot.Get();
+    auto* vs = FullscreenVertexShader();
+    const auto ps = Compile(shader,entry,"ps_5_1");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=signature;
     p.VS={vs->GetBufferPointer(),vs->GetBufferSize()};p.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
     p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
-    p.RasterizerState.DepthClipEnable=TRUE;p.SampleMask=UINT_MAX;p.SampleDesc.Count=1;
+    p.RasterizerState.DepthClipEnable=TRUE;p.SampleMask=UINT_MAX;p.SampleDesc=samples;
     p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;p.NumRenderTargets=1;
-    p.RTVFormats[0]=DXGI_FORMAT_B8G8R8A8_UNORM;p.BlendState.RenderTarget[0].RenderTargetWriteMask=15;
+    p.RTVFormats[0]=format;p.BlendState.RenderTarget[0].RenderTargetWriteMask=15;
     auto& blend=p.BlendState.RenderTarget[0];blend.SrcBlend=blend.SrcBlendAlpha=D3D12_BLEND_ONE;
     blend.DestBlend=blend.DestBlendAlpha=D3D12_BLEND_ZERO;blend.BlendOp=blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
     blend.LogicOp=D3D12_LOGIC_OP_NOOP;
+    if (premultiplied) {
+        blend.BlendEnable = TRUE;
+        blend.DestBlend = blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    }
     p.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_ALWAYS;
     p.DepthStencilState.FrontFace={D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};
     p.DepthStencilState.BackFace=p.DepthStencilState.FrontFace;
@@ -182,10 +201,13 @@ void AaPipeline(ComPtr<ID3D12PipelineState>& pipeline,const char* shader,const c
         if(SUCCEEDED(Device()->QueryInterface(IID_PPV_ARGS(&diagnostics)))&&diagnostics->GetNumStoredMessages()) {
             const auto index=diagnostics->GetNumStoredMessages()-1;SIZE_T size=0;diagnostics->GetMessage(index,nullptr,&size);
             std::vector<unsigned char> bytes(size);auto* message=reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
-            if(SUCCEEDED(diagnostics->GetMessage(index,message,&size)))throw std::runtime_error(std::string("Native AA ")+entry+": "+message->pDescription);
+            if(SUCCEEDED(diagnostics->GetMessage(index,message,&size)))throw std::runtime_error(std::string("Native quad ")+entry+": "+message->pDescription);
         }
     }
-    Check12(result,"native antialias pipeline");
+    Check12(result,"native fullscreen pipeline");
+}
+void AaPipeline(ComPtr<ID3D12PipelineState>& pipeline,const char* shader,const char* entry) {
+    QuadPipeline(pipeline, aaRoot.Get(), shader, entry);
 }
 void AaTexture(ComPtr<ID3D12Resource>& texture,DXGI_FORMAT format,unsigned w,unsigned h) {
     D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
@@ -197,8 +219,9 @@ D3D12_CPU_DESCRIPTOR_HANDLE AaRtv(ID3D12Resource* texture,unsigned index) {
     auto handle=aaRtvs->GetCPUDescriptorHandleForHeapStart();handle.ptr+=index*rtvStep;
     Device()->CreateRenderTargetView(texture,nullptr,handle);return handle;
 }
-void AaLookup(ComPtr<ID3D12Resource>& texture,Frame& frame,unsigned w,unsigned h,unsigned channels,const unsigned char* bytes) {
+void AaLookup(ComPtr<ID3D12Resource>& texture,Frame& frame,const antialias::SmaaTable& table) {
     if(texture)return;
+    const auto& [w,h,channels,bytes]=table;
     AaTexture(texture,DXGI_FORMAT_B8G8R8A8_UNORM,w,h);
     const auto desc=texture->GetDesc();D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};UINT64 total;
     Device()->GetCopyableFootprints(&desc,0,1,0,&footprint,nullptr,nullptr,&total);
@@ -216,16 +239,24 @@ void AaLookup(ComPtr<ID3D12Resource>& texture,Frame& frame,unsigned w,unsigned h
     frame.list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
     std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);frame.list->ResourceBarrier(1,&barrier);frame.uploads.push_back(upload);
 }
+void QuadRoot(D3D12_ROOT_PARAMETER (&parameters)[2], ComPtr<ID3D12RootSignature>& signature) {
+    D3D12_STATIC_SAMPLER_DESC samplers[2]{};
+    for (UINT i = 0; i < 2; ++i) {
+        auto& sampler = samplers[i];
+        sampler.Filter = i ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        sampler.MaxLOD = D3D12_FLOAT32_MAX;
+        sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        sampler.ShaderRegister = i;
+    }
+    Root(parameters, 2, signature, samplers, 2);
+}
 void EnsureAaBindings() {
     if (!aaRoot) {
         D3D12_ROOT_PARAMETER parameters[2]{};D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,6,0,0,0};
         parameters[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;parameters[0].DescriptorTable={1,&range};
         parameters[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;parameters[1].Constants.Num32BitValues=24;
-        D3D12_STATIC_SAMPLER_DESC samplers[2]{};
-        for(unsigned i=0;i<2;++i){samplers[i].Filter=i?D3D12_FILTER_MIN_MAG_MIP_POINT:D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-            samplers[i].AddressU=samplers[i].AddressV=samplers[i].AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-            samplers[i].MaxLOD=D3D12_FLOAT32_MAX;samplers[i].ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS;samplers[i].ShaderRegister=i;}
-        Root(parameters,2,aaRoot,samplers,2);
+        QuadRoot(parameters, aaRoot);
         D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;heap.NumDescriptors=3*64;heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         Check12(Device()->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&aaSrvs)),"native antialias SRVs");
     }
@@ -233,14 +264,13 @@ void EnsureAaBindings() {
 void AaPrepare(MMDApp* app,Frame& frame) {
     const auto& settings = app->antialiasing;
     const bool post = settings.enabled && AaPost(settings.algorithm);
-    const float pushBack = settings.outlineHull == antialias::OutlineHull::Silhouette ? settings.outlinePushBack : 0.f;
+    const bool silhouetteHull = settings.silhouetteHullEnabled;
     if (aaAlgorithm != settings.algorithm || aaEnabled != post ||
-        aaOutlineHull != settings.outlineHull || aaOutlinePushBack != pushBack) {
+        aaSilhouetteHull != silhouetteHull) {
         aaSamples = 0;
         aaAlgorithm = settings.algorithm;
         aaEnabled = post;
-        aaOutlineHull = settings.outlineHull;
-        aaOutlinePushBack = pushBack;
+        aaSilhouetteHull = silhouetteHull;
     }
     if(!post)return;
     EnsureAaBindings();
@@ -269,8 +299,8 @@ void AaPrepare(MMDApp* app,Frame& frame) {
             (temporal?"#define MMS_SMAA_TEMPORAL 1\n":"#define MMS_SMAA_TEMPORAL 0\n")+ModernShader(antialias::kSmaaShader);
         const char* entries[]={"smaaEdges","smaaWeights","smaaResolve","smaaTemporal"};
         for(unsigned i=0;i<(temporal?4u:3u);++i)AaPipeline(aaSmaa[preset][i],shader.c_str(),entries[i]);
-        AaLookup(aaArea,frame,AREATEX_WIDTH,AREATEX_HEIGHT,2,areaTexBytes);
-        AaLookup(aaSearch,frame,SEARCHTEX_WIDTH,SEARCHTEX_HEIGHT,1,searchTexBytes);
+        AaLookup(aaArea,frame,antialias::kSmaaArea);
+        AaLookup(aaSearch,frame,antialias::kSmaaSearch);
     }
 }
 void AaDraw(ID3D12GraphicsCommandList* list,unsigned slot,unsigned pass,ID3D12Resource* output,
@@ -298,8 +328,38 @@ void AaCopyResource(ID3D12GraphicsCommandList* list,ID3D12Resource* destination,
     list->ResourceBarrier(2,barriers);list->CopyResource(destination,source);
     for(auto& b:barriers)std::swap(b.Transition.StateBefore,b.Transition.StateAfter);list->ResourceBarrier(2,barriers);
 }
-void PresentSceneColor(ID3D12GraphicsCommandList* list, unsigned slot,
-                       const MmsDx12GeometrySurfaceV1& color, D3D12_CPU_DESCRIPTOR_HANDLE viewportRtv) {
+MmsDx12GeometrySurfaceV1 BeginPathOutline(Frame& frame, unsigned slot, UINT w, UINT h, DXGI_SAMPLE_DESC samples) {
+    auto& texture = frame.pathOutline;
+    const auto cached = texture ? texture->GetDesc() : D3D12_RESOURCE_DESC{};
+    constexpr auto format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    auto view = rtvs->GetCPUDescriptorHandleForHeapStart();
+    view.ptr += (15 + slot) * rtvStep;
+    if (cached.Width != w || cached.Height != h || cached.SampleDesc.Count != samples.Count ||
+        cached.SampleDesc.Quality != samples.Quality) {
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = w;
+        desc.Height = h;
+        desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.Format = format;
+        desc.SampleDesc = samples;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_CLEAR_VALUE clear{format};
+        Check12(Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, &clear, IID_PPV_ARGS(texture.ReleaseAndGetAddressOf())),
+            "native path tracing outline");
+        Device()->CreateRenderTargetView(texture.Get(), nullptr, view);
+        frame.pathOutlineResolve.Reset();
+    }
+    const float transparent[4]{};
+    frame.list->ClearRenderTargetView(view, transparent, 0, nullptr);
+    return {texture.Get(), rtvs.Get(), view, format, w, h, samples};
+}
+ID3D12Resource* PresentSceneColor(ID3D12GraphicsCommandList* list, unsigned slot,
+                                const MmsDx12GeometrySurfaceV1& color, D3D12_CPU_DESCRIPTOR_HANDLE viewportRtv,
+                                bool premultiplied = false) {
     constexpr auto shaderRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     auto* viewport = frames[slot].color.Get();
     auto* texture = color.resource;
@@ -316,8 +376,8 @@ void PresentSceneColor(ID3D12GraphicsCommandList* list, unsigned slot,
             : desc.Format;
         D3D12_FEATURE_DATA_FORMAT_SUPPORT support{format};
         if (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
-            !(support.Support1 & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE)) return;
-        auto& resolved = frames[slot].fallbackSceneResolve;
+            !(support.Support1 & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE)) return nullptr;
+        auto& resolved = premultiplied ? frames[slot].pathOutlineResolve : frames[slot].fallbackSceneResolve;
         const auto cached = resolved ? resolved->GetDesc() : D3D12_RESOURCE_DESC{};
         if (cached.Width != desc.Width || cached.Height != desc.Height || cached.Format != desc.Format) {
             auto single = desc;
@@ -339,21 +399,21 @@ void PresentSceneColor(ID3D12GraphicsCommandList* list, unsigned slot,
         texture = resolved.Get();
         desc = texture->GetDesc();
     }
-    if (!face && desc.MipLevels == 1 && color.format == viewport->GetDesc().Format &&
+    if (!premultiplied && !face && desc.MipLevels == 1 && color.format == viewport->GetDesc().Format &&
         color.width == width && color.height == height) {
         AaCopyResource(list, viewport, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, shaderRead);
-        return;
+        return texture;
     }
 
     D3D12_FEATURE_DATA_FORMAT_SUPPORT support{color.format};
     if (FAILED(Device()->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
-        !(support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE)) return;
+        !(support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE)) return nullptr;
     EnsureAaBindings();
-    auto& pipeline = face ? aaCopyArray : aaCopy;
-    AaPipeline(pipeline, face ? aaArrayCopyShader : aaQuad, face ? "copyFace" : "copy");
+    auto& pipeline = premultiplied ? aaOutlineOver : face ? aaCopyArray : aaCopy;
+    QuadPipeline(pipeline, aaRoot.Get(), face ? aaArrayCopyShader : aaQuad, face ? "copyFace" : "copy", premultiplied);
 
-    // Reserve a table after the AA passes in the same in-flight slot.
-    const auto descriptor = slot * 64 + 5 * 6;
+    // A declined viewport pass may need both the fallback scene and the outline.
+    const auto descriptor = slot * 64 + (premultiplied ? 6 : 5) * 6;
     auto cpu = aaSrvs->GetCPUDescriptorHandleForHeapStart();
     cpu.ptr += descriptor * srvStep;
     D3D12_SHADER_RESOURCE_VIEW_DESC view{};
@@ -379,10 +439,11 @@ void PresentSceneColor(ID3D12GraphicsCommandList* list, unsigned slot,
     list->SetGraphicsRootDescriptorTable(0, gpu);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     list->DrawInstanced(3, 1, 0, 0);
+    return texture;
 }
 
-void AaFinish(ID3D12GraphicsCommandList* list, unsigned slot, bool sceneTargets) {
-    if (!aaEnabled || (sceneTargets && AaTemporalMode(aaAlgorithm))) return;
+bool AaFinish(ID3D12GraphicsCommandList* list, unsigned slot, bool sceneTargets, ID3D12Resource*& beautyOutline) {
+    if (!aaEnabled || (sceneTargets && AaTemporalMode(aaAlgorithm))) return false;
     auto& f=aaFrames[slot];auto& old=aaFrames[aaSamples?aaLastSlot:slot];auto* source=f.source.Get();
     AaCopyResource(list,source,frames[slot].color.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
     float values[24]{};values[0]=1.f/width;values[1]=1.f/height;
@@ -419,7 +480,17 @@ void AaFinish(ID3D12GraphicsCommandList* list, unsigned slot, bool sceneTargets)
         else AaCopyResource(list,f.resolved.Get(),f.spatial.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
     AaCopyResource(list,frames[slot].color.Get(),f.resolved.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-    aaLastSlot=slot;aaSamples=std::min(aaSamples+1,64u);
+    if (beautyOutline && !sceneTargets) {
+        // Keep every named layer outside scene AA. The scene copy is free now,
+        // so filter only the premultiplied outline using transparent-export FXAA.
+        values[3] = 1.f;
+        values[8] = values[9] = 0.f;
+        AaDraw(list, slot, 7, f.source.Get(), aaFxaa.Get(), inputs(beautyOutline, f.outlineMask.Get(),
+            beautyOutline, beautyOutline, beautyOutline, beautyOutline), values);
+        beautyOutline = f.source.Get();
+    }
+    // Postprocessing still borrows the last presented frame.
+    return true;
 }
 
 static DXGI_FORMAT NamedLayerSrvFormat(DXGI_FORMAT fmt) noexcept {
@@ -444,15 +515,15 @@ static DXGI_FORMAT NamedLayerSrvFormat(DXGI_FORMAT fmt) noexcept {
 
 void EnsureNamedLayerCompositor() {
     if (namedLayerRoot && namedLayerPso && namedLayerSrvs) return;
-    D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 0, 0};
+    D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 0, 0, 0};
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[0].Constants = {0, 0, 4};
+    params[0].Constants = {0, 0, 5};
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[1].DescriptorTable = {1, &range};
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    Root(params, 2, namedLayerRoot);
+    if (!namedLayerRoot) QuadRoot(params, namedLayerRoot);
 
     static constexpr char kNamedLayerCompositeHlsl[] = R"(
 cbuffer LayerParams : register(b0) {
@@ -460,17 +531,26 @@ cbuffer LayerParams : register(b0) {
     uint blendMode;
     uint flags;
     uint hasDepthPair;
+    uint hasOutline;
 };
 Texture2D baseTex : register(t0);
 Texture2D layerTex : register(t1);
 Texture2D<float> baseDepth : register(t2);
 Texture2D<float> layerDepth : register(t3);
-SamplerState linearClamp : register(s1);
+Texture2D outlineTex : register(t4);
+SamplerState linearClamp : register(s0);
+SamplerState pointClamp : register(s1);
 float4 compositePS(float2 uv : TEXCOORD0) : SV_Target0 {
     float4 dst = baseTex.SampleLevel(linearClamp, uv, 0);
     float4 src = layerTex.SampleLevel(linearClamp, uv, 0);
     if ((flags & 4u) != 0u) {
         src.rgb = pow(saturate(src.rgb), 1.0 / 2.2);
+    }
+    // The base already has its outline. Blend two outlined colors so partial
+    // opacity preserves coverage and earlier layers keep their original order.
+    if (hasOutline != 0u) {
+        float4 ink = outlineTex.SampleLevel(linearClamp, uv, 0);
+        src.rgb = ink.rgb + (1.0 - ink.a) * src.rgb;
     }
     float a = saturate(opacity * (((flags & 1u) != 0u) ? saturate(src.a) : 1.0));
     float3 outRgb = dst.rgb;
@@ -484,8 +564,8 @@ float4 compositePS(float2 uv : TEXCOORD0) : SV_Target0 {
         outRgb = lerp(dst.rgb, 1.0 - (1.0 - dst.rgb) * (1.0 - src.rgb), a);
     } else if (blendMode == 5u) {
         if (hasDepthPair != 0u) {
-            float dstD = baseDepth.SampleLevel(linearClamp, uv, 0);
-            float srcD = layerDepth.SampleLevel(linearClamp, uv, 0);
+            float dstD = baseDepth.SampleLevel(pointClamp, uv, 0);
+            float srcD = layerDepth.SampleLevel(pointClamp, uv, 0);
             if (srcD <= dstD + 1e-5) outRgb = lerp(dst.rgb, src.rgb, a);
         } else {
             outRgb = lerp(dst.rgb, src.rgb, a);
@@ -494,32 +574,18 @@ float4 compositePS(float2 uv : TEXCOORD0) : SV_Target0 {
     return float4(saturate(outRgb), dst.a);
 }
 )";
-    const auto vs = Compile(aaQuad, "vs", "vs_5_1");
-    const auto ps = Compile(kNamedLayerCompositeHlsl, "compositePS", "ps_5_1");
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
-    p.pRootSignature = namedLayerRoot.Get();
-    p.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
-    p.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
-    p.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    p.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    p.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    p.SampleMask = UINT_MAX;
-    p.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    p.NumRenderTargets = 1;
-    p.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
-    p.SampleDesc.Count = 1;
-    Check12(Device()->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&namedLayerPso)), "native named layer PSO");
+    QuadPipeline(namedLayerPso, namedLayerRoot.Get(), kNamedLayerCompositeHlsl, "compositePS");
 
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    heap.NumDescriptors = 3u * MMS_DX12_FRAME_LAYER_MAX * 4u;
+    heap.NumDescriptors = 3u * MMS_DX12_FRAME_LAYER_MAX * 5u;
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     Check12(Device()->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&namedLayerSrvs)), "native named layer SRVs");
 }
 
 void CompositeNamedLayers(ID3D12GraphicsCommandList* list, Frame& frame, unsigned slot,
                           D3D12_CPU_DESCRIPTOR_HANDLE viewportRtv,
-                          const MmsDx12GeometrySurfaceV1& depthSource) {
+                          const MmsDx12GeometrySurfaceV1& depthSource, ID3D12Resource* beautyOutline) {
     MmsDx12FrameLayerListV1 layerList{};
     if (plugins::QueryDx12FrameLayers(layerList) != MMS_OK || layerList.count == 0) return;
     bool hasAuto = false;
@@ -564,7 +630,7 @@ void CompositeNamedLayers(ID3D12GraphicsCommandList* list, Frame& frame, unsigne
         AaCopyResource(list, frame.layerBaseCopy.Get(), frame.color.Get(),
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
-        const auto baseIndex = (slot * MMS_DX12_FRAME_LAYER_MAX + i) * 4u;
+        const auto baseIndex = (slot * MMS_DX12_FRAME_LAYER_MAX + i) * 5u;
         auto cpu = namedLayerSrvs->GetCPUDescriptorHandleForHeapStart();
         cpu.ptr += baseIndex * srvStep;
 
@@ -600,6 +666,9 @@ void CompositeNamedLayers(ID3D12GraphicsCommandList* list, Frame& frame, unsigne
             Device()->CreateShaderResourceView(l.color, &layerSrv, cpu3);
         }
 
+        const bool includeOutline = beautyOutline && !std::strcmp(l.name, "dxr.beauty");
+        auto cpu4 = cpu; cpu4.ptr += 4u * srvStep;
+        Device()->CreateShaderResourceView(includeOutline ? beautyOutline : nullptr, &baseSrv, cpu4);
         const bool transitionColor = (l.colorState & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) == 0;
         const bool transitionDepth = hasDepthPair && (l.depthState & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) == 0;
         std::array<D3D12_RESOURCE_BARRIER, 3> preBarriers{};
@@ -613,10 +682,10 @@ void CompositeNamedLayers(ID3D12GraphicsCommandList* list, Frame& frame, unsigne
         list->SetDescriptorHeaps(1, &heap);
         list->SetGraphicsRootSignature(namedLayerRoot.Get());
         list->SetPipelineState(namedLayerPso.Get());
-        struct { float opacity; uint32_t blendMode; uint32_t flags; uint32_t hasDepthPair; } constants{
-            l.opacity, l.blendMode, l.flags, hasDepthPair ? 1u : 0u
+        struct { float opacity; uint32_t blendMode; uint32_t flags; uint32_t hasDepthPair; uint32_t hasOutline; } constants{
+            l.opacity, l.blendMode, l.flags, hasDepthPair ? 1u : 0u, includeOutline ? 1u : 0u
         };
-        list->SetGraphicsRoot32BitConstants(0, 4, &constants, 0);
+        list->SetGraphicsRoot32BitConstants(0, 5, &constants, 0);
         auto gpu = namedLayerSrvs->GetGPUDescriptorHandleForHeapStart();
         gpu.ptr += baseIndex * srvStep;
         list->SetGraphicsRootDescriptorTable(1, gpu);

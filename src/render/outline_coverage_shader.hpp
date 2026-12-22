@@ -4,11 +4,15 @@ inline constexpr char kOutlineCoverageShader[] = R"hlsl(
 row_major float4x4 transform : register(c0);
 float4 viewport : register(c4); // half viewport dimensions, NDC jitter
 float4 edgeColor : register(c5);
-float4 options : register(c6); // uniform color, silhouette hull, push-back ratio, subpixel coverage
+float4 options : register(c6); // uniform color, projection (0 stock, 1 MME, 2 fitted), reserved, subpixel coverage
 row_major float4x4 worldView : register(c7);
 row_major float4x4 projection : register(c11);
 float4 objectEye : register(c15); // camera point (w=1) or parallel direction away from camera (w=0)
-struct Output { float4 position : POSITION; float4 color : COLOR0; };
+struct Output {
+    float4 position : POSITION;
+    float4 color : COLOR0;
+    float4 shellView : TEXCOORD6; // Preserve the input signature for custom MME pixel shaders.
+};
 void ApplySubpixelCoverage(inout Output result, float2 delta) {
     float width = length(delta * viewport.xy);
     if (width > 1e-5 && width < 1) {
@@ -18,61 +22,67 @@ void ApplySubpixelCoverage(inout Output result, float2 delta) {
         result.color.a *= width;
     }
 }
+float silhouetteWeight(float3 body, float3 normal) {
+    float3 localRay = objectEye.w > 0 ? body - objectEye.xyz : objectEye.xyz;
+    float denom2 = dot(normal, normal) * dot(localRay, localRay);
+    float facing = denom2 > 1e-12 ? -dot(normal, localRay) * rsqrt(denom2) : 1.0;
+    float weight = 1.0 - smoothstep(0.30, 0.58, facing);
+    return weight > 1e-4 ? weight : 0;
+}
+// g_UraEdge_03 facing-based double-sided outline:
+//   NdotV >= 0.75 -> width 0 (front faces), NdotV <= 0.00 -> full width.
+//   backShift = BackShiftMin + localWidth * BackShiftRatio * edgeBoost
+//   edgeBoost = 1.0 + EdgeBackBoost * pow(facingWidth, EdgeBackPower)
+float uraEdgeFacingWidth(float3 normalView, float3 toCam) {
+    float NdotV = saturate(dot(normalView, toCam));
+    return 1.0 - smoothstep(0.0, 0.75, NdotV);
+}
 Output outlineVertex(float3 edge : POSITION0, float4 color : COLOR0,
                      float3 body : POSITION1, float3 normal : NORMAL0) {
     Output result;
+    result.shellView = 0;
     result.color = options.x > 0 ? edgeColor : color;
     // Disabled PMD/PMX edges are inset, not extruded. Do not turn them into
     // visible outlines, or expand vertices across the camera plane.
     bool expanded = dot(edge - body, normal) > 0 && options.y >= 0;
-    if (options.y > 0) {
-        if (!expanded) {
-            result.position = mul(mul(float4(edge, 1), worldView), projection);
-        } else {
-            float3 bodyView = mul(float4(body, 1), worldView).xyz;
-            float4 baseClip = mul(float4(bodyView, 1), projection);
-            float3 offsetView = mul(float4(edge - body, 0), worldView).xyz;
-            bool perspective = objectEye.w > 0;
-            float3 away = perspective ? bodyView : float3(0, 0, 1);
-            float3 localRay = perspective ? body - objectEye.xyz : objectEye.xyz;
-            float denom2 = dot(normal, normal) * dot(localRay, localRay);
-            float facing = denom2 > 1e-12 ? -dot(normal, localRay) * rsqrt(denom2) : 1.0;
-            float weight = 1.0 - smoothstep(0.30, 0.58, facing);
-            expanded = weight > 1e-4;
-            float3 finalOffset = 0;
-            if (expanded) {
-                finalOffset = offsetView;
-                float baseRayLen2 = dot(away, away);
-                if (baseRayLen2 > 1e-12) {
-                    float3 rayDir = away * rsqrt(baseRayLen2);
-                    float alongRay = dot(offsetView, rayDir);
-                    if (alongRay < 0) finalOffset -= alongRay * rayDir;
-                }
-                finalOffset *= weight;
+    if (options.y == 2) {
+        float3 bodyView = mul(float4(body, 1), worldView).xyz;
+        bool perspective = objectEye.w > 0;
+        float3 away = perspective ? bodyView : float3(0, 0, 1);
+        float awayLen2 = dot(away, away);
+        float3 viewBack = awayLen2 > 1e-12 ? away * rsqrt(awayLen2) : float3(0, 0, 1);
+        float3 toCam = -viewBack;
+        float3 normalView = mul(float4(normal, 0), worldView).xyz;
+        float normLen2 = dot(normalView, normalView);
+        normalView = normLen2 > 1e-12 ? normalView * rsqrt(normLen2) : float3(0, 0, -1);
+        float facingWidth = uraEdgeFacingWidth(normalView, toCam);
+        float3 offsetView = expanded ? mul(float4(edge - body, 0), worldView).xyz : float3(0, 0, 0);
+        if (!expanded) result.color.a = 0;
+        float3 localOffset = offsetView * facingWidth;
+        float localWidth = length(localOffset);
+        float edgeBoost = 1.0 + 5.0 * facingWidth;
+        float backShift = 0.25 + 2.0 * localWidth * edgeBoost;
+        float3 hullView = bodyView + localOffset + viewBack * backShift;
+        result.position = mul(float4(hullView, 1), projection);
+        result.position.xy += viewport.zw * result.position.w;
+        return result;
+    }
+    if (options.y == 1) {
+        // A pixel-only MME pass owns opacity, depth and culling. Keep its
+        // original one-sided projection and preserve disabled edge insets.
+        float4 view = mul(float4(expanded ? body : edge, 1), worldView);
+        if (expanded) {
+            float3 offset = mul(float4(edge - body, 0), worldView).xyz;
+            float3 away = objectEye.w > 0 ? view.xyz : float3(0, 0, 1);
+            float rayLen2 = dot(away, away);
+            if (rayLen2 > 1e-12) {
+                float3 ray = away * rsqrt(rayLen2);
+                offset -= min(0, dot(offset, ray)) * ray;
             }
-            if (!expanded && options.z == 0) {
-                result.position = baseClip;
-            } else {
-                float3 hullView = bodyView + finalOffset;
-                // Follow the selected endpoint's own ray so depth changes without
-                // widening the projected hull, including for off-axis vertices.
-                float3 pushRay = perspective ? hullView : float3(0, 0, 1);
-                float rayLength2 = dot(pushRay, pushRay);
-                if (options.z != 0 && rayLength2 > 1e-12) {
-                    hullView += pushRay * (options.z * length(offsetView) * rsqrt(rayLength2));
-                }
-                result.position = mul(float4(hullView, 1), projection);
-            }
-            if (options.w > 0 && expanded && baseClip.w > 1e-5 && result.position.w > 1e-5) {
-                float4 offsetClip = mul(float4(finalOffset, 0), projection);
-                float hullW = baseClip.w + offsetClip.w;
-                if (hullW > 1e-5) {
-                    // Project the displacement directly to preserve thin hulls at large clip coordinates.
-                    float2 delta = (offsetClip.xy * baseClip.w - baseClip.xy * offsetClip.w) / (baseClip.w * hullW);
-                    ApplySubpixelCoverage(result, delta);
-                }
-            }
+            view.xyz += offset * silhouetteWeight(body, normal);
+            view.w = 1;
         }
+        result.position = mul(view, projection);
         result.position.xy += viewport.zw * result.position.w;
         return result;
     }
@@ -84,7 +94,9 @@ Output outlineVertex(float3 edge : POSITION0, float4 color : COLOR0,
     }
     return result;
 }
-float4 outlinePixel(float4 color : COLOR0) : COLOR0 { return color; }
+float4 outlinePixel(float4 color : COLOR0) : COLOR0 {
+    return color;
+}
 struct MaskOutput { float4 color : COLOR0; float4 coverage : COLOR1; };
 MaskOutput outlineMaskPixel(float4 color : COLOR0) {
     MaskOutput result;

@@ -2,6 +2,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "viewport_preparation_worker.hpp"
+#include "../model/model_index_storage.hpp"
 
 #include <array>
 #include <cstdint>
@@ -60,6 +61,7 @@ class ViewportIndexPreparation {
         unsigned slot, vertices;
         bool pmx;
         std::vector<std::uint32_t> records;
+        std::uint64_t observation = 0;
     };
 public:
     struct Topology {
@@ -67,15 +69,25 @@ public:
         std::vector<unsigned> indices;
         std::uint64_t revision = 0;
 
-        bool Matches(const std::vector<ViewportModelIndices>& current) const {
+        bool Matches(const std::vector<ViewportModelIndices>& current, std::uint64_t* skippedBytes) {
             if (models.size() != current.size()) return false;
             for (size_t i = 0; i < models.size(); ++i) {
-                const auto& copy = models[i];
+                auto& copy = models[i];
                 const auto& live = current[i];
                 if (copy.slot != live.slot || copy.vertices != live.vertices || copy.pmx != live.pmx ||
                     copy.records.size() != live.count) return false;
-                if (live.count && (!live.source || std::memcmp(copy.records.data(), live.source,
-                    copy.records.size() * sizeof(copy.records.front())) != 0)) return false;
+                if (!live.count) continue;
+                if (!live.source) return false;
+                const auto bytes = copy.records.size() * sizeof(copy.records.front());
+                const auto revision = model_indices::Observe(live.source, bytes);
+                if (revision && revision == copy.observation) {
+                    if (skippedBytes) *skippedBytes += bytes;
+                    continue;
+                }
+                if (std::memcmp(copy.records.data(), live.source, bytes) != 0) return false;
+                // Equal contents after a write or a source replacement keep
+                // the topology revision, but belong to the new observation.
+                copy.observation = revision;
             }
             return true;
         }
@@ -89,8 +101,10 @@ public:
 
     explicit ViewportIndexPreparation(ViewportPreparationWorker& worker) : worker_(worker) {}
 
-    bool Poll(const std::vector<ViewportModelIndices>& current, const Topology*& result) {
+    bool Poll(const std::vector<ViewportModelIndices>& current, const Topology*& result,
+              std::uint64_t* skippedBytes = nullptr) {
         result = nullptr;
+        if (skippedBytes) *skippedBytes = 0;
         if (current.empty()) {
             cached_.reset();
             return true;
@@ -99,7 +113,7 @@ public:
             if (!pending_->ready.load(std::memory_order_acquire)) return false;
             cached_ = std::move(pending_);
         }
-        if (cached_ && cached_->Matches(current)) {
+        if (cached_ && cached_->Matches(current, skippedBytes)) {
             if (cached_->failure) std::rethrow_exception(cached_->failure);
             result = cached_.get();
             return true;
@@ -110,6 +124,8 @@ public:
         for (const auto& live : current) {
             if (live.count && !live.source) throw std::runtime_error("Native missing model indices");
             auto& copy = next->models.emplace_back(Model{live.slot, live.vertices, live.pmx, {}});
+            if (live.count)
+                copy.observation = model_indices::Observe(live.source, sizeof(std::uint32_t) * size_t(live.count));
             copy.records.resize(live.count);
             if (live.count)
                 std::memcpy(copy.records.data(), live.source, copy.records.size() * sizeof(copy.records.front()));

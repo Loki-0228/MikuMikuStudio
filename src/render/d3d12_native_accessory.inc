@@ -154,7 +154,7 @@
             draw.first = static_cast<unsigned>(indices.size());
             draw.count = static_cast<unsigned>(subset.size());
             for (auto index : subset) indices.push_back(base + index);
-            draw.textureSlot = frameSlot * 30000 + static_cast<unsigned>(draws.size()) * 3;
+            draw.textureSlot = frameSlot * MaterialViewsPerFrame + static_cast<unsigned>(draws.size()) * 3;
             draw.accessory = true;
             draw.capturedEffectGeometry = capturedEffectGeometry;
             draw.mmeShaderMaterial = modelEffectFrame && accessory.shadowEnabled;
@@ -185,22 +185,9 @@
             const auto maps = sourceMaterial ? AccessoryMaps(app, accessory, i) : decltype(AccessoryMaps(app, accessory, i)){};
             draw.diffuseAlpha = maps.diffuseAlpha;
             draw.sphereMode = maps.sphereMode;
-            draw.diffuseTexture = Descriptor(maps.diffuse, frame, draw.textureSlot);
-            if (maps.screen) {
-                accessoryUsesScreen = true;
-                if (accessoryScreen) {
-                    draw.diffuseTexture = accessoryScreen.Get();
-                    D3D12_SHADER_RESOURCE_VIEW_DESC view{};
-                    view.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                    view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-                    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                    view.Texture2D.MipLevels = 1;
-                    auto handle = srvs->GetCPUDescriptorHandleForHeapStart();
-                    handle.ptr += size_t(draw.textureSlot) * srvStep;
-                    Device()->CreateShaderResourceView(accessoryScreen.Get(), &view, handle);
-                    Check12(Frame::Retain(&frame, accessoryScreen.Get()), "retain native accessory screen texture");
-                }
-            }
+            if (maps.screen) accessoryUsesScreen = true;
+            draw.diffuseTexture = Descriptor(maps.diffuse, frame, draw.textureSlot,
+                maps.screen ? accessoryScreen.Get() : nullptr);
             draw.sphereTexture = Descriptor(maps.sphere, frame, draw.textureSlot + 1);
             Descriptor(nullptr, frame, draw.textureSlot + 2);
             draw.additive = accessory.additiveBlend != 0;

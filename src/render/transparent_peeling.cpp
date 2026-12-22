@@ -97,13 +97,38 @@ thread_local std::unique_ptr<Program> program;
 void CopyParameters(void* from,void* to){
  using GetFloats=HRESULT(WINAPI*)(void*,const char*,float*,UINT);
  using GetMatrix=HRESULT(WINAPI*)(void*,const char*,D3DXMATRIXF*);
- using GetBool=HRESULT(WINAPI*)(void*,const char*,BOOL*);
- const char* vectors[]={"EgColor","ToonColor","LightDir","SpcColor","Place","DifColor","TexCAdd","TexCMul","SphCAdd","SphCMul","MatDifColor","MatAmbColor","MatEmsColor","MatSpcColor","MdsShadowMapSize"};
- for(const auto* name:vectors){float v[4];if(SUCCEEDED((EffectMethod<GetFloats,33>(from)(from,name,v,4))))FxSetFloatArray(to,name,v,4);}
- for(const auto* name:{"matLightViewProj","matWorldViewProj","matWorld","matRotate","matWRotate"}){
+ const auto copyFloats=[&](const char* name,UINT count){
+  float v[4];if(SUCCEEDED((EffectMethod<GetFloats,33>(from)(from,name,v,count))))FxSetFloatArray(to,name,v,count);
+ };
+ const auto copyMatrix=[&](const char* name){
   D3DXMATRIXF m;if(SUCCEEDED((EffectMethod<GetMatrix,39>(from)(from,name,&m))))FxSetMatrix(to,name,&m);
- }
- for(const auto* name:{"parthf","spadd","transp"}){BOOL b=FALSE;if(SUCCEEDED((EffectMethod<GetBool,23>(from)(from,name,&b))))FxSetInt(to,name,b);}
+ };
+ const auto copyFlag=[&](const char* name){
+  const bool enabled=FxGetBool(from,name);
+  FxSetInt(to,name,enabled);
+  return enabled;
+ };
+ const char* vectors[]={"EgColor","ToonColor","LightDir","SpcColor","Place","DifColor","TexCAdd","TexCMul","SphCAdd","SphCMul","MatDifColor","MatAmbColor","MatEmsColor","MatSpcColor","MdsShadowMapSize"};
+ for(const auto* name:vectors)copyFloats(name,4);
+ for(const auto* name:{"matLightViewProj","matWorldViewProj","matWorld","matRotate","matWRotate","MdsShadowToNative"})copyMatrix(name);
+ for(const auto* name:{"parthf","spadd","transp","MdsPmxUnshadowed","MdsStableShadowGrid",
+                       "MdsShadowFilterEnhanced","MdsLayerFilterEnhanced","MdsDirectionalShadowFilter",
+                       "MdsProgressiveBridge","MdsPreferMiddle"})copyFlag(name);
+ copyFloats("MdsShadowDerivativeOffset",1);
+ copyFloats("MdsShadowFilterSideWeight",1);
+ // The device retains the material's shadow textures. The separate peel
+ // effect needs the matching receiver transforms and per-layer enable flags.
+ const auto copyLayer=[&](const char* enabled,const char* matrix,const char* blend,const char* texel){
+  if(!copyFlag(enabled))return;
+  copyMatrix(matrix);
+  copyFloats(blend,4);
+  copyFloats(texel,4);
+ };
+ copyLayer("MdsDetailEnabled","MdsCoverageToDetail","MdsDetailDepthBlend","MdsDetailTexelSize");
+ copyLayer("MdsNearEnabled","MdsCoverageToNear","MdsNearDepthBlend","MdsNearTexelSize");
+ copyLayer("MdsBridgeEnabled","MdsCoverageToBridge","MdsBridgeDepthBlend","MdsBridgeTexelSize");
+ copyFloats("MdsDetailLogBlend",3);
+ copyFloats("MdsDetailRank",3);
 }
 }
 struct TransparentPeeling::Impl {

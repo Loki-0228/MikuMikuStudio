@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include "mikumikustudio/ui_translation.hpp"
 #include <cstdint>
 
 #include "mikumikustudio/d3d_wrapper.hpp"
@@ -263,7 +264,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     if (d3d == nullptr) {
         runtime_log::Write("Direct3DCreate9 failed");
         if (!runtime_log::ErrorDialogsEnabled()) return false;
-        MessageBoxA(hwnd,
+        LegacyUiMessageBoxA(hwnd,
             english ? "DirectX9 is not installed in your PC!!\nPlease install it if you want."
                     : "DirectX\x82\xCC\x83\x6F\x81\x5B\x83\x57\x83\x87"
                       "\x83\x93\x39\x82\xAA\x83\x43\x83\x93\x83\x58"
@@ -354,7 +355,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
                                 runtime_log::Write("Direct3D CreateDevice failed: hr=0x%08lx adapter=%u attempts=%d",
                                                    static_cast<unsigned long>(hr), adapterOrdinal, attemptCount);
                                 if (runtime_log::ErrorDialogsEnabled())
-                                    MessageBoxA(hwnd, "CreateDevice Failed!", "Direct3D::Init", MB_OK);
+                                    LegacyUiMessageBoxA(hwnd, "CreateDevice Failed!", "Direct3D::Init", MB_OK);
                                 // Nothing runs on any adapter: report the
                                 // failure so no preselected GPU is displayed
                                 // as running.

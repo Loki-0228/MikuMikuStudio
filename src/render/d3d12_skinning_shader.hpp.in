@@ -1,2 +1,5 @@
 #pragma once
 static const char kSkinningShader[] = R"MMD_SHADER(@MMD_D3D12_SKINNING_HLSL@)MMD_SHADER";
+#ifndef MMS_PRECOMPILED_POSITION_UPDATE
+static const char kPositionUpdateSource[] = R"MMD_SHADER(@MMD_D3D12_POSITION_HLSL@)MMD_SHADER";
+#endif

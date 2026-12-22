@@ -1,4 +1,5 @@
 #include "mikumikustudio/adaptive_shadow.hpp"
+#include "../window/parameter_readout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/build_profile.hpp"
@@ -29,6 +30,7 @@ void SetShadowSliderPosition(MMDApp* app, int position) {
 }
 #else
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/native_mesh.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/d3dx_effect.hpp"
@@ -180,31 +182,34 @@ void LoadShadowResolutionPreference(MMDApp* app) {
     // The ABI branch stores general preferences in data/settings.json. The
     // shadow section carries both the dynamic precision switch and the enhanced
     // filter flag; neither changes the project's keyed shadow range.
+    app->AdaptiveShadowResolution() = false;
+    app->ShadowFilterEnhanced() = MMDApp::kDefaultShadowFilterEnhanced;
     std::string body;
     const auto result = system_settings::ReadSection("shadow", body);
     if (result != system_settings::Result::Missing) {
-        app->AdaptiveShadowResolution() = false;
-        app->ShadowFilterEnhanced() = false;
         if (result == system_settings::Result::Ok) try {
             const auto object = settings_json::Object(body);
-            app->AdaptiveShadowResolution() = settings_json::Bool(object, "adaptive", false);
-            app->ShadowFilterEnhanced() = settings_json::Bool(object, "filterEnhanced", false);
+            // A malformed sibling must not discard an explicit opt-out.
+            const auto readSwitch = [&](const char* key, bool& value) {
+                const auto it = object.object.find(key);
+                if (it != object.object.end() && it->second.kind == settings_json::Json::Boolean)
+                    value = it->second.text == "true";
+            };
+            readSwitch("adaptive", app->AdaptiveShadowResolution());
+            readSwitch("filterEnhanced", app->ShadowFilterEnhanced());
         } catch (...) {}
         return;
     }
-    // Without a stored preference every scene uses the same fixed precision.
     FILE* file = nullptr; int enabled = 0;
-    app->AdaptiveShadowResolution() = false;
-    app->ShadowFilterEnhanced() = false;
     if (_wfopen_s(&file, PreferencePath(app).c_str(), L"rt") == 0) {
         if (fscanf_s(file, "%d", &enabled) == 1)
             app->AdaptiveShadowResolution() = enabled == 1;
         // A numeric second field in old files was a separate precision.
-        // Only the named key opts into filtering.
+        // Only a named switch overrides the default filter.
         char line[128]{};
         while (fgets(line, sizeof(line), file)) {
             int enhanced = 0;
-            if (sscanf_s(line, "filter_enhanced=%d", &enhanced) == 1)
+            if (sscanf_s(line, " filter_enhanced = %d", &enhanced) == 1 && (enhanced == 0 || enhanced == 1))
                 app->ShadowFilterEnhanced() = enhanced == 1;
         }
         fclose(file);
@@ -220,13 +225,14 @@ void SaveShadowResolutionPreference(MMDApp* app) {
 }
 
 int ShadowSliderPosition(MMDApp* app) {
-    return int(std::lround(10000.0 - double(app->ShadowDistance()) * 100000.0));
+    return ui::ShadowDistanceTick(app->ShadowDistance());
 }
 void SetShadowSliderPosition(MMDApp* app, int position) {
     const float range = float((10000.0 - (std::clamp)(position, 0, 9999)) / 100000.0);
     if (app->ShadowDistance() != range) {
         app->ShadowDistance() = range;
         app->SceneModified() = 1;
+        shadow_filter::Invalidate(app);
     }
 }
 
@@ -238,10 +244,11 @@ std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp* app, const float frame[16]
     std::vector<NativeShadowBounds> objects;
     std::vector<std::pair<unsigned char*,NativeShadowBounds>> modelBounds;
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        auto* model = native_mesh::RenderModel(app->ModelSlot(slot));
+        auto* source = app->ModelSlot(slot);
+        auto* model = native_mesh::RenderModel(source);
         if (!model || app->ModelNonDisplayMode()) continue;
         const auto& record = *mdl::Mdl(model);
-        if (!record.loadComplete || !record.indexCount) continue;
+        if (!display_preview::Visible(*mdl::Mdl(source)) || !record.indexCount) continue;
         const UINT stride = 32 + 16 * (std::min)(4u, UINT(record.pmxAdditionalUvCount));
         NativeShadowBounds bounds;
         IncludeMeshBounds(static_cast<IDirect3DVertexBuffer9*>(record.vertexBuffer), stride,
@@ -302,7 +309,7 @@ std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp* app, const float frame[16]
     }
     Matrix worldClip{};
     api.multiply(&worldClip,&worldView,&cameraProjection);
-    lightProjection=FitVisibleShadowObjects(lightProjection,objects,&worldClip.m[0][0]);
+    const bool dynamic=app->AdaptiveShadowResolution();
     Matrix inverseShadow{},toNative{};
     for(int axis=0;axis<4;++axis)toNative.m[axis][axis]=1;
     if(api.inverse(&inverseShadow,nullptr,reinterpret_cast<const Matrix*>(lightProjection.data())))
@@ -313,10 +320,14 @@ std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp* app, const float frame[16]
     D3DCAPS9 caps{};
     if(!device || FAILED(device->GetDeviceCaps(&caps)))return lightProjection;
     const unsigned hardwareLimit=(std::min)(caps.MaxTextureWidth,caps.MaxTextureHeight);
-    const unsigned maximum=(std::min)({8192u,hardwareLimit,app->ShadowResolutionLimit()*2u});
     const unsigned referenceSize=app->ShadowResolutionLimit(); // original 2048 / 4096 map
+    const unsigned maximum=(std::min)({8192u,hardwareLimit,dynamic?referenceSize*2u:referenceSize});
     const float density=NativeShadowSamplingDensity(app->LightDirection(),app->ShadowDistance(),
         app->ShadowMode(),referenceSize);
+    // Preserve the fixed grid exactly while the whole scene fits. Refit XY
+    // only when the device cap would otherwise reduce the requested density.
+    if(dynamic && (maximum-1.f)*MinimumShadowScale(lightProjection,scene)*.5f<density)
+        lightProjection=FitVisibleShadowObjects(lightProjection,objects,&worldClip.m[0][0]);
     const float finestDensity=NativeShadowSamplingDensity(app->LightDirection(),.1f,
         app->ShadowMode(),referenceSize);
     // Neither object bounds nor the selected slider/mode change the depth
@@ -338,7 +349,6 @@ std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp* app, const float frame[16]
     // that picture a third screen-sampled layer instead of dropping straight
     // from the middle map to the far budget. Geometry is independent of object
     // size, slider and mode; fixed precision keeps its original bridge.
-    const bool dynamic=app->AdaptiveShadowResolution();
     const auto bridgeRegion=dynamic?CameraNearShadowRegion(&inverseView.m[0][0],&inverseProjection.m[0][0],
         nearRadius*24.f):coverageBudgetRegion;
     const auto blendStart=[](const CameraShadowRegion& region,float fraction) {
@@ -420,7 +430,7 @@ std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp* app, const float frame[16]
         if(!region.valid)return;
         auto projection=CameraDetailShadowProjection(region,app->LightDirection(),lightProjection,0);
         const float width=2.f/MinimumShadowScale(projection,scene);
-        const float layerDensity=ShadowLayerDensity(density,finestDensity,projectedPixels,demandDepth,
+        const float layerDensity=ShadowLayerDensity(density,finestDensity,projectedPixels*(referenceSize/2048.f),demandDepth,
             orthographicCamera,dynamic,layer!=2 || dynamic,(maximum-1.f)/width);
         const unsigned layerSize=ShadowTextureSizeForDensity(width,layerDensity,maximum);
         float nearDepth=region.nearDepth,farDepth=region.farDepth;

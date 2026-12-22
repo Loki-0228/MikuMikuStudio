@@ -22,6 +22,11 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/native_media.hpp"
+#include "bg_overlay.hpp"
+#include <atomic>
+#include "mikumikustudio/ui_translation.hpp"
+#include "mikumikustudio/ui_message.hpp"
+#include "../media/media_diagnostic_text.hpp"
 #include <Windows.h>
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/background_identity.hpp"
@@ -47,6 +52,8 @@ namespace {
 // both quad builders (x87 divide runs in double precision, result stored
 // as float - reproduced by keeping the arithmetic in double).
 constexpr double kOverlayScale = 1.2000000476837158;
+constexpr GUID kAviSurfaceRevision =
+    {0xf2cb88cf, 0x8e63, 0x4882, {0x81, 0x0d, 0x53, 0xf1, 0x97, 0xb6, 0x1a, 0x8d}};
 constexpr GUID kVideoUploadRevision =
     {0x36f9a7c2, 0x8ef1, 0x41e8, {0xa3, 0x91, 0x2f, 0xc8, 0x5e, 0x8d, 0x10, 0x44}};
 
@@ -80,27 +87,17 @@ HWND OverlayHwnd(MMDApp* app) {
 // One complete XYZRHW/DIFFUSE/TEX1 vertex for each triangle-list corner.
 // In particular, every reciprocalW must be initialized: a missing value
 // changes perspective-correct UV interpolation across the entire triangle.
-struct BackgroundVertex {
-    float x, y, z, reciprocalW;
-    D3DCOLOR color;
-    float u, v;
-};
-static_assert(sizeof(BackgroundVertex) == 28);
-constexpr UINT kBackgroundVertexBytes = 6 * sizeof(BackgroundVertex);
-
-void WriteOverlayQuad(void* locked, double left, double top, double right,
-                      double bottom) {
+BackgroundQuad OverlayQuad(double left, double top, double right, double bottom) {
     const float l = static_cast<float>(left), t = static_cast<float>(top);
     const float r = static_cast<float>(right), b = static_cast<float>(bottom);
-    const BackgroundVertex vertices[] = {
+    return {{
         {r, t, 0.f, 1.f, 0xFFFFFFFF, 1.f, 0.f},
         {r, b, 0.f, 1.f, 0xFFFFFFFF, 1.f, 1.f},
         {l, t, 0.f, 1.f, 0xFFFFFFFF, 0.f, 0.f},
         {l, t, 0.f, 1.f, 0xFFFFFFFF, 0.f, 0.f},
         {r, b, 0.f, 1.f, 0xFFFFFFFF, 1.f, 1.f},
         {l, b, 0.f, 1.f, 0xFFFFFFFF, 0.f, 1.f},
-    };
-    std::memcpy(locked, vertices, sizeof vertices);
+    }};
 }
 
 // Shared geometry tail of 0x4168D0 (fields 9E414/418/41C/420/424) and
@@ -179,16 +176,14 @@ void ComputeOverlayRect(MMDApp* app, const OverlayPlacement& placement,
         hv * zoomV * ratio * syF / k + top + 1.0;
 }
 
-bool RefreshOverlayVertexBuffer(MMDApp* app, IDirect3DVertexBuffer9* vb,
-                                const OverlayPlacement& placement) {
+bool RefreshOverlayVertexBuffer(MMDApp* app, IDirect3DVertexBuffer9* vb, bool video) {
     // Port-side guard: the 168-byte overlay vertex buffers are created by the
     // D3D init chain; the original walks them unconditionally.
     if (app == nullptr || vb == nullptr || app->Renderer() == nullptr)
         return false;
-    double left, top, right, bottom;
-    ComputeOverlayRect(app, placement, &left, &top, &right, &bottom);
+    const auto quad = MakeBackgroundQuad(*app, video);
     void* locked = nullptr;
-    if (FAILED(vb->Lock(0, kBackgroundVertexBytes, &locked, 0)))  // 0x416CE9
+    if (FAILED(vb->Lock(0, sizeof(quad), &locked, 0)))  // 0x416CE9
         return false;
     if (locked == nullptr) {
         // A successful Lock still needs its paired Unlock, even if a faulty
@@ -196,11 +191,27 @@ bool RefreshOverlayVertexBuffer(MMDApp* app, IDirect3DVertexBuffer9* vb,
         vb->Unlock();
         return false;
     }
-    WriteOverlayQuad(locked, left, top, right, bottom);
+    std::memcpy(locked, quad.data(), sizeof(quad));
     return SUCCEEDED(vb->Unlock());                              // 0x417123
 }
 
 }  // namespace
+
+BackgroundQuad MakeBackgroundQuad(MMDApp& app, bool video) {
+    const auto placement = video
+        ? OverlayPlacement{app.AviOffsetX(), app.AviOffsetY(), app.AviScale(), app.AviFrameWidth(), app.AviFrameHeight()}
+        : OverlayPlacement{app.PictureOffsetX(), app.PictureOffsetY(), app.PictureScale(), app.PictureWidth(), app.PictureHeight()};
+    double left, top, right, bottom;
+    ComputeOverlayRect(&app, placement, &left, &top, &right, &bottom);
+    return OverlayQuad(left, top, right, bottom);
+}
+
+std::uint64_t AviSurfaceRevision(IDirect3DSurface9* surface) noexcept {
+    std::uint64_t revision = 0;
+    DWORD bytes = sizeof(revision);
+    return surface && SUCCEEDED(surface->GetPrivateData(kAviSurfaceRevision, &revision, &bytes)) &&
+        bytes == sizeof(revision) ? revision : 0;
+}
 
 // VA 0x004168D0 - AVI background frame -> texture + overlay quad.
 void AviBgOverlayRefresh(MMDApp* app) {
@@ -229,7 +240,7 @@ void AviBgOverlayRefresh(MMDApp* app) {
             plugins::background_identity::Mutation mediaMutation(app, false, true);
 #endif
             ReleaseAviBackgroundHandles(app);
-            MessageBoxA(OverlayHwnd(app),                         // 0x416988
+            LegacyUiMessageBoxA(OverlayHwnd(app),                         // 0x416988
                         app->EnglishUI() != 0
                             ? "cannot make AVIdispTxtr"
                             : "\x41\x56\x49\x95\x5C\x8E\xA6\x97\x70\x83\x65"
@@ -252,7 +263,7 @@ void AviBgOverlayRefresh(MMDApp* app) {
             plugins::background_identity::Mutation mediaMutation(app, false, true);
 #endif
             ReleaseAviBackgroundHandles(app);
-            MessageBoxA(OverlayHwnd(app),                         // 0x416A78
+            LegacyUiMessageBoxA(OverlayHwnd(app),                         // 0x416A78
                         app->EnglishUI() != 0
                             ? "Cannot make Surface for AVI file"
                             : "\x41\x56\x49\x97\x70\x83\x54\x81\x5B\x83\x74"
@@ -324,9 +335,11 @@ void AviBgOverlayRefresh(MMDApp* app) {
         plugins::background_identity::Mutation mediaMutation(app, false, true);
 #endif
         ReleaseAviBackgroundHandles(app);
-        if (!decodeError.empty())
-            MessageBoxW(OverlayHwnd(app), decodeError.c_str(), L"Video playback", MB_OK | MB_ICONERROR);
-        else MessageBoxA(OverlayHwnd(app),                        // 0x416BD8
+        if (!decodeError.empty()) {
+            const auto message = media_diagnostic::Text(app->EnglishUI(), decodeError);
+            ShowUiMessageBox(app, OverlayHwnd(app), message.c_str(),
+                UiText3(app, L"動画再生", L"Video playback", L"视频播放"), MB_OK | MB_ICONERROR);
+        } else LegacyUiMessageBoxA(OverlayHwnd(app),                        // 0x416BD8
                     app->EnglishUI() != 0
                         ? "Cannot open AVI file"
                         : "\x41\x56\x49\x83\x74\x83\x40\x83\x43\x83\x8B\x82"
@@ -387,6 +400,14 @@ void AviBgOverlayRefresh(MMDApp* app) {
             0, 0, -1, -1, 0);
         surface->ReleaseDC(hdc);
         if (!drawn) return;
+#if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
+        // A paused AVI can be drawn for many editor frames. Publish only
+        // completed conversions and never reuse an address as an identity.
+        static std::atomic<std::uint64_t> nextRevision{};
+        const auto stamp = ++nextRevision;
+        if (FAILED(surface->SetPrivateData(kAviSurfaceRevision, &stamp, sizeof(stamp), 0)))
+            surface->FreePrivateData(kAviSurfaceRevision);
+#endif
     }
 
     IDirect3DTexture9* texture = s.AviBackgroundTexture();
@@ -410,11 +431,7 @@ void AviBgOverlayRefresh(MMDApp* app) {
 }
 
 void AviBgPlacementRefresh(MMDApp* app) {
-    auto& s = *app;
-    RefreshOverlayVertexBuffer(
-        app, s.AviOverlayVertices(),
-        {s.AviOffsetX(), s.AviOffsetY(), s.AviScale(),
-         s.AviFrameWidth(), s.AviFrameHeight()});
+    RefreshOverlayVertexBuffer(app, app->AviOverlayVertices(), true);
 }
 
 // VA 0x00417130 - picture background overlay quad refresh.
@@ -424,11 +441,7 @@ void PicBgOverlayRefresh(MMDApp* app) {
 
 bool TryPicBgOverlayRefresh(MMDApp* app) {
     if (!app) return false;
-    auto& s = *app;
-    return RefreshOverlayVertexBuffer(
-        app, s.PictureOverlayVertices(),
-        {s.PictureOffsetX(), s.PictureOffsetY(), s.PictureScale(),
-         s.PictureWidth(), s.PictureHeight()});
+    return RefreshOverlayVertexBuffer(app, app->PictureOverlayVertices(), false);
 }
 
 // (The former Sub4168D0/Sub417130 forwarding twins were removed; every

@@ -7,6 +7,7 @@
 #include "mikumikustudio/deformed_mesh_capture.hpp"
 #include "mikumikustudio/perf_timing.hpp"
 #include "mikumikustudio/antialias.hpp"
+#include "outline_occlusion.hpp"
 #include "mikumikustudio/transparent_sort_cache.hpp"
 // ===========================================================================
 // VA 0x00425D20 / 0x00426CD0 / 0x004277E0 - model and shadow render passes
@@ -31,6 +32,7 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/model_alpha_pass.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/transparent_triangles.hpp"
@@ -45,6 +47,9 @@
 
 #include "mikumikustudio/texture_lookup.hpp"
 #include "mikumikustudio/shared_toon.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/model_toon_path.hpp"
+#endif
 #include "mikumikustudio/draw_order.hpp"
 #include "model_toon.hpp"
 #include "sampler_state_snapshot.hpp"
@@ -58,6 +63,13 @@
 
 namespace mikumikustudio {
 namespace {
+
+bool RenderModelVisible(const mdl::ModelRecord& model) {
+    // A baked mesh uses a proxy record. Resolve its owner only while a draft is drawn.
+    const auto& source = display_preview::drawing
+        ? *static_cast<const mdl::ModelRecord*>(native_mesh::SourceObject(&model)) : model;
+    return display_preview::Visible(source) != 0;
+}
 
 template <typename ResolveModel>
 auto BuildModelDrawOrder(MMDApp* app, ResolveModel resolveModel) {
@@ -314,20 +326,31 @@ void CachedTextureColor(D3DRenderer* sub, const wchar_t* path, float out[4]) {
     }
 }
 
+bool ExternalAlphaPass(MMDApp* app) {
+#if MMD_ORIGINAL_PROFILE
+    return false;
+#else
+    // A native material recorder can replace the host shader on every sorted
+    // run, just like a proxy. Leave its sorting-off coverage policy unchanged.
+    return LegacyMmeLoaded() || (app->AutoTransparentMaterialSortingEnabled() &&
+        plugins::HasDx9MaterialRecorder(app, app->Renderer()->device));
+#endif
+}
+
 #if !MMD_ORIGINAL_PROFILE
-bool CachedTextureUsesAlpha(D3DRenderer* sub, const wchar_t* path) {
+bool CachedTextureUsesAlpha(D3DRenderer* sub, const wchar_t* path, bool external) {
     bool usesAlpha = false;
     if (native_mesh::TextureProperties(path, nullptr, &usesAlpha)) return usesAlpha;
     const auto* entry = FindTextureResource(sub, path);
     if (!entry) return false;
     const auto flags = reinterpret_cast<const unsigned char*>(&entry->tag)[3];
     if ((flags & kTextureAlphaKnown) == 0)
-        return mikumikustudio::LegacyMmeLoaded();
+        return external;
     return (flags & kTextureUsesAlpha) != 0;
 }
 
 bool ModelMaterialUsesAlpha(D3DRenderer* sub, const mdl::ModelRecord& state,
-                            const mdl::ModelMaterialRecord& material) {
+                            const mdl::ModelMaterialRecord& material, bool external) {
     // The additive two-pass mode carries its own transparency handling and is
     // rejected by the sorted paths anyway.
     if (state.postLoadFlag2 != 0)
@@ -337,7 +360,7 @@ bool ModelMaterialUsesAlpha(D3DRenderer* sub, const mdl::ModelRecord& state,
     // Native alpha 0 emits no fragment. Keep the original classification when
     // MME is loaded: a custom FX can replace authored alpha, so moving that draw
     // to the opaque pass could change its visible result.
-    if (!MaterialAlphaVisible(alpha) && !mikumikustudio::LegacyMmeLoaded())
+    if (!MaterialAlphaVisible(alpha) && !external)
         return false;
 #if !MMD_ORIGINAL_PROFILE
     // Additional UV1 is RGBA for the PMX vertex-color flag. Its alpha can
@@ -346,14 +369,14 @@ bool ModelMaterialUsesAlpha(D3DRenderer* sub, const mdl::ModelRecord& state,
         return true;
 #endif
     return alpha < 1.0f ||
-        CachedTextureUsesAlpha(sub, material.texturePath) ||
+        CachedTextureUsesAlpha(sub, material.texturePath, external) ||
         ((state.physicsMode != 2 || material.sphereMode != 0) &&
-            CachedTextureUsesAlpha(sub, material.spherePath));
+            CachedTextureUsesAlpha(sub, material.spherePath, external));
 }
 
 void SortTransparentModelMaterials(D3DRenderer* sub, unsigned char* model,
                                   IDirect3DVertexBuffer9* vertices,
-                                  IDirect3DIndexBuffer9* indices, UINT stride) {
+                                  IDirect3DIndexBuffer9* indices, UINT stride, bool external) {
     MMD_PERF_SCOPE(Sort);
     auto& state = *mdl::Mdl(model);
     if (state.postLoadFlag2 != 0)
@@ -386,7 +409,7 @@ void SortTransparentModelMaterials(D3DRenderer* sub, unsigned char* model,
         if (count > state.indexCount - first)
             break;
         if (count != 0 && material.diffuse[3] > 0.0f &&
-            ModelMaterialUsesAlpha(sub, state, material)) {
+            ModelMaterialUsesAlpha(sub, state, material, external)) {
             // The translucent pass visits opaque models too. Avoid touching
             // their buffers after the opaque draw unless sorting is needed.
             if (!locked) {
@@ -449,7 +472,7 @@ bool RestoreModelIndexOrder(MMDApp* app) {
     MMD_PERF_SCOPE(Sort);
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
         unsigned char* model = native_mesh::RenderModel(app->ModelSlot(slot));
-        if (model == nullptr || mdl::Mdl(model)->loadComplete == 0)
+        if (model == nullptr || !RenderModelVisible(*mdl::Mdl(model)))
             continue;
         auto& state = *mdl::Mdl(model);
         auto* indices = mdl::ResourceAs<IDirect3DIndexBuffer9>(
@@ -550,23 +573,13 @@ void ModelVertexFormat(unsigned char* model, DWORD* fvf, UINT* stride) {
     }
 }
 
+#if MMD_ORIGINAL_PROFILE
 bool ModelToonTablePath(const mdl::ModelRecord& model, int index, wchar_t (&path)[512]) {
-#if !MMD_ORIGINAL_PROFILE
-    // File-table strings are CP932, independent of the Windows ACP. Keep
-    // every fixed source bounded and avoid per-frame string allocations.
-    const auto* name = model.pmdToonFileNames[index];
-    const auto length = strnlen_s(name, sizeof model.pmdToonFileNames[index]);
-    const auto directory = wcsnlen_s(model.modelDirectory, sizeof model.modelDirectory / sizeof(wchar_t));
-    if (!length || directory == sizeof model.modelDirectory / sizeof(wchar_t)) return false;
-    std::memcpy(path, model.modelDirectory, directory * sizeof(wchar_t));
-    return MultiByteToWideChar(932, MB_ERR_INVALID_CHARS, name, static_cast<int>(length),
-        path + directory, static_cast<int>(std::size(path) - directory - 1)) > 0;
-#else
     wchar_t converted[256]{};
     ConvertAnsiToWide(nullptr, model.pmdToonFileNames[index], converted, 0x100);
     return swprintf_s(path, 0x200, L"%s%s", model.modelDirectory, converted) >= 0;
-#endif
 }
+#endif
 } // namespace
 IDirect3DTexture9* ResolveModelToonTexture(MMDApp* app, D3DRenderer* sub,
                                const mdl::ModelRecord& model,
@@ -1127,7 +1140,7 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
                         ModelAlphaPass alphaPass = ModelAlphaPass::Original,
                         const MaterialSelection* selection = nullptr, bool* shadowSucceeded = nullptr) {
     MMD_PERF_SCOPE(Materials);
-    if (model == nullptr || mdl::Mdl(model)->loadComplete == 0)
+    if (model == nullptr || !RenderModelVisible(*mdl::Mdl(model)))
         return;
     mdl::ModelRecord& state = *mdl::Mdl(model);
     D3DRenderer* sub = app->Renderer();
@@ -1180,7 +1193,7 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
         indexOrderDirty = false;
     if (autoSorting && !selection && alphaPass == sortPass && !shadowOnly) {
         indexOrderDirty = true;
-        SortTransparentModelMaterials(sub, model, vertices, indices, stride);
+        SortTransparentModelMaterials(sub, model, vertices, indices, stride, mmeProxy);
     }
 #else
     alphaPass = ModelAlphaPass::Original;
@@ -1207,7 +1220,7 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
 #if !MMD_ORIGINAL_PROFILE
         const bool usesAlpha = !shadowOnly &&
             alphaPass != ModelAlphaPass::Original &&
-            ModelMaterialUsesAlpha(sub, state, record);
+            ModelMaterialUsesAlpha(sub, state, record, mmeProxy);
         const bool solidFirst = !mmeProxy && !shadowOnly &&
             alphaPass == ModelAlphaPass::Opaque && usesAlpha &&
             record.diffuse[3] >= 1.0f && state.postLoadFlag2 == 0 &&
@@ -1280,7 +1293,7 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
 #endif
 #if !MMD_ORIGINAL_PROFILE
             const bool opaqueCoverage=!mmeProxy&&!materialEffect&&!shadowOnly&&
-                state.displayState==0&&record.diffuse[3]>=1.f&&!ModelMaterialUsesAlpha(sub,state,record);
+                state.displayState==0&&record.diffuse[3]>=1.f&&!ModelMaterialUsesAlpha(sub,state,record,false);
             deformed_mesh_capture::MaterialScope exportMaterial(model, i, !shadowOnly && !(selection && selection->probe),opaqueCoverage);
 #endif
             D3DMATERIAL9 d3dMaterial{};
@@ -1294,12 +1307,25 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
             // reference at the point its own state setup ends - the effect pass
             // first, because FxBeginPass installs the pass state block.
             DWORD savedAlphaRef = 1;
+            DWORD alphaRef = solidFirst ? 255 : 0;
+#if !MMD_ORIGINAL_PROFILE
+            if (!solidFirst && !mmeProxy && !shadowOnly && usesAlpha &&
+                app->antialiasing.silhouetteHullEnabled &&
+                outline::IsOverlay(state, record) && !app->WireframeRenderingEnabled() &&
+                (app->PlaybackActive() || app->UsesViewportTool()) &&
+                !(effectPass && app->ModelNonDisplayMode()))
+                alphaRef = outline::kOverlayAlphaRef;
+#endif
+            const auto applyAlphaRef = [&] {
+                if (!alphaRef || FAILED(device->GetRenderState(D3DRS_ALPHAREF, &savedAlphaRef))) {
+                    alphaRef = 0;
+                    return;
+                }
+                device->SetRenderState(D3DRS_ALPHAREF, std::max(alphaRef, savedAlphaRef));
+            };
 
             if (!materialEffect && !shadowOnly) {
-                if (solidFirst) {
-                    device->GetRenderState(D3DRS_ALPHAREF, &savedAlphaRef);
-                    device->SetRenderState(D3DRS_ALPHAREF, 255);
-                }
+                applyAlphaRef();
                 // Fixed-function model pass, transcribed from sub_4912F0.
                 // Blend-state prefix (0x491470..0x49149A) runs for every
                 // material; texture cascade and toon setup follow
@@ -1362,7 +1388,7 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
                     issueDraw();
                 }
                 ResetSphereStageAfterDraw(device, material);
-                if (solidFirst)
+                if (alphaRef)
                     device->SetRenderState(D3DRS_ALPHAREF, savedAlphaRef);
             } else {
                 if (shadowOnly) {
@@ -1406,10 +1432,7 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
                     // Raise the reference after the pass installed its state
                     // block, so the built-in effect path drops the soft edge
                     // from its opaque-coverage draw exactly like the fixed one.
-                    if (solidFirst) {
-                        device->GetRenderState(D3DRS_ALPHAREF, &savedAlphaRef);
-                        device->SetRenderState(D3DRS_ALPHAREF, 255);
-                    }
+                    applyAlphaRef();
                 }
                 const HRESULT fvfResult=device->SetFVF(fvf);
                 const HRESULT streamResult=device->SetStreamSource(0, vertices, 0, stride);
@@ -1434,7 +1457,7 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
                 if (selection && selection->peel && !selection->probe) selection->peel->EndMaterial();
 #endif
                 if (materialEffect && effect != nullptr) {
-                    if (solidFirst)
+                    if (alphaRef)
                         device->SetRenderState(D3DRS_ALPHAREF, savedAlphaRef);
                     const HRESULT ended=FxEndPass(effect);
                     if(shadowSucceeded&&FAILED(ended))*shadowSucceeded=false;
@@ -1616,7 +1639,7 @@ struct AlphaStageTimer {
 };
 
 bool RenderNativeOrderedAlpha(MMDApp* app, bool effectFrame) {
-    if (mikumikustudio::LegacyMmeLoaded() || app->WireframeRenderingEnabled() != 0 ||
+    if (app->WireframeRenderingEnabled() != 0 ||
         (effectFrame && app->ModelNonDisplayMode() != 0)) return false;
     auto* sub = app->Renderer();
     thread_local std::vector<NativeAlphaDraw> draws;
@@ -1629,7 +1652,7 @@ bool RenderNativeOrderedAlpha(MMDApp* app, bool effectFrame) {
         if (!model) continue;
         const auto& state = *mdl::Mdl(model);
         const auto* materials = mdl::Materials(model);
-        if (!state.loadComplete || !materials) continue;
+        if (!RenderModelVisible(state) || !materials) continue;
         // Translucent display keeps its original record-order pass
         // (x64 0x1400B6D70); the ordered paths must not collect these
         // materials, or the model would be drawn a second time.
@@ -1639,7 +1662,7 @@ bool RenderNativeOrderedAlpha(MMDApp* app, bool effectFrame) {
             const auto& material = materials[i];
             const UINT count = static_cast<UINT>(material.faceVertexCount);
             if (first > state.indexCount || count > state.indexCount - first) return false;
-            if (count && ModelMaterialUsesAlpha(sub, state, material)) {
+            if (count && ModelMaterialUsesAlpha(sub, state, material, false)) {
                 const bool candidate = count % 3 == 0 && count / 3 <= kAlphaOrderMaterialTriangles &&
                     std::isfinite(material.diffuse[3]) && material.diffuse[3] > 0.0f &&
                     state.postLoadFlag2 == 0;
@@ -1825,13 +1848,6 @@ struct AlphaClipVertex {
     float data[24]{};
 };
 
-bool UseOriginalAlphaVertices(MMDApp* app) {
-    // Bucket tiers need a complete, projection-independent set of source faces.
-    // The GPU clips them without changing their depth range or vertex IDs.
-    return app->TransparentMaterialSortPrecision()!=TransparentSortPrecision::Maximum ||
-        mikumikustudio::LegacyMmeModule()!=nullptr;
-}
-
 double AlphaClipDistance(const AlphaClipVertex& v, int plane) {
     switch (plane) {
     case 0: return v.clip[3] + v.clip[0];
@@ -1911,7 +1927,7 @@ struct AlphaPlan {
     std::vector<unsigned char> key;
     TransparentSortPrecision precision=TransparentSortPrecision::Off;
     transparent_geometry::Statistics stats;
-    bool sortedValid=false,batchNative=false,crossObjects=false;
+    bool sortedValid=false,batchNative=false,crossObjects=false,retainOutside=false;
     DWORD width=0,height=0;
     AlphaGpu gpu;
     struct Run {UINT draw,first,count;};
@@ -1936,7 +1952,7 @@ template<class T> void AlphaKey(std::vector<unsigned char>& key,const T& value) 
 }
 // Exact CPU and GPU source bytes are checked even with MME. A pose revision
 // alone would miss effect-side writes to the host's original vertex buffer.
-bool AlphaSourceKey(MMDApp* app,const std::vector<NativeAlphaDraw>& draws,
+bool AlphaSourceKey(MMDApp* app,const std::vector<NativeAlphaDraw>& draws,bool originalVertices,
                     std::vector<unsigned char>& key,std::vector<AlphaSource>& sources) {
     auto* device=app->Renderer()->device;
     Matrix world{},view{},projection{};
@@ -1945,7 +1961,7 @@ bool AlphaSourceKey(MMDApp* app,const std::vector<NativeAlphaDraw>& draws,
        FAILED(device->GetTransform(D3DTS_PROJECTION,reinterpret_cast<D3DMATRIX*>(&projection))))return false;
     AlphaKey(key,world);AlphaKey(key,view);AlphaKey(key,projection);
     AlphaKey(key,app->WorldViewProjection());
-    AlphaKey(key,UseOriginalAlphaVertices(app));
+    AlphaKey(key,originalVertices);
     std::size_t bytes=0;
     unsigned char* previous=nullptr;
     for(const auto& draw:draws) {
@@ -1993,11 +2009,11 @@ bool SameAlphaSources(std::vector<AlphaSource>& now,const std::vector<AlphaSourc
 }
 
 bool CollectAlphaGeometry(MMDApp* app, const std::vector<NativeAlphaDraw>& draws,
+                          bool preserveVertexIdentity,
                           std::vector<transparent_geometry::Triangle>& triangles,
                           std::vector<AlphaSource>* snapshots=nullptr,
                           AlphaPlan* previous=nullptr) {
     auto* device = app->Renderer()->device;
-    const bool preserveVertexIdentity=UseOriginalAlphaVertices(app);
     Matrix world{}, view{}, projection{}, worldView{}, fixedTransform{};
     if (FAILED(device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&world))) ||
         FAILED(device->GetTransform(D3DTS_VIEW, reinterpret_cast<D3DMATRIX*>(&view))) ||
@@ -2251,9 +2267,8 @@ bool RenderPeelingAlpha(MMDApp* app,const std::vector<NativeAlphaDraw>& draws,
     return committed;
 }
 
-bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame) {
+bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame, bool mmeProxy) {
     if (app->WireframeRenderingEnabled() || (effectFrame && app->ModelNonDisplayMode())) return false;
-    const bool mmeProxy = mikumikustudio::LegacyMmeLoaded();
     std::vector<NativeAlphaDraw> draws;
     auto* sub = app->Renderer();
     // Additive materials retain their authored placement. The regular alpha
@@ -2265,7 +2280,7 @@ bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame) {
         if (!model) continue;
         const auto& state = *mdl::Mdl(model);
         const auto* materials = mdl::Materials(model);
-        if (!state.loadComplete || !materials) continue;
+        if (!RenderModelVisible(state) || !materials) continue;
         // Translucent display keeps its original record-order pass
         // (x64 0x1400B6D70); the ordered paths must not collect these
         // materials, or the model would be drawn a second time.
@@ -2275,7 +2290,7 @@ bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame) {
             const auto& material = materials[i];
             const UINT count = UINT(material.faceVertexCount);
             if (count % 3 || first > state.indexCount || count > state.indexCount - first) return false;
-            if (count && ModelMaterialUsesAlpha(sub, state, material)) {
+            if (count && ModelMaterialUsesAlpha(sub, state, material, mmeProxy)) {
                 if (state.postLoadFlag2 || !std::isfinite(material.diffuse[3])) return false;
                 draws.push_back({model, {i, first}, effectFrame && state.toonFlag != 0, true});
             }
@@ -2293,7 +2308,11 @@ bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame) {
     thread_local std::vector<transparent_geometry::Triangle> input;
     std::vector<unsigned char> key;
     std::vector<AlphaSource> sources;
-    const bool snapshot=enabled && AlphaSourceKey(app,draws,key,sources);
+    // A recorder can consume original vertex IDs and override the peel shaders.
+    // Keep its original VB and sort whole faces, including in Maximum.
+    const auto precision = app->TransparentMaterialSortPrecision();
+    const bool originalVertices = mmeProxy || precision != TransparentSortPrecision::Maximum;
+    const bool snapshot=enabled && AlphaSourceKey(app,draws,originalVertices,key,sources);
     const bool comparable=snapshot && key==cache.key && sources.size()==cache.snapshots.size();
     const bool sameSource=comparable && SameAlphaSources(sources,cache.snapshots);
     if(snapshot && !comparable)alphaCacheStats.objectMisses+=sources.size();
@@ -2301,7 +2320,7 @@ bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame) {
     else {
         ++alphaCacheStats.sourceMisses;
         input.clear();
-        if(!CollectAlphaGeometry(app,draws,input,snapshot ? &sources : nullptr,comparable ? &cache : nullptr))return false;
+        if(!CollectAlphaGeometry(app,draws,originalVertices,input,snapshot ? &sources : nullptr,comparable ? &cache : nullptr))return false;
         const bool same=input.size()==cache.source.size() &&
             (input.empty() || !std::memcmp(input.data(),cache.source.data(),input.size()*sizeof(input[0])));
         if(!same){cache.source.swap(input);cache.sortedValid=false;cache.gpu.valid=false;}
@@ -2312,7 +2331,6 @@ bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame) {
             alphaCacheStats.sourceBytes+=source.vertices.size()+source.sourceIndices.size();
     }
     const bool crossObjects=app->TransparentSortCrossObjects();
-    const bool originalVertices=UseOriginalAlphaVertices(app);
     const bool oneObject=cache.source.empty() || cache.source.front().object==cache.source.back().object;
     if (effectFrame && !originalVertices && (crossObjects || oneObject) &&
         RenderPeelingAlpha(app, draws, cache.source, mmeProxy)) return true;
@@ -2320,18 +2338,16 @@ bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame) {
     // Unknown MME shaders can move vertices or have effects outside a source
     // triangle. Native passes alone have the screen-coverage contract needed
     // to move disjoint triangles without changing their output.
-    const auto precision = app->TransparentMaterialSortPrecision();
     const bool batchNative = precision==TransparentSortPrecision::Maximum && crossObjects &&
         !mmeProxy &&
         SUCCEEDED(sub->device->GetViewport(&batchViewport));
     const bool same = cache.sortedValid && precision == cache.precision && crossObjects == cache.crossObjects && batchNative == cache.batchNative &&
-        batchViewport.Width == cache.width && batchViewport.Height == cache.height;
+        cache.retainOutside == mmeProxy && batchViewport.Width == cache.width && batchViewport.Height == cache.height;
     if (!same) {
         ++alphaCacheStats.planMisses;
         // Unknown MME shaders may depend on original vertex IDs. Highest uses
         // whole-face depth ordering there instead of inventing split vertices.
-        cache.sorted = transparent_geometry::Order(cache.source, precision, cache.stats, crossObjects, !originalVertices,
-            mikumikustudio::LegacyMmeModule()!=nullptr);
+        cache.sorted = transparent_geometry::Order(cache.source, precision, cache.stats, crossObjects, !originalVertices, mmeProxy);
         if (batchNative)
             transparent_geometry::BatchDraws(cache.sorted, batchViewport.Width, batchViewport.Height);
         cache.sortedValid=true;cache.gpu.valid=false;
@@ -2344,6 +2360,7 @@ bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame) {
         }
         cache.precision = precision;
         cache.crossObjects = crossObjects;
+        cache.retainOutside = mmeProxy;
         cache.batchNative = batchNative;
         cache.width = batchViewport.Width;
         cache.height = batchViewport.Height;
@@ -2398,10 +2415,10 @@ bool RenderSplitOrderedAlphaImpl(MMDApp* app, bool effectFrame) {
     return true;
 }
 
-bool RenderSplitOrderedAlpha(MMDApp* app, bool effectFrame) {
+bool RenderSplitOrderedAlpha(MMDApp* app, bool effectFrame, bool mmeProxy) {
     // Planning and all uploads finish before the first draw; allocation failure
     // can therefore fall back without compositing the same surface twice.
-    try { return RenderSplitOrderedAlphaImpl(app, effectFrame); }
+    try { return RenderSplitOrderedAlphaImpl(app, effectFrame, mmeProxy); }
     catch (const std::bad_alloc&) {
         runtime_log::Write("alpha-bsp allocation failed; retaining previous draw path");
         return false;
@@ -2414,7 +2431,7 @@ void DrawModelEdgeGeometry(MMDApp* app, unsigned char* model,
     D3DRenderer* sub = app->Renderer();
     auto* device = sub->device;
     void* effect = sub->effect;
-    if (model == nullptr || mdl::Mdl(model)->loadComplete == 0 ||
+    if (model == nullptr || !RenderModelVisible(*mdl::Mdl(model)) ||
         mdl::Mdl(model)->displayState != 0)
         return;
     mdl::ModelRecord& state = *mdl::Mdl(model);
@@ -2782,7 +2799,7 @@ void RenderModelsFixed(MMDApp* app, bool drawBackground) {    // 0x425D20
     const bool materialCapture = BeginMaterialStateCapture();
     const auto orderedModels = BuildModelDrawOrder(
         app, [](unsigned char* object) { return native_mesh::RenderModel(object); });
-    const bool mmeProxy = !MMD_ORIGINAL_PROFILE && mikumikustudio::LegacyMmeLoaded();
+    const bool mmeProxy = ExternalAlphaPass(app);
     const bool authoredOrder = MMD_ORIGINAL_PROFILE ||
         (mmeProxy && !app->AutoTransparentMaterialSortingEnabled());
     // x64 twin sub_7FF7CB4BFB20+0x4C0710..0x4C077A: order and slot both run
@@ -2792,11 +2809,11 @@ void RenderModelsFixed(MMDApp* app, bool drawBackground) {    // 0x425D20
 #if !MMD_ORIGINAL_PROFILE
         if (alphaPass == ModelAlphaPass::Translucent &&
             app->AutoTransparentMaterialSortingEnabled()) {
-            if (RenderSplitOrderedAlpha(app, false)) continue;
+            if (RenderSplitOrderedAlpha(app, false, mmeProxy)) continue;
             // The legacy global orderer ignores the per-object scope, so only
             // the native Maximum path may fall back to it, and only when the
             // user enabled cross-object ordering.
-            if (app->TransparentMaterialSortPrecision() == TransparentSortPrecision::Maximum &&
+            if (!mmeProxy && app->TransparentMaterialSortPrecision() == TransparentSortPrecision::Maximum &&
                 app->TransparentSortCrossObjects() &&
                 RenderNativeOrderedAlpha(app, false)) continue;
         }
@@ -2971,7 +2988,7 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16], bool drawBackg
     runtime_log::SetPhase("fx: model draw walk");
     const auto orderedModels = BuildModelDrawOrder(
         app, [](unsigned char* object) { return native_mesh::RenderModel(object); });
-    const bool mmeProxy = !MMD_ORIGINAL_PROFILE && mikumikustudio::LegacyMmeLoaded();
+    const bool mmeProxy = ExternalAlphaPass(app);
     const bool authoredOrder = MMD_ORIGINAL_PROFILE ||
         (mmeProxy && !app->AutoTransparentMaterialSortingEnabled());
     for (auto alphaPass : {ModelAlphaPass::Opaque, ModelAlphaPass::Translucent}) {
@@ -2979,10 +2996,10 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16], bool drawBackg
 #if !MMD_ORIGINAL_PROFILE
         if (alphaPass == ModelAlphaPass::Translucent &&
             app->AutoTransparentMaterialSortingEnabled()) {
-            if (RenderSplitOrderedAlpha(app, true)) continue;
+            if (RenderSplitOrderedAlpha(app, true, mmeProxy)) continue;
             // See RenderModelsFixed: the fallback orderer needs Maximum plus
             // the explicit cross-object scope.
-            if (app->TransparentMaterialSortPrecision() == TransparentSortPrecision::Maximum &&
+            if (!mmeProxy && app->TransparentMaterialSortPrecision() == TransparentSortPrecision::Maximum &&
                 app->TransparentSortCrossObjects() &&
                 RenderNativeOrderedAlpha(app, true)) continue;
         }

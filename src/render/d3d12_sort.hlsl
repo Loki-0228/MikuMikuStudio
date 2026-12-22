@@ -7,7 +7,7 @@ RWStructuredBuffer<uint2> keys:register(u0);
 RWStructuredBuffer<uint> sortedIndices:register(u1);
 cbuffer Sort:register(b0) {
     uint firstIndex,triangleCount,paddedCount,mode;
-    uint k,j,reserved0,reserved1;
+    uint k,j,depthBase,reserved1;
     float4 depthTransform;
 };
 bool before(uint2 a,uint2 b) {
@@ -37,6 +37,8 @@ void main(uint3 tid:SV_DispatchThreadID) {
     }
     if(i<triangleCount) {
         uint original=keys[i].y;
+        // Preserve the sorted depth stream beyond the reusable sort scratch.
+        if(depthBase) keys[depthBase+i]=keys[i];
         [unroll]for(uint n=0;n<3;++n)sortedIndices[firstIndex+3*i+n]=sourceIndices[firstIndex+3*original+n];
     }
 }

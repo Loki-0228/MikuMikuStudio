@@ -1,19 +1,20 @@
     // All shadow work consumes the same skinned GPU buffer as the visible pass.
     // Each swap-chain slot owns its shadow targets and descriptors until fenced.
     struct ShadowFrame {
-        ComPtr<ID3D12Resource> depth, color, filteredScratch, filteredColor;
-        unsigned size = 0, filteredSize = 0;
+        ComPtr<ID3D12Resource> depth, color;
+        unsigned size = 0;
     };
     // RTV slot 10 belongs to the HUD; each swap-chain slot's ZPlot colour
     // target takes the next one so the two passes cannot overwrite each
     // other's descriptor.
     static constexpr unsigned kShadowRtvStart = 11;
-    std::array<ShadowFrame,3> shadowFrames;
+    std::array<ShadowFrame,3> shadowFrames, viewShadowFrames;
     int lastShadowMode=-1;
+    unsigned lastShadowResolutionLimit=0;
+    float lastShadowDistance=-1.f;
     bool lastAdaptiveShadow=false, lastShadowFilterEnhanced=false;
-    ComPtr<ID3D12RootSignature> shadowRoot,shadowBoundsRoot,shadowFilterRoot;
-    ComPtr<ID3D12PipelineState> shadowBoundsPso,shadowFilterPso;
-    ComPtr<ID3D12DescriptorHeap> shadowFilterHeap;
+    ComPtr<ID3D12RootSignature> shadowRoot,shadowBoundsRoot;
+    ComPtr<ID3D12PipelineState> shadowBoundsPso;
     std::array<ComPtr<ID3D12PipelineState>,2> shadowPso;
     std::array<ScenePipeline, 2> zplotPipelines{};
     ComPtr<ID3DBlob> zplotVertexShader, zplotPixelShader;
@@ -24,8 +25,8 @@
 
 #include "d3d12_native_shadow_coverage.inc"
 
-    void AllocateShadowTargets(unsigned slot, unsigned requested, bool zplot) {
-        auto& shadow = shadowFrames[slot];
+    void AllocateShadowTargets(unsigned slot, unsigned requested, bool zplot, bool auxiliary = false) {
+        auto& shadow = auxiliary ? viewShadowFrames[slot] : shadowFrames[slot];
         if (shadow.size == requested && (!zplot || shadow.color)) return;
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -56,17 +57,12 @@
             Check12(hr, "allocate native shadow targets");
             shadow.depth = std::move(depth);
             shadow.color = std::move(color);
-            if (shadow.size != size) {
-                shadow.filteredScratch.Reset();
-                shadow.filteredColor.Reset();
-                shadow.filteredSize = 0;
-            }
             shadow.size = size;
             D3D12_DEPTH_STENCIL_VIEW_DESC view{};
             view.Format = DXGI_FORMAT_D32_FLOAT;
             view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
             auto dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
-            dsv.ptr += (slot + 3) * Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+            dsv.ptr += (slot + (auxiliary ? 9u : 3u)) * Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
             Device()->CreateDepthStencilView(shadow.depth.Get(), &view, dsv);
             if (zplot) {
                 auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();
@@ -152,17 +148,16 @@
         scene.colorRtv = color.view;
         scene.width = color.width;
         scene.height = color.height;
-        std::copy_n(app.LightDirection(), 3, scene.lightDirection);
+        if (context.objects) context.objects->Describe(scene);
+        else std::copy_n(environment.lightDirection, 3, scene.lightDirection);
         std::memcpy(scene.worldViewProjection, &wvp, sizeof(scene.worldViewProjection));
         std::memcpy(scene.world, world, sizeof(scene.world));
         std::memcpy(scene.view, &view, sizeof(scene.view));
         std::memcpy(scene.projection, &projection, sizeof(scene.projection));
-        scene.objects = viewportObjects.data();
-        scene.objectCount = static_cast<uint32_t>(viewportObjects.size());
         scene.readObject = ReadViewportObject;
         scene.offscreen = &context;
 
-        GeometryBatch batch{Device()};
+        GeometryBatch batch{Device(), anisoPointMipSupported};
         batch.uploadOwner = this;
         batch.uploadFrame = &frame;
         batch.script.colors[0] = color;
@@ -171,9 +166,17 @@
         batch.script.submit = GeometryBatch::SubmitScript;
         std::fill_n(batch.script.clearColor, 4, 1.f);
         batch.script.clearDepth = 1.f;
-        UploadGeometryConstants(frame.offscreenConstants,
-            GeometryConstants(app, wvp, wv, world, &view._11, &projection._11, width, height, true));
-        frame.offscreenConstantsReady = true;
+        // Capture the unjittered transforms before selection. Only plugin draws
+        // and offscreen replays need the full body/edge table.
+        const auto common = GeometryConstants(wvp, wv, world, &view._11, &projection._11, width, height, true);
+        const auto materialConstants = [&](size_t i) {
+            if (!frame.offscreenConstantsReady) {
+                UploadGeometryConstants(frame.offscreenConstants, common);
+                frame.offscreenConstantsReady = true;
+            }
+            return frame.offscreenConstants->GetGPUVirtualAddress() + 2 * i * constantStride;
+        };
+        D3D12_GPU_VIRTUAL_ADDRESS stockConstants = 0;
 
         std::vector<size_t> casters;
         for (size_t i = 0; i < draws.size(); ++i)
@@ -182,123 +185,94 @@
             return std::make_pair(!draws[a].accessory, draws[a].modelSlot) <
                 std::make_pair(!draws[b].accessory, draws[b].modelSlot);
         });
+        // Stock ZPlot writes only projected position and depth. Keep selector
+        // calls in material order and close a run before any plugin draw.
+        size_t first = 0;
+        unsigned count = 0;
+        const auto flush = [&] {
+            if (!count) return;
+            if (!stockConstants) {
+                if (frame.offscreenConstantsReady) {
+                    stockConstants = frame.offscreenConstants->GetGPUVirtualAddress();
+                } else {
+                    // A later plugin draw may populate the table on this same
+                    // command list. Keep the stock projection in its own buffer.
+                    Upload(frame.zplotConstants, &common, sizeof(common));
+                    stockConstants = frame.zplotConstants->GetGPUVirtualAddress();
+                }
+            }
+            // The stock vertex shader reads b0 and the scene buffers set above.
+            // Its pixel shader only writes depth. Rebind b0 after any plugin draw.
+            const auto& start = draws[first];
+            commands->SetGraphicsRootConstantBufferView(1, stockConstants);
+            commands->SetPipelineState(zplotPipelines[start.shadowTwoSided].pso.Get());
+            commands->DrawIndexedInstanced(count, 1, start.first, 0, 0);
+            count = 0;
+        };
         for (const auto i : casters) {
             const auto& draw = draws[i];
             const auto& pipeline = zplotPipelines[draw.shadowTwoSided];
             auto replacement = draw.capturedEffectGeometry ? ComPtr<ID3D12PipelineState>{} :
                 SelectMaterial(app, batch, draw, pipeline.desc, MMS_DX12_GEOMETRY_ZPLOT,
                     MMS_DX12_MATERIAL_SCENE_TARGETS);
-            const auto constants = frame.offscreenConstants->GetGPUVirtualAddress() + 2 * i * constantStride;
+            const bool merge = !batch.ready && !replacement && draw.count % 3 == 0;
+            if (count) {
+                const auto& start = draws[first];
+                if (!merge || start.accessory != draw.accessory || start.modelSlot != draw.modelSlot ||
+                    start.shadowTwoSided != draw.shadowTwoSided || draw.count > UINT_MAX - count ||
+                    std::uint64_t(start.first) + count != draw.first)
+                    flush();
+            }
+            if (merge) {
+                if (!count) first = i;
+                count += draw.count;
+                batch.ClearSelection();
+                continue;
+            }
+            const auto constants = materialConstants(i);
             BindDrawTextures(commands, draw, slot, false);
             DrawMaterialGeometry(frame, slot, commands, draw, batch, constants, std::move(replacement), pipeline.pso.Get());
         }
+        flush();
     }
 
-    void InitializeShadowFilter() {
-        if (shadowFilterPso) return;
-        D3D12_DESCRIPTOR_RANGE srvRange{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 0};
-        D3D12_DESCRIPTOR_RANGE uavRange{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 0};
-        D3D12_ROOT_PARAMETER rp[3]{};
-        rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        rp[0].DescriptorTable = {1, &srvRange};
-        rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        rp[1].DescriptorTable = {1, &uavRange};
-        rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        rp[2].Constants = {2, 0, 8};
-        Root(rp, 3, shadowFilterRoot);
-        auto cs = Compile(kNativeShader, "shadowPrefilterCS", "cs_5_1");
-        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-        desc.pRootSignature = shadowFilterRoot.Get();
-        desc.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
-        Check12(Device()->CreateComputePipelineState(&desc, IID_PPV_ARGS(&shadowFilterPso)), "native shadow prefilter PSO");
-        D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
-        heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        heapDesc.NumDescriptors = 12;
-        heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        Check12(Device()->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&shadowFilterHeap)), "native shadow prefilter heap");
-    }
-
-    ID3D12Resource* PrefilterShadow(Frame& f, unsigned slot, ID3D12Resource* source) {
-        auto& shadow = shadowFrames[slot];
-        const unsigned size = shadow.size;
-        if (!source || size <= 1) return source;
-        InitializeShadowFilter();
-        if (!shadow.filteredColor || shadow.filteredSize != size) {
-            D3D12_HEAP_PROPERTIES heap{};
-            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-            D3D12_RESOURCE_DESC desc{};
-            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            desc.Width = desc.Height = size;
-            desc.DepthOrArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
-            desc.Format = DXGI_FORMAT_R32_FLOAT;
-            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            ComPtr<ID3D12Resource> scratch, filtered;
-            if (FAILED(Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&scratch))) ||
-                FAILED(Device()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-                    shadowRead, nullptr, IID_PPV_ARGS(&filtered)))) {
-                return source;
+    void DrawStockShadow(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPTOR_HANDLE dsv,
+                         unsigned size, const ShadowConstants& c, ID3D12Resource* vertices,
+                         ID3D12Resource* sourceIndices) {
+        commands->OMSetRenderTargets(0,nullptr,FALSE,&dsv);
+        D3D12_VIEWPORT vp{0,0,float(size),float(size),0,1};D3D12_RECT rect{0,0,LONG(size),LONG(size)};
+        commands->RSSetViewports(1,&vp);commands->RSSetScissorRects(1,&rect);
+        commands->SetGraphicsRootSignature(shadowRoot.Get());
+        commands->SetGraphicsRootShaderResourceView(0,vertices->GetGPUVirtualAddress());
+        commands->SetGraphicsRootShaderResourceView(1,shadowFitBounds->GetGPUVirtualAddress());
+        commands->SetGraphicsRoot32BitConstants(2,20,&c,0);
+        D3D12_INDEX_BUFFER_VIEW ib{sourceIndices->GetGPUVirtualAddress(),UINT(indices.size()*4),DXGI_FORMAT_R32_UINT};
+        commands->IASetIndexBuffer(&ib);commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        int activeTwoSided = -1;
+        UINT batchFirst = 0, batchCount = 0;
+        const auto flushShadowBatch = [&] {
+            if (batchCount == 0) return;
+            commands->DrawIndexedInstanced(batchCount, 1, batchFirst, 0, 0);
+            batchCount = 0;
+        };
+        for (const auto& draw : draws) {
+            if (draw.carrierOnly || !draw.castsShadow || !draw.count || draw.materialAmbient[3] <= 0) continue;
+            const int twoSided = draw.shadowTwoSided ? 1 : 0;
+            if (twoSided != activeTwoSided) {
+                flushShadowBatch();
+                commands->SetPipelineState(shadowPso[twoSided].Get());
+                activeTwoSided = twoSided;
+                batchFirst = draw.first;
+                batchCount = draw.count;
+            } else if (batchCount > 0 && draw.first == batchFirst + batchCount) {
+                batchCount += draw.count;
+            } else {
+                flushShadowBatch();
+                batchFirst = draw.first;
+                batchCount = draw.count;
             }
-            shadow.filteredScratch = std::move(scratch);
-            shadow.filteredColor = std::move(filtered);
-            shadow.filteredSize = size;
         }
-        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-        srv.Format = DXGI_FORMAT_R32_FLOAT;
-        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        srv.Texture2D.MipLevels = 1;
-        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
-        uav.Format = DXGI_FORMAT_R32_FLOAT;
-        uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-        const auto cpuBase = shadowFilterHeap->GetCPUDescriptorHandleForHeapStart();
-        const auto gpuBase = shadowFilterHeap->GetGPUDescriptorHandleForHeapStart();
-        const auto cpuAt = [&](unsigned idx) {
-            D3D12_CPU_DESCRIPTOR_HANDLE h = cpuBase;
-            h.ptr += size_t(slot * 4 + idx) * srvStep;
-            return h;
-        };
-        const auto gpuAt = [&](unsigned idx) {
-            D3D12_GPU_DESCRIPTOR_HANDLE h = gpuBase;
-            h.ptr += size_t(slot * 4 + idx) * srvStep;
-            return h;
-        };
-        Device()->CreateShaderResourceView(source, &srv, cpuAt(0));
-        Device()->CreateUnorderedAccessView(shadow.filteredScratch.Get(), nullptr, &uav, cpuAt(1));
-        Device()->CreateShaderResourceView(shadow.filteredScratch.Get(), &srv, cpuAt(2));
-        Device()->CreateUnorderedAccessView(shadow.filteredColor.Get(), nullptr, &uav, cpuAt(3));
-        struct FilterConstants {
-            unsigned width, height;
-            int axisX, axisY;
-            float side, pad0, pad1, pad2;
-        };
-        constexpr float kSideWeight = 0.14195122271793367f;
-        const UINT groups = (size + 7) / 8;
-        ID3D12DescriptorHeap* filterHeaps[]{shadowFilterHeap.Get()};
-        f.list->SetDescriptorHeaps(1, filterHeaps);
-        f.list->SetComputeRootSignature(shadowFilterRoot.Get());
-        f.list->SetPipelineState(shadowFilterPso.Get());
-        FilterConstants horiz{size, size, 1, 0, kSideWeight, 0, 0, 0};
-        f.list->SetComputeRootDescriptorTable(0, gpuAt(0));
-        f.list->SetComputeRootDescriptorTable(1, gpuAt(1));
-        f.list->SetComputeRoot32BitConstants(2, 8, &horiz, 0);
-        f.list->Dispatch(groups, groups, 1);
-        D3D12_RESOURCE_BARRIER mid[]{
-            Barrier(shadow.filteredScratch.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, shadowRead),
-            Barrier(shadow.filteredColor.Get(), shadowRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
-        f.list->ResourceBarrier(2, mid);
-        FilterConstants vert{size, size, 0, 1, kSideWeight, 0, 0, 0};
-        f.list->SetComputeRootDescriptorTable(0, gpuAt(2));
-        f.list->SetComputeRootDescriptorTable(1, gpuAt(3));
-        f.list->SetComputeRoot32BitConstants(2, 8, &vert, 0);
-        f.list->Dispatch(groups, groups, 1);
-        D3D12_RESOURCE_BARRIER end[]{
-            Barrier(shadow.filteredScratch.Get(), shadowRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-            Barrier(shadow.filteredColor.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, shadowRead)};
-        f.list->ResourceBarrier(2, end);
-        ID3D12DescriptorHeap* mainHeaps[]{srvs.Get()};
-        f.list->SetDescriptorHeaps(1, mainHeaps);
-        return shadow.filteredColor.Get();
+        flushShadowBatch();
     }
 
     void PrepareShadow(MMDApp& app, Frame& f, unsigned slot, const gpu::Ticket& ticket, bool enabled,
@@ -341,56 +315,23 @@
                 f.list->ResourceBarrier(1, &colorBarrier);
                 std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
                 f.list->ResourceBarrier(1, &b);
-                ID3D12Resource* published = app.ShadowFilterEnhanced()
-                    ? PrefilterShadow(f, slot, shadow.color.Get())
-                    : shadow.color.Get();
-                Device()->CreateShaderResourceView(published, &srv, handle);
+                // Publish unblurred ZPlot depth so the shader's receiver-plane-
+                // compensated visibility filter does not operate on blurred depth.
+                Device()->CreateShaderResourceView(shadow.color.Get(), &srv, handle);
+                f.sampledShadow = shadow.color.Get();
                 return;
             }
-            f.list->OMSetRenderTargets(0,nullptr,FALSE,&dsv);
-            D3D12_VIEWPORT vp{0,0,float(size),float(size),0,1};D3D12_RECT rect{0,0,LONG(size),LONG(size)};
-            f.list->RSSetViewports(1,&vp);f.list->RSSetScissorRects(1,&rect);
-            f.list->SetGraphicsRootSignature(shadowRoot.Get());
-            f.list->SetGraphicsRootShaderResourceView(0,skin.OutputResource(ticket)->GetGPUVirtualAddress());
-            f.list->SetGraphicsRootShaderResourceView(1,shadowFitBounds->GetGPUVirtualAddress());
-            f.list->SetGraphicsRoot32BitConstants(2,20,&c,0);
-            D3D12_INDEX_BUFFER_VIEW ib{f.indices->GetGPUVirtualAddress(),UINT(indices.size()*4),DXGI_FORMAT_R32_UINT};
-            f.list->IASetIndexBuffer(&ib);f.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            int activeTwoSided = -1;
-            UINT batchFirst = 0, batchCount = 0;
-            const auto flushShadowBatch = [&] {
-                if (batchCount == 0) return;
-                f.list->DrawIndexedInstanced(batchCount, 1, batchFirst, 0, 0);
-                batchCount = 0;
-            };
-            for (const auto& draw : draws) {
-                if (draw.carrierOnly || !draw.castsShadow || !draw.count || draw.materialAmbient[3] <= 0) continue;
-                const int twoSided = draw.shadowTwoSided ? 1 : 0;
-                if (twoSided != activeTwoSided) {
-                    flushShadowBatch();
-                    f.list->SetPipelineState(shadowPso[twoSided].Get());
-                    activeTwoSided = twoSided;
-                    batchFirst = draw.first;
-                    batchCount = draw.count;
-                } else if (batchCount > 0 && draw.first == batchFirst + batchCount) {
-                    batchCount += draw.count;
-                } else {
-                    flushShadowBatch();
-                    batchFirst = draw.first;
-                    batchCount = draw.count;
-                }
-            }
-            flushShadowBatch();
+            DrawStockShadow(f.list.Get(), dsv, size, c, skin.OutputResource(ticket), f.indices.Get());
         }
         std::swap(b.Transition.StateBefore,b.Transition.StateAfter);f.list->ResourceBarrier(1,&b);
-        ID3D12Resource* published = (enabled && app.ShadowFilterEnhanced())
-            ? PrefilterShadow(f, slot, shadow.depth.Get())
-            : shadow.depth.Get();
-        Device()->CreateShaderResourceView(published, &srv, handle);
+        // Publish unblurred shadow depth so the shader's receiver-plane-
+        // compensated visibility filter preserves silhouette and self-shadow edges.
+        Device()->CreateShaderResourceView(shadow.depth.Get(), &srv, handle);
+        if (enabled) f.sampledShadow = shadow.depth.Get();
     }
-    void BindShadow(ID3D12GraphicsCommandList* commands, unsigned slot, bool writing = false) {
+    void BindShadow(ID3D12GraphicsCommandList* commands, unsigned slot, bool writing = false, bool auxiliary = false) {
         auto srv=srvs->GetGPUDescriptorHandleForHeapStart();
-        srv.ptr += uint64_t(writing ? NullShadowSrv : 90000 + slot) * srvStep;
+        srv.ptr += uint64_t(writing ? NullShadowSrv : (auxiliary ? ViewShadowStart : 90000) + slot) * srvStep;
         commands->SetGraphicsRootDescriptorTable(4,srv);
         commands->SetGraphicsRootShaderResourceView(5,shadowFitBounds->GetGPUVirtualAddress());
     }

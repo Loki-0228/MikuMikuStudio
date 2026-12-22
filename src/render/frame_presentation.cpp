@@ -86,7 +86,10 @@ static bool ReadFrameGeometry(MMDApp* app, FrameViewportGeometry& geometry,
     const auto rows = FitViewportToolbarRows(app->FloatingWindow() ? client.bottom : nativePanels.bottomTop,
                                              ui_scale::Percent());
     if (toolbarRows) *toolbarRows = rows;
-    return CalculateFrameViewport(client,app->SidebarWidth(),plugins::ToolbarHeight(app),
+    if (!fullscreen && !app->FloatingWindow() && HasShellViewportOverride(app)) {
+        return ApplyShellViewportOverride(app, client, app->RenderWidth(), app->RenderHeight(), geometry);
+    }
+    return CalculateFrameViewport(client,EffectiveSidebarForViewport(app),plugins::ToolbarHeight(app),
         fullscreen?FrameViewportMode::Fullscreen:app->FloatingWindow()?FrameViewportMode::Floating:FrameViewportMode::Docked,
         app->RenderWidth(),app->RenderHeight(),geometry,plugins::PropertyAreaHeight(app),
         plugins::LeftAreaWidth(app),plugins::RightAreaWidth(app),nativePanels.bottomExtra,rows);

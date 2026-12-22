@@ -1,4 +1,5 @@
 #include "mikumikustudio/physics_scale.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 // ===========================================================================
 // Debug geometry and operation-axis renderer
 //   0x00401400..0x00401D93  primitive helpers
@@ -28,13 +29,18 @@
 #include "mikumikustudio/bone_projection.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/bone_scale_gizmo.hpp"
+#include "mikumikustudio/camera_projection.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "../plugins/native_model_physics.hpp"
 
 #include "mikumikustudio/d3d9_resource_pool.hpp"
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+#include "../app/viewport_gestures.hpp"
+#endif
 
 namespace mikumikustudio {
 #if !MMD_ORIGINAL_PROFILE
@@ -250,8 +256,8 @@ unsigned char* CurrentModel(MMDApp* app) {
     return app->SelectedModel();
 }
 
-Matrix* BoneMatrix(mikumikustudio::mdl::BoneRecord* bone) {
-    return reinterpret_cast<Matrix*>(bone->matInit);
+const Matrix* BoneMatrix(const mdl::BoneRecord* bone) {
+    return reinterpret_cast<const Matrix*>(bone->matInit);
 }
 
 void OrthonormalizeGizmoBasis(Matrix* world) {
@@ -317,7 +323,8 @@ void AttachToBone(MMDApp* app, Matrix* world, int boneIndex) {
     }
 #endif
     unsigned char* model = CurrentModel(app);
-    auto* bones = mikumikustudio::mdl::Bones(model);
+    if (!model) return;
+    const auto* bones = display_preview::Bones(model);
     // The bone index on a rigid-body record comes from the loaded file, and the
     // original code clamped only the lower bound, so an index past the model's own
     // table read beyond it. Both bounds now fall back to the first bone.
@@ -326,8 +333,7 @@ void AttachToBone(MMDApp* app, Matrix* world, int boneIndex) {
         static_cast<int>(mikumikustudio::mdl::Mdl(model)->boneCount);
     if (bones == nullptr || boneCount <= 0)
         return;
-    mikumikustudio::mdl::BoneRecord* bone =
-        &bones[(boneIndex < 0 || boneIndex >= boneCount) ? 0 : boneIndex];
+    const auto* bone = &bones[(boneIndex < 0 || boneIndex >= boneCount) ? 0 : boneIndex];
     Matrix translation;
     api.translation(&translation, bone->position[0], bone->position[1],
                     bone->position[2]);
@@ -378,7 +384,7 @@ bool InitAxisMesh(MMDApp* app) {
     if (!api.Load() || api.loadMeshFromXInMemory(
             data, size, SceneMeshOptions(device, 544), device, nullptr, &materialBuffer, nullptr,
             &materialCount, &mesh) != D3D_OK) {
-        MessageBoxA(nullptr, "failed load axis.x from memory!", "", MB_OK);
+        LegacyUiMessageBoxA(nullptr, "failed load axis.x from memory!", "", MB_OK);
         return false;
     }
 
@@ -1890,6 +1896,12 @@ bool CameraRecordingActive(MMDApp* app) {
     return app->RecordingWindow() != nullptr &&
         (app->FrameStepPlayback() != 0 || app->state.recordPlaybackStartPending != 0);
 }
+void BoneFocus(const mdl::BoneRecord& bone, float focus[3]) {
+    for (int axis = 0; axis < 3; ++axis)
+        focus[axis] = bone.matInit[axis] * bone.position[0] +
+            bone.matInit[4 + axis] * bone.position[1] +
+            bone.matInit[8 + axis] * bone.position[2] + bone.matInit[12 + axis];
+}
 bool CameraTrackView(MMDApp* app) {
     // Video/image-sequence playback samples camera keys even in model mode.
     // A single-image capture and manual stepping keep the editing viewpoint.
@@ -1923,7 +1935,17 @@ FrameFocusSource ResolveFrameFocus(MMDApp* app, int referenceMode,
                     ? model->centerBone : 0)
                 : (model->selectedBone >= 0 ? model->selectedBone : 0);
             if (bone >= 0 && bone < static_cast<int>(model->boneCount)) {
-                ModelViewReferencePoint(app, effectiveReference, focus);
+                if (!display_preview::Active(*model)) {
+                    ModelViewReferencePoint(app, effectiveReference, focus);
+                } else {
+                    // The center reference uses translation only. A selected bone
+                    // follows its transformed bind position, as in ModelViewReferencePoint.
+                    const auto& anchor = display_preview::Bones(*model)[bone];
+                    if (effectiveReference == 1)
+                        std::copy_n(anchor.matInit + 12, 3, focus);
+                    else if (effectiveReference == 2)
+                        BoneFocus(anchor, focus);
+                }
                 return FrameFocusSource::ModelReference;
             }
         }
@@ -1935,16 +1957,7 @@ FrameFocusSource ResolveFrameFocus(MMDApp* app, int referenceMode,
             auto* model = mdl::Mdl(app->ModelSlot(targetModel));
             if (model && model->boneTable && targetBone >= 0 &&
                 targetBone < static_cast<int>(model->boneCount)) {
-                const auto& bone = model->boneTable[targetBone];
-                const float x = bone.position[0];
-                const float y = bone.position[1];
-                const float z = bone.position[2];
-                focus[0] = bone.matInit[0] * x + bone.matInit[4] * y +
-                           bone.matInit[8] * z + bone.matInit[12];
-                focus[1] = bone.matInit[1] * x + bone.matInit[5] * y +
-                           bone.matInit[9] * z + bone.matInit[13];
-                focus[2] = bone.matInit[2] * x + bone.matInit[6] * y +
-                           bone.matInit[10] * z + bone.matInit[14];
+                BoneFocus(display_preview::Bones(*model)[targetBone], focus);
                 return FrameFocusSource::AttachmentBone;
             }
         }
@@ -1970,14 +1983,16 @@ FrameFocusSource ResolveFrameFocus(MMDApp* app, int referenceMode,
 }
 
 void SetupFrameWorldTransform(MMDApp* app) {
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    SetupFrameWorldTransform(app, nullptr);
+}
+
+void SetupFrameWorldTransform(MMDApp* app, const ViewportObservation* observation) {
+#endif
     auto& api = d3dx::Get();
     Matrix translation;
-    Matrix rotationX;
-    Matrix rotationY;
-    Matrix rotationZ;
     Matrix rotation;
-    Matrix attachment;
-    Identity(&attachment);
+    Matrix world;
 
     // The camera panel owns the rendered viewpoint (measured on the reference
     // 9.26 x64 image at startup: cameraPos (0, 10, 0), distance -45, zero
@@ -2007,12 +2022,12 @@ void SetupFrameWorldTransform(MMDApp* app) {
     const bool attachedView = CameraTrackView(app) && app->CameraParentModel() >= 0;
     const int targetModel = attachedView ? app->CameraParentModel() : -1;
     const int targetBone = app->CameraParentBone();
-    mdl::BoneRecord* target = nullptr;
+    const mdl::BoneRecord* target = nullptr;
     if (attachedView && targetModel >= 0 && targetModel < kModelSlotCount) {
         auto* model = mdl::Mdl(app->ModelSlot(targetModel));
         if (model && model->boneTable && targetBone >= 0 &&
             targetBone < static_cast<int>(model->boneCount))
-            target = &model->boneTable[targetBone];
+            target = &display_preview::Bones(*model)[targetBone];
     }
     // The pivot comes from ResolveFrameFocus, the same function read by the
     // reference-mode re-anchor, so a reference switch and the following frame
@@ -2020,31 +2035,41 @@ void SetupFrameWorldTransform(MMDApp* app) {
     // offset; the parent point belongs only to this world translation.
     float focus[3] = {0.0f, 0.0f, 0.0f};
     ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focus);
-    api.translation(&translation, -focus[0], -focus[1], -focus[2]);
+    const bool relativeEye = target != nullptr && app->CameraAttachmentTransformSuppressed() == 0;
+    const float* parent = relativeEye ? target->matInit : nullptr;
 
-    api.rotY(&rotationY, app->CameraYaw());
-    api.rotX(&rotationX, app->CameraPitch());
-    api.multiply(&rotation, &rotationY, &rotationX);
-    api.rotZ(&rotationZ, app->CameraRoll());
-    api.multiply(&rotation, &rotation, &rotationZ);
-
-    if (attachedView) {
-        if (target != nullptr &&
-            app->CameraAttachmentTransformSuppressed() == 0) {
-            // Inverse of the bone's rotation (9.26 x64 RVA 0x27A70).
-            for (int row = 0; row < 3; ++row)
-                for (int column = 0; column < 3; ++column)
-                    attachment.m[row][column] = target->matInit[column * 4 + row];
-            attachment.m[0][3] = 0.0f;
-            attachment.m[1][3] = 0.0f;
-            attachment.m[2][3] = 0.0f;
-            attachment.m[3][0] = 0.0f;
-            attachment.m[3][1] = 0.0f;
-            attachment.m[3][2] = 0.0f;
-            attachment.m[3][3] = 1.0f;
-        }
+    float yaw = app->CameraYaw(), pitch = app->CameraPitch();
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if (observation) {
+        yaw += observation->yaw;
+        pitch += observation->pitch;
     }
-    api.multiply(&rotation, &attachment, &rotation);
+#endif
+    // Preserve the D3DX entry points used by legacy effects. Static imports
+    // are mandatory in the Windows host and need no alternate math path.
+#if defined(MIKUMIKUSTUDIO_D3DX_STATIC_IMPORTS)
+    constexpr bool nativeWorld = true, nativeView = true;
+#else
+    const bool nativeWorld = api.translation && api.rotY && api.rotX && api.rotZ && api.multiply;
+    const bool nativeView = api.lookAtLH != nullptr;
+#endif
+    if (nativeWorld) {
+        Matrix rotationX, rotationY, rotationZ, attachment;
+        api.translation(&translation, -focus[0], -focus[1], -focus[2]);
+        api.rotY(&rotationY, yaw);
+        api.rotX(&rotationX, pitch);
+        api.multiply(&rotation, &rotationY, &rotationX);
+        api.rotZ(&rotationZ, app->CameraRoll());
+        api.multiply(&rotation, &rotation, &rotationZ);
+        camera_projection::AttachmentRotation(parent, attachment.m);
+        api.multiply(&rotation, &attachment, &rotation);
+    } else {
+        float basis[16], transform[16];
+        if (!camera_projection::OrbitWorldLH(focus, yaw, pitch, app->CameraRoll(), parent, basis, transform))
+            return;
+        std::memcpy(&rotation, basis, sizeof(rotation));
+        std::memcpy(&world, transform, sizeof(world));
+    }
     std::memcpy(&app->ViewRotationTransform(), &rotation, sizeof(rotation));
 
     // Scene lighting belongs to the scene, including the free model view.
@@ -2065,8 +2090,7 @@ void SetupFrameWorldTransform(MMDApp* app) {
     D3DRenderer* sub = app->Renderer();
     auto* device = sub->device;
     device->SetLight(0, &app->SceneLight());
-    Matrix world;
-    api.multiply(&world, &translation, &rotation);
+    if (nativeWorld) api.multiply(&world, &translation, &rotation);
     device->SetTransform(D3DTS_WORLD,
                          reinterpret_cast<const D3DMATRIX*>(&world));
 
@@ -2082,12 +2106,21 @@ void SetupFrameWorldTransform(MMDApp* app) {
     // matrix from state.cameraFov every frame makes "drag = next frame shows
     // it" an invariant (defect 5).
     ApplyFrameCameraProjection(app);
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    if (observation && (observation->zoom != 1 || observation->x || observation->y)) {
+        // Change only clip X/Y. Both projection types keep their original
+        // depth mapping and share the gesture's exact screen-space anchor.
+        float projection[16];
+        auto* matrix = reinterpret_cast<D3DMATRIX*>(projection);
+        if (SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, matrix)) &&
+            camera_projection::ApplyObservation(projection, observation->zoom, observation->x, observation->y))
+            device->SetTransform(D3DTS_PROJECTION, matrix);
+    }
+#endif
 
     // 0x46BCAA..0x46BD72: MMD keeps camera translation in the world matrix
     // and still installs this fixed +Z look-at view.  Omitting it leaves the
     // D3D identity view active, moving the horizon and clipping the Y axis.
-    const bool relativeEye = target != nullptr &&
-        app->CameraAttachmentTransformSuppressed() == 0;
     const float eye[3] = {
         relativeEye ? app->CameraPositionX() : app->ViewOffsetX(),
         relativeEye ? app->CameraPositionY() : app->ViewOffsetY(),
@@ -2095,7 +2128,13 @@ void SetupFrameWorldTransform(MMDApp* app) {
     const float at[3] = {eye[0], eye[1], eye[2] + 80.0f};
     const float up[3] = {0.0f, 1.0f, 0.0f};
     Matrix view;
-    api.lookAtLH(&view, eye, at, up);
+    if (nativeView) {
+        api.lookAtLH(&view, eye, at, up);
+    } else {
+        float transform[16];
+        if (!camera_projection::FixedViewLH(eye, transform)) return;
+        std::memcpy(&view, transform, sizeof(view));
+    }
     device->SetTransform(D3DTS_VIEW,
                          reinterpret_cast<const D3DMATRIX*>(&view));
 }

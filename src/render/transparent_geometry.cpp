@@ -11,17 +11,6 @@ namespace mikumikustudio::transparent_geometry {
 namespace {
 struct Plane { double n[3]{}, d = 0; };
 struct Limits { std::size_t extra; unsigned depth; double epsilon; };
-Limits Budget(TransparentSortPrecision precision) {
-    switch (precision) {
-    // Maximum keeps the previous top-tier caps: its extra accuracy comes from
-    // the peeling path, and a device or material without peeling still gets a
-    // bounded tree here.
-    case TransparentSortPrecision::Maximum: return {4000000, 512, 2e-13};
-    // Off (transparent sorting disabled) and any unknown value land here too,
-    // which keeps an unexpected value bounded instead of unbounded.
-    default: return {250000, 128, 1e-11};
-    }
-}
 double Distance(const Plane& p, const Vertex& v) {
     return p.n[0]*v.p[0] + p.n[1]*v.p[1] + p.n[2]*v.p[2] + p.d;
 }
@@ -93,14 +82,18 @@ std::size_t BucketOrder(std::vector<Triangle>& triangles, std::size_t first = 0,
         nearDepth = std::min(nearDepth, depth);
         farDepth = std::max(farDepth, depth);
     }
-    const bool spread = farDepth > nearDepth;
-    const double scale = spread ? double(kBuckets)/(farDepth-nearDepth) : 0;
+    // Halve opposite extremes before subtraction. For tiny spans divide the
+    // offset by the span first so that the reciprocal cannot overflow.
+    const bool halve = nearDepth < 0 && farDepth >= std::numeric_limits<double>::max() + nearDepth;
+    const double origin = halve ? nearDepth * 0.5 : nearDepth;
+    const double span = (halve ? farDepth * 0.5 : farDepth) - origin;
+    const double scale = span >= kBuckets * std::numeric_limits<double>::min() ? double(kBuckets)/span : 0;
     // Bucket 0 holds the farthest depth, bucket kBuckets-1 the nearest.
     const auto bucketOf = [&](const Triangle& t) {
-        if (!spread) return std::size_t{0};
-        // Clamp before the conversion: a degenerate span can leave a NaN or an
-        // infinite step, and converting either to an integer is undefined.
-        const double forward = (BucketDepth(t)-nearDepth)*scale;
+        if (span == 0) return std::size_t{0};
+        const double depth = BucketDepth(t);
+        const double offset = (halve ? depth * 0.5 : depth) - origin;
+        const double forward = scale > 0 ? offset * scale : (offset / span) * kBuckets;
         const std::size_t step = forward > 0 ? std::size_t(std::min(forward, double(kBuckets))) : 0;
         return kBuckets - 1 - std::min(kBuckets - 1, step);
     };
@@ -173,7 +166,7 @@ void EmitPolygon(const std::array<Vertex, 5>& polygon, unsigned count, const Tri
                  std::vector<Triangle>& destination) {
     for (unsigned i = 1; i + 1 < count; ++i) {
         Triangle t{}; t.v[0] = polygon[0]; t.v[1] = polygon[i]; t.v[2] = polygon[i+1];
-        t.draw = original.draw; t.ordinal = original.ordinal; t.object=original.object;
+        t.draw = original.draw; t.ordinal = original.ordinal; t.object = original.object; t.flags = original.flags;
         if (VisibleArea(t)) destination.push_back(t);
     }
 }
@@ -200,6 +193,7 @@ struct Work { std::vector<Triangle> triangles; unsigned depth = 0; bool emit = f
 } // namespace
 
 unsigned FrustumOutsidePlanes(const double clip[4]) noexcept {
+    if (!clip) return 0;
     double scale=1;
     for(int i=0;i<4;++i) {
         if(!std::isfinite(clip[i]))return 0;
@@ -213,61 +207,61 @@ unsigned FrustumOutsidePlanes(const double clip[4]) noexcept {
     return mask;
 }
 
-std::vector<Triangle> Order(const std::vector<Triangle>& input,
-                           TransparentSortPrecision precision, Statistics& stats, bool crossObjects,
-                           bool splitIntersections, bool retainOutside) {
-    stats = {}; stats.inputTriangles = input.size();
-    if (precision == TransparentSortPrecision::Off) {
-        stats.outputTriangles = input.size();return input;
+namespace {
+std::vector<Triangle> OrderImpl(const std::vector<Triangle>& input,
+                               TransparentSortPrecision precision, Statistics& stats, bool crossObjects,
+                               bool splitIntersections, bool retainOutside) {
+    const bool bucketed = precision == TransparentSortPrecision::Low ||
+        precision == TransparentSortPrecision::Standard || precision == TransparentSortPrecision::High;
+    if (!bucketed && precision != TransparentSortPrecision::Maximum) {
+        stats.limited = precision != TransparentSortPrecision::Off;
+        return input;
     }
-    if (!crossObjects && precision == TransparentSortPrecision::Maximum) {
+    if (!crossObjects && precision == TransparentSortPrecision::Maximum && splitIntersections) {
         std::vector<Triangle> output;output.reserve(input.size());
         for(std::size_t first=0;first<input.size();) {
             std::size_t end=first+1;
             while(end<input.size() && input[end].object==input[first].object)++end;
-            Statistics part;
-            auto ordered=Order(std::vector<Triangle>(input.begin()+first,input.begin()+end),precision,part,true,splitIntersections,retainOutside);
+            Statistics part{};
+            auto ordered = OrderImpl(std::vector<Triangle>(input.begin()+first,input.begin()+end),
+                                     precision, part, true, splitIntersections, retainOutside);
             output.insert(output.end(),ordered.begin(),ordered.end());
             stats.splitCount+=part.splitCount;stats.limited|=part.limited;first=end;
         }
-        stats.outputTriangles=output.size();return output;
+        return output;
     }
     std::vector<Triangle> filtered; filtered.reserve(input.size());
-    for (const auto& t : input) {
-        if (!Valid(t)) { stats.limited = true; continue; }
-        if (VisibleArea(t)) filtered.push_back(t);
-    }
-    // Vertex-history MME effects cannot accept generated vertex identities.
-    // Maximum's whole-face fallback stays more precise than High's 256 buckets.
-    if (precision == TransparentSortPrecision::Maximum && !splitIntersections) {
-        for(std::size_t first=0;first<filtered.size();) {
-            std::size_t end=first+1;
-            while(end<filtered.size() && (crossObjects || filtered[end].object==filtered[first].object))++end;
-            Approximate(filtered,first,end);first=end;
+    // An entirely rejected object still separates two runs of the same ID.
+    for (std::size_t i = 0; i < input.size();) {
+        const auto object = input[i].object;
+        const auto first = filtered.size();
+        do {
+            const auto& t = input[i++];
+            if (!Valid(t)) { stats.limited = true; continue; }
+            if (!VisibleArea(t)) continue;
+            if (bucketed && (t.flags & kOutsideFrustum)) ++stats.offscreenTriangles;
+            filtered.push_back(t);
+        } while (i < input.size() && (crossObjects || input[i].object == object));
+        if (first == filtered.size()) continue;
+        if (bucketed) {
+            const auto used = precision == TransparentSortPrecision::Low ?
+                BucketOrder<16>(filtered,first) : precision == TransparentSortPrecision::Standard ?
+                BucketOrder<64>(filtered,first) : BucketOrder<256>(filtered,first);
+            stats.bucketCount = std::max(stats.bucketCount,used);
+        } else if (!splitIntersections) {
+            // Vertex-history MME effects require intact faces and exact depth order.
+            Approximate(filtered,first);
         }
-        stats.outputTriangles = filtered.size(); return filtered;
     }
-    // Bucket tiers keep source order inside a bucket, with no face-count cap.
-    if (precision == TransparentSortPrecision::Low || precision == TransparentSortPrecision::Standard ||
-        precision == TransparentSortPrecision::High) {
-        stats.offscreenTriangles=std::count_if(filtered.begin(),filtered.end(),[](const Triangle& t) {
-            return (t.flags & kOutsideFrustum)!=0;
-        });
-        for(std::size_t first=0;first<filtered.size();) {
-                std::size_t end=first+1;
-                while(end<filtered.size() && (crossObjects || filtered[end].object==filtered[first].object))++end;
-                const auto used=precision==TransparentSortPrecision::Low ?
-                    BucketOrder<16>(filtered,first,end) : precision==TransparentSortPrecision::Standard ?
-                    BucketOrder<64>(filtered,first,end) : BucketOrder<256>(filtered,first,end);
-                stats.bucketCount=std::max(stats.bucketCount,used);
-                first=end;
+    if (bucketed || !splitIntersections) {
+        if (stats.offscreenTriangles && !retainOutside) {
+            filtered.erase(std::remove_if(filtered.begin(),filtered.end(),[](const Triangle& t) {
+                return (t.flags & kOutsideFrustum)!=0;
+            }),filtered.end());
         }
-        if(!retainOutside)filtered.erase(std::remove_if(filtered.begin(),filtered.end(),[](const Triangle& t) {
-            return (t.flags & kOutsideFrustum)!=0;
-        }),filtered.end());
-        stats.outputTriangles = filtered.size(); return filtered;
+        return filtered;
     }
-    const auto limit = Budget(precision);
+    constexpr Limits limit{4000000, 512, 2e-13};
     std::size_t extra = 0;
     std::vector<Triangle> output; output.reserve(filtered.size());
     std::vector<Work> stack;
@@ -319,9 +313,22 @@ std::vector<Triangle> Order(const std::vector<Triangle>& input,
             stack.push_back({std::move(negative), work.depth+1, false});
         }
     }
-    stats.outputTriangles = output.size();
     return output;
 }
+} // namespace
+
+std::vector<Triangle> Order(const std::vector<Triangle>& input,
+                           TransparentSortPrecision precision, Statistics& stats, bool crossObjects,
+                           bool splitIntersections, bool retainOutside) {
+    // Publish only after all allocations, including a pass-through copy, succeed.
+    Statistics completed{};
+    auto output = OrderImpl(input, precision, completed, crossObjects, splitIntersections, retainOutside);
+    completed.inputTriangles = input.size();
+    completed.outputTriangles = output.size();
+    stats = completed;
+    return output;
+}
+
 bool BatchDraws(std::vector<Triangle>& ordered, unsigned width, unsigned height,
                 std::size_t budget) {
     const std::size_t n = ordered.size();

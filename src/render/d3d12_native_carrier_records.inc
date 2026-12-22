@@ -36,7 +36,7 @@
     void CaptureCarrierDrawRecords(MMDApp& app, bool shadowMap) {
         carrierRecords = {};
         const auto shader = UseEffectModelRenderer(&app);
-        const bool projected = GroundProjectionEnabled(app);
+        const bool projected = environment.groundVisible;
         const bool hasCarrier = std::any_of(draws.begin(), draws.end(), [](const Draw& draw) { return draw.carrierOnly; });
         for (size_t i = 0; i < draws.size(); ++i) {
             const auto& draw = draws[i];

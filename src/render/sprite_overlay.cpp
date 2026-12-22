@@ -8,11 +8,14 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <new>
 
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/bone_projection.hpp"
 #include "mikumikustudio/bone_edit_axes.hpp"
 #include "mikumikustudio/bone_scale.hpp"
@@ -138,13 +141,18 @@ bool ProjectBonePoint(const mdl::BoneRecord& bone, BoneOverlayPoint pointKind,
                         screenX, screenY, clipW);
 }
 
-bool BoneOverlayEndpoint(const mdl::BoneRecord* bones, int boneCount,
-                         const mdl::BoneRecord& bone, bool pmx,
-                         int* screenX, int* screenY) {
+namespace {
+struct BoneScreen {
+    int selState, selState2, tailScreenX, tailScreenY;
+};
+
+template<class Screen>
+bool OverlayEndpoint(const Screen* bones, int boneCount, const Screen& point,
+                     const mdl::BoneRecord& bone, bool pmx, int* screenX, int* screenY) {
     *screenX = *screenY = 393939;
     if (pmx && (bone.flags & mdl::kBoneFlagTailIsBone) == 0) {
-        *screenX = bone.tailScreenX;
-        *screenY = bone.tailScreenY;
+        *screenX = point.tailScreenX;
+        *screenY = point.tailScreenY;
         return true;
     }
     const int linked = bone.tailBone;
@@ -155,6 +163,13 @@ bool BoneOverlayEndpoint(const mdl::BoneRecord* bones, int boneCount,
     *screenX = bones[linked].selState;
     *screenY = bones[linked].selState2;
     return true;
+}
+}  // namespace
+
+bool BoneOverlayEndpoint(const mdl::BoneRecord* bones, int boneCount,
+                         const mdl::BoneRecord& bone, bool pmx,
+                         int* screenX, int* screenY) {
+    return OverlayEndpoint(bones, boneCount, bone, bone, pmx, screenX, screenY);
 }
 
 namespace {
@@ -286,6 +301,14 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
     if (app->RecordingWindow() != nullptr)
         return;
 
+#if !MMD_ORIGINAL_PROFILE
+    // All marker and tool producers are editor-only. Retire the previous
+    // batch even if the DX9 buffer is unavailable during the transition.
+    if (app->PlaybackActive()) {
+        app->SpriteOverlayPrimitiveCount() = 0;
+        return;
+    }
+#endif
     auto* vb = app->SpriteOverlayVertices();
     if (vb == nullptr)
         return;
@@ -323,24 +346,39 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
     // 0x499BD0: bone projection plus the bone-line and bone-icon producers.
     // The original runs this after WORLD/VIEW/PROJECTION are installed and
     // appends to the line batch built by 0x4757C3 on the previous frame.
-    if (app->state.optflag[0] == 0 &&
+    const bool extPick = app->externalBonePick.active();
+    if ((app->state.optflag[0] == 0 || extPick) &&
         app->PlaybackActive() == 0 && sub != nullptr) {
-        auto* model = app->SelectedModel();
+        auto* model = extPick ? app->externalBonePick.model : app->SelectedModel();
         auto* device = sub->device;
         if (model != nullptr && device != nullptr) {
             const std::uint32_t spriteCountBeforeBone =
                 app->SpriteOverlayPrimitiveCount();
             BoneOverlayResult boneResult{393939, 393939, 0.0f, 0,
                 app->LineOverlayPrimitiveCount()};
-            auto* bones = mikumikustudio::mdl::Bones(model);
-            const int boneCount = mdl::Mdl(model)->boneCount;
-            const int selected = mdl::Mdl(model)->selectedBone;
-            auto* active = mdl::Mdl(model)->boneSelection;
-            auto* secondary = mdl::Mdl(model)->bonePhysicsState;
+            const auto& modelState = *mdl::Mdl(model);
+            const auto* bones = display_preview::Bones(modelState);
+            const int boneCount = modelState.boneCount;
+            // A camera attachment can also move the projection of a different model.
+            // Keep transient hit coordinates out of both the live and frozen bone tables.
+            const bool preview = display_preview::drawing != nullptr;
+            std::unique_ptr<BoneScreen[]> draft;
+            if (preview && bones && boneCount > 0) {
+                draft.reset(new (std::nothrow) BoneScreen[boneCount]);
+                if (!draft) bones = nullptr;
+            }
+            const auto origin = [&](int index) {
+                struct Point { int x, y; };
+                return draft ? Point{draft[index].selState, draft[index].selState2}
+                             : Point{bones[index].selState, bones[index].selState2};
+            };
+            const int selected = extPick ? app->externalBonePick.selectedBone : modelState.selectedBone;
+            auto* active = extPick ? nullptr : modelState.boneSelection;
+            auto* secondary = modelState.bonePhysicsState;
             const mdl::IkChain* relationships = mdl::IkChains(model);
             const int relationshipCount =
-                static_cast<int>(mdl::Mdl(model)->ikChainCount);
-            const int cursorKind = static_cast<int>(app->EditMode());
+                static_cast<int>(modelState.ikChainCount);
+            const int cursorKind = extPick ? 0 : static_cast<int>(app->EditMode());
             // 658628 = playbackPhysicsMode（原 boneFilter 误名）
             const int physMode = app->PlaybackPhysicsMode();
             D3DMATRIX world{};
@@ -349,27 +387,30 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
             device->GetTransform(D3DTS_WORLD, &world);
             device->GetTransform(D3DTS_VIEW, &viewMatrix);
             device->GetTransform(D3DTS_PROJECTION, &projection);
-            bone_selection_drag::CacheCamera(app, model, world, viewMatrix, projection, view);
+            if (!preview)
+                bone_selection_drag::CacheCamera(app, model, world, viewMatrix, projection, view);
 
-            for (int index = 0; bones != nullptr && index < boneCount;
-                 ++index) {
-                auto* bone = &bones[index];
+            const auto project = [&](int index, auto& screen) {
+                const auto* bone = &bones[index];
                 float w = 0.0f;
                 ProjectBonePoint(*bone, BoneOverlayPoint::Origin, world, viewMatrix, projection,
-                                 view, &bone->selState,
-                                 &bone->selState2, &w);
+                                 view, &screen.selState, &screen.selState2, &w);
                 if (index == selected) {
-                    boneResult.selectedX = bone->selState;
-                    boneResult.selectedY = bone->selState2;
+                    boneResult.selectedX = screen.selState;
+                    boneResult.selectedY = screen.selState2;
                     boneResult.selectedClipW = w;
                 }
-                if (mdl::Mdl(model)->physicsMode == 2 &&
+                if (modelState.physicsMode == 2 &&
                     (bone->flags & mdl::kBoneFlagTailIsBone) == 0) {
                     float secondaryW = 0.0f;
                     ProjectBonePoint(*bone, BoneOverlayPoint::Tail, world, viewMatrix, projection,
-                                     view, &bone->tailScreenX,
-                                     &bone->tailScreenY, &secondaryW);
+                                     view, &screen.tailScreenX, &screen.tailScreenY, &secondaryW);
                 }
+            };
+            if (draft) {
+                for (int index = 0; index < boneCount; ++index) project(index, draft[index]);
+            } else if (bones) {
+                for (int index = 0; index < boneCount; ++index) project(index, modelState.boneTable[index]);
             }
 
             // 0x49A1DC..0x49AE48: cursor modes 0/1 draw each bone as a
@@ -387,24 +428,23 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                         40 * (5000 - incomingLineCount),
                         reinterpret_cast<void**>(&lines), 0))) {
                     LineVertex* const lineBegin = lines;
-                    const auto filtered = [&](mikumikustudio::mdl::BoneRecord* bone) -> bool {
+                    const auto filtered = [&](const mdl::BoneRecord* bone) -> bool {
+                        if (extPick) return false;
                         return (physMode == 1 && bone->hasRigidBody) ||
                             (physMode == 2 && bone->hasRigidBody &&
                              bone->physicsDisabled == 0);
                     };
-                    const auto emitBone = [&](mikumikustudio::mdl::BoneRecord* bone,
-                                              D3DCOLOR color) -> bool {
-                        int endX = 393939;
-                        int endY = 393939;
+                    const auto emitBone = [&](int index, D3DCOLOR color) -> bool {
+                        const auto start = origin(index);
                         if (boneResult.linePrimitiveCount > 5000 - 2 ||
-                            bone->selState == 393939 ||
-                            bone->selState2 == 393939 ||
-                            !BoneOverlayEndpoint(bones, boneCount, *bone,
-                                mdl::Mdl(model)->physicsMode == 2, &endX, &endY) ||
-                            endX == 393939 || endY == 393939)
-                            return false;
-                        return AppendBoneV(lines, bone->selState,
-                            bone->selState2, endX, endY, scale, color);
+                            start.x == 393939 || start.y == 393939) return false;
+                        int endX = 393939, endY = 393939;
+                        const bool pmx = modelState.physicsMode == 2;
+                        const bool valid = draft
+                            ? OverlayEndpoint(draft.get(), boneCount, draft[index], bones[index], pmx, &endX, &endY)
+                            : BoneOverlayEndpoint(bones, boneCount, bones[index], pmx, &endX, &endY);
+                        if (!valid || endX == 393939 || endY == 393939) return false;
+                        return AppendBoneV(lines, start.x, start.y, endX, endY, scale, color);
                     };
 
                     if (cursorKind < 2) {
@@ -425,7 +465,7 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                                  relation < relationshipCount; ++relation) {
                                 const mdl::IkChain& record =
                                     relationships[relation];
-                                if (record.enabled == 0)
+                                if (!display_preview::IkEnabled(modelState, relation))
                                     continue;
                                 const std::uint8_t memberCount = record.linkCount;
                                 const std::uint16_t* members = record.links;
@@ -436,27 +476,31 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                                         continue;
                                     inActiveRelationship = true;
                                     const D3DCOLOR color =
-                                        active != nullptr && active[index]
+                                        (extPick && index == selected)
+                                        ? 0xFFFF0000u
+                                        : active != nullptr && active[index]
                                         ? (index == selected ? 0xFFFF0000u
                                                              : 0xFFC80000u)
                                         : (secondary != nullptr &&
                                                    secondary[index]
                                                ? 0xFF64FF64u
                                                : 0xFFFF9B00u);
-                                    if (emitBone(bone, color))
+                                    if (emitBone(index, color))
                                         boneResult.linePrimitiveCount += 2;
                                 }
                             }
                             if (!inActiveRelationship) {
                                 const D3DCOLOR color =
-                                    active != nullptr && active[index]
+                                    (extPick && index == selected)
+                                    ? 0xFFFF0000u
+                                    : active != nullptr && active[index]
                                     ? (index == selected ? 0xFFFF0000u
                                                          : 0xFFC80000u)
                                     : (secondary != nullptr &&
                                                secondary[index]
                                            ? 0xFF64FF64u
                                            : 0xFF6464E6u);
-                                if (emitBone(bone, color))
+                                if (emitBone(index, color))
                                     boneResult.linePrimitiveCount += 2;
                             }
                         }
@@ -467,26 +511,21 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                              relationships != nullptr &&
                              relation < relationshipCount; ++relation) {
                             const mdl::IkChain& record = relationships[relation];
-                            if (record.enabled == 0)
+                            if (!display_preview::IkEnabled(modelState, relation))
                                 continue;
                             const int first = record.boneIndex;
                             const int second = record.targetBone;
                             if (first < 0 || first >= boneCount ||
                                 second < 0 || second >= boneCount)
                                 continue;
-                            auto* a = &bones[first];
-                            auto* b = &bones[second];
+                            const auto a = origin(first);
+                            const auto b = origin(second);
                             if (boneResult.linePrimitiveCount >= 5000 ||
-                                (a->flags & mdl::kBoneFlagVisible) == 0 ||
-                                (b->flags & mdl::kBoneFlagVisible) == 0 ||
-                                a->selState == 393939 ||
-                                a->selState2 == 393939 ||
-                                b->selState == 393939 ||
-                                b->selState2 == 393939)
+                                (bones[first].flags & mdl::kBoneFlagVisible) == 0 ||
+                                (bones[second].flags & mdl::kBoneFlagVisible) == 0 ||
+                                a.x == 393939 || a.y == 393939 || b.x == 393939 || b.y == 393939)
                                 continue;
-                            AppendLine(lines, a->selState,
-                                       a->selState2, b->selState,
-                                       b->selState2, 0xFF000000u);
+                            AppendLine(lines, a.x, a.y, b.x, b.y, 0xFF000000u);
                             ++boneResult.linePrimitiveCount;
                         }
                     }
@@ -500,7 +539,7 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                             bone->flags;
                         if ((flags & mdl::kBoneFlagVisible) != 0 &&
                             bone->type < mdl::BoneType::FixedAxis &&
-                            !filtered(bone) && emitBone(bone, 0xFFFF3232u)) {
+                            !filtered(bone) && emitBone(selected, 0xFFFF3232u)) {
                             boneResult.linePrimitiveCount += 2;
                         }
                     }
@@ -536,8 +575,8 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
 
                     float v0 = 0.0f;
                     float v1 = 0.0f;
-                    const bool isActive = active != nullptr && active[index] != 0;
-                    const bool isSecondary = secondary != nullptr && secondary[index] != 0;
+                    const bool isActive = extPick ? (index == selected) : (active != nullptr && active[index] != 0);
+                    const bool isSecondary = extPick ? false : (secondary != nullptr && secondary[index] != 0);
                     bool emit = false;
                     if (cursorKind > 2) {
                         if (index != selected && isActive &&
@@ -551,9 +590,10 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                             emit = true;
                         }
                     } else if (cursorKind < 2 &&
-                               !((physMode == 1 && bone->hasRigidBody) ||
-                                 (physMode == 2 && bone->hasRigidBody &&
-                                  bone->physicsDisabled == 0))) {
+                               (extPick ||
+                                !((physMode == 1 && bone->hasRigidBody) ||
+                                  (physMode == 2 && bone->hasRigidBody &&
+                                   bone->physicsDisabled == 0)))) {
                         const int state = isActive ? 0 : (isSecondary ? 1 : 2);
                         switch (type) {
                         case mdl::BoneType::RotateMove:
@@ -599,8 +639,8 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                         float top = 0.0f;
                         float right = 0.0f;
                         float bottom = 0.0f;
-                        BoneMarkerBounds(bone->selState,
-                                         bone->selState2, scale,
+                        const auto point = origin(index);
+                        BoneMarkerBounds(point.x, point.y, scale,
                                          &left, &top, &right, &bottom);
                         append(left, top, right, bottom,
                                0.46414399f, v0, 0.49874699f, v1);
@@ -673,9 +713,11 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
             boneResult.spritePrimitiveCount =
                 app->SpriteOverlayPrimitiveCount() -
                 spriteCountBeforeBone;
-            app->ViewportToolCenterX() = boneResult.selectedX;
-            app->ViewportToolCenterY() = boneResult.selectedY;
-            app->state.selectedClipW = boneResult.selectedClipW;
+            if (!preview) {
+                app->ViewportToolCenterX() = boneResult.selectedX;
+                app->ViewportToolCenterY() = boneResult.selectedY;
+                app->state.selectedClipW = boneResult.selectedClipW;
+            }
         }
     }
 

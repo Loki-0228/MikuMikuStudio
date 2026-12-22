@@ -16,7 +16,9 @@ public:
 
     void SetCompletion(std::function<void()> completion) { completion_ = std::move(completion); }
 
-    ~ViewportPreparationWorker() {
+    ~ViewportPreparationWorker() { Stop(); }
+
+    void Stop() noexcept {
         {
             std::lock_guard lock(mutex_);
             stopping_.store(true, std::memory_order_relaxed);

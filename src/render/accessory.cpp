@@ -7,11 +7,13 @@
 #include <mms/dx9_material.h>
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/accessory_import.hpp"
+#include "mikumikustudio/ui_message.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/import_texture_cache.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/mesh_import.hpp"
+#include "../io/mesh_diagnostic_text.hpp"
 #include "../plugins/native_object_commands.hpp"
 #endif
 #include "mikumikustudio/native_mesh.hpp"
@@ -58,6 +60,7 @@
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 
 #include "mikumikustudio/texture_lookup.hpp"
@@ -295,7 +298,7 @@ void AccessoryPlacement(MMDApp* app, void* accessory, Matrix* world) {
     auto* model = app->ModelSlot(modelSlot);
     if (model == nullptr)
         return;
-    auto* bones = mikumikustudio::mdl::Bones(model);
+    const auto* bones = display_preview::Bones(model);
     const int boneCount = mdl::Mdl(model)->boneCount;
     const int boneIndex = std::max(mdl::Accessory(accessory)->parentBone, 0);
     // Deliberate hardening: the original placement function tests the parent slot
@@ -309,13 +312,13 @@ void AccessoryPlacement(MMDApp* app, void* accessory, Matrix* world) {
     // unparented and leaves the world matrix at the accessory's own transform,
     // exactly as the parentModel == -1 path above does.
     // Defect RB-06.
-    if (boneIndex >= boneCount)
+    if (!bones || boneIndex >= boneCount)
         return;
-    auto* bone = &bones[boneIndex];
+    const auto* bone = &bones[boneIndex];
     api.translation(&part, bone->position[0], bone->position[1],
                     bone->position[2]);
     api.multiply(world, world, &part);
-    api.multiply(world, world, reinterpret_cast<Matrix*>(bone->matInit));
+    api.multiply(world, world, reinterpret_cast<const Matrix*>(bone->matInit));
 }
 
 // Faithful transcription of sub_4C4A10's per-material texture setup
@@ -771,6 +774,8 @@ static HRESULT SetAnimatedMaterials(mdl::AccessoryRecord& record, IDirect3DDevic
     record.texturePaths = static_cast<decltype(record.texturePaths)>(paths.release());
     record.textureTypes = static_cast<decltype(record.textureTypes)>(types.release());
     record.materialCount = count;
+    plugins::InvalidateSceneBind(&record, MMS_CHANNEL_MESH | MMS_CHANNEL_BINDING |
+        MMS_CHANNEL_MATERIALS | MMS_CHANNEL_TEXTURES);
     return S_OK;
 }
 
@@ -1136,14 +1141,13 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
             "\x82\xcd%d\x8c\xc2\x82\xdc\x82\xc5\x82\xc5\x82\xb7";
         static const char kJpAccTitle[] =
             "\x83\x41\x83\x4e\x83\x5a\x83\x54\x83\x8a\x93\xc7\x8d\x9e";  // アクセサリ読込
-        const bool english = app->EnglishUI() != 0;
-        char text[256];
-        sprintf_s(text,
-                  english ? "You cannot add accessory over %d"
-                          : kJpAccLimit,
-                  255);
-        LegacyUiMessageBoxA(static_cast<HWND>(app->Hwnd()), text,
-                    english ? "load accessory" : kJpAccTitle, MB_OK);
+        wchar_t text[128]{};
+        swprintf_s(text, UiText3(app,
+            L"アクセサリは %d 個までしか追加できません。",
+            L"You cannot add accessory over %d",
+            L"最多只能添加 %d 个配件。"), 255);
+        ShowUiMessageBox(app, static_cast<HWND>(app->Hwnd()), text,
+            UiText3(app, L"アクセサリ読込", L"load accessory", L"加载配件"), MB_OK);
         return;
     }
 
@@ -1153,9 +1157,10 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
         const auto result = plugins::ImportAccessoryWithHistory(app, path, &diagnostic);
         if (result == MMS_OK || result == MMS_E_CANCELLED) return;
         if (!diagnostic.empty()) {
-            const auto details = text_encoding::Display(diagnostic.c_str());
-            MessageBoxW(app->MainWindow(), details.c_str(), app->EnglishUI() == 2 ?
-                        L"导入网格失败" : L"Could not import mesh", MB_OK | MB_ICONERROR);
+            const auto details = mesh_diagnostic::Text(app->EnglishUI(), diagnostic);
+            ShowUiMessageBox(app, app->MainWindow(), details.c_str(),
+                        UiText3(app, L"メッシュを読み込めません", L"Could not import mesh", L"导入网格失败"),
+                        MB_OK | MB_ICONERROR);
             return;
         }
         if (result == MMS_E_NOT_FOUND && !importObj && !importMesh) {
@@ -1169,16 +1174,16 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
             L"Could not add the accessory to the current scene.", L"无法将附件加入当前场景。"};
         const auto language = app->EnglishUI() <= 2 ? app->EnglishUI() : 1;
         const auto* text = result == MMS_E_ARGUMENT || result == MMS_E_NOT_FOUND ? invalid[language] : failed[language];
-        MessageBoxW(app->MainWindow(), text, titles[language], MB_OK | MB_ICONERROR);
+        ShowUiMessageBox(app, app->MainWindow(), text, titles[language], MB_OK | MB_ICONERROR);
         return;
     }
     AnimatedAccessorySource animated;
     std::string meshError;
     std::filesystem::path meshSource;
     const auto reportMeshError = [&] {
-        const auto details = text_encoding::Display(meshError.c_str());
-        const std::wstring title = app->EnglishUI() == 2 ? L"导入网格失败" : L"Could not import mesh";
-        MessageBoxW(app->MainWindow(), details.c_str(), title.c_str(), MB_OK | MB_ICONERROR);
+        const auto details = mesh_diagnostic::Text(app->EnglishUI(), meshError);
+        const wchar_t* title = UiText3(app, L"メッシュを読み込めません", L"Could not import mesh", L"导入网格失败");
+        ShowUiMessageBox(app, app->MainWindow(), details.c_str(), title, MB_OK | MB_ICONERROR);
     };
     if (importMesh || importObj) {
         std::error_code ec;
@@ -1218,7 +1223,7 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
                 L"Could not read the OBJ mesh.", L"无法读取 OBJ 网格。"};
             const wchar_t* titles[] = {L"メッシュの読み込み", L"Import mesh", L"导入网格"};
             const auto language = app->EnglishUI() <= 2 ? app->EnglishUI() : 1;
-            MessageBoxW(app->MainWindow(), details[language], titles[language], MB_OK | MB_ICONERROR);
+            ShowUiMessageBox(app, app->MainWindow(), details[language], titles[language], MB_OK | MB_ICONERROR);
             return;
         }
 #endif
@@ -1245,6 +1250,7 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
     if (importMesh) app->state.lastRegisteredFrame = std::max(app->state.lastRegisteredFrame, static_cast<std::uint32_t>(animated.lastFrame));
 #endif
     HWND hwnd = static_cast<HWND>(app->Hwnd());
+    plugins::RefreshSceneBindCounts(*app);
     app->SceneModified() = 1;
     const auto name = text_encoding::Display(mdl::Accessory(accessory)->name);
     LRESULT displayIndex = SendDlgItemMessageW(
@@ -1651,7 +1657,7 @@ void RegisterAccessoryKey(MMDApp* app, int frameArg, int slot) {
 
     std::uint32_t freeIndex = 0;
     if (!mdl::KeyPoolFreeSlot(app->AccessoryKeys(slot), freeIndex)) {
-        MessageBoxW(static_cast<HWND>(app->Hwnd()),
+        ShowUiMessageBox(app, static_cast<HWND>(app->Hwnd()),
             app->EnglishUI() == 2 ? L"无法扩展关键帧存储，本次注册已取消。" :
             app->EnglishUI() == 0 ? L"メモリを確保できないため、登録を中止しました。" :
             L"Unable to allocate keyframe storage. Registration was cancelled.",

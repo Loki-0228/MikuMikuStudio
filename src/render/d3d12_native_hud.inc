@@ -13,13 +13,16 @@ Output vs(uint id:SV_VertexID) {
 }
 float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearClamp,i.uv):float4(1,1,1,1));}
 )";
-    struct HudVertex {float x,y,z,rhw;unsigned color;float u,v;};
+    using HudVertex = BackgroundVertex;
     static_assert(sizeof(HudVertex)==28);
     struct HudDraw {unsigned first,count,texture;bool lines,sceneClip,textured;};
     struct HudFrame {
         ComPtr<ID3D12Resource> vertices;
         std::array<ComPtr<ID3D12Resource>,2> atlas,atlasUpload;
+        scene_font::UploadStamp font;
         std::vector<HudDraw> draws;
+        std::array<unsigned, BackgroundLayers> backgroundFirst{};
+        ComPtr<ID3D12Resource> videoUpload;
     };
     std::array<HudFrame,3> hudFrames;
     ComPtr<ID3D12RootSignature> hudRoot;
@@ -35,6 +38,22 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
     unsigned hudResolveWidth=0,hudResolveHeight=0,hudResolveSamples=0,hudResolveSceneIndex=~0u,hudResolveSceneWidth=0,hudResolveSceneHeight=0;
     bool hudResolveSrgb=false;
 
+    ComPtr<ID3DBlob> hudVs, hudPs;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC HudPipeline() const {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=hudRoot.Get();
+        p.VS={hudVs->GetBufferPointer(),hudVs->GetBufferSize()};p.PS={hudPs->GetBufferPointer(),hudPs->GetBufferSize()};
+        p.SampleMask=UINT_MAX;p.NumRenderTargets=1;p.RTVFormats[0]=DXGI_FORMAT_B8G8R8A8_UNORM;p.SampleDesc.Count=1;
+        p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
+        p.RasterizerState.DepthClipEnable=TRUE;
+        auto& blend=p.BlendState.RenderTarget[0];blend.BlendEnable=TRUE;
+        blend.SrcBlend=D3D12_BLEND_SRC_ALPHA;blend.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;blend.BlendOp=D3D12_BLEND_OP_ADD;
+        // Presentation overlays use the ordinary RGB factors for alpha too,
+        // matching the classic pass with SEPARATEALPHABLENDENABLE=FALSE.
+        blend.SrcBlendAlpha=D3D12_BLEND_SRC_ALPHA;blend.DestBlendAlpha=D3D12_BLEND_INV_SRC_ALPHA;blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
+        blend.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
+        p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        return p;
+    }
     void InitializeHud() {
         if(hudRoot)return;
         D3D12_ROOT_PARAMETER rp[3]{};
@@ -46,18 +65,9 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
         sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
         sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS;sampler.MaxLOD=D3D12_FLOAT32_MAX;
         Root(rp,3,hudRoot,&sampler,1);
-        auto vs=Compile(kHudShader,"vs","vs_5_1"),ps=Compile(kHudShader,"ps","ps_5_1");
-        D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=hudRoot.Get();
-        p.VS={vs->GetBufferPointer(),vs->GetBufferSize()};p.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
-        p.SampleMask=UINT_MAX;p.NumRenderTargets=1;p.RTVFormats[0]=DXGI_FORMAT_B8G8R8A8_UNORM;p.SampleDesc.Count=1;
-        p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
-        p.RasterizerState.DepthClipEnable=TRUE;
-        auto& blend=p.BlendState.RenderTarget[0];blend.BlendEnable=TRUE;
-        blend.SrcBlend=D3D12_BLEND_SRC_ALPHA;blend.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;blend.BlendOp=D3D12_BLEND_OP_ADD;
-        // Presentation overlays use the ordinary RGB factors for alpha too,
-        // matching the classic pass with SEPARATEALPHABLENDENABLE=FALSE.
-        blend.SrcBlendAlpha=D3D12_BLEND_SRC_ALPHA;blend.DestBlendAlpha=D3D12_BLEND_INV_SRC_ALPHA;blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
-        blend.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
+        hudVs=Compile(kHudShader,"vs","vs_5_1");hudPs=Compile(kHudShader,"ps","ps_5_1");
+        auto p=HudPipeline();
+        auto& blend=p.BlendState.RenderTarget[0];
         for(unsigned sample=0;sample<4;++sample) {
             p.SampleDesc={1u<<sample,0};
             D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS quality{p.RTVFormats[0],p.SampleDesc.Count,D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE,0};
@@ -73,16 +83,26 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
             blend.BlendEnable=TRUE;
         }
     }
-    void HudDescriptor(ID3D12Resource* resource,unsigned slot) {
+    void HudDescriptor(ID3D12Resource* resource,unsigned slot,bool opaque=false) {
         D3D12_SHADER_RESOURCE_VIEW_DESC d{};d.Format=resource->GetDesc().Format;
         d.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;d.Texture2D.MipLevels=1;
-        d.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        d.Shader4ComponentMapping=opaque ?
+            D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(0,1,2,D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1) :
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         auto h=srvs->GetCPUDescriptorHandleForHeapStart();h.ptr+=slot*srvStep;
         Device()->CreateShaderResourceView(resource,&d,h);
     }
+    static void CopyOverlayTexture(Frame& f,ID3D12Resource* texture,ID3D12Resource* upload,
+                                   const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint) {
+        auto b=Barrier(texture,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);f.list->ResourceBarrier(1,&b);
+        D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=texture;dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=upload;src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint=footprint;
+        f.list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
+        std::swap(b.Transition.StateBefore,b.Transition.StateAfter);f.list->ResourceBarrier(1,&b);
+    }
     void UploadHudAtlas(IDirect3DTexture9* source,Frame& f,unsigned slot,unsigned index) {
         const unsigned descriptor=HudTextureStart+slot*HudTexturesPerFrame+index+1;
-        if(!source){HudDescriptor(TextureResource(nullptr,f),descriptor);return;}
+        if(!source){HudDescriptor(SceneTexture(nullptr, f).gpu.Get(),descriptor);return;}
         D3DSURFACE_DESC old{};Check12(source->GetLevelDesc(0,&old),"native HUD atlas description");
         if(old.Format!=D3DFMT_A8R8G8B8 && old.Format!=D3DFMT_X8R8G8B8)
             throw std::runtime_error("native HUD atlas must be BGRA8");
@@ -101,18 +121,13 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
             if(old.Format==D3DFMT_X8R8G8B8)for(unsigned x=0;x<old.Width;++x)row[x*4+3]=255;
         }
         source->UnlockRect(0);upload->Unmap(0,nullptr);
-        auto b=Barrier(texture.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);f.list->ResourceBarrier(1,&b);
-        D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=texture.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=upload.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint=footprint;
-        f.list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
-        std::swap(b.Transition.StateBefore,b.Transition.StateAfter);f.list->ResourceBarrier(1,&b);
+        CopyOverlayTexture(f,texture.Get(),upload.Get(),footprint);
+        f.hudAtlasBytes[index] = UINT64(old.Width)*old.Height*4;
         HudDescriptor(texture.Get(),descriptor);
     }
-    void PrepareHud(MMDApp* app,Frame& f,unsigned slot,const float world[16]) {
+    scene_font::UploadStamp PrepareHud(MMDApp* app,Frame& f,unsigned slot,const float world[16]) {
         InitializeHud();auto& hud=hudFrames[slot];hud.draws.clear();
         HudDescriptor(f.color.Get(),HudTextureStart+slot*HudTexturesPerFrame);
-        UploadHudAtlas(app->OverlayTexture(),f,slot,0);
-        UploadHudAtlas(app->TextOverlayTexture(),f,slot,1);
         const float l=float(windowScene.left)-.5f,t=float(windowScene.top)-.5f;
         const float r=float(windowScene.right)-.5f,b=float(windowScene.bottom)-.5f;
         std::vector<HudVertex> vertices{{l,t,0,1,~0u,0,0},{r,t,0,1,~0u,1,0},{l,b,0,1,~0u,0,1},
@@ -133,6 +148,7 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
             appendAxis(axisBatch.triangles, false);
             appendAxis(axisBatch.lines, true);
         }
+        PrepareBackground(*app,f,slot,vertices);
         const auto append=[&](IDirect3DVertexBuffer9* buffer,unsigned first,unsigned count,unsigned texture,bool lines,bool clip) {
             if(!buffer || !count)return;
             const unsigned stride=lines?20:28;
@@ -147,15 +163,148 @@ float4 ps(Output i):SV_Target {return i.color*(options.x!=0?atlas.Sample(linearC
             for(unsigned i=0;i<count;++i){HudVertex v{};memcpy(&v,static_cast<char*>(data)+i*stride,stride);vertices[start+i]=v;}
             buffer->Unlock();hud.draws.push_back({start,count,texture,lines,clip,!lines});
         };
+        // The scene and untextured lines use descriptor 0. Only refresh
+        // a DX9 atlas if a draw in this frame will bind its descriptor.
         const unsigned sprites=app->SpriteOverlayPrimitiveCount();
+        if (sprites && app->SpriteOverlayVertices()) UploadHudAtlas(app->OverlayTexture(),f,slot,0);
         const unsigned first=std::min(sprites,app->hudSprites.first),end=first+std::min(sprites-first,app->hudSprites.count);
         append(app->SpriteOverlayVertices(),0,first*3,1,false,true);
         append(app->SpriteOverlayVertices(),first*3,(end-first)*3,1,false,false);
         append(app->SpriteOverlayVertices(),end*3,(sprites-end)*3,1,false,true);
         append(app->Renderer()->lineVertexBuffer,0,app->LineOverlayPrimitiveCount()*2,0,true,true);
-        append(app->OverlayVertices(),0,app->TextOverlayPrimitiveCount()*3,2,false,false);
+        const unsigned text=app->TextOverlayPrimitiveCount();
+        scene_font::UploadStamp pending{};
+        if (text && app->OverlayVertices()) {
+            auto* source = app->TextOverlayTexture();
+            const scene_font::UploadStamp stamp{scene_font::Revision(source),
+                classic_msaa::resetGeneration.load(std::memory_order_relaxed)};
+            if (hud.atlas[1] && hud.font.Matches(stamp)) {
+                HudDescriptor(hud.atlas[1].Get(),HudTextureStart+slot*HudTexturesPerFrame+2);
+            } else {
+                hud.font = {};
+                UploadHudAtlas(source,f,slot,1);
+                pending = stamp;
+            }
+        }
+        append(app->OverlayVertices(),0,text*3,2,false,false);
         Upload(hud.vertices,vertices.data(),vertices.size()*sizeof(HudVertex));
+        return pending;
     }
+    void DrawRigidBodyDebug(MMDApp* app, ID3D12GraphicsCommandList* commands, Frame& f,
+                            D3D12_CPU_DESCRIPTOR_HANDLE viewportRtv, const D3DMATRIX& wvp) {
+        if (!app || app->state.rigidBodyDisplayEnabled != 1 || !rigidDebugPso || !gridRoot) return;
+        PhysicsScene* scene = app->Physics();
+        if (!scene || !scene->world) return;
+        btDiscreteDynamicsWorld* world = scene->world;
+        const int count = world->getNumCollisionObjects();
+        if (count <= 0) return;
+
+        struct RigidLineVertex { float x, y, z; uint32_t color; };
+        std::vector<RigidLineVertex> verts;
+        verts.reserve(static_cast<std::size_t>(count) * 96u);
+
+        const auto emitLine = [&](const float m[16], float x0, float y0, float z0,
+                                  float x1, float y1, float z1, uint32_t color) {
+            const float wx0 = x0 * m[0] + y0 * m[4] + z0 * m[8] + m[12];
+            const float wy0 = x0 * m[1] + y0 * m[5] + z0 * m[9] + m[13];
+            const float wz0 = x0 * m[2] + y0 * m[6] + z0 * m[10] + m[14];
+            const float wx1 = x1 * m[0] + y1 * m[4] + z1 * m[8] + m[12];
+            const float wy1 = x1 * m[1] + y1 * m[5] + z1 * m[9] + m[13];
+            const float wz1 = x1 * m[2] + y1 * m[6] + z1 * m[10] + m[14];
+            verts.push_back({wx0, wy0, wz0, color});
+            verts.push_back({wx1, wy1, wz1, color});
+        };
+
+        constexpr int kSegs = 16;
+        constexpr float kPi = 3.14159265358979323846f;
+        const auto emitCircle = [&](const float m[16], float r, float cy, int plane, uint32_t color) {
+            for (int s = 0; s < kSegs; ++s) {
+                const float a0 = (2.f * kPi * s) / kSegs;
+                const float a1 = (2.f * kPi * (s + 1)) / kSegs;
+                const float c0 = std::cos(a0) * r, s0 = std::sin(a0) * r;
+                const float c1 = std::cos(a1) * r, s1 = std::sin(a1) * r;
+                if (plane == 0) emitLine(m, c0, cy, s0, c1, cy, s1, color);       // XZ
+                else if (plane == 1) emitLine(m, c0, cy + s0, 0, c1, cy + s1, 0, color); // XY
+                else emitLine(m, 0, cy + s0, c0, 0, cy + s1, c1, color);          // YZ
+            }
+        };
+
+        // Pass 0: dynamic rigid bodies (red), Pass 1: kinematic/static rigid bodies (yellow-green)
+        for (int pass = 0; pass < 2; ++pass) {
+            const uint32_t color = pass == 0 ? 0x00FF0000u : 0x009BFF00u;
+            for (int i = 0; i < count; ++i) {
+                btCollisionObject* object = world->getCollisionObjectArray()[i];
+                btRigidBody* body = btRigidBody::upcast(object);
+                if (!body || ((body->getInvMass() != 0.0f) != (pass == 0))) continue;
+                const btCollisionShape* shape = physics_scale::BaseShape(body);
+                if (!shape) continue;
+                const int shapeType = shape->getShapeType();
+                if (shapeType != SPHERE_SHAPE_PROXYTYPE &&
+                    shapeType != BOX_SHAPE_PROXYTYPE &&
+                    shapeType != CAPSULE_SHAPE_PROXYTYPE) continue;
+
+                float m[16];
+                if (!physics_scale::CollisionTransform(body, m))
+                    body->getWorldTransform().getOpenGLMatrix(m);
+
+                if (shapeType == SPHERE_SHAPE_PROXYTYPE) {
+                    const float r = static_cast<const btSphereShape*>(shape)->getRadius();
+                    emitCircle(m, r, 0.f, 0, color);
+                    emitCircle(m, r, 0.f, 1, color);
+                    emitCircle(m, r, 0.f, 2, color);
+                } else if (shapeType == BOX_SHAPE_PROXYTYPE) {
+                    const btVector3 e = static_cast<const btBoxShape*>(shape)->getHalfExtentsWithMargin();
+                    const float hx = e.x(), hy = e.y(), hz = e.z();
+                    const float cx[8] = {-hx, hx, hx, -hx, -hx, hx, hx, -hx};
+                    const float cy[8] = {-hy, -hy, hy, hy, -hy, -hy, hy, hy};
+                    const float cz[8] = {-hz, -hz, -hz, -hz, hz, hz, hz, hz};
+                    static constexpr int edges[12][2] = {
+                        {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}
+                    };
+                    for (const auto& ed : edges)
+                        emitLine(m, cx[ed[0]], cy[ed[0]], cz[ed[0]], cx[ed[1]], cy[ed[1]], cz[ed[1]], color);
+                } else if (shapeType == CAPSULE_SHAPE_PROXYTYPE) {
+                    const auto* cap = static_cast<const btCapsuleShape*>(shape);
+                    const float r = cap->getRadius();
+                    const float hh = cap->getHalfHeight();
+                    emitCircle(m, r, hh, 0, color);
+                    emitCircle(m, r, -hh, 0, color);
+                    // 4 vertical side lines
+                    emitLine(m, r, -hh, 0, r, hh, 0, color);
+                    emitLine(m, -r, -hh, 0, -r, hh, 0, color);
+                    emitLine(m, 0, -hh, r, 0, hh, r, color);
+                    emitLine(m, 0, -hh, -r, 0, hh, -r, color);
+                    // Top and bottom hemisphere arcs (XY & YZ)
+                    constexpr int halfSegs = kSegs / 2;
+                    for (int s = 0; s < halfSegs; ++s) {
+                        const float a0 = (kPi * s) / halfSegs;
+                        const float a1 = (kPi * (s + 1)) / halfSegs;
+                        const float c0 = std::cos(a0) * r, s0 = std::sin(a0) * r;
+                        const float c1 = std::cos(a1) * r, s1 = std::sin(a1) * r;
+                        emitLine(m, c0, hh + s0, 0, c1, hh + s1, 0, color);
+                        emitLine(m, 0, hh + s0, c0, 0, hh + s1, c1, color);
+                        emitLine(m, c0, -hh - s0, 0, c1, -hh - s1, 0, color);
+                        emitLine(m, 0, -hh - s0, c0, 0, -hh - s1, c1, color);
+                    }
+                }
+            }
+        }
+        if (verts.empty()) return;
+
+        Upload(f.rigidDebugVertices, verts.data(), verts.size() * sizeof(RigidLineVertex));
+        D3D12_VIEWPORT vp{0.f, 0.f, float(width), float(height), 0.f, 1.f};
+        D3D12_RECT sc{0, 0, LONG(width), LONG(height)};
+        commands->RSSetViewports(1, &vp);
+        commands->RSSetScissorRects(1, &sc);
+        commands->OMSetRenderTargets(1, &viewportRtv, FALSE, nullptr);
+        commands->SetPipelineState(rigidDebugPso.Get());
+        commands->SetGraphicsRootSignature(gridRoot.Get());
+        commands->SetGraphicsRootShaderResourceView(0, f.rigidDebugVertices->GetGPUVirtualAddress());
+        commands->SetGraphicsRoot32BitConstants(1, 16, &wvp, 0);
+        commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
+        commands->DrawInstanced(static_cast<UINT>(verts.size()), 1, 0, 0);
+    }
+
     void DrawHud(MMDApp* app,ID3D12GraphicsCommandList* commands,Frame& f,unsigned slot,bool timingDisplayCapture) {
         auto& hud=hudFrames[slot];
         if(hud.draws.empty())return;

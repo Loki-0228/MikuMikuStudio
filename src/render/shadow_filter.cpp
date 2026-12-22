@@ -226,9 +226,12 @@ HRESULT TargetScope::Restore() noexcept {
 
 void Invalidate(MMDApp* app) {
     if (!app || !app->Renderer()) return;
+    // Raw coverage belongs to the previous receiver, even when the camera
+    // layers keep their allocations for the next frame.
+    if (app->Renderer()->device) app->Renderer()->device->SetTexture(6, nullptr);
     if (app->ShadowMode() <= 0 || !app->AdaptiveShadowResolution()) {
         if (app->Renderer()->device)
-            for (DWORD stage=3;stage<=6;++stage) app->Renderer()->device->SetTexture(stage,nullptr);
+            for (DWORD stage=3;stage<=5;++stage) app->Renderer()->device->SetTexture(stage,nullptr);
         details.erase(app->Renderer());
     }
     if (const auto detail = details.find(app->Renderer()); detail != details.end())
@@ -343,7 +346,7 @@ IDirect3DTexture9* VisibleTexture(MMDApp* app) {
 SamplingState ReadSamplingState(MMDApp* app) {
     SamplingState result;
     bool enabled = Enabled(app);
-    // zw=0 selects the released dynamic spline fallback, never the C kernel.
+    // zw describes the coarse grid for consumers of the shared depth texture.
     float size[4]{1.0f, 1.0f, 0.0f, 0.0f};
     auto* renderer = app ? app->Renderer() : nullptr;
     D3DSURFACE_DESC coarse{}, visible{};
@@ -405,11 +408,7 @@ SamplingState ReadNativeSamplingState(MMDApp* app) {
 
 void ConfigureEffect(MMDApp* app, void* effect) {
     if (!effect) return;
-    const auto state = ReadNativeSamplingState(app);
-    d3dx::FxSetInt(effect, "MdsLayerFilterEnhanced", Enabled(app) ? 1 : 0);
     d3dx::FxSetFloatArray(effect, "MdsShadowFilterSideWeight", &kDepthFilterSideWeight, 1);
-    d3dx::FxSetInt(effect, "MdsShadowFilterEnhanced", state.enhanced ? 1 : 0);
-    d3dx::FxSetFloatArray(effect, "MdsShadowMapSize", state.mapSize, 4);
     ConfigureDetailReceiver(app, effect, false);
 }
 
@@ -555,7 +554,10 @@ void ConfigureDetailReceiver(MMDApp* app, void* effect, bool receivesShadow,unsi
         renderer->device->SetTexture(6,nullptr);
     }
     const auto sampling=nativeCoverage?ReadNativeSamplingState(app):ReadSamplingState(app);
+    // Coverage and the detail layers must agree for each material, including
+    // non-receivers and the fallback when the raw coverage binding failed.
     d3dx::FxSetInt(effect,"MdsShadowFilterEnhanced",nativeCoverage?1:0);
+    d3dx::FxSetInt(effect,"MdsLayerFilterEnhanced",nativeCoverage?1:0);
     d3dx::FxSetFloatArray(effect,"MdsShadowMapSize",sampling.mapSize,4);
     const auto found=details.find(renderer);
     DetailState* fixedModel=nullptr;
@@ -612,7 +614,9 @@ void ConfigureDetailReceiver(MMDApp* app, void* effect, bool receivesShadow,unsi
         } else renderer->device->SetTexture(3+layer,nullptr);
     }
     d3dx::FxSetFloatArray(effect,"MdsDetailLogBlend",logBlend,3);
-    d3dx::FxSetInt(effect,"MdsProgressiveBridge",app->AdaptiveShadowResolution()?1:0);
+    // Precision selects real shadow maps only. Never rebuild intermediate
+    // grids on the unfiltered path when moving between camera layers.
+    d3dx::FxSetInt(effect,"MdsProgressiveBridge",0);
     // Nested boxes grow near->middle->bridge while requested density falls.
     // Padding absorbs allocation rounding; with the common hardware cap their
     // actual densities retain that order. A failed detail allocation is disabled,

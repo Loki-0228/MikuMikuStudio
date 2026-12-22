@@ -2,6 +2,7 @@
 #include "mikumikustudio/mmv4mms.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
 #include "mikumikustudio/viewport_render_scale.hpp"
+#include "playback_frame_audit.hpp"
 #include "mikumikustudio/viewport_composition.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/image_sequence_export.hpp"
@@ -36,6 +37,7 @@
 
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
+#include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/frame_rate.hpp"
@@ -49,8 +51,12 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/shadow_filter.hpp"
+#include "mikumikustudio/frame_sampling.hpp"
 #include "mikumikustudio/model_vertex_cache.hpp"
 #include "mme_effect_clock.hpp"
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+#include "../app/viewport_gestures.hpp"
+#endif
 
 namespace mikumikustudio {
 namespace {
@@ -63,13 +69,14 @@ void PrepareUninitializedModelPoses(MMDApp* app) {
         auto* model = models[slot];
         if (!model) continue;
         const auto& state = *mdl::Mdl(model);
-        if (!state.loadComplete || !state.boneCount || !mdl::Bones(model)) continue;
+        // A private viewport pose must never initialize the registered pose or physics.
+        if (display_preview::Active(state) || !state.loadComplete || !state.boneCount || !state.boneTable) continue;
         const unsigned order = state.comboSelIndex2;
         if (order > kModelSlotCount) continue;
 
         // A freshly loaded model can reach rendering before its first pose pass.
         // An affine bone matrix cannot be entirely zero.
-        const auto& firstBone = mdl::Bones(model)[0].matInit;
+        const auto& firstBone = state.boneTable[0].matInit;
         if (std::all_of(std::begin(firstBone), std::end(firstBone), [](float value) { return value == 0; }))
             *poseEnd++ = order * kModelSlotCount + slot;
     }
@@ -584,12 +591,25 @@ void DrawFrameOverlayBatches(MMDApp* app) {
     if (sub && sub->device) DrawOverlayBatches(app, sub->device);
 }
 
+namespace {
+thread_local std::uint64_t completedEditorScenes = 0;
+}
+std::uint64_t CompletedEditorScenes() noexcept { return completedEditorScenes; }
+
 void RenderFrameScene(MMDApp* app) {
+    if (!app) return;
+    const bool interactivePreview = !build_profile::original && updates::Running();
+    // A nested capture must mask any outer viewport draft, even on an early return.
+    const auto editing = [&] {
+        return !app->PlaybackActive() && !app->RecordingWindow() && !NativeBakePreviewActive() &&
+            !deformed_mesh_capture::Active() && !native_mesh::BakeCaptureActive() &&
+            !D3D12VideoExportActive(app) && !image_sequence::Active(app) && !image_sequence::StillActive(app);
+    };
+    display_preview::Frame preview(*app, interactivePreview && display_preview::source && editing());
     frame_rate::BeginScene(app);
-    const bool still = app && app->RecordingWindow() && image_sequence::StillActive(app);
+    const bool still = app->RecordingWindow() && image_sequence::StillActive(app);
     if (still) image_sequence::SetStillFrameReady(app, false);
     if(!FrameSceneRenderable(app))return;
-    const bool interactivePreview = !build_profile::original && updates::Running();
     if (interactivePreview && app->MessageSeen() && D3D12NativeEligible(app) &&
         DeferBusyD3D12Viewport()) return;
     MMD_PERF_SCOPE(Scene);
@@ -620,15 +640,31 @@ void RenderFrameScene(MMDApp* app) {
 
     if (app->MessageSeen() && (!build_profile::original || image_sequence::Active(app)))
         PrepareUninitializedModelPoses(app);
-    for (int slot=0; slot<kModelSlotCount; ++slot)
-        if (auto* model=app->ModelSlot(slot)) bone_scale::ApplyTransforms(model);
-    SetupFrameWorldTransform(app);
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        auto* model = app->ModelSlot(slot);
+        if (model && display_preview::Bones(model) == mdl::Bones(model))
+            bone_scale::ApplyTransforms(model);
+    }
+    if (app->PlaybackActive()) {
+        if (auto* w = frame_rate::audit::Pending()) {
+            QueryPerformanceCounter(&w->world);
+            frame_rate::audit::State().scheduling.End(frame_rate::audit::PlaybackDispatchLog::Scene);
+        }
+    }
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+    ViewportObservation observation;
+    const bool editorCamera = interactivePreview && !projectPreview.Active() && !app->FloatingWindow() && editing();
+    if (editorCamera && ReadViewportObservation(app, observation))
+        SetupFrameWorldTransform(app, &observation);
+    else
+#endif
+        SetupFrameWorldTransform(app);
     UpdateFrameStereo(app);
     if (!build_profile::original || NativeBakePreviewActive())
         PrepareFrameLineOverlay(app);
     PrepareFrameSpriteOverlay(app); // 0x46BD79, after transform setup
     D3DMATRIX frameWorld{};
-    device->GetTransform(D3DTS_WORLD, &frameWorld);
+    [[maybe_unused]] const HRESULT worldStatus = device->GetTransform(D3DTS_WORLD, &frameWorld);
     deformed_mesh_capture::SetCamera(device, reinterpret_cast<const float*>(&frameWorld));
     const bool presentOverlays = !MMD_ORIGINAL_PROFILE || LegacyMmeLoaded();
     // Use the editor camera before effects and temporal AA change device transforms.
@@ -636,6 +672,24 @@ void RenderFrameScene(MMDApp* app) {
     const bool haveBoneCamera = presentOverlays && !app->RecordingWindow() &&
         SUCCEEDED(device->GetTransform(D3DTS_VIEW, &boneCamera.view)) &&
         SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &boneCamera.projection));
+    const auto completeEditorScene = [&] {
+        frame_rate::CompleteScene(app);
+        if (app->RecordingWindow()) return;
+        if (!projectPreview.Active()) {
+#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
+            if (editorCamera && haveBoneCamera && SUCCEEDED(worldStatus))
+                model_duplicate::RememberViewportCamera(app, frameWorld, boneCamera.view, boneCamera.projection);
+#endif
+            ++completedEditorScenes;
+        } else {
+            // Trace only the first preview between full editor scenes.
+            static thread_local std::uint64_t lastPreview = UINT64_MAX;
+            if (lastPreview != completedEditorScenes) {
+                lastPreview = completedEditorScenes;
+                runtime_log::Trace("STARTUP project preview scene completed");
+            }
+        }
+    };
 
     // 0x46DB41: the whole block - per-model VB update (inner gate
     // app+0xA0665 == 0) AND the Clear - runs only when app+0xA0D6C
@@ -669,11 +723,20 @@ void RenderFrameScene(MMDApp* app) {
         return;
     }
     if (D3D12NativeEligible(app)) {
-        const auto result = RenderD3D12Viewport(app, reinterpret_cast<const float*>(&frameWorld), interactivePreview);
+        // Freeze the same camera used for editor overlays before any native
+        // preparation, material or viewport callback can alter device state.
+        FrameCameraMatrices camera;
+        if (haveBoneCamera) {
+            std::memcpy(camera.world, &frameWorld, sizeof(camera.world));
+            std::memcpy(camera.view, &boneCamera.view, sizeof(camera.view));
+            std::memcpy(camera.projection, &boneCamera.projection, sizeof(camera.projection));
+        }
+        const auto result = haveBoneCamera ? RenderD3D12Viewport(app, camera, interactivePreview) :
+            RenderD3D12Viewport(app, reinterpret_cast<const float*>(&frameWorld), interactivePreview);
         if (result == D3D12ViewportResult::Deferred) return;
         if (result == D3D12ViewportResult::Presented) {
             viewport_composition::Hide();
-            frame_rate::CompleteScene(app);
+            completeEditorScene();
             frame_rate::Presented(app, true);
             return;
         }
@@ -926,7 +989,7 @@ void RenderFrameScene(MMDApp* app) {
                 DrawPresentationOverlays(app, frameWorld,
                     drawBoneAxis && haveBoneCamera ? &boneCamera : nullptr);
             }
-            if(antialiasFrame.Succeeded())frame_rate::CompleteScene(app);
+            if (antialiasFrame.Succeeded()) completeEditorScene();
         }
     } }
 
