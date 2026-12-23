@@ -39,12 +39,26 @@ VideoCaptureResult AcquireApprovedVideoSource(
     const cache_business::SourceId& sourceId,
     cache_files::RawSourceLease& out) noexcept;
 
-// Look up the persisted original-path -> SourceId index (stored outside the
-// managed cache root so Inventory never sees unknown files) and acquire the
-// verified immutable RawSourceLease via SourceAdmission.
+// Look up the persisted original-path -> SourceId index (stored inside the
+// managed cache root and skipped by Inventory as managed metadata) and acquire
+// the verified immutable RawSourceLease via SourceAdmission.
 VideoCaptureResult AcquireApprovedVideoSourceByPath(
     const wchar_t* originalPath,
     CapturedVideoSource& out) noexcept;
+
+struct VideoSourceIndexSummary {
+    std::size_t total = 0;
+    std::size_t missing = 0;
+    std::uint64_t bytes = 0;
+};
+
+// Inspect video_source_index.dat inside cache_manager::Root() (with legacy
+// parent-directory fallback) and count entries whose source path no longer exists.
+VideoSourceIndexSummary InspectVideoSourceIndex() noexcept;
+
+// Remove video_source_index.dat (and any .tmp file) from cache_manager::Root()
+// so clearing disk cache does not leave stale path -> SourceId mappings behind.
+bool ClearVideoSourceIndex() noexcept;
 
 // Explicitly retire a published video source in SourceAdmission and attempt
 // physical deletion once no live leases remain.

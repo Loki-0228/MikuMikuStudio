@@ -4,6 +4,7 @@
 #include "native_dialog_backdrop.hpp"
 #include "mikumikustudio/audio_menu.hpp"
 #include "mikumikustudio/cache_manager.hpp"
+#include "../io/cache_source_capture.hpp"
 #include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ui_scale.hpp"
@@ -40,11 +41,12 @@ std::wstring Date(std::uint64_t stamp) {
     if(!FileTimeToLocalFileTime(&utc,&local)||!FileTimeToSystemTime(&local,&time))return L"";
     wchar_t text[64]{};swprintf_s(text,L"%04u-%02u-%02u %02u:%02u",time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute);return text;
 }
-struct Work {cache::Snapshot snapshot;cache::CleanupResult cleaned;std::wstring message,error;};
+struct Work {cache::Snapshot snapshot;cache::CleanupResult cleaned;cache::VideoSourceIndexSummary videoIndex;std::wstring message,error;};
 struct Context {
     MMDApp* app=nullptr;
     unsigned language=1;
     cache::Snapshot snapshot;
+    cache::VideoSourceIndexSummary videoIndex;
     std::future<Work> work;
     std::wstring selected;
     RECT usageKinds{};
@@ -104,7 +106,15 @@ void Fill(HWND dialog,Context& c,bool settings) {
     swprintf_s(text,Tr(c,L"已用 %ls / %ls    可回收 %ls",L"Used %ls / %ls    Reclaimable %ls",L"使用量 %ls / %ls    回収可能 %ls"),used.c_str(),maximum.c_str(),free.c_str());
     SetDlgItemTextW(dialog,Summary,text);
     const auto fx=Size(s.effectBytes),textures=Size(s.textureBytes);
-    swprintf_s(text,Tr(c,L"MME 效果 %ls    纹理 %ls",L"MME effects %ls    Textures %ls",L"MME エフェクト %ls    テクスチャ %ls"),fx.c_str(),textures.c_str());SetDlgItemTextW(dialog,Kinds,text);
+    if(c.videoIndex.total>0) {
+        swprintf_s(text,Tr(c,L"MME 效果 %ls    纹理 %ls    视频索引 %zu（失效 %zu）",
+            L"MME effects %ls    Textures %ls    Video index %zu (%zu missing)",
+            L"MME エフェクト %ls    テクスチャ %ls    動画索引 %zu（欠落 %zu）"),
+            fx.c_str(),textures.c_str(),c.videoIndex.total,c.videoIndex.missing);
+    } else {
+        swprintf_s(text,Tr(c,L"MME 效果 %ls    纹理 %ls",L"MME effects %ls    Textures %ls",L"MME エフェクト %ls    テクスチャ %ls"),fx.c_str(),textures.c_str());
+    }
+    SetDlgItemTextW(dialog,Kinds,text);
     LayoutUsageRow(dialog,c);
     HWND list=GetDlgItem(dialog,Projects);c.updating=true;SendMessageW(list,WM_SETREDRAW,FALSE,0);ListView_DeleteAllItems(list);
     for(std::size_t i=0;i<s.projects.size();++i) {
@@ -206,7 +216,7 @@ INT_PTR CALLBACK DialogProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
         SendDlgItemMessageW(dialog,Limit,EM_SETLIMITTEXT,12,0);SendDlgItemMessageW(dialog,Recent,EM_SETLIMITTEXT,3,0);
         AddTooltips(dialog,*c);
         c->snapshot.settings=cache::Current();Fill(dialog,*c,true);
-        Start(dialog,*c,[]{Work out;out.snapshot=cache::Inspect();return out;});
+        Start(dialog,*c,[]{Work out;out.snapshot=cache::Inspect();out.videoIndex=cache::InspectVideoSourceIndex();return out;});
         return TRUE;
     }
     if(!c)return FALSE;
@@ -214,7 +224,7 @@ INT_PTR CALLBACK DialogProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
         if(c->work.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return TRUE;
         KillTimer(dialog,1);
         bool completed=false;
-        try{auto result=c->work.get();c->snapshot=std::move(result.snapshot);Fill(dialog,*c,true);
+        try{auto result=c->work.get();c->snapshot=std::move(result.snapshot);c->videoIndex=result.videoIndex;Fill(dialog,*c,true);
             if(!result.error.empty() || !c->snapshot.error.empty())SetDlgItemTextW(dialog,Status,Error(*c));
             else if(!result.message.empty())SetDlgItemTextW(dialog,Status,result.message.c_str());
             else SetDlgItemTextW(dialog,Status,c->snapshot.projects.empty()?Tr(*c,L"暂无工程记录。成功打开工程后会自动登记缓存。",L"No project history yet. Opening a project records its cache.",L"履歴はありません。プロジェクトを開くとキャッシュを記録します。"):L"");
@@ -241,7 +251,7 @@ INT_PTR CALLBACK DialogProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
     if(Busy(*c))return TRUE;
     if(id==Pin && !c->selected.empty()) {
         const auto project=c->selected;const int row=Selected(dialog);const bool pin=!c->snapshot.projects[row].pinned;
-        Start(dialog,*c,[project,pin]{Work out;if(!cache::Pin(project,pin))out.error=L"pin-failed";out.snapshot=cache::Inspect();return out;});return TRUE;
+        Start(dialog,*c,[project,pin]{Work out;if(!cache::Pin(project,pin))out.error=L"pin-failed";out.snapshot=cache::Inspect();out.videoIndex=cache::InspectVideoSourceIndex();return out;});return TRUE;
     }
     if(id==Apply || id==ClearProject || id==ClearReclaimable || id==ClearAll) {
         cache::Settings settings;if(!ReadSettings(dialog,*c,settings))return TRUE;
@@ -262,14 +272,15 @@ INT_PTR CALLBACK DialogProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
         const auto project=c->selected;const auto language=c->language;
         Start(dialog,*c,[settings,id,project,language] {
             Work out;
-            if(!cache::Configure(settings,out.error)){out.snapshot=cache::Inspect();return out;}
+            if(!cache::Configure(settings,out.error)){out.snapshot=cache::Inspect();out.videoIndex=cache::InspectVideoSourceIndex();return out;}
             if(id!=Apply) {
                 out.cleaned=cache::Clean(id==ClearAll?cache::Cleanup::All:id==ClearProject?cache::Cleanup::Project:cache::Cleanup::Reclaimable,project);
+                if(id==ClearAll&&out.cleaned.error.empty()&&out.cleaned.skipped==0)cache::ClearVideoSourceIndex();
                 out.error=out.cleaned.error;const auto bytes=Size(out.cleaned.bytes);wchar_t text[256]{};
                 swprintf_s(text,Text(language,L"已清理 %u 个文件，释放 %ls；跳过 %u 个使用中或不可删除的文件。",
                     L"Removed %u files (%ls); skipped %u in-use or unavailable files.",L"%u ファイル（%ls）を削除、使用中など %u ファイルをスキップ。"),out.cleaned.files,bytes.c_str(),out.cleaned.skipped);out.message=text;
             } else out.message=Text(language,L"缓存设置已保存。",L"Cache settings saved.",L"設定を保存しました。");
-            out.snapshot=cache::Inspect();return out;
+            out.snapshot=cache::Inspect();out.videoIndex=cache::InspectVideoSourceIndex();return out;
         });return TRUE;
     }
     return FALSE;

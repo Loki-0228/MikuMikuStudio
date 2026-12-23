@@ -256,6 +256,51 @@ bool LookupPathIndex(const wchar_t* originalPath, b::SourceId& outId) noexcept {
     return false;
 }
 
+}  // namespace
+
+VideoSourceIndexSummary InspectVideoSourceIndex() noexcept {
+    VideoSourceIndexSummary summary{};
+    try {
+        auto file = PathIndexFile();
+        if (file.empty()) return summary;
+        auto entries = ReadPathIndex(file);
+        if (entries.empty()) {
+            const auto legacy = LegacyPathIndexFile();
+            if (!legacy.empty()) {
+                entries = ReadPathIndex(legacy);
+                if (!entries.empty()) file = legacy;
+            }
+        }
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(file, ec);
+        if (!ec) summary.bytes = size;
+        summary.total = entries.size();
+        for (const auto& e : entries) {
+            std::error_code existsEc;
+            if (!std::filesystem::exists(e.key, existsEc) || existsEc) {
+                ++summary.missing;
+            }
+        }
+    } catch (...) {}
+    return summary;
+}
+
+bool ClearVideoSourceIndex() noexcept {
+    try {
+        const auto file = PathIndexFile();
+        if (file.empty()) return false;
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+        std::error_code tmpEc;
+        std::filesystem::remove(file.wstring() + L".tmp", tmpEc);
+        return !ec;
+    } catch (...) {
+        return false;
+    }
+}
+
+namespace {
+
 void RollbackOperation(const b::OperationId& opId) noexcept {
     try {
         std::unique_ptr<SourceAdmission> admission;
