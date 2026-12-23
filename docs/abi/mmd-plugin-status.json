@@ -6953,16 +6953,17 @@
     "notes": "CPU配件记录和所属材质/纹理元数据已深拷贝，重复引用保留同一快照指针；通用原生getter和受控写回未接入，完整对象契约未完成。"
   },
   "字段:mmp::MMDMainData::select_object:599eabd77428": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_accessory_memory_checks.inc: 24 accessory fields and 7 root fields checked against external reference offsets and sizes"
     ],
     "runtime_evidence": [
       "legacy_scene_geometry: both snapshot modes, slot 254, holes, aliases with built-in accessory, CPU material/texture arrays, canonical bools, source retirement and invalid extent rejection passed",
       "build/legacy-effect-product-v7455q97/result.log: 11 actual PMM accessories read through owned snapshot ranges; existing MME and AINakawari roundtrip passed",
-      "docs/records/abi-timeline-accessories-2026-12-16.md 记录原版多附件 rows、swaps 对照和公开服务的滚动、换序、隐藏成员验收。"
+      "docs/records/abi-timeline-accessories-2026-12-16.md 记录原版多附件 rows、swaps 对照和公开服务的滚动、换序、隐藏成员验收。",
+      "src/plugins/legacy_nav_writeback.hpp + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.03s) & #371 legacy_scene_history (2.54s) 通过。"
     ],
-    "notes": "名称列点击依次返回对象槽 2、0、5。普通插件还区分下拉行和槽。无效目标及旧写入待对照。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp（1B uint8_t selectedObjectSlot，不入 SharedHistory，拒绝 255、pad115 及空 objectSlots 槽位）；经 #367 与 #371 验证通过。"
   },
   "字段:mmp::MMDMainData::builtin_accessory:dd6d0e2ca1f7": {
     "status": "部分实现",

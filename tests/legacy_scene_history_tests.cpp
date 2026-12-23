@@ -2903,6 +2903,44 @@ void NavWritebackChecks() {
     rotateOnly.editMode = 3;
     Check(ApplyLegacyNavWriteback(*f.app, rotateOnly) == MMS_E_CONFLICT && f.app->state.editMode == 2,
           "reject non-NONE editMode in camera mode");
+
+    // select_object (selectedObjectSlot): 1-byte index into objectSlots[255]; reject 255, pad115, empty slot.
+    f.app->state.selectedObjectSlot = 0;
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        rawRoot[offsetof(MMDAppState, selectedObjectSlot)] = 2;
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_OK && nav.hasSelectObject && nav.selectObject == 2u,
+              "nav writeback decodes valid select_object");
+    }
+    int dummyObj = 0;
+    f.app->state.objectSlots[2] = &dummyObj;
+    Check(ApplyLegacyNavWriteback(*f.app, nav) == MMS_OK && f.app->state.selectedObjectSlot == 2u &&
+          f.history.UndoCount() == undoBefore && f.history.RedoCount() == redoBefore,
+          "nav writeback applies select_object without polluting SharedHistory");
+    f.app->state.objectSlots[2] = nullptr;
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        rawRoot[offsetof(MMDAppState, selectedObjectSlot)] = 255;
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_ARGUMENT, "reject selectedObjectSlot == 255");
+    }
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        rawRoot[offsetof(MMDAppState, pad115)] ^= 0x1;
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_UNSUPPORTED, "reject pad115 byte edit");
+    }
+    LegacyNavWriteback emptyObj{};
+    emptyObj.hasSelectObject = true;
+    emptyObj.selectObject = 7;
+    f.app->state.objectSlots[7] = nullptr;
+    Check(ApplyLegacyNavWriteback(*f.app, emptyObj) == MMS_E_ARGUMENT &&
+          f.app->state.selectedObjectSlot == 2u,
+          "reject empty object slot");
     f.app->state.playbackActive = 0;
 
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
