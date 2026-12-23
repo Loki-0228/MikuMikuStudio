@@ -1,0 +1,86 @@
+# Codemagic CI workflows for Apple Silicon macOS (CPU + Metal) and iOS arm64 core.
+# Windows builds remain completely isolated and unaffected.
+workflows:
+  macos-arm64-cpu-and-metal:
+    name: macOS arm64 CPU & Metal Offscreen
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      vars:
+        MMS_JOBS: "4"
+    scripts:
+      - name: Configure, build, and test macOS arm64 CPU core
+        script: |
+          set -euo pipefail
+          cmake -S . -B build/macos-arm64/cpu \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DMMS_MACOS_TARGET=cpu \
+            -DBUILD_TESTING=ON
+          cmake --build build/macos-arm64/cpu --config Release --parallel "$MMS_JOBS" \
+            --target mms_core mms_format_inspect core_scene_tests core_camera_tests \
+            core_physics_tests core_skeleton_tests core_soft_tests core_edge_tests \
+            core_motion_edit_tests core_motion_export_tests \
+            animation_curve_tests animation_retime_tests output_time_tests \
+            camera_projection_tests resource_budget_portable_tests
+          ctest --test-dir build/macos-arm64/cpu -C Release \
+            -R '^(core_.*|animation_.*|output_time|camera_projection|resource_budget_portable)$' \
+            --no-tests=error --output-on-failure --output-junit results-cpu.xml
+          lipo -verify_arch arm64 build/macos-arm64/cpu/mms_core
+          otool -L build/macos-arm64/cpu/mms_core > build/macos-arm64/cpu/dependencies.txt
+          if grep -Ei 'Vulkan|Qt[0-9]|Metal\.framework|AppKit\.framework' build/macos-arm64/cpu/dependencies.txt; then
+            echo "Unexpected dependency in macOS CPU binary" >&2
+            exit 1
+          fi
+      - name: Configure, build, and test macOS arm64 Metal offscreen
+        script: |
+          set -euo pipefail
+          xcrun -sdk macosx --find metal
+          xcrun -sdk macosx --find metallib
+          cmake -S . -B build/macos-arm64/metal \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DMMS_MACOS_TARGET=offscreen \
+            -DBUILD_TESTING=ON
+          cmake --build build/macos-arm64/metal --config Release --parallel "$MMS_JOBS" \
+            --target mms_render_checks
+          ctest --test-dir build/macos-arm64/metal -C Release \
+            -R '^(metal_.*|core_edge|core_camera|core_cli)$' \
+            --no-tests=error --output-on-failure --output-junit results-metal.xml
+          cmake --install build/macos-arm64/metal --config Release --prefix build/macos-arm64/metal/run
+          lipo -verify_arch arm64 build/macos-arm64/metal/run/bin/mms_render
+          otool -L build/macos-arm64/metal/run/bin/mms_render > build/macos-arm64/metal/dependencies.txt
+          test -s build/macos-arm64/metal/run/bin/scene.metallib
+    artifacts:
+      - build/macos-arm64/cpu/dependencies.txt
+      - build/macos-arm64/metal/dependencies.txt
+      - build/macos-arm64/cpu/results-cpu.xml
+      - build/macos-arm64/metal/results-metal.xml
+
+  ios-arm64-core:
+    name: iOS arm64 Core Library
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      vars:
+        MMS_JOBS: "4"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    scripts:
+      - name: Configure and build mms_engine_core for iOS arm64
+        script: |
+          set -euo pipefail
+          cmake -S . -B build/ios-arm64 \
+            -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF
+          cmake --build build/ios-arm64 --parallel "$MMS_JOBS" --target mms_engine_core
+          LIB_PATH="build/ios-arm64/libmms_engine_core.a"
+          test -s "$LIB_PATH"
+          lipo -verify_arch arm64 "$LIB_PATH"
+          ls -lh "$LIB_PATH"
+    artifacts:
+      - build/ios-arm64/libmms_engine_core.a
