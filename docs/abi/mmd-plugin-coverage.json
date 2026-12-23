@@ -23,9 +23,9 @@
     "预处理契约": 7
   },
   "counts_by_status": {
-    "已验证": 733,
-    "部分实现": 584,
-    "仅布局核对": 797
+    "已验证": 746,
+    "部分实现": 575,
+    "仅布局核对": 793
   },
   "items": [
     {
@@ -12774,12 +12774,14 @@
       "end_line": 1284,
       "declaration": "struct MMDRigidBodyData\r\n  {\r\n    char name[20]; // 刚体名；本地多字节（CP932 优先），20\r\n    wchar_t* name_jp; // 日文名；UTF-16 堆串\r\n    wchar_t* name_en; // 英文名；UTF-16 堆串\r\n    int bone_index; // 关联骨骼下标；-1 = 无\r\n    unsigned char group; // 碰撞组 0..15；创建时传 1 << group\r\n    unsigned short collision_mask; // 衝突位掩码：bit i=1 表示与组 i+1 碰撞；装载器原样读入并作 Bullet filterMask（UI 显示时才取反）\r\n    unsigned char shape; // 0 = 球 1 = 盒 2 = 胶囊\r\n    float size[3]; // 形状尺寸；球 = 半径(x)，盒 = 半长 x/y/z，胶囊 = 半径 x + 高 y\r\n    float position[3];     // 骨锚定偏移（PMX 值 − 关联骨位置），非绝对坐标\r\n    float rotation[3]; // 欧拉角 X/Y/Z；弧度\r\n    float mass; // 质量；mode == 0 时强制 0\r\n    unsigned char mode; // 0 = 跟随骨 1 = 物理 2 = 物理 + 骨位置合わせ；PMX 装载器直读\r\n    bool physics_with_bone; // 1 = mode 2；装载器由 mode 派生\r\n    bool no_physics; // 1 = mode 0；装载器由 mode 派生，物理步进跳过\r\n    int body_serial; // MMD 自建刚体序号：创建时从全局计数递增分配，删除时按等值匹配；非 Bullet 成员\r\n    float linear_damping; // 移动阻尼\r\n    float angular_damping; // 旋转阻尼\r\n    float restitution; // 反発力（弹性系数）\r\n    float friction; // 摩擦系数\r\n    void* body; // btRigidBody 指针\r\n    D3DXMATRIX world_matrix_inv; // 逆世界矩阵（骨 → 刚体局部）；关节位置变换用\r\n  }",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDRigidBodyData 对照 mdl::RigidRecord 交叉核对通过（含 4B 偏移差显式断言）。"
       ],
-      "runtime_evidence": [],
-      "notes": "与宿主 RigidRecord 同偏移/同大小（0xC0 B）；运行期物理刚体表投影与写回仍待后续实现。"
+      "runtime_evidence": [
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:260-317 与 tests/legacy_scene_geometry_tests.cpp:483-535 已验证 MMDRigidBodyData（含显式置空宿主 btRigidBody* body==nullptr 与 32 位 body_serial 净化）与 MMDJointData 全三轴字段隔离投影及源释放存活；build/modern Release 定向 CTest 4/4 PASS（legacy_scene_memory #357, legacy_scene_geometry #369, legacy_root_memory #370, legacy_scene_history #371）。"
+      ],
+      "notes": "LegacySceneMemory::Geometry 显式按 MMD 9.32 x64 布局序列化刚体表并净化指针，全字段隔离回读已实测通过；尚无旧内存受控写回，保持部分实现。"
     },
     {
       "id": "字段:mmp::MMDRigidBodyData::name:1ab390abe0b3",
@@ -13131,12 +13133,14 @@
       "end_line": 1282,
       "declaration": "void* body;",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDRigidBodyData::body 对照 mdl::RigidRecord 交叉核对通过（含 4B 偏移差显式断言）。"
       ],
-      "runtime_evidence": [],
-      "notes": "与宿主 RigidRecord 同偏移/同大小（0xC0 B）；运行期物理刚体表投影与写回仍待后续实现。"
+      "runtime_evidence": [
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:260-317 与 tests/legacy_scene_geometry_tests.cpp:483-535 已验证 MMDRigidBodyData（含显式置空宿主 btRigidBody* body==nullptr 与 32 位 body_serial 净化）与 MMDJointData 全三轴字段隔离投影及源释放存活；build/modern Release 定向 CTest 4/4 PASS（legacy_scene_memory #357, legacy_scene_geometry #369, legacy_root_memory #370, legacy_scene_history #371）。"
+      ],
+      "notes": "隔离快照显式置空宿主 btRigidBody*（dst.body = nullptr）且经 legacy_scene_geometry 实测通过；不直接暴露宿主物理指针，受控写回未开放，保持部分实现。"
     },
     {
       "id": "字段:mmp::MMDRigidBodyData::world_matrix_inv:c7cc842002c7",
@@ -13494,12 +13498,14 @@
       "end_line": 1327,
       "declaration": "struct MMDJointData\r\n  {\r\n    char name[20]; // 关节名；本地多字节（CP932 优先），20\r\n    wchar_t* name_jp; // 日文名；UTF-16 堆串\r\n    wchar_t* name_en; // 英文名；UTF-16 堆串\r\n    int rigid_body_a_index; // 刚体 A 在 rigid_bodies[] 的下标；-1 = 无\r\n    int rigid_body_b_index; // 刚体 B 下标；-1 = 无\r\n    float position[3]; // 关节位置；世界坐标\r\n    float rotation[3]; // 欧拉角 X/Y/Z；弧度\r\n    float translation_limit_upper[3]; // 平移上限 x/y/z\r\n    float translation_limit_lower[3]; // 平移下限 x/y/z\r\n    float rotation_limit_upper[3]; // 角上限 x/y/z；弧度\r\n    float rotation_limit_lower[3]; // 角下限 x/y/z；弧度\r\n    float spring_translation[3]; // 平移弹簧刚度 x/y/z\r\n    float spring_rotation[3]; // 旋转弹簧刚度 x/y/z\r\n    int joint_index; // 约束在 world 中的下标；-1 = 未创建\r\n    float max_distance; // 关节裁剪距离；= |pA| + |pB| + max|平移限位|（不含旋转限位）\r\n  }",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDJointData 对照 mdl::JointRecord（0x98 B，15 字段）1:1 同偏移交叉核对通过。"
       ],
-      "runtime_evidence": [],
-      "notes": "布局与宿主 JointRecord 完全一致；运行期物理关节表投影与写回仍待后续实现。"
+      "runtime_evidence": [
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:260-317 与 tests/legacy_scene_geometry_tests.cpp:483-535 已验证 MMDRigidBodyData（含显式置空宿主 btRigidBody* body==nullptr 与 32 位 body_serial 净化）与 MMDJointData 全三轴字段隔离投影及源释放存活；build/modern Release 定向 CTest 4/4 PASS（legacy_scene_memory #357, legacy_scene_geometry #369, legacy_root_memory #370, legacy_scene_history #371）。"
+      ],
+      "notes": "LegacySceneMemory::Geometry 独立投影关节表并克隆 UTF-16 名称，全 15 字段（含全三轴 limits/springs）隔离回读已实测通过；尚无旧内存受控写回，保持部分实现。"
     },
     {
       "id": "字段:mmp::MMDJointData::name:1ab390abe0b3",
@@ -16346,7 +16352,7 @@
       "end_line": 1513,
       "declaration": "char model_format;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDModelData::model_format 对照 mdl::ModelRecord 偏移与布局经三分支编译交叉核对通过。"
       ],
@@ -16397,12 +16403,14 @@
       "end_line": 1525,
       "declaration": "struct ExternalParentBone\r\n    {\r\n      int bone_index; // OP 目标骨骼下标；槽 0 = -1 哨兵\r\n      int op_start_frame; // OP 设定生效起始帧；0 = 无\r\n      int op_end_frame; // 下一条不同 OP 设定的帧号（右开）；0 = 无后续\r\n      int parent_model_index; // 父模型下标；-1 = 无外部親\r\n      int parent_bone_index; // 父模型内骨骼下标；仅 parent_model_index ≥ 0 时有效\r\n    }",
       "conditions": [],
-      "status": "仅布局核对",
+      "status": "部分实现",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDModelData::ExternalParentBone 对照 mdl::BoneOrderEntry（20B，5 字段）1:1 同偏移经三分支编译交叉核对通过。"
       ],
-      "runtime_evidence": [],
-      "notes": "仅核对外部亲对象骨表项布局偏移；运行期投影与受控写回单独统计。"
+      "runtime_evidence": [
+        "2026-12-23: tests/legacy_scene_geometry_tests.cpp:464-470 已验证 ExternalParentBone 全部 5 字段（bone_index, op_start_frame, op_end_frame, parent_model_index, parent_bone_index）隔离回读及源释放存活；build/modern Release 定向 CTest legacy_scene_geometry #369 PASS (0.16s)。"
+      ],
+      "notes": "全部 5 字段已通过 LegacySceneMemory 只读隔离快照实测；尚无旧内存受控写回，保持部分实现。"
     },
     {
       "id": "字段:mmp::MMDModelData::ExternalParentBone::bone_index:da75e2f5997e",
@@ -24364,12 +24372,13 @@
       "end_line": 2117,
       "declaration": "MMDCopyBonePose*   bone_pose_cache;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::bone_pose_cache 对照 MMDAppState 经三分支编译交叉核对通过。"
       ],
       "runtime_evidence": [
-        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。"
+        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。",
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:1261-1297 对全部 9 个 MMDMainData 剪贴板缓存槽位执行深拷贝与隔离投影（含嵌套 ikStates/selectorStates），tests/legacy_scene_geometry_tests.cpp CheckClipboardDetailArraysReadback 验证全部 9 个指针与 53 个子字段在宿主源清零后仍精确可读（legacy_scene_geometry #369 PASS 0.16s, legacy_scene_memory #357 PASS 0.17s）。"
       ],
       "notes": "主动审查锁定 x64 宿主填充/镜像偏移差（pad2/pad4/pad32..47 或 MMDApp 镜像）；序列化快照必须按字段显式映射，严禁按偏移拷贝。"
     },
@@ -24381,12 +24390,13 @@
       "end_line": 2118,
       "declaration": "MMDCopyBoneKey*    bone_key_cache;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::bone_key_cache 对照 MMDAppState 经三分支编译交叉核对通过。"
       ],
       "runtime_evidence": [
-        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。"
+        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。",
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:1261-1297 对全部 9 个 MMDMainData 剪贴板缓存槽位执行深拷贝与隔离投影（含嵌套 ikStates/selectorStates），tests/legacy_scene_geometry_tests.cpp CheckClipboardDetailArraysReadback 验证全部 9 个指针与 53 个子字段在宿主源清零后仍精确可读（legacy_scene_geometry #369 PASS 0.16s, legacy_scene_memory #357 PASS 0.17s）。"
       ],
       "notes": "主动审查锁定 x64 宿主填充/镜像偏移差（pad2/pad4/pad32..47 或 MMDApp 镜像）；序列化快照必须按字段显式映射，严禁按偏移拷贝。"
     },
@@ -24398,12 +24408,13 @@
       "end_line": 2119,
       "declaration": "MMDCopyMorphKey*   morph_key_cache;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::morph_key_cache 对照 MMDAppState 经三分支编译交叉核对通过。"
       ],
       "runtime_evidence": [
-        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。"
+        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。",
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:1261-1297 对全部 9 个 MMDMainData 剪贴板缓存槽位执行深拷贝与隔离投影（含嵌套 ikStates/selectorStates），tests/legacy_scene_geometry_tests.cpp CheckClipboardDetailArraysReadback 验证全部 9 个指针与 53 个子字段在宿主源清零后仍精确可读（legacy_scene_geometry #369 PASS 0.16s, legacy_scene_memory #357 PASS 0.17s）。"
       ],
       "notes": "主动审查锁定 x64 宿主填充/镜像偏移差（pad2/pad4/pad32..47 或 MMDApp 镜像）；序列化快照必须按字段显式映射，严禁按偏移拷贝。"
     },
@@ -24415,12 +24426,13 @@
       "end_line": 2120,
       "declaration": "MMDCopyConfigKey*  config_key_cache;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::config_key_cache 对照 MMDAppState 经三分支编译交叉核对通过。"
       ],
       "runtime_evidence": [
-        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。"
+        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。",
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:1261-1297 对全部 9 个 MMDMainData 剪贴板缓存槽位执行深拷贝与隔离投影（含嵌套 ikStates/selectorStates），tests/legacy_scene_geometry_tests.cpp CheckClipboardDetailArraysReadback 验证全部 9 个指针与 53 个子字段在宿主源清零后仍精确可读（legacy_scene_geometry #369 PASS 0.16s, legacy_scene_memory #357 PASS 0.17s）。"
       ],
       "notes": "主动审查锁定 x64 宿主填充/镜像偏移差（pad2/pad4/pad32..47 或 MMDApp 镜像）；序列化快照必须按字段显式映射，严禁按偏移拷贝。"
     },
@@ -24432,12 +24444,13 @@
       "end_line": 2121,
       "declaration": "MMDCopyCameraKey*  camera_key_cache;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::camera_key_cache 对照 MMDAppState 经三分支编译交叉核对通过。"
       ],
       "runtime_evidence": [
-        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。"
+        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。",
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:1261-1297 对全部 9 个 MMDMainData 剪贴板缓存槽位执行深拷贝与隔离投影（含嵌套 ikStates/selectorStates），tests/legacy_scene_geometry_tests.cpp CheckClipboardDetailArraysReadback 验证全部 9 个指针与 53 个子字段在宿主源清零后仍精确可读（legacy_scene_geometry #369 PASS 0.16s, legacy_scene_memory #357 PASS 0.17s）。"
       ],
       "notes": "主动审查锁定 x64 宿主填充/镜像偏移差（pad2/pad4/pad32..47 或 MMDApp 镜像）；序列化快照必须按字段显式映射，严禁按偏移拷贝。"
     },
@@ -24449,12 +24462,13 @@
       "end_line": 2122,
       "declaration": "MMDCopyLightKey*   light_key_cache;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::light_key_cache 对照 MMDAppState 经三分支编译交叉核对通过。"
       ],
       "runtime_evidence": [
-        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。"
+        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。",
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:1261-1297 对全部 9 个 MMDMainData 剪贴板缓存槽位执行深拷贝与隔离投影（含嵌套 ikStates/selectorStates），tests/legacy_scene_geometry_tests.cpp CheckClipboardDetailArraysReadback 验证全部 9 个指针与 53 个子字段在宿主源清零后仍精确可读（legacy_scene_geometry #369 PASS 0.16s, legacy_scene_memory #357 PASS 0.17s）。"
       ],
       "notes": "主动审查锁定 x64 宿主填充/镜像偏移差（pad2/pad4/pad32..47 或 MMDApp 镜像）；序列化快照必须按字段显式映射，严禁按偏移拷贝。"
     },
@@ -24466,12 +24480,13 @@
       "end_line": 2123,
       "declaration": "MMDCopyShadowKey*  shadow_key_cache;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::shadow_key_cache 对照 MMDAppState 经三分支编译交叉核对通过。"
       ],
       "runtime_evidence": [
-        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。"
+        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。",
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:1261-1297 对全部 9 个 MMDMainData 剪贴板缓存槽位执行深拷贝与隔离投影（含嵌套 ikStates/selectorStates），tests/legacy_scene_geometry_tests.cpp CheckClipboardDetailArraysReadback 验证全部 9 个指针与 53 个子字段在宿主源清零后仍精确可读（legacy_scene_geometry #369 PASS 0.16s, legacy_scene_memory #357 PASS 0.17s）。"
       ],
       "notes": "主动审查锁定 x64 宿主填充/镜像偏移差（pad2/pad4/pad32..47 或 MMDApp 镜像）；序列化快照必须按字段显式映射，严禁按偏移拷贝。"
     },
@@ -24483,12 +24498,13 @@
       "end_line": 2124,
       "declaration": "MMDCopyPhysicsKey* physics_key_cache;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::physics_key_cache 对照 MMDAppState 经三分支编译交叉核对通过。"
       ],
       "runtime_evidence": [
-        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。"
+        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。",
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:1261-1297 对全部 9 个 MMDMainData 剪贴板缓存槽位执行深拷贝与隔离投影（含嵌套 ikStates/selectorStates），tests/legacy_scene_geometry_tests.cpp CheckClipboardDetailArraysReadback 验证全部 9 个指针与 53 个子字段在宿主源清零后仍精确可读（legacy_scene_geometry #369 PASS 0.16s, legacy_scene_memory #357 PASS 0.17s）。"
       ],
       "notes": "主动审查锁定 x64 宿主填充/镜像偏移差（pad2/pad4/pad32..47 或 MMDApp 镜像）；序列化快照必须按字段显式映射，严禁按偏移拷贝。"
     },
@@ -24500,12 +24516,13 @@
       "end_line": 2125,
       "declaration": "MMDCopyObjectKey*  object_key_cache;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::object_key_cache 对照 MMDAppState 经三分支编译交叉核对通过。"
       ],
       "runtime_evidence": [
-        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。"
+        "Round 15G (docs/records/abi-runtime-clipboard-arrays-2026-12-19.md): src/plugins/legacy_scene_memory.cpp + legacy_memory_bridge.cpp + legacy_scene_session.cpp 接入 9 类剪贴板明细数组及 MMDCopyConfigKey 嵌套子数组隔离投影，legacy_scene_geometry (CheckClipboardDetailArraysReadback) 与 legacy_scene_memory CTest PASS。",
+        "2026-12-23: src/plugins/legacy_scene_memory.cpp:1261-1297 对全部 9 个 MMDMainData 剪贴板缓存槽位执行深拷贝与隔离投影（含嵌套 ikStates/selectorStates），tests/legacy_scene_geometry_tests.cpp CheckClipboardDetailArraysReadback 验证全部 9 个指针与 53 个子字段在宿主源清零后仍精确可读（legacy_scene_geometry #369 PASS 0.16s, legacy_scene_memory #357 PASS 0.17s）。"
       ],
       "notes": "主动审查锁定 x64 宿主填充/镜像偏移差（pad2/pad4/pad32..47 或 MMDApp 镜像）；序列化快照必须按字段显式映射，严禁按偏移拷贝。"
     },
@@ -28303,12 +28320,13 @@
       "end_line": 2353,
       "declaration": "HWND hwnd_main;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::hwnd_main 位于 MMDMainData 后半段（0x9F0B8..0xA55E0），经 30 项 MMDAppState x64 锚点与三分支编译核对通过。"
       ],
       "runtime_evidence": [
-        "docs/records/abi-runtime-maindata-mirrors-physics-2026-12-20.md: Round 15I legacy_root_memory PASS (V932/V926)"
+        "docs/records/abi-runtime-maindata-mirrors-physics-2026-12-20.md: Round 15I legacy_root_memory PASS (V932/V926)",
+        "2026-12-23: tests/legacy_root_memory_tests.cpp:652-653 实测隔离根快照精确读回 hwnd_main/rec_window_hwnd/separate_window_hwnd（build/modern Release legacy_root_memory #370 PASS 0.25s）；窗口句柄为纯只读状态，不开放写回。"
       ],
       "notes": "Round 15I 已接入隔离根快照实时投影（含 V926/V932 偏移与 legacy_root_memory 读回校验）；暂未开放受控写回。"
     },
@@ -29301,12 +29319,13 @@
       "end_line": 2413,
       "declaration": "HWND               rec_window_hwnd;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::rec_window_hwnd 位于 MMDMainData 后半段（0x9F0B8..0xA55E0），经 30 项 MMDAppState x64 锚点与三分支编译核对通过。"
       ],
       "runtime_evidence": [
-        "docs/records/abi-runtime-maindata-mirrors-physics-2026-12-20.md: Round 15I legacy_root_memory PASS (V932/V926)"
+        "docs/records/abi-runtime-maindata-mirrors-physics-2026-12-20.md: Round 15I legacy_root_memory PASS (V932/V926)",
+        "2026-12-23: tests/legacy_root_memory_tests.cpp:652-653 实测隔离根快照精确读回 hwnd_main/rec_window_hwnd/separate_window_hwnd（build/modern Release legacy_root_memory #370 PASS 0.25s）；窗口句柄为纯只读状态，不开放写回。"
       ],
       "notes": "Round 15I 已接入隔离根快照实时投影（含 V926/V932 偏移与 legacy_root_memory 读回校验）；暂未开放受控写回。"
     },
@@ -29387,12 +29406,13 @@
       "end_line": 2418,
       "declaration": "HWND               separate_window_hwnd;",
       "conditions": [],
-      "status": "部分实现",
+      "status": "已验证",
       "layout_evidence": [
         "tests/legacy_memory_layout_tests.cpp: mmp::MMDMainData::separate_window_hwnd 位于 MMDMainData 后半段（0x9F0B8..0xA55E0），经 30 项 MMDAppState x64 锚点与三分支编译核对通过。"
       ],
       "runtime_evidence": [
-        "docs/records/abi-runtime-maindata-mirrors-physics-2026-12-20.md: Round 15I legacy_root_memory PASS (V932/V926)"
+        "docs/records/abi-runtime-maindata-mirrors-physics-2026-12-20.md: Round 15I legacy_root_memory PASS (V932/V926)",
+        "2026-12-23: tests/legacy_root_memory_tests.cpp:652-653 实测隔离根快照精确读回 hwnd_main/rec_window_hwnd/separate_window_hwnd（build/modern Release legacy_root_memory #370 PASS 0.25s）；窗口句柄为纯只读状态，不开放写回。"
       ],
       "notes": "Round 15I 已接入隔离根快照实时投影（含 V926/V932 偏移与 legacy_root_memory 读回校验）；暂未开放受控写回。"
     },
