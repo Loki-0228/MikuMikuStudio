@@ -1318,7 +1318,8 @@
       "src/plugins/legacy_mmd_plugin.cpp: 数组对象逐个启动/停止和窗口观察，查找遍历整组；异常退出调用整组销毁。",
       "tests/plugins/run_mmdfacade_callbacks.py: build/mmdfacade-callbacks-of8bmq0s/summary.json，99/99通过；同DLL双对象、同组标题查询、每对象窗口回调、第二对象启动异常、非法数量、空数组指针。",
       "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json",
-      "run_legacy_manifestless.py (build/modern, 2026-12-23, exit 0, 52/52 通过): build/legacy-manifestless-6i5acijf/summary.json（覆盖 v1..v4、array3、array4 含 MMDFACADE_TEST_PEER=1 的 getDLL3Object 互查、process-owned/throw、array3 bad-pair 及 multi 全部 4 种布局与中文宿主名）。"
+      "run_legacy_manifestless.py (build/modern, 2026-12-23, exit 0, 52/52 通过): build/legacy-manifestless-6i5acijf/summary.json（覆盖 v1..v4、array3、array4 含 MMDFACADE_TEST_PEER=1 的 getDLL3Object 互查、process-owned/throw、array3 bad-pair 及 multi 全部 4 种布局与中文宿主名）。",
+      "tests/plugins/legacy_factory_tests.cpp (/std:c++17 /permissive- /EHsc /W4 /WX /O2, 2026-12-23, exit 0): PASS legacy_factory_tests: 94 checks（覆盖 ABI 0..5、成对/缺销毁、ABI 3 进程托管、单对象与数组同导出优先顺序及跨 ABI 隔离）。"
     ],
     "notes": "已支持ABI 3受管观察配置中的1..4096个非空且互不重复对象；只停止已经尝试启动的对象，数组交由DLL配对释放。空组语义、数组与单对象工厂同时导出时的上游选择语义、ABI 4数组及真实第三方数组插件尚未完成验证。 标准直接导出的未知DLL已支持免JSON自动发现、运行时version选择、工厂及销毁配对；版本/错误配对拒绝与两次启停已验证。自动加载不代表插件所用全部内存/回调功能等价。"
   },
@@ -1330,7 +1331,8 @@
       "src/plugins/legacy_mmd_plugin.cpp: 数组对象逐个启动/停止和窗口观察，查找遍历整组；异常退出调用整组销毁。",
       "tests/plugins/run_mmdfacade_callbacks.py: build/mmdfacade-callbacks-of8bmq0s/summary.json，99/99通过；同DLL双对象、同组标题查询、每对象窗口回调、第二对象启动异常、非法数量、空数组指针。",
       "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json",
-      "run_legacy_manifestless.py (build/modern, 2026-12-23, exit 0, 52/52 通过): build/legacy-manifestless-6i5acijf/summary.json（覆盖 v1..v4、array3、array4 含 MMDFACADE_TEST_PEER=1 的 getDLL3Object 互查、process-owned/throw、array3 bad-pair 及 multi 全部 4 种布局与中文宿主名）。"
+      "run_legacy_manifestless.py (build/modern, 2026-12-23, exit 0, 52/52 通过): build/legacy-manifestless-6i5acijf/summary.json（覆盖 v1..v4、array3、array4 含 MMDFACADE_TEST_PEER=1 的 getDLL3Object 互查、process-owned/throw、array3 bad-pair 及 multi 全部 4 种布局与中文宿主名）。",
+      "tests/plugins/legacy_factory_tests.cpp (/std:c++17 /permissive- /EHsc /W4 /WX /O2, 2026-12-23, exit 0): PASS legacy_factory_tests: 94 checks（覆盖 ABI 0..5、成对/缺销毁、ABI 3 进程托管、单对象与数组同导出优先顺序及跨 ABI 隔离）。"
     ],
     "notes": "已支持ABI 3受管观察配置中的1..4096个非空且互不重复对象；只停止已经尝试启动的对象，数组交由DLL配对释放。空组语义、数组与单对象工厂同时导出时的上游选择语义、ABI 4数组及真实第三方数组插件尚未完成验证。 标准直接导出的未知DLL已支持免JSON自动发现、运行时version选择、工厂及销毁配对；版本/错误配对拒绝与两次启停已验证。自动加载不代表插件所用全部内存/回调功能等价。"
   },
@@ -1344,7 +1346,8 @@
       "src/plugins/loader_win32.cpp、legacy_mmd_plugin.cpp：显式window_observer_v4支持配对的直接create4/destroy4或createArray4/destroyArray4导出；专用相机仍使用原适配路径。",
       "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json",
       "build/mmdfacade-callbacks-q9ykh1ei/summary.json（18/18 ABI4 array+peer 隔离桌面通过）",
-      "run_legacy_manifestless.py (build/modern, 2026-12-23, exit 0, 52/52 通过): build/legacy-manifestless-6i5acijf/summary.json（覆盖 v1..v4、array3、array4 含 MMDFACADE_TEST_PEER=1 的 getDLL3Object 互查、process-owned/throw、array3 bad-pair 及 multi 全部 4 种布局与中文宿主名）。"
+      "run_legacy_manifestless.py (build/modern, 2026-12-23, exit 0, 52/52 通过): build/legacy-manifestless-6i5acijf/summary.json（覆盖 v1..v4、array3、array4 含 MMDFACADE_TEST_PEER=1 的 getDLL3Object 互查、process-owned/throw、array3 bad-pair 及 multi 全部 4 种布局与中文宿主名）。",
+      "tests/plugins/legacy_factory_tests.cpp (/std:c++17 /permissive- /EHsc /W4 /WX /O2, 2026-12-23, exit 0): PASS legacy_factory_tests: 94 checks（覆盖 ABI 0..5、成对/缺销毁、ABI 3 进程托管、单对象与数组同导出优先顺序及跨 ABI 隔离）。"
     ],
     "notes": "当前覆盖通用生命周期和UI；D3DX扩展回调、完整D3D回调及通用固定地址内存兼容未完成。未验证实际第三方通用ABI4插件；未知旧插件尚不能据此自动放行。 标准直接导出的未知DLL已支持免JSON自动发现、运行时version选择、工厂及销毁配对；版本/错误配对拒绝与两次启停已验证。自动加载不代表插件所用全部内存/回调功能等价。 Round 16B：修复 legacy_callback_tests.cpp 中文本地化错误断言并实跑 --observer-abi 4 --modes array peer --private-desktop 18/18 通过（build/mmdfacade-callbacks-q9ykh1ei/summary.json），验证 ABI 4 数组工厂、成对销毁与 getDLL3Object 跨插件标题查询。"
   },
@@ -1358,7 +1361,8 @@
       "src/plugins/loader_win32.cpp、legacy_mmd_plugin.cpp：显式window_observer_v4支持配对的直接create4/destroy4或createArray4/destroyArray4导出；专用相机仍使用原适配路径。",
       "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json",
       "build/mmdfacade-callbacks-q9ykh1ei/summary.json（18/18 ABI4 array+peer 隔离桌面通过）",
-      "run_legacy_manifestless.py (build/modern, 2026-12-23, exit 0, 52/52 通过): build/legacy-manifestless-6i5acijf/summary.json（覆盖 v1..v4、array3、array4 含 MMDFACADE_TEST_PEER=1 的 getDLL3Object 互查、process-owned/throw、array3 bad-pair 及 multi 全部 4 种布局与中文宿主名）。"
+      "run_legacy_manifestless.py (build/modern, 2026-12-23, exit 0, 52/52 通过): build/legacy-manifestless-6i5acijf/summary.json（覆盖 v1..v4、array3、array4 含 MMDFACADE_TEST_PEER=1 的 getDLL3Object 互查、process-owned/throw、array3 bad-pair 及 multi 全部 4 种布局与中文宿主名）。",
+      "tests/plugins/legacy_factory_tests.cpp (/std:c++17 /permissive- /EHsc /W4 /WX /O2, 2026-12-23, exit 0): PASS legacy_factory_tests: 94 checks（覆盖 ABI 0..5、成对/缺销毁、ABI 3 进程托管、单对象与数组同导出优先顺序及跨 ABI 隔离）。"
     ],
     "notes": "当前覆盖通用生命周期和UI；D3DX扩展回调、完整D3D回调及通用固定地址内存兼容未完成。未验证实际第三方通用ABI4插件；未知旧插件尚不能据此自动放行。 标准直接导出的未知DLL已支持免JSON自动发现、运行时version选择、工厂及销毁配对；版本/错误配对拒绝与两次启停已验证。自动加载不代表插件所用全部内存/回调功能等价。 Round 16B：修复 legacy_callback_tests.cpp 中文本地化错误断言并实跑 --observer-abi 4 --modes array peer --private-desktop 18/18 通过（build/mmdfacade-callbacks-q9ykh1ei/summary.json），验证 ABI 4 数组工厂、成对销毁与 getDLL3Object 跨插件标题查询。"
   },
@@ -3253,7 +3257,8 @@
       "src/plugins/loader_win32.cpp: ABI 3支持成对的直接createArray3/destroyArray3导出，保留单对象工厂优先。",
       "src/plugins/legacy_mmd_plugin.cpp: 数组对象逐个启动/停止和窗口观察，查找遍历整组；异常退出调用整组销毁。",
       "tests/plugins/run_mmdfacade_callbacks.py: build/mmdfacade-callbacks-of8bmq0s/summary.json，99/99通过；同DLL双对象、同组标题查询、每对象窗口回调、第二对象启动异常、非法数量、空数组指针。",
-      "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json"
+      "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json",
+      "tests/plugins/legacy_factory_tests.cpp (/std:c++17 /permissive- /EHsc /W4 /WX /O2, 2026-12-23, exit 0): PASS legacy_factory_tests: 94 checks（覆盖 ABI 0..5、成对/缺销毁、ABI 3 进程托管、单对象与数组同导出优先顺序及跨 ABI 隔离）。"
     ],
     "notes": "受管ABI 3观察配置已验证单对象及数组的创建、启动、停止、释放和失败回收；完整回调及未接入配置不由本证据覆盖。 标准直接导出的未知DLL已支持免JSON自动发现、运行时version选择、工厂及销毁配对；版本/错误配对拒绝与两次启停已验证。自动加载不代表插件所用全部内存/回调功能等价。"
   },
@@ -3264,7 +3269,8 @@
       "src/plugins/loader_win32.cpp: ABI 3支持成对的直接createArray3/destroyArray3导出，保留单对象工厂优先。",
       "src/plugins/legacy_mmd_plugin.cpp: 数组对象逐个启动/停止和窗口观察，查找遍历整组；异常退出调用整组销毁。",
       "tests/plugins/run_mmdfacade_callbacks.py: build/mmdfacade-callbacks-of8bmq0s/summary.json，99/99通过；同DLL双对象、同组标题查询、每对象窗口回调、第二对象启动异常、非法数量、空数组指针。",
-      "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json"
+      "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json",
+      "tests/plugins/legacy_factory_tests.cpp (/std:c++17 /permissive- /EHsc /W4 /WX /O2, 2026-12-23, exit 0): PASS legacy_factory_tests: 94 checks（覆盖 ABI 0..5、成对/缺销毁、ABI 3 进程托管、单对象与数组同导出优先顺序及跨 ABI 隔离）。"
     ],
     "notes": "受管ABI 3观察配置已验证单对象及数组的创建、启动、停止、释放和失败回收；完整回调及未接入配置不由本证据覆盖。 标准直接导出的未知DLL已支持免JSON自动发现、运行时version选择、工厂及销毁配对；版本/错误配对拒绝与两次启停已验证。自动加载不代表插件所用全部内存/回调功能等价。"
   },
@@ -3374,7 +3380,8 @@
     "runtime_evidence": [
       "tests/plugins/run_mmdfacade_callbacks.py --observer-abi 4：build/mmdfacade-callbacks-yca9oocp/summary.json，225/225通过；覆盖单对象/数组工厂、标题、生命周期、窗口/队列/过滤/输入入口、嵌套调用以及停止/异常回收。",
       "src/plugins/loader_win32.cpp、legacy_mmd_plugin.cpp：显式window_observer_v4支持配对的直接create4/destroy4或createArray4/destroyArray4导出；专用相机仍使用原适配路径。",
-      "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json"
+      "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json",
+      "tests/plugins/legacy_factory_tests.cpp (/std:c++17 /permissive- /EHsc /W4 /WX /O2, 2026-12-23, exit 0): PASS legacy_factory_tests: 94 checks（覆盖 ABI 0..5、成对/缺销毁、ABI 3 进程托管、单对象与数组同导出优先顺序及跨 ABI 隔离）。"
     ],
     "notes": "当前覆盖通用生命周期和UI；D3DX扩展回调、完整D3D回调及通用固定地址内存兼容未完成。未验证实际第三方通用ABI4插件；未知旧插件尚不能据此自动放行。 标准直接导出的未知DLL已支持免JSON自动发现、运行时version选择、工厂及销毁配对；版本/错误配对拒绝与两次启停已验证。自动加载不代表插件所用全部内存/回调功能等价。"
   },
@@ -3386,7 +3393,8 @@
     "runtime_evidence": [
       "tests/plugins/run_mmdfacade_callbacks.py --observer-abi 4：build/mmdfacade-callbacks-yca9oocp/summary.json，225/225通过；覆盖单对象/数组工厂、标题、生命周期、窗口/队列/过滤/输入入口、嵌套调用以及停止/异常回收。",
       "src/plugins/loader_win32.cpp、legacy_mmd_plugin.cpp：显式window_observer_v4支持配对的直接create4/destroy4或createArray4/destroyArray4导出；专用相机仍使用原适配路径。",
-      "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json"
+      "build/legacy-memory-contract/mms-manifestless-legacy-20261117/summary.json",
+      "tests/plugins/legacy_factory_tests.cpp (/std:c++17 /permissive- /EHsc /W4 /WX /O2, 2026-12-23, exit 0): PASS legacy_factory_tests: 94 checks（覆盖 ABI 0..5、成对/缺销毁、ABI 3 进程托管、单对象与数组同导出优先顺序及跨 ABI 隔离）。"
     ],
     "notes": "当前覆盖通用生命周期和UI；D3DX扩展回调、完整D3D回调及通用固定地址内存兼容未完成。未验证实际第三方通用ABI4插件；未知旧插件尚不能据此自动放行。 标准直接导出的未知DLL已支持免JSON自动发现、运行时version选择、工厂及销毁配对；版本/错误配对拒绝与两次启停已验证。自动加载不代表插件所用全部内存/回调功能等价。"
   },
