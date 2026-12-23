@@ -1,0 +1,144 @@
+#pragma once
+
+#include "legacy_scene_memory.hpp"
+#include "mikumikustudio/app_layout.hpp"
+#include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/update_coordinator.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace mikumikustudio::plugins {
+
+inline constexpr std::int32_t kLegacyNavMinFrame = -100000;
+inline constexpr std::int32_t kLegacyNavMaxFrame = 1000000;
+inline constexpr std::uint32_t kLegacyNavMaxModelSlot =
+    static_cast<std::uint32_t>(sizeof(MMDAppState::modelSlots) / sizeof(MMDAppState::modelSlots[0]));
+
+// Pure navigation / view state controlled writeback for MMDMainData Batch 1:
+// - camera_mode     -> MMDAppState::optflag[0] (1-byte unsigned char, 0 or 1)
+// - select_model    -> MMDAppState::slotIdx (1-byte unsigned char, 0..kLegacyNavMaxModelSlot-1)
+// - now_frame       -> MMDAppState::currentFrame (4-byte int32_t)
+// - view_left_frame -> MMDAppState::timelineStartFrame (4-byte int32_t)
+// Intentionally bypasses SharedHistory so read-only navigation never pollutes undo/redo.
+struct LegacyNavWriteback {
+    bool hasCameraMode = false;
+    std::uint8_t cameraMode = 0;
+    bool hasSelectModel = false;
+    std::uint8_t selectModel = 0;
+    bool hasCurrentFrame = false;
+    std::int32_t currentFrame = 0;
+    bool hasViewLeftFrame = false;
+    std::int32_t viewLeftFrame = 0;
+
+    bool Any() const noexcept {
+        return hasCameraMode || hasSelectModel || hasCurrentFrame || hasViewLeftFrame;
+    }
+};
+
+namespace legacy_nav_detail {
+
+inline bool SpanInside(std::size_t idx, std::size_t off, std::size_t len) noexcept {
+    return idx >= off && idx < off + len;
+}
+
+template <class T>
+inline T ReadField(const std::vector<unsigned char>& bytes, std::size_t off) noexcept {
+    T value{};
+    std::memcpy(&value, bytes.data() + off, sizeof(T));
+    return value;
+}
+
+}  // namespace legacy_nav_detail
+
+// Decodes root-block edits if and only if EVERY changed byte falls strictly
+// within the 4 Batch-1 navigation fields. Returns MMS_E_UNSUPPORTED for mixed
+// edits or other root fields so callers fall through to existing planners.
+inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
+                                          LegacyNavWriteback& out) noexcept {
+    out = {};
+    if (!edits.Meshes().empty()) return MMS_E_UNSUPPORTED;
+    if (edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_OK;
+
+    const std::size_t offCamera = offsetof(MMDAppState, optflag);
+    const std::size_t offSlot = offsetof(MMDAppState, slotIdx);
+    const std::size_t offFrame = offsetof(MMDAppState, currentFrame);
+    const std::size_t offLeft = offsetof(MMDAppState, timelineStartFrame);
+
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            if (legacy_nav_detail::SpanInside(i, offCamera, sizeof(MMDAppState::optflag[0]))) {
+                out.hasCameraMode = true;
+            } else if (legacy_nav_detail::SpanInside(i, offSlot, sizeof(MMDAppState::slotIdx))) {
+                out.hasSelectModel = true;
+            } else if (legacy_nav_detail::SpanInside(i, offFrame, sizeof(MMDAppState::currentFrame))) {
+                out.hasCurrentFrame = true;
+            } else if (legacy_nav_detail::SpanInside(i, offLeft, sizeof(MMDAppState::timelineStartFrame))) {
+                out.hasViewLeftFrame = true;
+            } else {
+                out = {};
+                return MMS_E_UNSUPPORTED;
+            }
+        }
+    }
+
+    if (out.hasCameraMode) {
+        out.cameraMode = legacy_nav_detail::ReadField<std::uint8_t>(block.after, offCamera);
+        if (out.cameraMode > 1u) {
+            out = {};
+            return MMS_E_ARGUMENT;
+        }
+    }
+    if (out.hasSelectModel) {
+        out.selectModel = legacy_nav_detail::ReadField<std::uint8_t>(block.after, offSlot);
+        if (static_cast<std::uint32_t>(out.selectModel) >= kLegacyNavMaxModelSlot) {
+            out = {};
+            return MMS_E_ARGUMENT;
+        }
+    }
+    if (out.hasCurrentFrame) {
+        out.currentFrame = legacy_nav_detail::ReadField<std::int32_t>(block.after, offFrame);
+        if (out.currentFrame < kLegacyNavMinFrame || out.currentFrame > kLegacyNavMaxFrame) {
+            out = {};
+            return MMS_E_ARGUMENT;
+        }
+    }
+    if (out.hasViewLeftFrame) {
+        out.viewLeftFrame = legacy_nav_detail::ReadField<std::int32_t>(block.after, offLeft);
+        if (out.viewLeftFrame < kLegacyNavMinFrame || out.viewLeftFrame > kLegacyNavMaxFrame) {
+            out = {};
+            return MMS_E_ARGUMENT;
+        }
+    }
+    return MMS_OK;
+}
+
+// Atomically validates live host state and applies Batch-1 navigation fields.
+// Does NOT modify SharedHistory.
+inline MmsResult ApplyLegacyNavWriteback(MMDApp& app, const LegacyNavWriteback& nav) noexcept {
+    if (!nav.Any()) return MMS_OK;
+    if (app.PlaybackActive() || app.RecordingWindow() || app.SceneMutationInProgress() ||
+        app.sceneRecoveryPending)
+        return MMS_E_NOT_READY;
+    if (nav.hasSelectModel && !app.ModelSlot(static_cast<int>(nav.selectModel)))
+        return MMS_E_ARGUMENT;
+
+    if (nav.hasCameraMode) app.state.optflag[0] = nav.cameraMode;
+    if (nav.hasSelectModel) app.state.slotIdx = nav.selectModel;
+    if (nav.hasCurrentFrame) app.state.currentFrame = nav.currentFrame;
+    if (nav.hasViewLeftFrame) app.state.timelineStartFrame = nav.viewLeftFrame;
+    app.MessageSeen() = 1;
+    updates::RequestViewport(&app);
+    return MMS_OK;
+}
+
+}  // namespace mikumikustudio::plugins

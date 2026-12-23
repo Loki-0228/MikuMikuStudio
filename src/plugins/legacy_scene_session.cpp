@@ -18,6 +18,7 @@
 #include "legacy_pose_projection.hpp"
 #include "legacy_bone_key_projection.hpp"
 #include "legacy_display_key_projection.hpp"
+#include "legacy_nav_writeback.hpp"
 #include <optional>
 
 namespace mikumikustudio::plugins {
@@ -614,6 +615,20 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
         if (s.reentered) return MMS_E_STALE;
         if (!s.InitialCurrent()) return MMS_E_STALE;
         auto edits = std::make_shared<LegacySceneMemoryEdits>(s.view->CaptureEdits());
+        {
+            LegacyNavWriteback nav{};
+            const MmsResult navDecode = DecodeLegacyNavWriteback(*edits, nav);
+            if (navDecode != MMS_E_UNSUPPORTED) {
+                if (navDecode != MMS_OK) return navDecode;
+                if (!nav.Any()) return MMS_OK;
+                if (auto navApply = ApplyLegacyNavWriteback(s.app, nav)) return navApply;
+                outcome.committed = true;
+                outcome.effectsAppliedByProvider = true;
+                s.view->DiscardChanges();
+                s.retryRefresh = true;
+                return s.Refresh();
+            }
+        }
         const bool accessoryBlock = std::any_of(edits->Blocks().begin(), edits->Blocks().end(), [](const auto& block) {
             return block.storageType && *block.storageType == typeid(mdl::AccessoryRecord);
         });

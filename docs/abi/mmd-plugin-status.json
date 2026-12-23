@@ -77,7 +77,8 @@
       "tests/legacy_memory_layout_tests.cpp:31: App.slotIdx; Release 三分支布局测试（legacy_memory_layout / legacy_memory_layout_d3dx / legacy_memory_layout_nod3dx）通过"
     ],
     "runtime_evidence": [
-      "docs/records/abi-editor-mode-2026-12-18.md: 公开 ABI mms.timeline.readView(modelSlot) 与 mms.ui.timeline.selectActiveModel 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测（含 0xFFFFFFFF 相机/灯模式与模型槽切换）。"
+      "docs/records/abi-editor-mode-2026-12-18.md: 公开 ABI mms.timeline.readView(modelSlot) 与 mms.ui.timeline.selectActiveModel 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测（含 0xFFFFFFFF 相机/灯模式与模型槽切换）。",
+      "src/plugins/legacy_nav_writeback.hpp + legacy_scene_session.cpp:618-631 + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.03s) & #371 legacy_scene_history (2.72s) 通过，盲审 Verdict: 通过。"
     ],
     "notes": "布局偏移及公开 ABI 读写语义已验证；旧插件通过 getMMDMainData() 直接内存写回及固定地址同步仍待后续收口。"
   },
@@ -97,7 +98,8 @@
       "tests/legacy_memory_layout_tests.cpp:33: App.currentFrame; Release 三分支布局测试通过"
     ],
     "runtime_evidence": [
-      "docs/records/abi-timeline-seek-2026-12-18.md: 公开 ABI mms.timeline.readView(currentFrame) 与 mms.ui.timeline.seekFrame 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测。"
+      "docs/records/abi-timeline-seek-2026-12-18.md: 公开 ABI mms.timeline.readView(currentFrame) 与 mms.ui.timeline.seekFrame 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测。",
+      "src/plugins/legacy_nav_writeback.hpp + legacy_scene_session.cpp:618-631 + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.03s) & #371 legacy_scene_history (2.72s) 通过，盲审 Verdict: 通过。"
     ],
     "notes": "布局偏移及公开 ABI 读写语义已验证；旧插件直接内存写回仍待后续收口。"
   },
@@ -107,7 +109,8 @@
       "tests/legacy_memory_layout_tests.cpp:34: App.timelineStartFrame; Release 三分支布局测试通过"
     ],
     "runtime_evidence": [
-      "docs/records/abi-timeline-scroll-2026-12-18.md: 公开 ABI mms.timeline.readView(firstFrame) 与 mms.ui.timeline.applyScroll 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测。"
+      "docs/records/abi-timeline-scroll-2026-12-18.md: 公开 ABI mms.timeline.readView(firstFrame) 与 mms.ui.timeline.applyScroll 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测。",
+      "src/plugins/legacy_nav_writeback.hpp + legacy_scene_session.cpp:618-631 + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.03s) & #371 legacy_scene_history (2.72s) 通过，盲审 Verdict: 通过。"
     ],
     "notes": "布局偏移及公开 ABI 读写语义已验证；旧插件直接内存写回仍待后续收口。"
   },
@@ -6246,7 +6249,8 @@
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
     "runtime_evidence": [
-      "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed"
+      "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
+      "src/plugins/legacy_nav_writeback.hpp + legacy_scene_session.cpp:618-631 + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.03s) & #371 legacy_scene_history (2.72s) 通过，盲审 Verdict: 通过。"
     ],
     "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
   },

@@ -6,6 +6,7 @@
 #include <mmsystem.h>
 #include MMS_MMD_REFERENCE_HEADER
 #include "legacy_scene_history.hpp"
+#include "legacy_nav_writeback.hpp"
 #include "legacy_pose_projection.hpp"
 #include "local_pose_host.hpp"
 #include "legacy_bone_key_projection.hpp"
@@ -2770,6 +2771,103 @@ void DisjointRebaseAndArbiterChecks() {
     std::cout << "PASS Disjoint rebase, conflict diagnostics, ordered layer unload & business-key merge\n";
 }
 }
+void NavWritebackChecks() {
+    Scene f;
+    f.app->state.optflag[0] = 0;
+    f.app->state.slotIdx = 0;
+    f.app->state.currentFrame = 12;
+    f.app->state.timelineStartFrame = 0;
+    const auto undoBefore = f.history.UndoCount();
+    const auto redoBefore = f.history.RedoCount();
+
+    auto runDecode = [&](auto mutate, LegacyNavWriteback& out) -> MmsResult {
+        f.Refresh();
+        mutate(f.Root());
+        f.Capture();
+        return DecodeLegacyNavWriteback(*f.edits, out);
+    };
+
+    // Valid camera_mode, select_model, currentFrame, timelineStartFrame update without SharedHistory.
+    LegacyNavWriteback nav{};
+    Check(runDecode([](auto& r) {
+        r.camera_mode = true;
+        r.select_model = 1;
+        r.now_frame = 42;
+        r.view_left_frame = 10;
+    }, nav) == MMS_OK && nav.hasCameraMode && nav.cameraMode == 1u &&
+          nav.hasSelectModel && nav.selectModel == 1u &&
+          nav.hasCurrentFrame && nav.currentFrame == 42 &&
+          nav.hasViewLeftFrame && nav.viewLeftFrame == 10,
+          "nav writeback decodes all 4 Batch-1 fields");
+    int dummyModel = 0;
+    f.app->state.modelSlots[1] = &dummyModel;
+    Check(ApplyLegacyNavWriteback(*f.app, nav) == MMS_OK &&
+          f.app->state.optflag[0] == 1 && f.app->state.slotIdx == 1 &&
+          f.app->state.currentFrame == 42 && f.app->state.timelineStartFrame == 10 &&
+          f.history.UndoCount() == undoBefore && f.history.RedoCount() == redoBefore,
+          "nav writeback applies without polluting SharedHistory");
+    f.app->state.modelSlots[1] = nullptr;
+
+    // Reject out-of-range camera_mode (> 1), select_model (>= kLegacyNavMaxModelSlot), empty slot, and frame bounds.
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        rawRoot[offsetof(MMDAppState, optflag)] = 2;
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_ARGUMENT, "reject camera_mode == 2");
+    }
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        rawRoot[offsetof(MMDAppState, slotIdx)] = 255;
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_ARGUMENT, "reject slotIdx == 255");
+    }
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        // Edit padding byte pad54 immediately after 1-byte slotIdx must be rejected as unsupported.
+        rawRoot[offsetof(MMDAppState, pad54)] ^= 0x1;
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_UNSUPPORTED, "reject pad54 byte edit");
+    }
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        const std::int32_t badFrame = kLegacyNavMaxFrame + 1;
+        std::memcpy(rawRoot + offsetof(MMDAppState, currentFrame), &badFrame, sizeof(badFrame));
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_ARGUMENT, "reject out-of-range currentFrame");
+    }
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        const std::int32_t okFrame = 99;
+        std::memcpy(rawRoot + offsetof(MMDAppState, currentFrame), &okFrame, sizeof(okFrame));
+        rawRoot[offsetof(MMDAppState, wireframeRenderingEnabled)] ^= 1;
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_UNSUPPORTED, "reject mixed nav + scene edit");
+    }
+
+    // Reject empty model slot and active playback in ApplyLegacyNavWriteback.
+    LegacyNavWriteback emptySlot{};
+    emptySlot.hasSelectModel = true;
+    emptySlot.selectModel = 10;
+    f.app->state.modelSlots[10] = nullptr;
+    Check(ApplyLegacyNavWriteback(*f.app, emptySlot) == MMS_E_ARGUMENT, "reject empty model slot");
+
+    LegacyNavWriteback frameOnly{};
+    frameOnly.hasCurrentFrame = true;
+    frameOnly.currentFrame = 77;
+    f.app->state.playbackActive = 1;
+    Check(ApplyLegacyNavWriteback(*f.app, frameOnly) == MMS_E_NOT_READY &&
+          f.app->state.currentFrame == 42,
+          "reject nav writeback during playback");
+    f.app->state.playbackActive = 0;
+
+    std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
+}
+
 int wmain(int argc, wchar_t** argv) {
     try { RoundTrip(); Rejection(); RejectPreviewPoolWrites(); EmptyAndBudget(); RecordingAndGates(); ParentAndPool();
         Check(argc == 3, "optimized and unoptimized reference DLL paths required");
@@ -2798,6 +2896,7 @@ int wmain(int argc, wchar_t** argv) {
         KeyStateHistory();
         UiLatchHistory();
         DisjointRebaseAndArbiterChecks();
+        NavWritebackChecks();
         NegativeBoundDragChecks();
         ReferenceDll(argv[1]); ReferenceDll(argv[2]); ReferenceBoneDll(argv[1]); ReferenceBoneDll(argv[2]);
         SessionDll(argv[1], argv[2]); SessionCancellation(); SessionFailureRecovery(); SessionMeshes(argv[1]); SessionMeshes(argv[2]);
