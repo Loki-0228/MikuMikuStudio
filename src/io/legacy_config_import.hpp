@@ -1,7 +1,10 @@
 #pragma once
 
 #include "../render/legacy_mme_assignment_text.hpp"
+#include <cerrno>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -70,6 +73,23 @@ struct Diagnostic {
     std::string message;
 };
 
+struct VmmTargetRef {
+    std::uint32_t kind = 0; // Matches mmv::TargetKind (0 = WholeModel, etc.)
+    std::uint32_t modelSlot = 0;
+    std::uint32_t elementIndex = 0;
+    bool includeChildren = false;
+    std::string elementName; // UTF-8
+};
+
+struct VmmLayerSpec {
+    std::uint32_t layer = 0;
+    bool enabled = true;
+    std::string scriptPath; // UTF-8
+    std::string entryPoint;
+    float params[16]{};
+    std::vector<VmmTargetRef> targets;
+};
+
 struct ImportCandidate {
     ImportStatus status = ImportStatus::InvalidInput;
     ConfigFormat format = ConfigFormat::Unknown;
@@ -80,6 +100,8 @@ struct ImportCandidate {
     std::vector<EffectAssignment> effects;
     std::vector<OffscreenEffectSection> offscreenSections;
     std::vector<EmdEntry> emdEntries;
+    std::uint32_t vmmVersion = 0;
+    std::vector<VmmLayerSpec> vmmLayers;
     std::vector<std::string> unknownSections;
     std::vector<Diagnostic> diagnostics;
     // Raw source bytes retained for lossless rejection/unknown-data preservation.
@@ -193,6 +215,46 @@ inline bool HasDuplicateOffscreen(const std::vector<OffscreenEffectSection>& sec
     return false;
 }
 
+inline std::vector<std::string_view> SplitPipe(std::string_view text) {
+    std::vector<std::string_view> parts;
+    std::size_t start = 0;
+    for (;;) {
+        const auto pos = text.find('|', start);
+        if (pos == std::string_view::npos) {
+            parts.push_back(text.substr(start));
+            break;
+        }
+        parts.push_back(text.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return parts;
+}
+
+inline bool ParseUint32Strict(std::string_view text, std::uint32_t& out) noexcept {
+    if (text.empty()) return false;
+    std::uint64_t val = 0;
+    for (char ch : text) {
+        if (ch < '0' || ch > '9') return false;
+        val = val * 10u + static_cast<std::uint64_t>(ch - '0');
+        if (val > 0xFFFFFFFFULL) return false;
+    }
+    out = static_cast<std::uint32_t>(val);
+    return true;
+}
+
+inline bool ParseFloatStrict(std::string_view text, float& out) {
+    if (text.empty()) return false;
+    if (text.front() == ' ' || text.front() == '\t') return false;
+    std::string buf(text);
+    errno = 0;
+    char* end = nullptr;
+    const float val = std::strtof(buf.c_str(), &end);
+    if (errno == ERANGE || end != buf.c_str() + buf.size()) return false;
+    if (!std::isfinite(val)) return false;
+    out = val;
+    return true;
+}
+
 } // namespace detail
 
 inline ConfigFormat IdentifyFormat(std::string_view path) noexcept {
@@ -222,9 +284,9 @@ inline ProbeResult ProbePath(std::string_view path) {
             break;
         case ConfigFormat::Vmm:
             result.supported = true;
-            result.confidence = 75;
-            result.lossFlags = kLossUnsupportedFeature;
-            result.reason = "VMM format recognized; explicit schema migration requires confirmed VMM version rules.";
+            result.confidence = 85;
+            result.lossFlags = kLossPartial;
+            result.reason = "MMV.Deformer VMM inspection supported (v2-v4 Layer/Target schema); legacy binary VMM preserves raw bytes.";
             break;
         case ConfigFormat::Vem:
             result.supported = true;
@@ -271,10 +333,128 @@ inline ImportCandidate PrepareFromBytes(std::string_view path, std::string_view 
     // Preserve raw source for lossless rollback / unknown-data retention.
     candidate.preservedSource.assign(rawBytes);
 
-    if (candidate.format == ConfigFormat::Vmm || candidate.format == ConfigFormat::Vem) {
+    if (candidate.format == ConfigFormat::Vem) {
         candidate.status = ImportStatus::UnsupportedVersion;
         candidate.lossFlags = kLossUnsupportedFeature;
-        candidate.diagnostics.push_back({0, "Legacy MMV configuration version is not yet mapped to new ABI schema; raw bytes preserved unchanged."});
+        candidate.diagnostics.push_back({0, "Legacy MMV VEM configuration version is not yet mapped to new ABI schema; raw bytes preserved unchanged."});
+        return candidate;
+    }
+
+    if (candidate.format == ConfigFormat::Vmm) {
+        if (rawBytes.find('\0') != std::string_view::npos) {
+            candidate.status = ImportStatus::UnsupportedVersion;
+            candidate.lossFlags = kLossUnsupportedFeature;
+            candidate.diagnostics.push_back({0, "Binary or NUL-containing VMM is not an MMV.Deformer text file; raw bytes preserved unchanged."});
+            return candidate;
+        }
+        const auto doc = detail::emm::WithoutBom(rawBytes);
+        bool sawHeader = false;
+        std::size_t crlfCount = 0;
+        std::size_t lfCount = 0;
+        bool firstCrlf = false;
+        for (std::size_t offset = 0, lineNo = 1; offset < doc.size(); ++lineNo) {
+            const auto line = detail::emm::ReadLine(doc, offset);
+            if (line.next > offset && doc[line.next - 1] == '\n') {
+                const bool crlf = line.next - offset > 1 && doc[line.next - 2] == '\r';
+                if (!lfCount && !crlfCount) firstCrlf = crlf;
+                if (crlf) ++crlfCount;
+                else ++lfCount;
+            }
+            offset = line.next;
+            const auto trimmed = detail::emm::Trim(line.text);
+            if (trimmed.empty() || trimmed.front() == ';' || trimmed.front() == '#') continue;
+            std::string_view secName;
+            if (detail::IsSectionHeader(trimmed, secName)) {
+                if (detail::emm::Equal(secName, std::string_view("MMV.Deformer"))) {
+                    sawHeader = true;
+                } else {
+                    candidate.unknownSections.emplace_back(secName);
+                    candidate.lossFlags |= kLossPartial;
+                }
+                continue;
+            }
+            if (trimmed.rfind("Version=", 0) == 0) {
+                std::uint32_t ver = 0;
+                if (!detail::ParseUint32Strict(detail::emm::Trim(trimmed.substr(8)), ver)) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Invalid Version value in VMM."});
+                } else {
+                    candidate.vmmVersion = ver;
+                }
+                continue;
+            }
+            if (trimmed.rfind("Target=", 0) == 0) {
+                if (candidate.vmmLayers.empty()) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Ignored orphan Target= line before any Layer= in VMM."});
+                    continue;
+                }
+                const auto parts = detail::SplitPipe(trimmed.substr(7));
+                if (parts.size() < 4) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Ignored malformed Target= line in VMM (expected >= 4 fields)."});
+                    continue;
+                }
+                VmmTargetRef target;
+                if (!detail::ParseUint32Strict(parts[0], target.kind) ||
+                    !detail::ParseUint32Strict(parts[1], target.modelSlot) ||
+                    !detail::ParseUint32Strict(parts[2], target.elementIndex)) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Ignored Target= line with invalid numeric fields in VMM."});
+                    continue;
+                }
+                target.includeChildren = (parts[3] != "0");
+                if (parts.size() >= 5) target.elementName.assign(parts[4]);
+                candidate.vmmLayers.back().targets.push_back(std::move(target));
+                continue;
+            }
+            if (trimmed.rfind("Layer=", 0) == 0) {
+                const auto parts = detail::SplitPipe(trimmed.substr(6));
+                if (parts.size() < 4) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Ignored malformed Layer= line in VMM (expected >= 4 fields)."});
+                    continue;
+                }
+                VmmLayerSpec spec;
+                std::uint32_t legacySlot = 0xFFFFFFFFu;
+                if (!detail::ParseUint32Strict(parts[0], spec.layer) ||
+                    !detail::ParseUint32Strict(parts[1], legacySlot)) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Ignored Layer= line with invalid layer/slot in VMM."});
+                    continue;
+                }
+                spec.enabled = (parts[2] != "0");
+                spec.scriptPath.assign(parts[3]);
+                if (parts.size() >= 5) spec.entryPoint.assign(parts[4]);
+                for (std::size_t i = 0; i < 16 && 5 + i < parts.size(); ++i) {
+                    float val = 0.0f;
+                    if (!detail::ParseFloatStrict(parts[5 + i], val)) {
+                        candidate.lossFlags |= kLossPartial;
+                        candidate.diagnostics.push_back({lineNo, "Invalid float parameter in VMM Layer=."});
+                        val = 0.0f;
+                    }
+                    spec.params[i] = val;
+                }
+                if (legacySlot != 0xFFFFFFFFu) {
+                    VmmTargetRef legacyTarget;
+                    legacyTarget.kind = 0u; // WholeModel
+                    legacyTarget.modelSlot = legacySlot;
+                    spec.targets.push_back(std::move(legacyTarget));
+                }
+                candidate.vmmLayers.push_back(std::move(spec));
+                continue;
+            }
+            candidate.lossFlags |= kLossPartial;
+            candidate.diagnostics.push_back({lineNo, "Ignored unrecognized line in VMM."});
+        }
+        candidate.crlf = crlfCount > lfCount || (crlfCount == lfCount && firstCrlf);
+        if (!sawHeader && candidate.vmmLayers.empty()) {
+            candidate.status = ImportStatus::UnsupportedVersion;
+            candidate.lossFlags = kLossUnsupportedFeature;
+            candidate.diagnostics.push_back({0, "Unrecognized VMM variant (missing [MMV.Deformer] header and Layer= records); raw bytes preserved unchanged."});
+            return candidate;
+        }
+        candidate.status = ImportStatus::Ok;
         return candidate;
     }
 

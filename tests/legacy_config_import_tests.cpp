@@ -27,7 +27,7 @@ void TestProbe() {
 
     auto vmm = cfg::ProbePath("model.vmm");
     CHECK(vmm.format == cfg::ConfigFormat::Vmm);
-    CHECK(vmm.supported && vmm.lossFlags == MMS_FORMAT_LOSS_UNSUPPORTED_FEATURE);
+    CHECK(vmm.supported && vmm.confidence == 85 && vmm.lossFlags == MMS_FORMAT_LOSS_PARTIAL);
 
     auto vem = cfg::ProbePath("effect.VEM");
     CHECK(vem.format == cfg::ConfigFormat::Vem);
@@ -145,6 +145,69 @@ void TestVmmAndVemPreservedWithoutSilentDrop() {
     CHECK(cVem.status == cfg::ImportStatus::UnsupportedVersion);
     CHECK(cVem.lossFlags == MMS_FORMAT_LOSS_UNSUPPORTED_FEATURE);
     CHECK(cVem.preservedSource == rawVem);
+
+    // Valid MMV.Deformer v4 payload matching MMV/src/mmv/mms_abi_plugin.cpp SaveVmm
+    const std::string vmmV4 =
+        "[MMV.Deformer]\r\n"
+        "Version=4\r\n"
+        "Layer=1|4294967295|1|assets/MMV/Deformers/NedoCloth.hlsl|CSMain|0.5|1.25|0|0|0|0|0|0|0|0|0|0|0|0|0|2.0\r\n"
+        "Target=2|0|7|1|Skirt\r\n";
+    auto cV4 = cfg::PrepareFromBytes("cloth.vmm", vmmV4);
+    CHECK(cV4.status == cfg::ImportStatus::Ok);
+    CHECK(cV4.format == cfg::ConfigFormat::Vmm);
+    CHECK(cV4.crlf);
+    CHECK(cV4.vmmVersion == 4u);
+    CHECK(cV4.lossFlags == MMS_FORMAT_LOSS_NONE);
+    CHECK(cV4.diagnostics.empty());
+    CHECK(cV4.vmmLayers.size() == 1);
+    CHECK(cV4.vmmLayers[0].layer == 1u && cV4.vmmLayers[0].enabled);
+    CHECK(cV4.vmmLayers[0].scriptPath == "assets/MMV/Deformers/NedoCloth.hlsl");
+    CHECK(cV4.vmmLayers[0].entryPoint == "CSMain");
+    CHECK(cV4.vmmLayers[0].params[0] == 0.5f && cV4.vmmLayers[0].params[1] == 1.25f && cV4.vmmLayers[0].params[15] == 2.0f);
+    CHECK(cV4.vmmLayers[0].targets.size() == 1);
+    CHECK(cV4.vmmLayers[0].targets[0].kind == 2u && cV4.vmmLayers[0].targets[0].modelSlot == 0u &&
+          cV4.vmmLayers[0].targets[0].elementIndex == 7u && cV4.vmmLayers[0].targets[0].includeChildren &&
+          cV4.vmmLayers[0].targets[0].elementName == "Skirt");
+
+    // Backward-compatible v2/v3 Layer= with legacy slot and no Target= line
+    const std::string vmmV2 =
+        "[MMV.Deformer]\n"
+        "Version=2\n"
+        "Layer=0|3|0|old.hlsl|Main\n";
+    auto cV2 = cfg::PrepareFromBytes("legacy_v2.vmm", vmmV2);
+    CHECK(cV2.status == cfg::ImportStatus::Ok);
+    CHECK(cV2.vmmVersion == 2u);
+    CHECK(cV2.lossFlags == MMS_FORMAT_LOSS_NONE);
+    CHECK(cV2.vmmLayers.size() == 1 && !cV2.vmmLayers[0].enabled);
+    CHECK(cV2.vmmLayers[0].targets.size() == 1 && cV2.vmmLayers[0].targets[0].kind == 0u &&
+          cV2.vmmLayers[0].targets[0].modelSlot == 3u);
+
+    // NUL-containing VMM preserves raw bytes and returns UnsupportedVersion
+    const std::string nulVmm("[MMV.Deformer]\0Layer=0|0|1|a.hlsl", 33);
+    auto cNul = cfg::PrepareFromBytes("nul.vmm", nulVmm);
+    CHECK(cNul.status == cfg::ImportStatus::UnsupportedVersion);
+    CHECK(cNul.lossFlags == MMS_FORMAT_LOSS_UNSUPPORTED_FEATURE);
+    CHECK(cNul.preservedSource == nulVmm);
+
+    // Edge cases: orphan Target=, malformed Layer=/Target=, NaN/inf/overflow float, uint32 overflow
+    const std::string edgeVmm =
+        "[MMV.Deformer]\n"
+        "Version=99999999999\n"
+        "Target=0|0|0|0|orphan\n"
+        "Layer=bad|0|1|a.hlsl\n"
+        "Layer=1|4294967295|1|b.hlsl|CS|nan|inf|1e99| 1.0|2.5\n"
+        "Target=1|0|bad|0|x\n"
+        "Target=1|0\n";
+    auto cEdge = cfg::PrepareFromBytes("edge.vmm", edgeVmm);
+    CHECK(cEdge.status == cfg::ImportStatus::Ok);
+    CHECK((cEdge.lossFlags & MMS_FORMAT_LOSS_PARTIAL) != 0);
+    CHECK(cEdge.vmmVersion == 0u);
+    CHECK(cEdge.vmmLayers.size() == 1);
+    CHECK(cEdge.vmmLayers[0].params[0] == 0.0f && cEdge.vmmLayers[0].params[1] == 0.0f &&
+          cEdge.vmmLayers[0].params[2] == 0.0f && cEdge.vmmLayers[0].params[3] == 0.0f &&
+          cEdge.vmmLayers[0].params[4] == 2.5f);
+    CHECK(cEdge.vmmLayers[0].targets.empty());
+    CHECK(cEdge.diagnostics.size() == 9);
 }
 
 void TestLimitsAndUnsupported() {
