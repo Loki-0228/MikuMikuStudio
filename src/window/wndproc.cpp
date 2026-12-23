@@ -401,7 +401,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 #if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
     if (!routedGesture && msg == WM_KEYDOWN && wParam == VK_ESCAPE && !GetCapture() &&
         !s.FullscreenMode() && !s.shellActive && !s.PlaybackActive() && !s.ViewportLockedByPlugin() &&
-        !model_duplicate::IsViewportModelPickPending() && ResetViewportObservation(app)) return 0;
+        !model_duplicate::IsViewportModelPickPending() && CancelActiveViewportGesture(app)) return 0;
 #endif
     if (press && !routedGesture) {
         if (plugins::HandleUiPointer(app, hwnd, msg, wParam, lParam, !audioPress)) {

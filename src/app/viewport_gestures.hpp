@@ -10,17 +10,9 @@ class MMDApp;
 int PickViewportModel(MMDApp*, int x, int y, MmsUiHudHitV1* out = nullptr) noexcept;
 bool ViewportGestureHit(MMDApp*, int x, int y) noexcept;
 bool ViewportGesture(MMDApp*, const MmsUiGestureEventV1&, uint32_t dpi = 96) noexcept;
-bool ResetViewportObservation(MMDApp*) noexcept;
+bool CancelActiveViewportGesture(MMDApp*) noexcept;
 
-// A display-only rotation and clip-space transform. Never install these
-// values in the shared camera fields, which are also written to PMM.
-struct ViewportObservation {
-    float yaw{}, pitch{}, x{}, y{}, zoom{1};
-};
-bool ReadViewportObservation(MMDApp*, ViewportObservation&) noexcept;
-bool ViewportObservationCurrent(MMDApp*) noexcept;
-void UpdateViewportObservationSource(MMDApp*) noexcept;
-void SetupFrameWorldTransform(MMDApp*, const ViewportObservation*);
+void SetupFrameWorldTransform(MMDApp*);
 
 namespace model_duplicate {
 void SelectViewportModel(MMDApp*, int slot) noexcept;

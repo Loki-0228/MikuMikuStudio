@@ -56,6 +56,65 @@ void CheckOrbit() {
     }
 }
 
+void CheckStandardView() {
+    const float focus[]{1.25f, -2.f, .75f};
+    const float eye[]{-1.5f, .25f, -45.f};
+    for (const float* parent : {static_cast<const float*>(nullptr), parentZ}) {
+        float basis[16], world[16], fixed[16], expected[16]{}, actual[16]{};
+        Check(projection::OrbitWorldLH(focus, .3f, -.7f, 1.1f, parent, basis, world) &&
+              projection::FixedViewLH(eye, fixed) &&
+              projection::StandardViewLH(focus, eye, .3f, -.7f, 1.1f, parent, actual),
+              "standard view builds");
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                for (int k = 0; k < 4; ++k) expected[r * 4 + c] += world[r * 4 + k] * fixed[k * 4 + c];
+        for (int i = 0; i < 16; ++i) Check(Near(actual[i], expected[i]), "standard view matches W*V");
+    }
+}
+
+void CheckAnchoredPinch() {
+    for (bool ortho : {false, true}) {
+        float d = 0.f, ex = 0.f, ey = 0.f;
+        const float dist = -20.f, fov = 60.f, aspect = 1.5f;
+        // Pure pan moves camera opposite to screen shift.
+        Check(projection::ApplyAnchoredPinch(dist, fov, aspect, ortho, 0.f, 0.f, 0.5f, -0.25f, 1.f,
+                                             0.05f, 10000.f, d, ex, ey), "pure pan");
+        Check(Near(d, dist) && ex < 0.f && ey > 0.f, "pure pan direction and distance");
+
+        // Pure pinch at anchor keeps anchor point fixed at focus plane.
+        const float anchorX = 0.4f, anchorY = -0.3f, ratio = 2.0f;
+        Check(projection::ApplyAnchoredPinch(dist, fov, aspect, ortho, anchorX, anchorY, 0.f, 0.f, ratio,
+                                             0.05f, 10000.f, d, ex, ey), "pure pinch");
+        Check(Near(d, dist / ratio), "pinch scales distance");
+        float oldUx = 0.f, oldUy = 0.f, newUx = 0.f, newUy = 0.f;
+        Check(projection::UnitsPerNdc(dist, fov, aspect, ortho, oldUx, oldUy) &&
+              projection::UnitsPerNdc(d, fov, aspect, ortho, newUx, newUy), "units per ndc");
+        const float px = anchorX * oldUx, py = anchorY * oldUy;
+        Check(Near((px - ex) / newUx, anchorX) && Near((py - ey) / newUy, anchorY),
+              "pinch anchor stays fixed at focus plane");
+
+        // Combined pan + pinch maps anchor to anchor + delta.
+        const float dx = 0.25f, dy = -0.15f;
+        Check(projection::ApplyAnchoredPinch(dist, fov, aspect, ortho, anchorX, anchorY, dx, dy, ratio,
+                                             0.05f, 10000.f, d, ex, ey), "combined pan+pinch");
+        Check(Near((px - ex) / newUx, anchorX + dx) && Near((py - ey) / newUy, anchorY + dy),
+              "combined pan+pinch maps anchor to shifted center");
+    }
+    // Positive distance sign preserved and clamping applied.
+    float d = 0.f, ex = 0.f, ey = 0.f;
+    Check(projection::ApplyAnchoredPinch(10.f, 45.f, 1.f, false, 0.f, 0.f, 0.f, 0.f, 1000.f,
+                                         0.5f, 50.f, d, ex, ey) && Near(d, 0.5f),
+          "positive distance clamp min");
+    Check(projection::ApplyAnchoredPinch(-10.f, 45.f, 1.f, false, 0.f, 0.f, 0.f, 0.f, 0.001f,
+                                         0.5f, 50.f, d, ex, ey) && Near(d, -50.f),
+          "negative distance clamp max");
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    Check(!projection::ApplyAnchoredPinch(0.f, 45.f, 1.f, false, 0.f, 0.f, 0.f, 0.f, 1.f, 0.5f, 50.f, d, ex, ey) &&
+          !projection::ApplyAnchoredPinch(-10.f, 45.f, 1.f, false, nan, 0.f, 0.f, 0.f, 1.f, 0.5f, 50.f, d, ex, ey) &&
+          !projection::ApplyAnchoredPinch(-10.f, 45.f, 1.f, false, 0.f, 0.f, 0.f, 0.f, 0.f, 0.5f, 50.f, d, ex, ey),
+          "invalid anchored pinch rejected");
+}
+
 void CheckObservation() {
     for (bool perspective : {false, true}) {
         float m[16], original[16];
@@ -221,6 +280,8 @@ void CheckD3DX() {
 int main() {
     CheckMatrices();
     CheckOrbit();
+    CheckStandardView();
+    CheckAnchoredPinch();
     CheckObservation();
     CheckInvalidInputs();
     std::puts("PASS CPU camera projection");

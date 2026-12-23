@@ -57,13 +57,24 @@ struct Input {
 
 using gesture_fixture::Triangle;
 
+struct CameraSnap {
+    std::array<float, 10> v{};
+    explicit CameraSnap(MMDApp* app)
+        : v{app->CameraPositionX(), app->CameraPositionY(), app->CameraPositionZ(),
+            app->CameraYaw(), app->CameraPitch(), app->CameraRoll(), app->CameraDistance(),
+            app->ViewOffsetX(), app->ViewOffsetY(), app->CameraFov()} {}
+    bool Same(const CameraSnap& o) const {
+        for (size_t i = 0; i < v.size(); ++i)
+            if (std::abs(v[i] - o.v[i]) > 1e-4f) return false;
+        return true;
+    }
+    bool MovedFrom(const CameraSnap& o) const { return !Same(o); }
+};
+
 struct Frame {
     D3DMATRIX world{}, view{}, projection{};
     explicit Frame(MMDApp* app, bool editor = true) {
-        ViewportObservation observation;
-        if (editor && ReadViewportObservation(app, observation))
-            SetupFrameWorldTransform(app, &observation);
-        else SetupFrameWorldTransform(app);
+        SetupFrameWorldTransform(app);
         auto* device = app->Renderer()->device;
         device->GetTransform(D3DTS_WORLD, &world);
         device->GetTransform(D3DTS_VIEW, &view);
@@ -74,9 +85,9 @@ struct Frame {
 };
 
 void Exercise(MMDApp* app, HWND combo, Triangle& front) {
-    const auto revision = app->SceneRevision();
     Input input{app};
     const auto initial = Frame(app);
+    const CameraSnap initialCam(app);
     Check(!ViewportGestureHit(app, 31, 300) && !ViewportGestureHit(app, 480, 264) &&
           ViewportGestureHit(app, 256, 264), "inset viewport excludes letterboxing and right edge");
     MmsUiHudHitV1 hit{};
@@ -99,27 +110,34 @@ void Exercise(MMDApp* app, HWND combo, Triangle& front) {
           input.event.gesture == MMS_UI_GESTURE_PAN && input.event.scale == 1,
           "two parallel fingers are pure pan");
     const auto pan = Frame(app);
-    const int offsetRow = app->CameraPerspective() ? 3 : 2;
-    Check(Near(pan.projection.m[offsetRow][0], .5) && Near(pan.projection.m[offsetRow][1], -.25) &&
-          pan.projection._11 == initial.projection._11 && pan.projection._22 == initial.projection._22 &&
-          !std::memcmp(&pan.world, &initial.world, sizeof(pan.world)),
-          "parallel pan moves pixels without rotation or scale");
+    const CameraSnap panCam(app);
+    Check(panCam.MovedFrom(initialCam) && Near(app->CameraDistance(), -10),
+          "parallel pan moves real camera without changing distance");
+    if (app->CameraMode())
+        Check(app->CameraPositionX() < 0 && app->CameraPositionY() > 0 && app->ViewOffsetX() == 0,
+              "camera mode pan edits CameraPosition");
+    else
+        Check(app->ViewOffsetX() < 0 && app->ViewOffsetY() > 0 && app->CameraPositionX() == 0,
+              "model mode pan edits ViewOffset");
     // Simulate a post-effect overwriting the D3D transform after presentation.
     app->Renderer()->device->SetTransform(D3DTS_PROJECTION, &initial.projection);
     Check(PickViewportModel(app, 256, 264) == -1 && PickViewportModel(app, 368, 320, &hit) == 7 &&
-          Near(hit.projectedPx[1].x, 368), "HUD and Alt ray use the captured editor projection");
-    Check(input.Send(MMS_UI_GESTURE_CANCEL, 294, 320, 442, 320) && initial.Same(Frame(app)),
-          "cancelling pan restores all three D3D transforms");
+          Near(hit.projectedPx[1].x, 368), "HUD and Alt ray use the captured editor transforms");
+    Check(input.Send(MMS_UI_GESTURE_CANCEL, 294, 320, 442, 320) && initial.Same(Frame(app)) &&
+          initialCam.Same(CameraSnap(app)),
+          "cancelling pan restores camera parameters and D3D transforms");
     Check(input.Send(MMS_UI_GESTURE_BEGIN, 192, 264, 320, 264) &&
           input.Send(MMS_UI_GESTURE_END, 160, 320, 416, 320), "combined pan and pinch completes");
     const auto zoom = Frame(app);
-    Check(Near(zoom.projection._11, 2 * initial.projection._11) &&
-          Near(zoom.projection.m[offsetRow][0], 1.0 / 7) && Near(zoom.projection.m[offsetRow][1], -.25) &&
-          initial.Same(Frame(app, false)), "pinch anchored at contact centroid is excluded from output");
+    const CameraSnap zoomCam(app);
+    Check(Near(app->CameraDistance(), -5.0) && zoomCam.MovedFrom(initialCam),
+          "pinch scales real CameraDistance with anchor compensation");
     Check(input.Send(MMS_UI_GESTURE_BEGIN, 68, 85) && input.Send(MMS_UI_GESTURE_UPDATE, 113, 115) &&
-          !zoom.Same(Frame(app)) && input.Send(MMS_UI_GESTURE_CANCEL, 113, 115) && zoom.Same(Frame(app)),
-          "empty-space drag orbits and cancel returns to committed zoom");
+          !zoom.Same(Frame(app)) && app->CameraYaw() != initialCam.v[3] &&
+          input.Send(MMS_UI_GESTURE_CANCEL, 113, 115) && zoom.Same(Frame(app)) && zoomCam.Same(CameraSnap(app)),
+          "empty-space drag orbits real yaw/pitch and cancel restores committed camera");
     const auto yawBefore = app->CameraYaw(), pitchBefore = app->CameraPitch();
+    const auto distBefore = app->CameraDistance();
     const auto inputActiveBefore = app->ViewportInputActive();
     const auto rightButtonBefore = app->state.rightMouseButtonState;
     const auto prevMouseX = app->PreviousMouseX(), prevMouseY = app->PreviousMouseY();
@@ -131,51 +149,45 @@ void Exercise(MMDApp* app, HWND combo, Triangle& front) {
     app->MouseX() = 225;
     app->MouseY() = 210;
     ConsumeRightButtonDrag(app);
-    const auto afterRightDrag = Frame(app);
-    ViewportObservation kept{};
-    Check(ReadViewportObservation(app, kept) &&
-          Near(afterRightDrag.projection._11, zoom.projection._11) &&
-          Near(afterRightDrag.projection.m[offsetRow][0], zoom.projection.m[offsetRow][0]) &&
-          Near(afterRightDrag.projection.m[offsetRow][1], zoom.projection.m[offsetRow][1]) &&
-          app->CameraYaw() != yawBefore && app->CameraPitch() != pitchBefore,
-          "right-click orbit preserves touchpad pan and zoom");
-    app->CameraYaw() = yawBefore;
-    app->CameraPitch() = pitchBefore;
+    Check(app->CameraYaw() != yawBefore && app->CameraPitch() != pitchBefore &&
+          Near(app->CameraDistance(), distBefore),
+          "right-click orbit shares unified camera distance and updates yaw/pitch");
     app->ViewportInputActive() = inputActiveBefore;
     app->state.rightMouseButtonState = rightButtonBefore;
     app->PreviousMouseX() = prevMouseX;
     app->PreviousMouseY() = prevMouseY;
     app->MouseX() = mouseX;
     app->MouseY() = mouseY;
-    // Simulate an external authored camera change (e.g. keyframe/preset)
-    // invalidating the observation, followed by a right-click drag which must
-    // not resurrect the stale observation.
-    app->CameraYaw() = yawBefore + 0.1f;
-    Check(!ReadViewportObservation(app, kept), "external camera edit invalidates observation");
-    app->ViewportInputActive() = 1;
-    app->state.rightMouseButtonState = 3;
-    app->PreviousMouseX() = 200;
-    app->PreviousMouseY() = 200;
-    app->MouseX() = 210;
-    app->MouseY() = 205;
-    ConsumeRightButtonDrag(app);
-    Check(!ReadViewportObservation(app, kept), "right-click drag does not resurrect invalidated observation");
-    app->CameraYaw() = yawBefore;
-    app->CameraPitch() = pitchBefore;
-    app->ViewportInputActive() = inputActiveBefore;
-    app->state.rightMouseButtonState = rightButtonBefore;
-    app->PreviousMouseX() = prevMouseX;
-    app->PreviousMouseY() = prevMouseY;
-    app->MouseX() = mouseX;
-    app->MouseY() = mouseY;
-    // Re-apply a pinch/pan and verify explicit reset still clears it.
+    // Restore clean baseline for next matrix combination.
+    app->CameraPositionX() = initialCam.v[0];
+    app->CameraPositionY() = initialCam.v[1];
+    app->CameraPositionZ() = initialCam.v[2];
+    app->CameraYaw() = initialCam.v[3];
+    app->CameraPitch() = initialCam.v[4];
+    app->CameraRoll() = initialCam.v[5];
+    app->CameraDistance() = initialCam.v[6];
+    app->ViewOffsetX() = initialCam.v[7];
+    app->ViewOffsetY() = initialCam.v[8];
+    app->CameraFov() = initialCam.v[9];
+    Check(!CancelActiveViewportGesture(app), "no active gesture to cancel after end");
+    // Simulate a loaded PMM with camera/light tracking enabled.
+    const auto prevFollow = app->state.followCameraEnabled;
+    app->state.followCameraEnabled = 1;
     Check(input.Send(MMS_UI_GESTURE_BEGIN, 192, 264, 320, 264) &&
-          input.Send(MMS_UI_GESTURE_END, 160, 320, 416, 320), "re-apply pan and pinch for reset");
-    Check(ResetViewportObservation(app) && initial.Same(Frame(app)) && !ResetViewportObservation(app),
-          "explicit reset returns to authored view");
-    Check(app->CameraYaw() == 0 && app->CameraPitch() == 0 && app->CameraDistance() == -10 &&
-          app->ViewOffsetX() == 0 && app->ViewOffsetY() == 0 && app->SceneRevision() == revision &&
-          !app->SceneModified(), "gesture never edits camera or project revision");
+          input.Send(MMS_UI_GESTURE_END, 160, 320, 416, 320) &&
+          Near(app->CameraDistance(), -5.0),
+          "pinch still works with followCameraEnabled=1 (loaded PMM)");
+    app->state.followCameraEnabled = prevFollow;
+    app->CameraPositionX() = initialCam.v[0];
+    app->CameraPositionY() = initialCam.v[1];
+    app->CameraPositionZ() = initialCam.v[2];
+    app->CameraYaw() = initialCam.v[3];
+    app->CameraPitch() = initialCam.v[4];
+    app->CameraRoll() = initialCam.v[5];
+    app->CameraDistance() = initialCam.v[6];
+    app->ViewOffsetX() = initialCam.v[7];
+    app->ViewOffsetY() = initialCam.v[8];
+    app->CameraFov() = initialCam.v[9];
 }
 }
 

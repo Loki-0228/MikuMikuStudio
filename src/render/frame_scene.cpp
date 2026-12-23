@@ -652,13 +652,9 @@ void RenderFrameScene(MMDApp* app) {
         }
     }
 #if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
-    ViewportObservation observation;
     const bool editorCamera = interactivePreview && !projectPreview.Active() && !app->FloatingWindow() && editing();
-    if (editorCamera && ReadViewportObservation(app, observation))
-        SetupFrameWorldTransform(app, &observation);
-    else
 #endif
-        SetupFrameWorldTransform(app);
+    SetupFrameWorldTransform(app);
     UpdateFrameStereo(app);
     if (!build_profile::original || NativeBakePreviewActive())
         PrepareFrameLineOverlay(app);

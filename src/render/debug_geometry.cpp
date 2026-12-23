@@ -1983,12 +1983,6 @@ FrameFocusSource ResolveFrameFocus(MMDApp* app, int referenceMode,
 }
 
 void SetupFrameWorldTransform(MMDApp* app) {
-#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
-    SetupFrameWorldTransform(app, nullptr);
-}
-
-void SetupFrameWorldTransform(MMDApp* app, const ViewportObservation* observation) {
-#endif
     auto& api = d3dx::Get();
     Matrix translation;
     Matrix rotation;
@@ -2039,12 +2033,6 @@ void SetupFrameWorldTransform(MMDApp* app, const ViewportObservation* observatio
     const float* parent = relativeEye ? target->matInit : nullptr;
 
     float yaw = app->CameraYaw(), pitch = app->CameraPitch();
-#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
-    if (observation) {
-        yaw += observation->yaw;
-        pitch += observation->pitch;
-    }
-#endif
     // Preserve the D3DX entry points used by legacy effects. Static imports
     // are mandatory in the Windows host and need no alternate math path.
 #if defined(MIKUMIKUSTUDIO_D3DX_STATIC_IMPORTS)
@@ -2106,17 +2094,6 @@ void SetupFrameWorldTransform(MMDApp* app, const ViewportObservation* observatio
     // matrix from state.cameraFov every frame makes "drag = next frame shows
     // it" an invariant (defect 5).
     ApplyFrameCameraProjection(app);
-#if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
-    if (observation && (observation->zoom != 1 || observation->x || observation->y)) {
-        // Change only clip X/Y. Both projection types keep their original
-        // depth mapping and share the gesture's exact screen-space anchor.
-        float projection[16];
-        auto* matrix = reinterpret_cast<D3DMATRIX*>(projection);
-        if (SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, matrix)) &&
-            camera_projection::ApplyObservation(projection, observation->zoom, observation->x, observation->y))
-            device->SetTransform(D3DTS_PROJECTION, matrix);
-    }
-#endif
 
     // 0x46BCAA..0x46BD72: MMD keeps camera translation in the world matrix
     // and still installs this fixed +Z look-at view.  Omitting it leaves the

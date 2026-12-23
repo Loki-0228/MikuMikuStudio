@@ -11,6 +11,18 @@
 #include <cstring>
 
 namespace mikumikustudio::ui {
+inline int& ReadoutRefreshDepth() noexcept {
+    thread_local int depth = 0;
+    return depth;
+}
+struct ReadoutRefreshScope {
+    ReadoutRefreshScope() noexcept { ++ReadoutRefreshDepth(); }
+    ~ReadoutRefreshScope() noexcept { --ReadoutRefreshDepth(); }
+};
+inline bool IsRefreshingReadout() noexcept {
+    return ReadoutRefreshDepth() > 0;
+}
+
 // A continuous stream of mouse input can defer queued WM_PAINT. Flush only
 // the paired child, and only when the native control still has damage.
 inline void PaintPendingReadout(HWND edit) noexcept {
@@ -39,6 +51,7 @@ inline bool ReadoutTextMatchesA(HWND edit, const char* text) noexcept {
 }
 inline bool SetReadoutTextIfChangedA(HWND edit, const char* text) noexcept {
     if (!edit || !IsWindow(edit) || !text || ReadoutTextMatchesA(edit, text)) return false;
+    ReadoutRefreshScope scope;
     return SetWindowTextA(edit, text) != FALSE;
 }
 }

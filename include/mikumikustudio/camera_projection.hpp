@@ -82,6 +82,80 @@ inline bool FixedViewLH(const float eye[3], float out[16]) noexcept {
     return true;
 }
 
+// Converts the unified camera parameters into a single standard modern VIEW
+// matrix so that (I * viewOut) equals (OrbitWorldLH * FixedViewLH).
+inline bool StandardViewLH(const float focus[3], const float eye[3], float yaw, float pitch, float roll,
+                           const float* parent, float out[16]) noexcept {
+    if (!focus || !eye || !out) return false;
+    float basis[16], world[16], fixed[16];
+    if (!OrbitWorldLH(focus, yaw, pitch, roll, parent, basis, world) || !FixedViewLH(eye, fixed))
+        return false;
+    float result[16]{};
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            float sum = 0.f;
+            for (int k = 0; k < 4; ++k) sum += world[row * 4 + k] * fixed[k * 4 + col];
+            if (!std::isfinite(sum)) return false;
+            result[row * 4 + col] = sum;
+        }
+    }
+    std::memcpy(out, result, sizeof(result));
+    return true;
+}
+
+// World/view-space units per 1.0 NDC unit at the camera focus plane.
+// For MMD orthographic projection (x = -2/distance, y = aspect*x) this is exact
+// everywhere; for perspective it is exact at |distance| from the eye.
+inline bool UnitsPerNdc(float distance, float fovDegrees, float aspect, bool orthographic,
+                        float& outX, float& outY) noexcept {
+    if (!std::isfinite(distance) || distance == 0.f || !(aspect > 0.f) || !std::isfinite(aspect))
+        return false;
+    float ux = 0.f, uy = 0.f;
+    if (orthographic) {
+        ux = -0.5f * distance;
+        uy = ux / aspect;
+    } else {
+        if (!ValidPerspective(fovDegrees, aspect)) return false;
+        const float tanHalf = std::tan(FovRadians(fovDegrees) * 0.5f);
+        uy = std::fabs(distance) * tanHalf;
+        ux = uy * aspect;
+    }
+    if (!std::isfinite(ux) || !std::isfinite(uy)) return false;
+    outX = ux;
+    outY = uy;
+    return true;
+}
+
+// Computes exact eye-space pan (deltaEyeX, deltaEyeY) and new camera distance
+// for a two-finger pan + pinch around anchorNdc.
+inline bool ApplyAnchoredPinch(float distance, float fovDegrees, float aspect, bool orthographic,
+                               float anchorNdcX, float anchorNdcY,
+                               float deltaNdcX, float deltaNdcY, float zoomRatio,
+                               float minAbsDistance, float maxAbsDistance,
+                               float& outDistance, float& outDeltaEyeX, float& outDeltaEyeY) noexcept {
+    if (!std::isfinite(zoomRatio) || !(zoomRatio > 0.f) ||
+        !std::isfinite(anchorNdcX) || !std::isfinite(anchorNdcY) ||
+        !std::isfinite(deltaNdcX) || !std::isfinite(deltaNdcY) ||
+        !(minAbsDistance > 0.f) || !(maxAbsDistance >= minAbsDistance))
+        return false;
+    float oldX = 0.f, oldY = 0.f;
+    if (!UnitsPerNdc(distance, fovDegrees, aspect, orthographic, oldX, oldY)) return false;
+    const float sign = distance < 0.f ? -1.f : 1.f;
+    float absDist = std::fabs(distance) / zoomRatio;
+    if (absDist < minAbsDistance) absDist = minAbsDistance;
+    if (absDist > maxAbsDistance) absDist = maxAbsDistance;
+    const float nextDist = sign * absDist;
+    float newX = 0.f, newY = 0.f;
+    if (!UnitsPerNdc(nextDist, fovDegrees, aspect, orthographic, newX, newY)) return false;
+    const float dEyeX = anchorNdcX * (oldX - newX) - deltaNdcX * newX;
+    const float dEyeY = anchorNdcY * (oldY - newY) - deltaNdcY * newY;
+    if (!std::isfinite(nextDist) || !std::isfinite(dEyeX) || !std::isfinite(dEyeY)) return false;
+    outDistance = nextDist;
+    outDeltaEyeX = dEyeX;
+    outDeltaEyeY = dEyeY;
+    return true;
+}
+
 // Pan and zoom in normalized device coordinates, preserving clip Z and W.
 inline bool ApplyObservation(float projection[16], float zoom, float x, float y) noexcept {
     if (!projection || !(zoom > 0.f) || !std::isfinite(zoom) ||

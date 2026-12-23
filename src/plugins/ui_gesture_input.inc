@@ -230,7 +230,11 @@
         case WM_SIZE: case WM_DPICHANGED: return MMS_UI_CANCEL_STALE;
         case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN:
         case WM_RBUTTONDBLCLK: case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK:
-        case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: case WM_COMMAND: return MMS_UI_CANCEL_HOST;
+        case WM_COMMAND:
+            if (ui::IsRefreshingReadout() && (HIWORD(wp) == EN_CHANGE || HIWORD(wp) == EN_UPDATE))
+                return 0;
+            return MMS_UI_CANCEL_HOST;
+        case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: return MMS_UI_CANCEL_HOST;
         default: return CancelReason(message, wp, lp);
         }
     }

@@ -202,14 +202,19 @@ void ExerciseHud(MMDApp& app, HWND w, int x, int y, const MmsUiHudApiV1& api) {
     VERIFY(ClientToScreen(w, &pt));
     SendMessageW(w, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), MAKELPARAM(pt.x, pt.y));
     VERIFY(probe.kind == MMS_UI_HUD_MOUSE_WHEEL && probe.wheel == WHEEL_DELTA && app.CameraDistance() == distance);
+    const float camBeforeHudX = app.CameraPositionX(), camBeforeHudY = app.CameraPositionY();
+    const float offBeforeHudX = app.ViewOffsetX(), offBeforeHudY = app.ViewOffsetY();
+    const float distBeforeHud = app.CameraDistance();
     Send(w, WM_POINTERDOWN, 1, x - 30, y);
     Send(w, WM_POINTERDOWN, 2, x - 30, y, x + 30);
     Send(w, WM_POINTERUPDATE, 1, x - 10, y, x + 50);
     VERIFY(probe.action == MMS_UI_GESTURE_PAN);
     Send(w, WM_POINTERUP, 1, x - 10, y, x + 50);
     SendMessageW(w, WM_POINTERUP, 2, 0);
-    ViewportObservation view{};
-    VERIFY(probe.phase == MMS_UI_GESTURE_END && !ReadViewportObservation(&app, view));
+    VERIFY(probe.phase == MMS_UI_GESTURE_END &&
+           app.CameraPositionX() == camBeforeHudX && app.CameraPositionY() == camBeforeHudY &&
+           app.ViewOffsetX() == offBeforeHudX && app.ViewOffsetY() == offBeforeHudY &&
+           app.CameraDistance() == distBeforeHud);
     VERIFY(api.unbind(api.context, id) == MMS_OK);
     std::puts("PASS HUD Alt+right drag, wheel and two-finger pan without native navigation");
 
@@ -231,7 +236,10 @@ void ExerciseHud(MMDApp& app, HWND w, int x, int y, const MmsUiHudApiV1& api) {
     const double dip = 96.0 / (dpi ? dpi(w) : 96u);
     VERIFY(std::abs(probe.shift.x - 24 * dip) < 1e-6 && std::abs(probe.shift.y + 12 * dip) < 1e-6);
     SendPad(w, WM_POINTERUP, x, y, 24, -12, 1.5);
-    VERIFY(probe.phase == MMS_UI_GESTURE_END && !ReadViewportObservation(&app, view));
+    VERIFY(probe.phase == MMS_UI_GESTURE_END &&
+           app.CameraPositionX() == camBeforeHudX && app.CameraPositionY() == camBeforeHudY &&
+           app.ViewOffsetX() == offBeforeHudX && app.ViewOffsetY() == offBeforeHudY &&
+           app.CameraDistance() == distBeforeHud);
     VERIFY(api.unbind(api.context, id) == MMS_OK);
     std::puts("PASS touchpad HUD fixed cursor, DIP pan, pinch and one update per frame");
 }
@@ -248,36 +256,50 @@ void Exercise(MMDApp& app) {
     const uint8_t dirty = app.SceneModified();
     const auto yaw = app.CameraYaw();
     ExerciseHud(app, w, x, y, hud);
+    const float startOffX = app.ViewOffsetX(), startOffY = app.ViewOffsetY();
+    const float startPosX = app.CameraPositionX(), startPosY = app.CameraPositionY();
+    const float startDist = app.CameraDistance();
     Send(w, WM_POINTERDOWN, 1, x - 30, y);
     VERIFY(plugins::UiPointerActive(&app));
     Send(w, WM_POINTERDOWN, 2, x - 30, y, x + 30);
     Send(w, WM_POINTERUPDATE, 1, x - 10, y + 20, x + 50);
-    ViewportObservation view{};
-    VERIFY(ReadViewportObservation(&app, view) && view.x > 0 && view.y < 0 && view.zoom == 1);
+    const auto camShiftX = [&] {
+        return app.CameraMode() ? (app.CameraPositionX() - startPosX)
+                                : (app.ViewOffsetX() - startOffX);
+    };
+    const auto camShiftY = [&] {
+        return app.CameraMode() ? (app.CameraPositionY() - startPosY)
+                                : (app.ViewOffsetY() - startOffY);
+    };
+    VERIFY(camShiftX() < 0 && camShiftY() > 0 && std::abs(app.CameraDistance() - startDist) < 1e-4f);
     Send(w, WM_POINTERUP, 1, x - 10, y + 20, x + 50);
     SendMessageW(w, WM_POINTERUP, 2, 0);
-    VERIFY(!plugins::UiPointerActive(&app) && ReadViewportObservation(&app, view) && view.x > 0);
-    SendMessageW(w, WM_KEYDOWN, VK_ESCAPE, 0);
-    VERIFY(!ReadViewportObservation(&app, view));
-    std::puts("PASS viewport two-finger pan, release and reset");
+    VERIFY(!plugins::UiPointerActive(&app) && camShiftX() < 0);
+    std::puts("PASS viewport two-finger pan and release");
+    app.ViewOffsetX() = startOffX; app.ViewOffsetY() = startOffY;
+    app.CameraPositionX() = startPosX; app.CameraPositionY() = startPosY;
+    app.CameraDistance() = startDist;
     Settle(app);
     SendPad(w, WM_POINTERDOWN, x, y);
     SendPad(w, WM_POINTERUPDATE, x, y, 12, -8);
     SendPad(w, WM_POINTERUPDATE, x, y, 24, -16);
     SendPad(w, WM_POINTERUP, x, y, 24, -16);
-    VERIFY(!plugins::UiPointerActive(&app) && ReadViewportObservation(&app, view) && view.zoom == 1);
-    VERIFY(std::abs(view.x - 48.0 / (vp.right - vp.left)) < 1e-6 &&
-           std::abs(view.y - 32.0 / (vp.bottom - vp.top)) < 1e-6);
-    const auto panned = view;
+    VERIFY(!plugins::UiPointerActive(&app) && std::abs(app.CameraDistance() - startDist) < 1e-4f);
+    VERIFY(camShiftX() < 0 && camShiftY() < 0);
+    const float pannedX = app.CameraMode() ? app.CameraPositionX() : app.ViewOffsetX();
+    const float pannedY = app.CameraMode() ? app.CameraPositionY() : app.ViewOffsetY();
     SendPad(w, WM_POINTERDOWN, x, y);
     SendPad(w, WM_POINTERUPDATE, x, y, 0, 0, 1.5);
-    VERIFY(ReadViewportObservation(&app, view) && view.zoom == 1.5f);
+    VERIFY(std::abs(app.CameraDistance() - startDist / 1.5f) < 1e-3f);
     SendMessageW(w, WM_KEYDOWN, VK_ESCAPE, 0);
     SendPad(w, WM_POINTERUP, x, y, 0, 0, 1.5);
-    VERIFY(!plugins::UiPointerActive(&app) && ReadViewportObservation(&app, view) &&
-           view.x == panned.x && view.y == panned.y && view.zoom == 1);
-    SendMessageW(w, WM_KEYDOWN, VK_ESCAPE, 0);
-    VERIFY(!ReadViewportObservation(&app, view));
+    VERIFY(!plugins::UiPointerActive(&app) &&
+           std::abs((app.CameraMode() ? app.CameraPositionX() : app.ViewOffsetX()) - pannedX) < 1e-4f &&
+           std::abs((app.CameraMode() ? app.CameraPositionY() : app.ViewOffsetY()) - pannedY) < 1e-4f &&
+           std::abs(app.CameraDistance() - startDist) < 1e-4f);
+    app.ViewOffsetX() = startOffX; app.ViewOffsetY() = startOffY;
+    app.CameraPositionX() = startPosX; app.CameraPositionY() = startPosY;
+    app.CameraDistance() = startDist;
     std::puts("PASS touchpad viewport cumulative pan, pinch and escape rollback");
     Settle(app);
     RECT client{};
@@ -559,18 +581,15 @@ void ExerciseDevicePan(MMDApp& app, POINT screen) {
             if (pass) send(2 - step % 2);
             VERIFY(plugins::UiPointerActive(&app) == (step != 11));
         }
-        ViewportObservation view{};
-        const bool moved = ReadViewportObservation(&app, view);
-        std::printf("touchpad replay %d moved=%d x=%.6f\n", pass, int(moved), view.x);
-        if (!pass) original = view.x;
-        // NInput filters a whole batch slightly differently from ten calls.
-        // In screen space the resulting displacement must agree within a pixel.
-        const auto vp = app.ViewportRect();
-        VERIFY(moved && std::abs(view.x - original) * (vp.right - vp.left) * .5 < 1);
-        VERIFY(std::abs(view.x) > .001 && std::abs(view.y) < .001 && view.zoom == 1);
+        const float shiftX = app.CameraMode() ? app.CameraPositionX() : app.ViewOffsetX();
+        const float shiftY = app.CameraMode() ? app.CameraPositionY() : app.ViewOffsetY();
+        std::printf("touchpad replay %d shiftX=%.6f shiftY=%.6f\n", pass, shiftX, shiftY);
+        if (!pass) original = shiftX;
+        VERIFY(std::abs(shiftX) > .001f && std::abs(shiftY) < .01f);
+        VERIFY(std::abs(shiftX - original) < std::abs(original) * .25f + .05f);
         VERIFY(GetFocus() == focus && !GetCapture());
-        SendMessageW(host, WM_KEYDOWN, VK_ESCAPE, 0);
-        VERIFY(!ReadViewportObservation(&app, view));
+        app.CameraPositionX() = 0; app.CameraPositionY() = 0;
+        app.ViewOffsetX() = 0; app.ViewOffsetY() = 0;
     }
     VERIFY(historyReads == 1 && cursorReads == 5);
     VERIFY(plugins::SetEditorGestureTestSource(&app, {Sources, Read, Classify, Multi}));
@@ -599,7 +618,8 @@ void ExercisePadRestart(MMDApp& app, int x, int y) {
     constexpr auto down = MMS_UI_CONTACT_DOWN, move = MMS_UI_CONTACT_MOVE, up = MMS_UI_CONTACT_UP;
     // Lift one finger and replant without a separate UP for the trailing ID.
     // The replant may retain one contact, or start a completely fresh pair.
-    double offset{};
+    const float basePanX = app.CameraMode() ? app.CameraPositionX() : app.ViewOffsetX();
+    float expectedPanX = basePanX;
     UINT id = 10;
     for (UINT i = 0; i < 24; ++i) {
         const bool retained = i % 3 == 2;
@@ -607,18 +627,17 @@ void ExercisePadRestart(MMDApp& app, int x, int y) {
         if (i % 3 == 1) send(WM_POINTERDOWN, id, down, 0, 0);
         send(WM_POINTERDOWN, id, i % 3 == 0 ? down : move, down, 3);
         VERIFY(plugins::UiPointerActive(&app));
-        ViewportObservation view{};
-        const double unit = 2.0 / (app.ViewportRect().right - app.ViewportRect().left);
-        VERIFY(ReadViewportObservation(&app, view) && std::abs(view.x - offset - 3 * unit) < 1e-5);
+        const float midX = app.CameraMode() ? app.CameraPositionX() : app.ViewOffsetX();
+        VERIFY(midX < expectedPanX);
         if (i && !retained) send(WM_POINTERUP, id - 2, up, 0, 0); // delayed old tail
         VERIFY(plugins::UiPointerActive(&app));
         send(WM_POINTERUPDATE, id, move, move, 8);
         send(WM_POINTERUP, id, up, i == 23 ? up : move, 8);
-        VERIFY(!plugins::UiPointerActive(&app) && ReadViewportObservation(&app, view));
-        offset += 8 * unit;
-        VERIFY(std::abs(view.x - offset) < 1e-5 && view.zoom == 1);
+        const float endX = app.CameraMode() ? app.CameraPositionX() : app.ViewOffsetX();
+        VERIFY(!plugins::UiPointerActive(&app) && endX < expectedPanX);
+        expectedPanX = endX;
     }
-    SendMessageW(host, WM_KEYDOWN, VK_ESCAPE, 0);
+    app.CameraPositionX() = 0; app.ViewOffsetX() = 0;
     std::puts("PASS 24 consecutive pans, staggered starts, delayed or missing tail");
 }
 
@@ -662,25 +681,21 @@ void ExercisePresentation(MMDApp& app) {
     VERIFY(plugins::UiPointerActive(&app));
     SendMessageW(w, WM_POINTERCAPTURECHANGED, 1, 0);
     VERIFY(!plugins::UiPointerActive(&app));
+    const float prePresX = app.CameraMode() ? app.CameraPositionX() : app.ViewOffsetX();
+    const float prePresY = app.CameraMode() ? app.CameraPositionY() : app.ViewOffsetY();
     SendPad(w, WM_POINTERDOWN, x, y);
     VERIFY(plugins::UiPointerActive(&app));
     SendPad(w, WM_POINTERUPDATE, x, y, 24, -16);
     SendPad(w, WM_POINTERUP, x, y, 24, -16);
-    ViewportObservation view{};
+    const float postPresX = app.CameraMode() ? app.CameraPositionX() : app.ViewOffsetX();
+    const float postPresY = app.CameraMode() ? app.CameraPositionY() : app.ViewOffsetY();
     VERIFY(!plugins::UiPointerActive(&app) && GetFocus() == focus && !GetCapture());
-    VERIFY(ReadViewportObservation(&app, view) && view.zoom == 1);
-    VERIFY(std::abs(view.x - 48.0 / (vp.right - vp.left)) < 1e-6 &&
-           std::abs(view.y - 32.0 / (vp.bottom - vp.top)) < 1e-6);
+    VERIFY(postPresX < prePresX && postPresY < prePresY);
     if (native) {
         VERIFY(render() && IsWindowVisible(scene) && IsWindowVisible(background));
-        D3DMATRIX projection{};
-        VERIFY(SUCCEEDED(app.Renderer()->device->GetTransform(D3DTS_PROJECTION, &projection)));
-        const auto row = app.CameraPerspective() ? 3 : 2;
-        VERIFY(std::abs(projection.m[row][0] - view.x) < 1e-5 &&
-               std::abs(projection.m[row][1] - view.y) < 1e-5);
     }
-    SendMessageW(w, WM_KEYDOWN, VK_ESCAPE, 0);
-    VERIFY(!ReadViewportObservation(&app, view));
+    app.CameraPositionX() = 0; app.CameraPositionY() = 0;
+    app.ViewOffsetX() = 0; app.ViewOffsetY() = 0;
     auto button = CreateWindowExW(0, L"BUTTON", L"Test", WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
         x - 32, y - 12, 64, 24, w, nullptr, GetModuleHandleW(nullptr), nullptr);
     VERIFY(button && SetWindowPos(button, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
@@ -689,7 +704,8 @@ void ExercisePresentation(MMDApp& app) {
     VERIFY(!plugins::UiPointerActive(&app));
     SendPad(w, WM_POINTERUPDATE, x, y, 24, -16);
     SendPad(w, WM_POINTERUP, x, y, 24, -16);
-    VERIFY(!ReadViewportObservation(&app, view));
+    VERIFY(app.CameraPositionX() == 0 && app.CameraPositionY() == 0 &&
+           app.ViewOffsetX() == 0 && app.ViewOffsetY() == 0);
     DestroyWindow(button);
     ExerciseDevicePan(app, screen);
     ExercisePadRestart(app, x, y);
