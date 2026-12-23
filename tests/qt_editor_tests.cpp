@@ -12,6 +12,7 @@
 #include <QPushButton>
 #include <QSet>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QVulkanInstance>
@@ -106,6 +107,21 @@ void Exercise(Editor& editor, const QDir& dir) {
     WaitForDraw(editor, initial);
     CheckLayout(editor, {800, 480});
     CheckTheme(editor);
+    {
+        auto* splitter = Find<QSplitter>(editor, "workspaceSplitter");
+        const auto evalBefore = editor.EvaluationCount();
+        Check(splitter->orientation() == Qt::Horizontal, "Landscape 800x480 must use horizontal splitter");
+        editor.resize(480, 800);
+        QApplication::processEvents();
+        QTest::qWait(50);
+        Check(splitter->orientation() == Qt::Vertical, "Portrait 480x800 must switch to vertical splitter");
+        Check(editor.EvaluationCount() == evalBefore, "Compact orientation switch must not re-evaluate scene");
+        editor.resize(800, 480);
+        QApplication::processEvents();
+        QTest::qWait(50);
+        Check(splitter->orientation() == Qt::Horizontal, "Returning to 800x480 must restore horizontal splitter");
+        Check(editor.EvaluationCount() == evalBefore, "Restoring landscape splitter must not re-evaluate scene");
+    }
 
     auto* bone = Find<QComboBox>(editor, "bone");
     auto* language = Find<QComboBox>(editor, "language");

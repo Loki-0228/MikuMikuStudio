@@ -14,10 +14,12 @@
 #include <QMimeData>
 #include <QPushButton>
 #include <QQuaternion>
+#include <QResizeEvent>
 #include <QSaveFile>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QTimer>
 #include <QVulkanInstance>
 #include <algorithm>
@@ -120,19 +122,24 @@ Editor::Editor(QVulkanInstance& instance, bool allowSoftware) {
     language_->setObjectName("language");
     language_->addItems({"简体中文", "日本語", "English"});
     toolbar->addWidget(language_);
-    auto* body = new QHBoxLayout;
-    column->addLayout(body, 1);
-    auto* container = QWidget::createWindowContainer(view.release(), this);
+    splitter_ = new QSplitter(Qt::Horizontal, this);
+    splitter_->setObjectName("workspaceSplitter");
+    splitter_->setChildrenCollapsible(false);
+    splitter_->setHandleWidth(6);
+    column->addWidget(splitter_, 1);
+    auto* container = QWidget::createWindowContainer(view.release(), splitter_);
     container->setMinimumSize(140, 112);
     container->setFocusPolicy(Qt::StrongFocus);
-    body->addWidget(container, 1);
+    splitter_->addWidget(container);
 
-    properties_ = new QWidget(this);
+    properties_ = new QWidget(splitter_);
     properties_->setObjectName("properties");
     auto* controls = new QVBoxLayout(properties_);
     controls->setContentsMargins(10, 8, 10, 8);
     controls->setSpacing(6);
-    body->addWidget(properties_);
+    splitter_->addWidget(properties_);
+    splitter_->setStretchFactor(0, 1);
+    splitter_->setStretchFactor(1, 0);
     bone_ = new QComboBox(properties_);
     bone_->setObjectName("bone");
     bone_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -169,7 +176,7 @@ Editor::Editor(QVulkanInstance& instance, bool allowSoftware) {
     controls->addLayout(registration);
     register_ = button("registerKey", registration);
     controls->addStretch();
-    properties_->setMinimumWidth(238);
+    properties_->setMinimumSize(238, 140);
     properties_->setMaximumWidth(310);
     auto* playback = new QHBoxLayout;
     column->addLayout(playback);
@@ -190,6 +197,7 @@ Editor::Editor(QVulkanInstance& instance, bool allowSoftware) {
 
     ApplyEditorStyles(*this);
     resize(1024, 600);
+    UpdateCompactLayout();
     timer_ = new QTimer(this);
     timer_->setTimerType(Qt::PreciseTimer);
     timer_->setInterval(8);
@@ -251,6 +259,26 @@ Editor::~Editor() {
     viewport_->onOrbit = {};
     // Release the swap chain while the parent and its Wayland surface still exist.
     viewport_->ReleaseSurface();
+}
+
+void Editor::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    UpdateCompactLayout();
+}
+
+void Editor::UpdateCompactLayout() {
+    if (!splitter_ || !properties_) return;
+    const Qt::Orientation target = width() >= height() ? Qt::Horizontal : Qt::Vertical;
+    if (splitter_->orientation() != target) {
+        splitter_->setOrientation(target);
+    }
+    if (target == Qt::Horizontal) {
+        properties_->setMaximumWidth(310);
+        properties_->setMaximumHeight(QWIDGETSIZE_MAX);
+    } else {
+        properties_->setMaximumWidth(QWIDGETSIZE_MAX);
+        properties_->setMaximumHeight(280);
+    }
 }
 
 QString Editor::Text(const char* zh, const char* ja, const char* en) const {

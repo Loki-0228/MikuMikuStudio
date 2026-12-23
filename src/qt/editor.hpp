@@ -14,6 +14,7 @@ class QSpinBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
+class QSplitter;
 class QTimer;
 
 namespace mikumikustudio::desktop {
@@ -34,8 +35,10 @@ public:
 
 private:
     void closeEvent(QCloseEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
     void dragEnterEvent(QDragEnterEvent*) override;
     void dropEvent(QDropEvent*) override;
+    void UpdateCompactLayout();
     void Load(const QString& path);
     bool CanDiscard();
     void SetPlaying(bool play);
@@ -56,6 +59,7 @@ private:
     QString modelPath_, motionPath_, error_;
     Viewport* viewport_;
     Timeline* timeline_;
+    QSplitter* splitter_;
     QComboBox *bone_, *language_;
     QWidget* properties_;
     QSpinBox* frame_;
