@@ -376,6 +376,8 @@ struct State {
         std::vector<std::wstring> paths;paths.reserve(snapshot.Entries().size());
         std::uint64_t total=0;
         for(const auto&entry:snapshot.Entries()) {
+            const auto lowerName=Lower(entry.relativePath);
+            if(lowerName==L"video_source_index.dat"||lowerName==L"video_source_index.dat.tmp")continue;
             const auto id=Physical(entry.observed);
             const auto inserted=files.emplace(id,entry.observed);
             if(!inserted.second&&!SameObservation(inserted.first->second,entry.observed))return false;

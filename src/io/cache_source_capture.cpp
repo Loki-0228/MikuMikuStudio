@@ -139,9 +139,8 @@ bool MeasureFileBytes(const wchar_t* path, std::uint64_t& bytes) noexcept {
     return true;
 }
 
-// Persisted normalized-path -> SourceId index stored OUTSIDE cache_manager::Root()
-// (in Root().parent_path() / L"video_source_index.dat") so Inventory never charges
-// it as an unknown file inside the managed cache directory.
+// Persisted normalized-path -> SourceId index stored inside cache_manager::Root()
+// (ignored as managed video-index metadata by cache_manager::RefreshInventory).
 std::wstring NormalizeKeyPath(const wchar_t* path) {
     if (!path || !*path) return {};
     std::error_code ec;
@@ -155,6 +154,12 @@ std::wstring NormalizeKeyPath(const wchar_t* path) {
 }
 
 std::filesystem::path PathIndexFile() {
+    const auto root = Root();
+    if (root.empty()) return {};
+    return root / L"video_source_index.dat";
+}
+
+std::filesystem::path LegacyPathIndexFile() {
     const auto root = Root();
     if (root.empty() || !root.has_parent_path()) return {};
     return root.parent_path() / L"video_source_index.dat";
@@ -193,6 +198,10 @@ void RecordPathIndex(const wchar_t* originalPath, const b::SourceId& sourceId) n
         const auto key = NormalizeKeyPath(originalPath);
         if (file.empty() || key.empty()) return;
         auto entries = ReadPathIndex(file);
+        if (entries.empty()) {
+            const auto legacy = LegacyPathIndexFile();
+            if (!legacy.empty()) entries = ReadPathIndex(legacy);
+        }
         bool updated = false;
         for (auto& e : entries) {
             if (e.key == key) {
@@ -205,6 +214,8 @@ void RecordPathIndex(const wchar_t* originalPath, const b::SourceId& sourceId) n
             if (entries.size() >= 1024) entries.erase(entries.begin());
             entries.push_back({key, sourceId});
         }
+        std::error_code dirEc;
+        std::filesystem::create_directories(file.parent_path(), dirEc);
         const auto tmp = file.wstring() + L".tmp";
         {
             std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -230,7 +241,11 @@ bool LookupPathIndex(const wchar_t* originalPath, b::SourceId& outId) noexcept {
         const auto file = PathIndexFile();
         const auto key = NormalizeKeyPath(originalPath);
         if (file.empty() || key.empty()) return false;
-        const auto entries = ReadPathIndex(file);
+        auto entries = ReadPathIndex(file);
+        if (entries.empty()) {
+            const auto legacy = LegacyPathIndexFile();
+            if (!legacy.empty()) entries = ReadPathIndex(legacy);
+        }
         for (const auto& e : entries) {
             if (e.key == key) {
                 outId = e.sourceId;
