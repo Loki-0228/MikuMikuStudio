@@ -31,7 +31,7 @@ void TestProbe() {
 
     auto vem = cfg::ProbePath("effect.VEM");
     CHECK(vem.format == cfg::ConfigFormat::Vem);
-    CHECK(vem.supported && vem.lossFlags == MMS_FORMAT_LOSS_UNSUPPORTED_FEATURE);
+    CHECK(vem.supported && vem.confidence == 80 && vem.lossFlags == MMS_FORMAT_LOSS_PARTIAL);
 
     auto unk = cfg::ProbePath("notes.txt");
     CHECK(unk.format == cfg::ConfigFormat::Unknown);
@@ -145,6 +145,38 @@ void TestVmmAndVemPreservedWithoutSilentDrop() {
     CHECK(cVem.status == cfg::ImportStatus::UnsupportedVersion);
     CHECK(cVem.lossFlags == MMS_FORMAT_LOSS_UNSUPPORTED_FEATURE);
     CHECK(cVem.preservedSource == rawVem);
+
+    // Valid MMV.Preset v1 payload matching MMV/src/mmv/vem_config.hpp
+    const std::string vemV1 =
+        "[MMV.Preset]\r\n"
+        "Version=1\r\n"
+        "Layer=2|1|assets/MMV/Deformers/NedoCloth.hlsl|CSMain|0.25|-1.5|0\r\n"
+        "Target=2|7|1|Skirt\r\n";
+    auto cVem1 = cfg::PrepareFromBytes("skirt.vem", vemV1);
+    CHECK(cVem1.status == cfg::ImportStatus::Ok);
+    CHECK(cVem1.format == cfg::ConfigFormat::Vem);
+    CHECK(cVem1.crlf);
+    CHECK(cVem1.vemVersion == 1u);
+    CHECK(cVem1.lossFlags == MMS_FORMAT_LOSS_NONE);
+    CHECK(cVem1.vemLayers.size() == 1u);
+    CHECK(cVem1.vemLayers[0].layer == 2u && cVem1.vemLayers[0].enabled);
+    CHECK(cVem1.vemLayers[0].targets.size() == 1u);
+    CHECK(cVem1.vemLayers[0].targets[0].kind == 2u &&
+          cVem1.vemLayers[0].targets[0].modelSlot == 0xFFFFFFFFu &&
+          cVem1.vemLayers[0].targets[0].elementIndex == 7u &&
+          cVem1.vemLayers[0].targets[0].elementName == "Skirt");
+
+    const std::string vemBadVer = "[MMV.Preset]\nVersion=2\nLayer=0|1|a.hlsl|CS\n";
+    auto cVemBadVer = cfg::PrepareFromBytes("bad.vem", vemBadVer);
+    CHECK(cVemBadVer.status == cfg::ImportStatus::UnsupportedVersion);
+    CHECK(cVemBadVer.lossFlags == MMS_FORMAT_LOSS_UNSUPPORTED_FEATURE);
+    CHECK(cVemBadVer.preservedSource == vemBadVer);
+
+    const std::string vemNan = "[MMV.Preset]\nVersion=1\nLayer=0|1|a.hlsl|CS|nan\n";
+    auto cVemNan = cfg::PrepareFromBytes("nan.vem", vemNan);
+    CHECK(cVemNan.status == cfg::ImportStatus::Ok);
+    CHECK((cVemNan.lossFlags & MMS_FORMAT_LOSS_PARTIAL) != 0);
+    CHECK(cVemNan.vemLayers.size() == 1u && cVemNan.vemLayers[0].params[0] == 0.0f);
 
     // Valid MMV.Deformer v4 payload matching MMV/src/mmv/mms_abi_plugin.cpp SaveVmm
     const std::string vmmV4 =

@@ -102,6 +102,8 @@ struct ImportCandidate {
     std::vector<EmdEntry> emdEntries;
     std::uint32_t vmmVersion = 0;
     std::vector<VmmLayerSpec> vmmLayers;
+    std::uint32_t vemVersion = 0;
+    std::vector<VmmLayerSpec> vemLayers;
     std::vector<std::string> unknownSections;
     std::vector<Diagnostic> diagnostics;
     // Raw source bytes retained for lossless rejection/unknown-data preservation.
@@ -290,9 +292,9 @@ inline ProbeResult ProbePath(std::string_view path) {
             break;
         case ConfigFormat::Vem:
             result.supported = true;
-            result.confidence = 75;
-            result.lossFlags = kLossUnsupportedFeature;
-            result.reason = "VEM format recognized; explicit schema migration requires confirmed VEM version rules.";
+            result.confidence = 80;
+            result.lossFlags = kLossPartial;
+            result.reason = "MMV.Preset VEM inspection supported (v1 single-model preset); binary/unknown VEM preserves raw bytes.";
             break;
         case ConfigFormat::Unknown:
         default:
@@ -334,9 +336,111 @@ inline ImportCandidate PrepareFromBytes(std::string_view path, std::string_view 
     candidate.preservedSource.assign(rawBytes);
 
     if (candidate.format == ConfigFormat::Vem) {
-        candidate.status = ImportStatus::UnsupportedVersion;
-        candidate.lossFlags = kLossUnsupportedFeature;
-        candidate.diagnostics.push_back({0, "Legacy MMV VEM configuration version is not yet mapped to new ABI schema; raw bytes preserved unchanged."});
+        if (rawBytes.find('\0') != std::string_view::npos) {
+            candidate.status = ImportStatus::UnsupportedVersion;
+            candidate.lossFlags = kLossUnsupportedFeature;
+            candidate.diagnostics.push_back({0, "Binary or NUL-containing VEM is not an MMV.Preset text file; raw bytes preserved unchanged."});
+            return candidate;
+        }
+        const auto doc = detail::emm::WithoutBom(rawBytes);
+        bool sawHeader = false;
+        bool sawVersion = false;
+        std::size_t crlfCount = 0;
+        std::size_t lfCount = 0;
+        bool firstCrlf = false;
+        for (std::size_t offset = 0, lineNo = 1; offset < doc.size(); ++lineNo) {
+            const auto line = detail::emm::ReadLine(doc, offset);
+            if (line.next > offset && doc[line.next - 1] == '\n') {
+                const bool crlf = line.next - offset > 1 && doc[line.next - 2] == '\r';
+                if (!lfCount && !crlfCount) firstCrlf = crlf;
+                if (crlf) ++crlfCount;
+                else ++lfCount;
+            }
+            const auto trimmed = detail::emm::Trim(line.text);
+            offset = line.next;
+            if (trimmed.empty()) continue;
+            if (trimmed == "[MMV.Preset]") {
+                sawHeader = true;
+                continue;
+            }
+            if (trimmed.rfind("Version=", 0) == 0) {
+                std::uint32_t ver = 0;
+                if (!detail::ParseUint32Strict(trimmed.substr(8), ver) || ver != 1u) {
+                    candidate.status = ImportStatus::UnsupportedVersion;
+                    candidate.lossFlags = kLossUnsupportedFeature;
+                    candidate.diagnostics.push_back({lineNo, "Unsupported MMV.Preset VEM Version=; raw bytes preserved unchanged."});
+                    return candidate;
+                }
+                candidate.vemVersion = ver;
+                sawVersion = true;
+                continue;
+            }
+            if (trimmed.rfind("Target=", 0) == 0) {
+                if (candidate.vemLayers.empty()) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Ignored orphan Target= before Layer= in VEM."});
+                    continue;
+                }
+                const auto parts = detail::SplitPipe(trimmed.substr(7));
+                if (parts.size() < 3 || parts.size() > 4) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Malformed Target= line in VEM."});
+                    continue;
+                }
+                VmmTargetRef target;
+                std::uint32_t kind = 0;
+                if (!detail::ParseUint32Strict(parts[0], kind) || kind > 2u ||
+                    !detail::ParseUint32Strict(parts[1], target.elementIndex)) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Invalid numeric field in VEM Target=."});
+                    continue;
+                }
+                target.kind = kind;
+                target.modelSlot = 0xFFFFFFFFu;
+                target.includeChildren = (parts[2] != "0");
+                if (parts.size() == 4) target.elementName.assign(parts[3]);
+                candidate.vemLayers.back().targets.push_back(std::move(target));
+                continue;
+            }
+            if (trimmed.rfind("Layer=", 0) == 0) {
+                const auto parts = detail::SplitPipe(trimmed.substr(6));
+                if (parts.size() < 4 || parts.size() > 20) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Malformed Layer= line in VEM."});
+                    continue;
+                }
+                VmmLayerSpec spec;
+                if (!detail::ParseUint32Strict(parts[0], spec.layer)) {
+                    candidate.lossFlags |= kLossPartial;
+                    candidate.diagnostics.push_back({lineNo, "Invalid layer index in VEM Layer=."});
+                    continue;
+                }
+                spec.enabled = (parts[1] != "0");
+                spec.scriptPath.assign(parts[2]);
+                spec.entryPoint.assign(parts[3]);
+                for (std::size_t i = 0; i < 16 && 4 + i < parts.size(); ++i) {
+                    float val = 0.0f;
+                    if (!detail::ParseFloatStrict(parts[4 + i], val)) {
+                        candidate.lossFlags |= kLossPartial;
+                        candidate.diagnostics.push_back({lineNo, "Invalid float parameter in VEM Layer=."});
+                        val = 0.0f;
+                    }
+                    spec.params[i] = val;
+                }
+                candidate.vemLayers.push_back(std::move(spec));
+                continue;
+            }
+            candidate.lossFlags |= kLossPartial;
+            candidate.diagnostics.push_back({lineNo, "Ignored unrecognized line in VEM."});
+        }
+        candidate.crlf = crlfCount > lfCount || (crlfCount == lfCount && firstCrlf);
+        if (!sawHeader || !sawVersion) {
+            candidate.status = ImportStatus::UnsupportedVersion;
+            candidate.lossFlags = kLossUnsupportedFeature;
+            candidate.diagnostics.push_back({0, "Unrecognized VEM variant (missing [MMV.Preset] header or Version=1); raw bytes preserved unchanged."});
+            return candidate;
+        }
+        candidate.status = ImportStatus::Ok;
         return candidate;
     }
 

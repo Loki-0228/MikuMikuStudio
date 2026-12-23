@@ -582,8 +582,8 @@ int main(int argc, char** argv) {
         CHECK(p.formats.probePath(p.formats.context, cfgDesc.formatId, S("C:/scene/sample.vmm"), &probeRes) == MMS_OK &&
               probeRes.supported == 1u && probeRes.confidence == 85u && probeRes.lossFlags == MMS_FORMAT_LOSS_PARTIAL);
         CHECK(p.formats.probePath(p.formats.context, cfgDesc.formatId, S("C:/scene/sample.vem"), &probeRes) == MMS_OK &&
-              probeRes.supported == 1u && probeRes.confidence == 75u &&
-              probeRes.lossFlags == MMS_FORMAT_LOSS_UNSUPPORTED_FEATURE);
+              probeRes.supported == 1u && probeRes.confidence == 80u &&
+              probeRes.lossFlags == MMS_FORMAT_LOSS_PARTIAL);
         CHECK(p.formats.probePath(p.formats.context, cfgDesc.formatId, S("C:/scene/sample.pmx"), &probeRes) == MMS_OK &&
               probeRes.supported == 0u);
         CHECK(p.formats.unregisterProvider(p.formats.context, cfgHandle) == MMS_OK);
