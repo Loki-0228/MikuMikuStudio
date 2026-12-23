@@ -86,3 +86,36 @@ workflows:
           ls -lh "$LIB_PATH"
     artifacts:
       - build/ios-arm64/libmms_engine_core.a
+
+  android-arm64-core:
+    name: Android arm64-v8a Core Library
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      vars:
+        MMS_JOBS: "4"
+        ANDROID_PLATFORM: "android-28"
+    scripts:
+      - name: Configure and build mms_engine_core for Android arm64-v8a
+        script: |
+          set -euo pipefail
+          NDK_PATH="${ANDROID_NDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk-bundle}"
+          if [ ! -f "$NDK_PATH/build/cmake/android.toolchain.cmake" ]; then
+            SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
+            NDK_PATH="$(find "$SDK_DIR/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n1)"
+          fi
+          echo "Using NDK: $NDK_PATH"
+          test -f "$NDK_PATH/build/cmake/android.toolchain.cmake"
+          cmake -S . -B build/android-arm64 \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="$ANDROID_PLATFORM" \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF
+          cmake --build build/android-arm64 --parallel "$MMS_JOBS" --target mms_engine_core
+          LIB_PATH="build/android-arm64/libmms_engine_core.a"
+          test -s "$LIB_PATH"
+          ls -lh "$LIB_PATH"
+    artifacts:
+      - build/android-arm64/libmms_engine_core.a
