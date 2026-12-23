@@ -2,6 +2,8 @@
 #include "../../src/plugins/dx12_postprocess_host.hpp"
 #include "../../src/io/legacy_config_format_provider.hpp"
 #include <mms/format_provider.h>
+#include <mms/schema_data.h>
+#include <fstream>
 #include <mms/dx12_deformer.h>
 #include <mms/dx12_viewport.h>
 #include <wrl/client.h>
@@ -586,6 +588,88 @@ int main(int argc, char** argv) {
               probeRes.lossFlags == MMS_FORMAT_LOSS_PARTIAL);
         CHECK(p.formats.probePath(p.formats.context, cfgDesc.formatId, S("C:/scene/sample.pmx"), &probeRes) == MMS_OK &&
               probeRes.supported == 0u);
+
+        // 1c. CFG-01 end-to-end .vem prepare -> failing commit retains candidate -> retry commits into mms.data.schema -> export/import round-trip.
+        {
+            MmsSchemaDataApiV1 schema{};
+            CHECK(p.host.queryService(p.host.context, S("mms.data.schema"), 1, 0, sizeof(schema), &schema) == MMS_OK);
+            MmsHandle schemaHandle = 0;
+            const MmsSchemaDescV1 sdesc{plugins::Header<MmsSchemaDescV1>(), S("org.example.mmv.vem"), 1u, 0u, 64u * 1024u};
+            CHECK(schema.registerSchema(schema.context, &sdesc, &schemaHandle) == MMS_OK && schemaHandle != 0);
+
+            const fs::path vemPath = scratch / L"preset_cfg01.vem";
+            const std::string vemText =
+                "[MMV.Preset]\n"
+                "Version=1\n"
+                "Layer=0|1|wind.hlsl|WindCS|0.75\n";
+            {
+                std::ofstream ofs(vemPath, std::ios::binary);
+                ofs.write(vemText.data(), static_cast<std::streamsize>(vemText.size()));
+            }
+            const auto vemUtf8Bytes = vemPath.u8string();
+            const std::string vemUtf8(reinterpret_cast<const char*>(vemUtf8Bytes.data()), vemUtf8Bytes.size());
+
+            struct CommitSink {
+                MmsSchemaDataApiV1* schema = nullptr;
+                MmsObjectRef target{};
+                bool failNext = false;
+                unsigned attempts = 0;
+                std::size_t committedBytes = 0;
+            } sink{&schema, MmsObjectRef{{101, 202}, 1}};
+            cfgState.userContext = &sink;
+            cfgState.onCommit = [](void* ctx, const mikumikustudio::legacy_config::ImportCandidate& cand) -> MmsResult {
+                auto& s = *static_cast<CommitSink*>(ctx);
+                ++s.attempts;
+                if (s.failNext) return MMS_E_FAILED;
+                if (cand.status != mikumikustudio::legacy_config::ImportStatus::Ok ||
+                    cand.format != mikumikustudio::legacy_config::ConfigFormat::Vem ||
+                    cand.vemVersion != 1u || cand.vemLayers.size() != 1u)
+                    return MMS_E_ARGUMENT;
+                const MmsBytes payload{cand.preservedSource.data(), cand.preservedSource.size()};
+                const MmsResult r = s.schema->putBlock(s.schema->context, s.target, S("org.example.mmv.vem"), 1u, payload);
+                if (r == MMS_OK) s.committedBytes = cand.preservedSource.size();
+                return r;
+            };
+
+            MmsHandle candHandle = 0;
+            CHECK(cfgDesc.prepare(cfgDesc.context, S(vemUtf8.c_str()), 0u, &candHandle) == MMS_OK && candHandle != 0);
+            sink.failNext = true;
+            CHECK(cfgDesc.commit(cfgDesc.context, candHandle) == MMS_E_FAILED && sink.attempts == 1u);
+            MmsDataBlockMetaV1 meta{}; meta.h = plugins::Header<MmsDataBlockMetaV1>();
+            MmsBytes got{}; MmsHandle gotLease = 0;
+            CHECK(schema.getBlock(schema.context, sink.target, S("org.example.mmv.vem"), &meta, &got, &gotLease) == MMS_E_NOT_FOUND);
+
+            // Retry commit on preserved candidate succeeds and stores exact .vem bytes.
+            sink.failNext = false;
+            CHECK(cfgDesc.commit(cfgDesc.context, candHandle) == MMS_OK && sink.attempts == 2u &&
+                  sink.committedBytes == vemText.size());
+            CHECK(schema.getBlock(schema.context, sink.target, S("org.example.mmv.vem"), &meta, &got, &gotLease) == MMS_OK);
+            CHECK(got.bytes == vemText.size() && std::memcmp(got.data, vemText.data(), vemText.size()) == 0);
+            CHECK(schema.releaseLease(schema.context, gotLease) == MMS_OK);
+
+            // Simulate project save/reopen via exportBlocks -> fresh object importBlocks.
+            MmsBytes exported{}; MmsHandle expLease = 0;
+            CHECK(schema.exportBlocks(schema.context, sink.target, &exported, &expLease) == MMS_OK && exported.bytes > 0);
+            const std::vector<unsigned char> savedBlob(
+                static_cast<const unsigned char*>(exported.data),
+                static_cast<const unsigned char*>(exported.data) + exported.bytes);
+            CHECK(schema.releaseLease(schema.context, expLease) == MMS_OK);
+
+            const MmsObjectRef reopenedTarget{{303, 404}, 1};
+            CHECK(schema.importBlocks(schema.context, reopenedTarget, {savedBlob.data(), savedBlob.size()}) == MMS_OK);
+            CHECK(schema.getBlock(schema.context, reopenedTarget, S("org.example.mmv.vem"), &meta, &got, &gotLease) == MMS_OK);
+            CHECK(got.bytes == vemText.size() && std::memcmp(got.data, vemText.data(), vemText.size()) == 0);
+            CHECK(schema.releaseLease(schema.context, gotLease) == MMS_OK);
+
+            // Cancel path leaves committed block untouched.
+            MmsHandle cancelHandle = 0;
+            CHECK(cfgDesc.prepare(cfgDesc.context, S(vemUtf8.c_str()), 0u, &cancelHandle) == MMS_OK && cancelHandle != 0);
+            cfgDesc.cancel(cfgDesc.context, cancelHandle);
+            CHECK(sink.attempts == 2u);
+
+            CHECK(schema.unregisterSchema(schema.context, schemaHandle) == MMS_OK);
+        }
+
         CHECK(p.formats.unregisterProvider(p.formats.context, cfgHandle) == MMS_OK);
 
         // 2. mms.compute.deformer 1.0
