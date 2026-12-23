@@ -72,7 +72,7 @@
     "notes": "已核对当前只读快照中的字段偏移和读取行为；普通插件直接访问、字段写回及其历史语义分别验收。"
   },
   "字段:mmp::MMDMainData::select_model:d9a629932985": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_memory_layout_tests.cpp:31: App.slotIdx; Release 三分支布局测试（legacy_memory_layout / legacy_memory_layout_d3dx / legacy_memory_layout_nod3dx）通过"
     ],
@@ -80,7 +80,7 @@
       "docs/records/abi-editor-mode-2026-12-18.md: 公开 ABI mms.timeline.readView(modelSlot) 与 mms.ui.timeline.selectActiveModel 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测（含 0xFFFFFFFF 相机/灯模式与模型槽切换）。",
       "src/plugins/legacy_nav_writeback.hpp + legacy_scene_session.cpp:618-631 + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.03s) & #371 legacy_scene_history (2.72s) 通过，盲审 Verdict: 通过。"
     ],
-    "notes": "布局偏移及公开 ABI 读写语义已验证；旧插件通过 getMMDMainData() 直接内存写回及固定地址同步仍待后续收口。"
+    "notes": "Batch-1 受控写回已接入 (c349c974, src/plugins/legacy_nav_writeback.hpp)，slotIdx 按 1B uint8_t 处理并拒绝 pad54 与 255；经 legacy_main_data_binding (#367) 与 legacy_scene_history (#371 NavWritebackChecks) 验证通过。"
   },
   "字段:mmp::MMDMainData::select_bone_type:1e279c6b448e": {
     "status": "部分实现",
@@ -93,7 +93,7 @@
     "notes": "布局偏移、枚举映射及公开 ABI 读写语义已验证；旧插件直接内存写回仍待后续收口。"
   },
   "字段:mmp::MMDMainData::now_frame:c28619c9f435": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_memory_layout_tests.cpp:33: App.currentFrame; Release 三分支布局测试通过"
     ],
@@ -101,10 +101,10 @@
       "docs/records/abi-timeline-seek-2026-12-18.md: 公开 ABI mms.timeline.readView(currentFrame) 与 mms.ui.timeline.seekFrame 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测。",
       "src/plugins/legacy_nav_writeback.hpp + legacy_scene_session.cpp:618-631 + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.03s) & #371 legacy_scene_history (2.72s) 通过，盲审 Verdict: 通过。"
     ],
-    "notes": "布局偏移及公开 ABI 读写语义已验证；旧插件直接内存写回仍待后续收口。"
+    "notes": "Batch-1 受控写回已接入 (c349c974, src/plugins/legacy_nav_writeback.hpp)，不入 SharedHistory；经 legacy_main_data_binding (#367) 与 legacy_scene_history (#371 NavWritebackChecks) 验证通过。"
   },
   "字段:mmp::MMDMainData::view_left_frame:d4ebf6bf7927": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_memory_layout_tests.cpp:34: App.timelineStartFrame; Release 三分支布局测试通过"
     ],
@@ -112,7 +112,7 @@
       "docs/records/abi-timeline-scroll-2026-12-18.md: 公开 ABI mms.timeline.readView(firstFrame) 与 mms.ui.timeline.applyScroll 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测。",
       "src/plugins/legacy_nav_writeback.hpp + legacy_scene_session.cpp:618-631 + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.03s) & #371 legacy_scene_history (2.72s) 通过，盲审 Verdict: 通过。"
     ],
-    "notes": "布局偏移及公开 ABI 读写语义已验证；旧插件直接内存写回仍待后续收口。"
+    "notes": "Batch-1 受控写回已接入 (c349c974, src/plugins/legacy_nav_writeback.hpp)，不入 SharedHistory；经 legacy_main_data_binding (#367) 与 legacy_scene_history (#371 NavWritebackChecks) 验证通过。"
   },
   "字段:mmp::MMDMainData::camera_key_frame:bf76a653b40f": {
     "status": "已验证",
@@ -162,7 +162,7 @@
     "runtime_evidence": [
       "tests/legacy_scene_geometry_tests.cpp (CheckBoneAndModelMetadataReadback): ctest legacy_scene_geometry 通过，验证 BoneCurrentData 矩阵/位姿/UTF-16 名称/ikLinks 与 MMDModelData 名称/注释/默认姿态/足IK历史/外部亲表隔离快照读回、CheckRange 发布及宿主源释放隔离。"
     ],
-    "notes": "隔离快照只读读回、精确可读区段发布及宿主源释放隔离已通过运行期实测；受控写回仍待后续收口。"
+    "notes": "隔离快照只读读回、精确可读区段发布及宿主源释放隔离已通过运行期实测；按既定契约保持不可变元数据（写回拒绝并返回 MMS_E_UNSUPPORTED，见 legacy_scene_history_tests.cpp:1356）。"
   },
   "字段:mmp::MMDModelData::name_en:41d2f4fd773c": {
     "status": "部分实现",
@@ -172,7 +172,7 @@
     "runtime_evidence": [
       "tests/legacy_scene_geometry_tests.cpp (CheckBoneAndModelMetadataReadback): ctest legacy_scene_geometry 通过，验证 BoneCurrentData 矩阵/位姿/UTF-16 名称/ikLinks 与 MMDModelData 名称/注释/默认姿态/足IK历史/外部亲表隔离快照读回、CheckRange 发布及宿主源释放隔离。"
     ],
-    "notes": "隔离快照只读读回、精确可读区段发布及宿主源释放隔离已通过运行期实测；受控写回仍待后续收口。"
+    "notes": "隔离快照只读读回、精确可读区段发布及宿主源释放隔离已通过运行期实测；与 name_jp 一致按既定契约保持不可变元数据（写回拒绝并返回 MMS_E_UNSUPPORTED）。"
   },
   "字段:mmp::MMDModelData::file_path:f9461556740f": {
     "status": "部分实现",
@@ -261,7 +261,7 @@
       "build/modern/member-read-01a26bf5/compare-instances01.json 记录 MMD 9.32 和 MMS 同一 PMX 的 13/13 组操作。选中表情、表情组或显示轨后，保留焦点可为 0、1、2，活动骨骼同时为 −1。原生命令清空时保留之前聚焦的骨骼。",
       "Round 16G (docs/records/abi-verified-model-scalars-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyModelRecordChange / PlanOrdinaryModelRecord) + legacy_scene_history.cpp 接入 7 项 MMDModelData 实时标量受控写回与撤销，legacy_scene_history CTest (ModelRecordHistory) PASS。"
     ],
-    "notes": "尚待原版多模型、工程重载、视口手势和旧字段写入对照。"
+    "notes": "Round 16G 已完成 ModelEditableByte / LegacyModelRecordChange 受控写回、撤销重做与越界拒收验收 (legacy_scene_history_tests.cpp:1321-1369)；原版多模型与视口手势独立对照按需补齐。"
   },
   "字段:mmp::MMDModelData::bone_selected:863f478dab46": {
     "status": "部分实现",
@@ -292,7 +292,7 @@
       "build/modern/member-read-01a26bf5/compare-instances01.json 记录 MMD 9.32 和 MMS 同一 PMX 的 13/13 组操作。单击表情切换面板，选择整组保留目标。双实例、未列出的表情 0、单独切换和命令返回前数值及滑块回显通过。",
       "Round 16G (docs/records/abi-verified-model-scalars-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyModelRecordChange / PlanOrdinaryModelRecord) + legacy_scene_history.cpp 接入 7 项 MMDModelData 实时标量受控写回与撤销，legacy_scene_history CTest (ModelRecordHistory) PASS。"
     ],
-    "notes": "原版四类面板同时有内容时的顺序、旧字段写回和重建仍待核实。"
+    "notes": "Round 16G 已完成 ModelEditableByte / LegacyModelRecordChange 受控写回、撤销重做与越界拒收验收 (legacy_scene_history_tests.cpp:1321-1369)；原版四类面板同时有内容时的顺序与重建仍待核实。"
   },
   "字段:mmp::MMDModelData::max_keyframe_frame:1bc9cfb49e74": {
     "status": "已验证",
@@ -6244,7 +6244,7 @@
     "notes": "Round 16B：MMDLight9 全 13 字段（完整 26 dword D3DLIGHT9 镜像）已完成 x64 布局断言、legacy_memory_layout memcpy 往返、legacy_light_history_checks.inc 完整写回/撤销/重做/别名保留与非法值拒绝，以及隔离桌面真实无清单 DLL light-ui 验收。"
   },
   "字段:mmp::MMDMainData::camera_mode:f77e9fbae565": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
@@ -6252,7 +6252,7 @@
       "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
       "src/plugins/legacy_nav_writeback.hpp + legacy_scene_session.cpp:618-631 + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.03s) & #371 legacy_scene_history (2.72s) 通过，盲审 Verdict: 通过。"
     ],
-    "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
+    "notes": "Batch-1 受控写回已接入 (c349c974, src/plugins/legacy_nav_writeback.hpp)，不入 SharedHistory；经 legacy_main_data_binding (#367) 与 legacy_scene_history (#371 NavWritebackChecks) 验证通过。"
   },
   "字段:mmp::MMDMainData::camera_panel_open:ee799af68bd0": {
     "status": "已验证",
@@ -15401,7 +15401,7 @@
       "src/plugins/legacy_scene_memory.cpp; tests/legacy_scene_geometry_tests.cpp; docs/records/abi-runtime-model-render-bone-final-2026-12-18.md",
       "Round 16G (docs/records/abi-verified-model-scalars-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyModelRecordChange / PlanOrdinaryModelRecord) + legacy_scene_history.cpp 接入 7 项 MMDModelData 实时标量受控写回与撤销，legacy_scene_history CTest (ModelRecordHistory) PASS。"
     ],
-    "notes": "Round 15D：LegacySceneMemory::Model 补齐模型描画/更新顺序、混合/自阴影、撤销标志、足部 IK 与模型格式等 22 项标量投影，经 legacy_scene_geometry 验证读回与源释放隔离；当前仅只读隔离快照，保持部分实现。"
+    "notes": "Round 16G 已完成 ModelEditableByte / LegacyModelRecordChange 受控写回、撤销重做与越界拒收验收 (legacy_scene_history_tests.cpp:1321-1352)。"
   },
   "字段:mmp::MMDModelData::is_visible:58b7a8c378b8": {
     "status": "已验证",
@@ -15412,7 +15412,7 @@
       "src/plugins/legacy_scene_memory.cpp; tests/legacy_scene_geometry_tests.cpp; docs/records/abi-runtime-model-render-bone-final-2026-12-18.md",
       "Round 16G (docs/records/abi-verified-model-scalars-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyModelRecordChange / PlanOrdinaryModelRecord) + legacy_scene_history.cpp 接入 7 项 MMDModelData 实时标量受控写回与撤销，legacy_scene_history CTest (ModelRecordHistory) PASS。"
     ],
-    "notes": "Round 15D：LegacySceneMemory::Model 补齐模型描画/更新顺序、混合/自阴影、撤销标志、足部 IK 与模型格式等 22 项标量投影，经 legacy_scene_geometry 验证读回与源释放隔离；当前仅只读隔离快照，保持部分实现。"
+    "notes": "Round 16G 已完成 ModelEditableByte / LegacyModelRecordChange 受控写回、撤销重做与越界拒收验收 (legacy_scene_history_tests.cpp:1321-1352)。"
   },
   "字段:mmp::MMDModelData::bank_index:30cc0e44b210": {
     "status": "已验证",
@@ -15467,7 +15467,7 @@
       "src/plugins/legacy_scene_memory.cpp; tests/legacy_scene_geometry_tests.cpp; docs/records/abi-runtime-model-render-bone-final-2026-12-18.md",
       "Round 16G (docs/records/abi-verified-model-scalars-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyModelRecordChange / PlanOrdinaryModelRecord) + legacy_scene_history.cpp 接入 7 项 MMDModelData 实时标量受控写回与撤销，legacy_scene_history CTest (ModelRecordHistory) PASS。"
     ],
-    "notes": "Round 15D：LegacySceneMemory::Model 补齐模型描画/更新顺序、混合/自阴影、撤销标志、足部 IK 与模型格式等 22 项标量投影，经 legacy_scene_geometry 验证读回与源释放隔离；当前仅只读隔离快照，保持部分实现。"
+    "notes": "Round 16G 已完成 ModelEditableByte / LegacyModelRecordChange 受控写回、撤销重做与越界拒收验收 (legacy_scene_history_tests.cpp:1321-1352)。"
   },
   "字段:mmp::MMDModelData::render_alpha:34060e8ebff7": {
     "status": "已验证",
@@ -15478,7 +15478,7 @@
       "src/plugins/legacy_scene_memory.cpp; tests/legacy_scene_geometry_tests.cpp; docs/records/abi-runtime-model-render-bone-final-2026-12-18.md",
       "Round 16G (docs/records/abi-verified-model-scalars-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyModelRecordChange / PlanOrdinaryModelRecord) + legacy_scene_history.cpp 接入 7 项 MMDModelData 实时标量受控写回与撤销，legacy_scene_history CTest (ModelRecordHistory) PASS。"
     ],
-    "notes": "Round 15D：LegacySceneMemory::Model 补齐模型描画/更新顺序、混合/自阴影、撤销标志、足部 IK 与模型格式等 22 项标量投影，经 legacy_scene_geometry 验证读回与源释放隔离；当前仅只读隔离快照，保持部分实现。"
+    "notes": "Round 16G 已完成 ModelEditableByte / LegacyModelRecordChange 受控写回、撤销重做与越界拒收验收 (legacy_scene_history_tests.cpp:1321-1369)。"
   },
   "字段:mmp::MMDModelData::english_mode_cached:e3117f39e94c": {
     "status": "已验证",
@@ -15532,7 +15532,7 @@
       "src/plugins/legacy_scene_memory.cpp; tests/legacy_scene_geometry_tests.cpp; docs/records/abi-runtime-model-render-bone-final-2026-12-18.md",
       "Round 16G (docs/records/abi-verified-model-scalars-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyModelRecordChange / PlanOrdinaryModelRecord) + legacy_scene_history.cpp 接入 7 项 MMDModelData 实时标量受控写回与撤销，legacy_scene_history CTest (ModelRecordHistory) PASS。"
     ],
-    "notes": "Round 15D：LegacySceneMemory::Model 补齐模型描画/更新顺序、混合/自阴影、撤销标志、足部 IK 与模型格式等 22 项标量投影，经 legacy_scene_geometry 验证读回与源释放隔离；当前仅只读隔离快照，保持部分实现。"
+    "notes": "Round 16G 已完成 ModelEditableByte / LegacyModelRecordChange 受控写回、撤销重做与越界拒收验收 (legacy_scene_history_tests.cpp:1321-1352)。"
   },
   "字段:mmp::MMDModelData::current_material:e7e61071c3aa": {
     "status": "已验证",
