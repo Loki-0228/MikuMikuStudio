@@ -4,11 +4,21 @@
 #include <mms/format_provider.h>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 namespace mikumikustudio::legacy_config {
 
@@ -36,9 +46,32 @@ inline MmsString ToMmsString(const char* literal) noexcept {
     return {literal, std::strlen(literal)};
 }
 
+inline bool Utf8ToPath(const std::string& utf8, std::filesystem::path& outPath) noexcept {
+    try {
+        if (utf8.empty()) return false;
+#ifdef _WIN32
+        const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                               static_cast<int>(utf8.size()), nullptr, 0);
+        if (needed <= 0) return false;
+        std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+        const int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                                static_cast<int>(utf8.size()), wide.data(), needed);
+        if (written != needed) return false;
+        outPath = std::filesystem::path(std::move(wide));
+#else
+        outPath = std::filesystem::path(utf8);
+#endif
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 inline bool ReadFileBounded(const std::string& path, std::size_t maxBytes, std::string& outBytes) noexcept {
     try {
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        std::filesystem::path fsPath;
+        if (!Utf8ToPath(path, fsPath)) return false;
+        std::ifstream file(fsPath, std::ios::binary | std::ios::ate);
         if (!file.is_open()) return false;
         const auto size = file.tellg();
         if (size < 0 || static_cast<std::uint64_t>(size) > static_cast<std::uint64_t>(maxBytes)) return false;
