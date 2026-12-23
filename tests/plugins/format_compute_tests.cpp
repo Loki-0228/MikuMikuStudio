@@ -1,5 +1,6 @@
 #include "../../src/plugins/manager.hpp"
 #include "../../src/plugins/dx12_postprocess_host.hpp"
+#include "../../src/io/legacy_config_format_provider.hpp"
 #include <mms/format_provider.h>
 #include <mms/dx12_deformer.h>
 #include <mms/dx12_viewport.h>
@@ -562,6 +563,30 @@ int main(int argc, char** argv) {
         CHECK(probeRes.supported == 0u && probeRes.confidence == 0u);
         CHECK(p.formats.unregisterProvider(p.formats.context, fh) == MMS_OK);
         CHECK(p.formats.probePath(p.formats.context, S("org.example.vmm"), S("C:/scene/test.vmm"), &probeRes) == MMS_E_NOT_FOUND);
+
+        // 1b. Real CFG-01 legacy config format provider registered through host mms.formats 1.0
+        mikumikustudio::legacy_config::ProviderState cfgState{};
+        const MmsFormatProviderDescV1 cfgDesc =
+            mikumikustudio::legacy_config::MakeLegacyConfigFormatDescriptor(cfgState, 5);
+        MmsHandle cfgHandle = 0;
+        CHECK(p.formats.registerProvider(p.formats.context, &cfgDesc, &cfgHandle) == MMS_OK && cfgHandle != 0);
+        CHECK(p.formats.enumerate(p.formats.context, &infos, &enumLease) == MMS_OK && infos.count == 1u);
+        const auto& cfgInfo = static_cast<const MmsFormatInfoV1*>(infos.data)[0];
+        CHECK(cfgInfo.priority == 5 &&
+              cfgInfo.capabilities == (MMS_FORMAT_CAP_READ | MMS_FORMAT_CAP_PREVIEW));
+        CHECK(p.formats.releaseLease(p.formats.context, enumLease) == MMS_OK);
+        CHECK(p.formats.probePath(p.formats.context, cfgDesc.formatId, S("C:/scene/sample.emm"), &probeRes) == MMS_OK &&
+              probeRes.supported == 1u && probeRes.confidence == 90u);
+        CHECK(p.formats.probePath(p.formats.context, cfgDesc.formatId, S("C:/scene/sample.emd"), &probeRes) == MMS_OK &&
+              probeRes.supported == 1u && probeRes.confidence == 85u);
+        CHECK(p.formats.probePath(p.formats.context, cfgDesc.formatId, S("C:/scene/sample.vmm"), &probeRes) == MMS_OK &&
+              probeRes.supported == 1u && probeRes.confidence == 85u && probeRes.lossFlags == MMS_FORMAT_LOSS_PARTIAL);
+        CHECK(p.formats.probePath(p.formats.context, cfgDesc.formatId, S("C:/scene/sample.vem"), &probeRes) == MMS_OK &&
+              probeRes.supported == 1u && probeRes.confidence == 75u &&
+              probeRes.lossFlags == MMS_FORMAT_LOSS_UNSUPPORTED_FEATURE);
+        CHECK(p.formats.probePath(p.formats.context, cfgDesc.formatId, S("C:/scene/sample.pmx"), &probeRes) == MMS_OK &&
+              probeRes.supported == 0u);
+        CHECK(p.formats.unregisterProvider(p.formats.context, cfgHandle) == MMS_OK);
 
         // 2. mms.compute.deformer 1.0
         // The runtime's DX12 build flag is private. Check against the host
