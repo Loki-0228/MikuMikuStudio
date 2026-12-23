@@ -35,6 +35,9 @@ workflows:
       - name: Configure, build, and test macOS arm64 Metal offscreen
         script: |
           set -euo pipefail
+          if ! xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
           xcrun -sdk macosx --find metal
           xcrun -sdk macosx --find metallib
           cmake -S . -B build/macos-arm64/metal \
@@ -70,7 +73,6 @@ workflows:
         script: |
           set -euo pipefail
           cmake -S . -B build/ios-arm64 \
-            -G Ninja \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT=iphoneos \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
