@@ -200,11 +200,10 @@ bool ModelReadoutReady(MMDApp& app)noexcept {
     // valid table and an in-range index before any view component is changed.
     if((model.boneCount&&!model.boneTable)||
         (model.selectedBone>=0&&(!model.boneTable||std::uint32_t(model.selectedBone)>=model.boneCount)))return false;
-    // A nonidentity scale readout calls ApplyTransforms. Permit it only when
-    // those transforms are already installed: navigation must never allocate
-    // a render cache or change any bone matrix as an implicit UI refresh.
-    return model.selectedBone<0||bone_scale::Identity(bone_scale::Pose(app.SelectedModel(),model.selectedBone))||
-        bone_scale::TransformsApplied(app.SelectedModel());
+    // BoneScaleReadoutAt computes pending non-identity scale readouts without
+    // calling ApplyTransforms, allocating a cache, or mutating any bone matrix.
+    // Navigation only needs a valid bone table and in-range selected bone index.
+    return true;
 }
 // Presets and model-view input share the same masked, context-checked state
 // publication. A live preview retains its prepared node until release.

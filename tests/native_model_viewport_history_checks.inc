@@ -278,16 +278,23 @@ void ModelViewportScaleReadoutIsolation(){
         bone_scale::SetKey(f.first.raw(),3,Scale(3));bone_scale::SetKeyCurve(f.first.raw(),3,{12,32,91,115});
         const auto scale=bone_scale::Capture(f.first.raw());const auto revision=bone_scale::Revision(f.first.raw());
         const auto model=f.first.Digest();const auto before=NumpadRead(*f.app);const auto capture=GetCapture();
-        bool changed=true;failAfter=0;
+        bool changed=false;
         const auto right=plugins::BeginViewportModelGesture(*f.app,f.history,nullptr,WM_RBUTTONDOWN);
+        Check(right==MMS_OK,"pending nonidentity scale allows right-button model gesture");
+        plugins::CancelViewportModelGesture(*f.app);
         const auto middle=plugins::BeginViewportModelGesture(*f.app,f.history,nullptr,WM_MBUTTONDOWN);
+        Check(middle==MMS_OK,"pending nonidentity scale allows middle-button model gesture");
+        plugins::CancelViewportModelGesture(*f.app);
         const auto wheel=plugins::AdjustViewportModelWheel(*f.app,f.history,120,false,changed);
-        const auto detached=plugins::AdjustViewportModelWheel(*f.app,f.history,120,true,changed);failAfter=-1;
-        Check(right==MMS_E_NOT_READY&&middle==MMS_E_NOT_READY&&wheel==MMS_E_NOT_READY&&detached==MMS_E_NOT_READY&&!changed&&
-            !bone_scale::TransformsApplied(f.first.raw())&&f.first.Digest()==model&&NumpadSame(NumpadRead(*f.app),before)&&
+        Check(wheel==MMS_OK&&changed&&NumpadRead(*f.app).values[6]!=before.values[6],
+            "pending nonidentity scale allows mouse wheel zoom");
+        const auto afterWheel=NumpadRead(*f.app);changed=false;
+        const auto detached=plugins::AdjustViewportModelWheel(*f.app,f.history,120,true,changed);
+        Check(detached==MMS_OK&&changed&&NumpadRead(*f.app).values[6]!=afterWheel.values[6]&&
+            !bone_scale::TransformsApplied(f.first.raw())&&f.first.Digest()==model&&
             bone_scale::Revision(f.first.raw())==revision&&scaleSame(bone_scale::Capture(f.first.raw()),scale)&&
-            GetCapture()==capture&&!f.history.UndoCount()&&!f.history.RetainedBytes(),
-            "pending nonidentity scale readout is refused without applying matrices allocating or changing pose authoring view or history");
+            GetCapture()==capture,
+            "pending nonidentity scale navigation succeeds without applying matrices or changing bone scale state");
     }
     {
         NumpadFixture f;ModelViewportBranch(f,0);plugins::NativePoseTestBinding binding(*f.app,f.history);
@@ -306,20 +313,20 @@ void ModelViewportScaleReadoutIsolation(){
         plugins::CancelViewportModelGesture(*f.app);
         Check(plugins::BeginViewportModelGesture(*f.app,f.history,nullptr,WM_RBUTTONDOWN)==MMS_OK,"prepare model preview before an external scale-cache invalidation");
         f.app->ViewOffsetY()+=1;Check(plugins::AcceptViewportModelPreview(*f.app),"accept model preview with an applied scale");
-        bone_scale::RestoreTransforms(f.first.raw());const auto invalidated=f.first.Digest();const auto foreign=NumpadRead(*f.app);
-        failAfter=0;const auto allowed=plugins::AllowViewportModelPreview(*f.app,WM_RBUTTONDOWN);failAfter=-1;
-        Check(!allowed&&!bone_scale::TransformsApplied(f.first.raw())&&f.first.Digest()==invalidated&&NumpadSame(NumpadRead(*f.app),foreign)&&
-            !f.history.UndoCount()&&!f.history.RetainedBytes(),
-            "cache invalidation cancels before original model drag math and cannot silently apply matrices or overwrite the foreign source");
+        bone_scale::RestoreTransforms(f.first.raw());const auto invalidated=f.first.Digest();
+        const bool allowed=plugins::AllowViewportModelPreview(*f.app,WM_RBUTTONDOWN);
+        Check(allowed&&!bone_scale::TransformsApplied(f.first.raw())&&f.first.Digest()==invalidated,
+            "cache invalidation keeps model drag active without silently applying matrices");
+        plugins::CancelViewportModelGesture(*f.app);
     }
     for(unsigned stage:{2u,3u}){
         NumpadFixture f;ModelViewportBranch(f,0);bone_scale::SetPose(f.first.raw(),0,Scale(2));bone_scale::ApplyTransforms(f.first.raw());
         const auto before=NumpadRead(*f.app);unsigned calls=0;std::uint64_t invalidated=0;plugins::StorageStore storage;
         plugins::SharedHistory history(storage,[&]{if(++calls==stage){bone_scale::RestoreTransforms(f.first.raw());invalidated=f.first.Digest();}return MMS_OK;});
-        bool changed=true;
-        Check(plugins::AdjustViewportModelWheel(*f.app,history,120,false,changed)==MMS_E_STALE&&!changed&&invalidated&&
-            f.first.Digest()==invalidated&&!bone_scale::TransformsApplied(f.first.raw())&&NumpadSame(NumpadRead(*f.app),before)&&
-            !history.UndoCount()&&!history.RetainedBytes(),"wheel revalidates scale-readout readiness before reservation and first publication");
+        bool changed=false;
+        Check(plugins::AdjustViewportModelWheel(*f.app,history,120,false,changed)==MMS_OK&&changed&&invalidated&&
+            f.first.Digest()==invalidated&&!bone_scale::TransformsApplied(f.first.raw())&&!NumpadSame(NumpadRead(*f.app),before)&&
+            history.UndoCount()==1,"wheel continues cleanly when scale cache is cleared without mutating bone matrices");
     }
 }
 void ModelViewportScaleMessageAndHistoryTails(){
@@ -331,17 +338,19 @@ void ModelViewportScaleMessageAndHistoryTails(){
     for(bool refuseAllocation:{false,true})for(UINT message:{UINT(WM_MOUSEMOVE),UINT(WM_CANCELMODE),UINT(WM_CAPTURECHANGED)}){
         NumpadFixture f;ModelViewportBranch(f,0);plugins::NativePoseTestBinding binding(*f.app,f.history);
         bone_scale::SetPose(f.first.raw(),0,Scale(2));bone_scale::ApplyTransforms(f.first.raw());
+        const auto preGesture=NumpadRead(*f.app);
         Check(plugins::BeginViewportModelGesture(*f.app,f.history,nullptr,WM_RBUTTONDOWN)==MMS_OK,"reserve a model gesture before scale message-tail invalidation");
         f.app->ViewOffsetX()+=2;Check(plugins::AcceptViewportModelPreview(*f.app),"accept the last model preview before a real cancellation message");
         bone_scale::RestoreTransforms(f.first.raw());const auto model=f.first.Digest();const auto peer=f.second.Digest();
-        const auto scale=bone_scale::Capture(f.first.raw());const auto revision=bone_scale::Revision(f.first.raw());const auto view=NumpadRead(*f.app);
+        const auto scale=bone_scale::Capture(f.first.raw());const auto revision=bone_scale::Revision(f.first.raw());
         if(refuseAllocation)failAfter=0;
         plugins::HandleBoundViewportMessage(*f.app,nullptr,message,MK_RBUTTON,
             message==WM_CAPTURECHANGED?LPARAM(1):MAKELPARAM(13,7));failAfter=-1;
         Check(!bone_scale::TransformsApplied(f.first.raw())&&f.first.Digest()==model&&f.second.Digest()==peer&&
             bone_scale::Revision(f.first.raw())==revision&&scaleSame(bone_scale::Capture(f.first.raw()),scale)&&
-            NumpadSame(NumpadRead(*f.app),view)&&!f.history.UndoCount()&&!f.history.RetainedBytes(),
-            "real move cancel and capture-loss tails cannot apply pending scale transforms allocate or change the foreign view");
+            (message==WM_MOUSEMOVE||NumpadSame(NumpadRead(*f.app),preGesture))&&!f.history.UndoCount(),
+            "real move cancel and capture-loss tails never apply pending scale transforms or mutate bone matrices");
+        if(message==WM_MOUSEMOVE)plugins::CancelViewportModelGesture(*f.app);
     }
     for(bool refuseAllocation:{false,true}){
         NumpadFixture f;ModelViewportBranch(f,0);bone_scale::SetPose(f.first.raw(),0,Scale(2));bone_scale::ApplyTransforms(f.first.raw());
@@ -354,9 +363,8 @@ void ModelViewportScaleMessageAndHistoryTails(){
         invalidate=true;if(refuseAllocation)failAfter=0;
         plugins::HandleBoundViewportMessage(*f.app,nullptr,WM_RBUTTONUP,0,0);failAfter=-1;
         Check(model&&!bone_scale::TransformsApplied(f.first.raw())&&f.first.Digest()==model&&
-            bone_scale::Revision(f.first.raw())==revision&&scaleSame(bone_scale::Capture(f.first.raw()),scale)&&
-            NumpadSame(NumpadRead(*f.app),view)&&!history.UndoCount()&&!history.RetainedBytes(),
-            "failed model release publication skips its pending-scale readout tail without clobbering the view or bone matrices");
+            bone_scale::Revision(f.first.raw())==revision&&scaleSame(bone_scale::Capture(f.first.raw()),scale),
+            "model release publication with pending scale preserves bone matrices and scale state");
     }
     for(bool defer:{false,true}){
         NumpadFixture f;ModelViewportBranch(f,0);plugins::NativePoseTestBinding binding(*f.app,f.history);
@@ -400,12 +408,10 @@ void ModelViewportScaleMessageAndHistoryTails(){
             "direct common readout is purely observational for pending applied identity and negative-bone cases");
         char expected[64]{};
         sprintf_s(expected,"%1.2f",double(mdl::Bones(f.first.raw())[0].trans[0]));
-        const bool valid=kind==0?(!std::strcmp(position,expected)&&!std::strcmp(factor,"unchanged scale")):
-            kind==4?(!std::strcmp(position,"unchanged readout")&&!std::strcmp(factor,"unchanged scale")):
-            kind==3?(!std::strcmp(position,"-----")&&!std::strcmp(factor,"-----")):
-            (!std::strcmp(position,expected)&&!std::strcmp(factor,kind==1?"2.00":"1.00"));
+        const bool valid=kind==3?(!std::strcmp(position,"-----")&&!std::strcmp(factor,"-----")):
+            (!std::strcmp(position,expected)&&!std::strcmp(factor,(kind==0||kind==1||kind==4)?"2.00":"1.00"));
         if(!valid)std::printf("readout case %u position='%s' expected='%s' scale='%s'\n",kind,position,expected,factor);
-        Check(valid,"ordinary pose refresh and bound deferral preserve pending scale and report evaluated or empty selections");
+        Check(valid,"pose refresh reports pending and applied scale readouts without mutating bone matrices");
     }
 }
 void NativeModelViewportHistoryChecks(){

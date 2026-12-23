@@ -333,23 +333,15 @@ void RefreshBoundPoseReadout(MMDApp& app) noexcept {
     // PostViewRefresh assumes a valid selected model/bone in model mode.
     // A common undo may instead affect another model, or run in camera mode.
     bool canRead = app.CameraMode() != 0;
-    bool pendingScale = false;
     if (!canRead && app.SelectedModelSlot() < kModelSlotCount) {
         const auto* raw = app.SelectedModel();
         const auto* model = mdl::Mdl(raw);
         const int bone = model ? BoneReadoutIndex(*model) : -1;
         canRead = model && (bone < 0 || (model->boneTable && static_cast<unsigned>(bone) < model->boneCount));
-        // Computing a scaled readout can install pending transforms. Ordinary
-        // rotation edits still need current angles for their next axis operation.
-        if (canRead && bone >= 0)
-            pendingScale = !bone_scale::Identity(bone_scale::Pose(raw, bone)) && !bone_scale::TransformsApplied(raw);
     }
     Boundary([&]() -> MmsResult {
         bake::ScopedUiInputGate input;
-        if (canRead) {
-            if (!pendingScale) PostViewRefresh(&app);
-            else if (!BoundNativePoseHistory(&app)) PostViewRefreshPoseOnly(&app);
-        }
+        if (canRead) PostViewRefresh(&app);
         RefreshBoundCameraFollowReadout(app);
         RefreshBoundModelOutline(app);
         RefreshBoundMorphReadout(app);
