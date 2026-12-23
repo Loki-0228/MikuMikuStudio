@@ -83,14 +83,15 @@
     "notes": "Batch-1 受控写回已接入 (c349c974, src/plugins/legacy_nav_writeback.hpp)，slotIdx 按 1B uint8_t 处理并拒绝 pad54 与 255；经 legacy_main_data_binding (#367) 与 legacy_scene_history (#371 NavWritebackChecks) 验证通过。"
   },
   "字段:mmp::MMDMainData::select_bone_type:1e279c6b448e": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_memory_layout_tests.cpp:32: App.editMode; Release 三分支布局测试通过，且 SelectBoneType 与 MMS_EDIT_MODE_* 枚举值一一核对"
     ],
     "runtime_evidence": [
-      "docs/records/abi-editor-mode-2026-12-18.md: 公开 ABI mms.timeline.readView(editMode) 与 mms.ui.timeline.setEditMode 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测。"
+      "docs/records/abi-editor-mode-2026-12-18.md: 公开 ABI mms.timeline.readView(editMode) 与 mms.ui.timeline.setEditMode 已通过 ui_catalog_tests 及 10/10 隔离桌面 DLL 实测。",
+      "src/plugins/legacy_nav_writeback.hpp + tests/legacy_scene_history_tests.cpp::NavWritebackChecks (build/modern Release, 2026-12-23): #367 legacy_main_data_binding (0.13s) & #371 legacy_scene_history (2.63s) 通过。"
     ],
-    "notes": "布局偏移、枚举映射及公开 ABI 读写语义已验证；旧插件直接内存写回仍待后续收口。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp（不入 SharedHistory，校验 MMS_EDIT_MODE_* 枚举并拒绝 TOOL_DRAG 及相机模式下非 NONE）；经 #367 与 #371 验证通过。"
   },
   "字段:mmp::MMDMainData::now_frame:c28619c9f435": {
     "status": "已验证",

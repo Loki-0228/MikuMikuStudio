@@ -2865,6 +2865,46 @@ void NavWritebackChecks() {
           "reject nav writeback during playback");
     f.app->state.playbackActive = 0;
 
+    // select_bone_type (editMode): valid switch in model mode, reject TOOL_DRAG / unknown, conflict in camera mode.
+    f.app->state.optflag[0] = 0;
+    f.app->state.editMode = 2;
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        const std::int32_t rotateMode = 3;
+        std::memcpy(rawRoot + offsetof(MMDAppState, editMode), &rotateMode, sizeof(rotateMode));
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_OK && nav.hasEditMode && nav.editMode == 3,
+              "nav writeback decodes valid select_bone_type (ROTATE)");
+    }
+    Check(ApplyLegacyNavWriteback(*f.app, nav) == MMS_OK && f.app->state.editMode == 3 &&
+          f.history.UndoCount() == undoBefore && f.history.RedoCount() == redoBefore,
+          "nav writeback applies select_bone_type without polluting SharedHistory");
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        const std::int32_t toolDrag = 5;
+        std::memcpy(rawRoot + offsetof(MMDAppState, editMode), &toolDrag, sizeof(toolDrag));
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_ARGUMENT, "reject TOOL_DRAG editMode");
+    }
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        const std::int32_t badMode = 7;
+        std::memcpy(rawRoot + offsetof(MMDAppState, editMode), &badMode, sizeof(badMode));
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_ARGUMENT, "reject unknown editMode == 7");
+    }
+    f.app->state.optflag[0] = 1;
+    f.app->state.editMode = 2;
+    LegacyNavWriteback rotateOnly{};
+    rotateOnly.hasEditMode = true;
+    rotateOnly.editMode = 3;
+    Check(ApplyLegacyNavWriteback(*f.app, rotateOnly) == MMS_E_CONFLICT && f.app->state.editMode == 2,
+          "reject non-NONE editMode in camera mode");
+    f.app->state.playbackActive = 0;
+
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
 }
 

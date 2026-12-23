@@ -16,24 +16,27 @@ inline constexpr std::int32_t kLegacyNavMaxFrame = 1000000;
 inline constexpr std::uint32_t kLegacyNavMaxModelSlot =
     static_cast<std::uint32_t>(sizeof(MMDAppState::modelSlots) / sizeof(MMDAppState::modelSlots[0]));
 
-// Pure navigation / view state controlled writeback for MMDMainData Batch 1:
-// - camera_mode     -> MMDAppState::optflag[0] (1-byte unsigned char, 0 or 1)
-// - select_model    -> MMDAppState::slotIdx (1-byte unsigned char, 0..kLegacyNavMaxModelSlot-1)
-// - now_frame       -> MMDAppState::currentFrame (4-byte int32_t)
-// - view_left_frame -> MMDAppState::timelineStartFrame (4-byte int32_t)
+// Pure navigation / view state controlled writeback for MMDMainData:
+// - camera_mode      -> MMDAppState::optflag[0] (1-byte unsigned char, 0 or 1)
+// - select_model     -> MMDAppState::slotIdx (1-byte unsigned char, 0..kLegacyNavMaxModelSlot-1)
+// - select_bone_type -> MMDAppState::editMode (4-byte int32_t, MMS_EDIT_MODE_* except TOOL_DRAG)
+// - now_frame        -> MMDAppState::currentFrame (4-byte int32_t)
+// - view_left_frame  -> MMDAppState::timelineStartFrame (4-byte int32_t)
 // Intentionally bypasses SharedHistory so read-only navigation never pollutes undo/redo.
 struct LegacyNavWriteback {
     bool hasCameraMode = false;
     std::uint8_t cameraMode = 0;
     bool hasSelectModel = false;
     std::uint8_t selectModel = 0;
+    bool hasEditMode = false;
+    std::int32_t editMode = 0;
     bool hasCurrentFrame = false;
     std::int32_t currentFrame = 0;
     bool hasViewLeftFrame = false;
     std::int32_t viewLeftFrame = 0;
 
     bool Any() const noexcept {
-        return hasCameraMode || hasSelectModel || hasCurrentFrame || hasViewLeftFrame;
+        return hasCameraMode || hasSelectModel || hasEditMode || hasCurrentFrame || hasViewLeftFrame;
     }
 };
 
@@ -68,6 +71,7 @@ inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
 
     const std::size_t offCamera = offsetof(MMDAppState, optflag);
     const std::size_t offSlot = offsetof(MMDAppState, slotIdx);
+    const std::size_t offEditMode = offsetof(MMDAppState, editMode);
     const std::size_t offFrame = offsetof(MMDAppState, currentFrame);
     const std::size_t offLeft = offsetof(MMDAppState, timelineStartFrame);
 
@@ -80,6 +84,8 @@ inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
                 out.hasCameraMode = true;
             } else if (legacy_nav_detail::SpanInside(i, offSlot, sizeof(MMDAppState::slotIdx))) {
                 out.hasSelectModel = true;
+            } else if (legacy_nav_detail::SpanInside(i, offEditMode, sizeof(MMDAppState::editMode))) {
+                out.hasEditMode = true;
             } else if (legacy_nav_detail::SpanInside(i, offFrame, sizeof(MMDAppState::currentFrame))) {
                 out.hasCurrentFrame = true;
             } else if (legacy_nav_detail::SpanInside(i, offLeft, sizeof(MMDAppState::timelineStartFrame))) {
@@ -101,6 +107,14 @@ inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
     if (out.hasSelectModel) {
         out.selectModel = legacy_nav_detail::ReadField<std::uint8_t>(block.after, offSlot);
         if (static_cast<std::uint32_t>(out.selectModel) >= kLegacyNavMaxModelSlot) {
+            out = {};
+            return MMS_E_ARGUMENT;
+        }
+    }
+    if (out.hasEditMode) {
+        out.editMode = legacy_nav_detail::ReadField<std::int32_t>(block.after, offEditMode);
+        // MMS_EDIT_MODE_SELECT(0)..SCALE(6), excluding transient TOOL_DRAG(5) per ui_timeline.h.
+        if (out.editMode < 0 || out.editMode > 6 || out.editMode == 5) {
             out = {};
             return MMS_E_ARGUMENT;
         }
@@ -131,9 +145,14 @@ inline MmsResult ApplyLegacyNavWriteback(MMDApp& app, const LegacyNavWriteback& 
         return MMS_E_NOT_READY;
     if (nav.hasSelectModel && !app.ModelSlot(static_cast<int>(nav.selectModel)))
         return MMS_E_ARGUMENT;
+    const bool effectiveCameraMode = nav.hasCameraMode ? (nav.cameraMode != 0) : (app.state.optflag[0] != 0);
+    // Non-NONE edit mode in camera mode is a conflict per ui_timeline.h (MMS_EDIT_MODE_NONE == 2).
+    if (nav.hasEditMode && effectiveCameraMode && nav.editMode != 2)
+        return MMS_E_CONFLICT;
 
     if (nav.hasCameraMode) app.state.optflag[0] = nav.cameraMode;
     if (nav.hasSelectModel) app.state.slotIdx = nav.selectModel;
+    if (nav.hasEditMode) app.state.editMode = nav.editMode;
     if (nav.hasCurrentFrame) app.state.currentFrame = nav.currentFrame;
     if (nav.hasViewLeftFrame) app.state.timelineStartFrame = nav.viewLeftFrame;
     app.MessageSeen() = 1;
