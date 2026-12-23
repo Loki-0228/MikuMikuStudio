@@ -1,0 +1,72 @@
+#version 450
+
+layout(local_size_x = 64) in;
+
+struct Node {
+    vec4 posInvMass;     // xyz = position, w = inverse mass (0 = pinned)
+    vec4 prevDamping;    // xyz = previous position, w = velocity damping [0,1]
+    vec4 gravStiffness;  // xyz = gravity * dt * dt, w = constraint stiffness [0,1]
+    uvec4 linkRange;     // x = start index in links[], y = count
+};
+
+struct Link {
+    uint target;
+    float restLength;
+    float pad0;
+    float pad1;
+};
+
+struct Result {
+    vec4 nextPos;
+    vec4 nextPrev;
+};
+
+layout(set = 0, binding = 0, std430) readonly buffer Nodes { Node nodes[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Links { Link links[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Results { Result results[]; };
+layout(push_constant) uniform Parameters { uint count; };
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= count) return;
+
+    Node n = nodes[idx];
+    vec3 pos = n.posInvMass.xyz;
+    float invMass = n.posInvMass.w;
+    if (invMass <= 0.0) {
+        results[idx].nextPos = vec4(pos, 0.0);
+        results[idx].nextPrev = vec4(pos, 0.0);
+        return;
+    }
+
+    vec3 prev = n.prevDamping.xyz;
+    float damping = clamp(n.prevDamping.w, 0.0, 1.0);
+    vec3 vel = (pos - prev) * (1.0 - damping);
+    vec3 pred = pos + vel + n.gravStiffness.xyz;
+
+    // One Jacobi distance-constraint relaxation sweep over CSR neighbor links.
+    float stiffness = clamp(n.gravStiffness.w, 0.0, 1.0);
+    vec3 corr = vec3(0.0);
+    uint start = n.linkRange.x;
+    uint nLinks = n.linkRange.y;
+    for (uint i = 0u; i < nLinks; ++i) {
+        Link l = links[start + i];
+        Node nb = nodes[l.target];
+        vec3 delta = pred - nb.posInvMass.xyz;
+        float dist = length(delta);
+        if (dist > 1e-6) {
+            float wSum = invMass + max(nb.posInvMass.w, 0.0);
+            if (wSum > 0.0) {
+                float share = invMass / wSum;
+                float diff = (dist - l.restLength) / dist;
+                corr -= delta * (diff * share * stiffness);
+            }
+        }
+    }
+    if (nLinks > 0u) {
+        pred += corr / float(nLinks);
+    }
+
+    results[idx].nextPos = vec4(pred, 0.0);
+    results[idx].nextPrev = vec4(pos, 0.0);
+}
