@@ -143,7 +143,11 @@ BOOL WINAPI FlushHook(HANDLE h) noexcept {
 }
 BOOL WINAPI InfoHook(HANDLE h,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID data,DWORD size) noexcept {
     auto* f=active;wchar_t leaf[38]{};
-    if(!f||unsigned(f->mode)<2||kind!=FileDispositionInfo||size!=sizeof(FILE_DISPOSITION_INFO)||!data||!static_cast<FILE_DISPOSITION_INFO*>(data)->DeleteFile)return realInfo(h,kind,data,size);
+    constexpr auto kFileDispositionInfoEx=static_cast<FILE_INFO_BY_HANDLE_CLASS>(21);
+    const bool isDelete=data&&(
+        (kind==FileDispositionInfo&&size==sizeof(FILE_DISPOSITION_INFO)&&static_cast<const FILE_DISPOSITION_INFO*>(data)->DeleteFile)||
+        (kind==kFileDispositionInfoEx&&size==sizeof(DWORD)&&(*static_cast<const DWORD*>(data)&0x1u)!=0));
+    if(!f||unsigned(f->mode)<2||!isDelete)return realInfo(h,kind,data,size);
     const int k=f->Match(h,leaf);if(k<0||!f->Retired(k,leaf))return realInfo(h,kind,data,size);
     ++f->evidence.dispositions;f->evidence.directory=DWORD(k);std::copy_n(leaf,38,f->evidence.name);
     if(f->mode==Mode::CollectFailure){++f->evidence.deleteFaults;SetLastError(ERROR_WRITE_FAULT);return FALSE;}
