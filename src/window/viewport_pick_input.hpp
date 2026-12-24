@@ -37,7 +37,8 @@ class ViewportPickInput {
         return !app.CameraMode() && app.SelectedModelSlot() < kModelSlotCount && app.SelectedModel();
     }
     bool CanStart(MMDApp& app, HWND owner, POINT point, unsigned button, WPARAM wp) {
-        boneMode = viewport_corner_settings::ShortcutViewportPickBoneEnabled();
+        // In camera mode there is no active bone edit target; fall back to picking objects.
+        boneMode = viewport_corner_settings::ShortcutViewportPickBoneEnabled() && !app.CameraMode();
         if (GetCapture() || (app.FloatingWindow() && owner != app.FloatingWindow()) ||
             !PtInRect(&app.ViewportRect(), point) || !Available(app, boneMode) ||
             !shortcut_settings::MatchesSurfacePick(button, wp)) return false;

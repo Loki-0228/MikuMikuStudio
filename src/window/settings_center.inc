@@ -7,22 +7,69 @@
 #include "mikumikustudio/skinning_menu.hpp"
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "cache_manager_dialog.hpp"
 #include "ui_language_settings.hpp"
 
 namespace mikumikustudio::system_settings_ui {
 #if !MMD_ORIGINAL_PROFILE
 namespace {
 enum Page { General, Viewport, Rendering, Keyboard, Backup, PageCount };
-constexpr int navId = 601, headerTitleId = 602, headerDescId = 603, footerHintId = 606,
+constexpr int navId = 601, headerTitleId = 602, headerDescId = 603,
     firstButton = 620, catalogList = 60012;
 constexpr UINT guideOpacity = 60001, keysEdit = 60002, keysImport = 60003,
     keysExport = 60004, settingsImport = 60005, settingsExport = 60006, legIkPole = 60007,
     silhouetteHull = 60009, multiKeyBatchDrag = 60010, modelComboViewportPick = 60011,
-    videoExportFrameProgress = 60013, shortcutViewportPickBone = 60014;
+    videoExportFrameProgress = 60013, shortcutViewportPickBone = 60014,
+    langPacksReload = 60015, langTemplateExport = 60016;
 
 struct Caption { const wchar_t* zh; const wchar_t* en; const wchar_t* ja; };
 const wchar_t* Local(MMDApp* app, Caption text) {
     return app->EnglishUI() == 2 ? text.zh : app->EnglishUI() ? text.en : text.ja;
+}
+std::wstring LocalizedText(MMDApp* app, const char* scopeId, const char* enKey, Caption fallback) {
+    if (enKey && enKey[0]) {
+        try {
+            auto& loc = plugins::GlobalLocalizationService();
+            const std::string lang = loc.CurrentLanguage();
+            if (lang != "en" && lang != "ja" && lang != "zh-CN") {
+                std::string hit;
+                if (loc.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, scopeId,
+                                           MMS_I18N_KIND_STATIC_UI, enKey, hit)) {
+                    return plugins::Wide(hit);
+                }
+            }
+        } catch (...) {}
+    }
+    return Local(app, fallback);
+}
+std::wstring TranslateRowLabel(const std::wstring& text) {
+    if (text.empty()) return text;
+    try {
+        auto& loc = plugins::GlobalLocalizationService();
+        const std::string lang = loc.CurrentLanguage();
+        if (lang == "en" || lang == "ja" || lang == "zh-CN") return text;
+        std::string hit;
+        if (loc.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.dialog.settings",
+                                   MMS_I18N_KIND_STATIC_UI, plugins::Utf8(text), hit)) {
+            return plugins::Wide(hit);
+        }
+    } catch (...) {}
+    return text;
+}
+LONG MeasureTextDluWidth(HWND dlg, HFONT font, const std::wstring& text) {
+    if (text.empty()) return 0;
+    HDC hdc = GetDC(dlg);
+    if (!hdc) return 0;
+    HGDIOBJ prev = font ? SelectObject(hdc, font) : nullptr;
+    SIZE sz{};
+    const BOOL ok = GetTextExtentPoint32W(hdc, text.c_str(), static_cast<int>(text.size()), &sz);
+    if (font && prev) SelectObject(hdc, prev);
+    ReleaseDC(dlg, hdc);
+    if (!ok || sz.cx <= 0) return 0;
+    RECT ref{0, 0, 100, 10};
+    MapDialogRect(dlg, &ref);
+    if (ref.right <= 0) return 0;
+    return static_cast<LONG>((static_cast<long long>(sz.cx) * 100 + ref.right - 1) / ref.right);
 }
 constexpr Caption pages[] = {
     {L"常规与界面", L"General & Interface", L"一般と表示"},
@@ -44,9 +91,9 @@ constexpr Caption pageDescriptions[] = {
     {L"查看完整快捷键映射，修改可重绑动作或导入导出配置。",
      L"Browse editable and fixed shortcuts, rebind actions, or import/export.",
      L"ショートカット一覧の確認、変更、読み込みと書き出し。"},
-    {L"撤销历史与资源预算、自动备份策略以及全局配置文件迁移。",
-     L"Undo history, resource budgets, automatic backups and full settings transfer.",
-     L"履歴・リソース上限、自動バックアップ、設定ファイルの移行。"}
+    {L"撤销历史与资源预算、自动备份、缓存管理以及全局配置文件迁移。",
+     L"Undo history, resource budgets, automatic backups, cache management and full settings transfer.",
+     L"履歴・リソース上限、自動バックアップ、キャッシュ管理、設定ファイルの移行。"}
 };
 constexpr Caption title{L"设置", L"Settings", L"設定"};
 
@@ -72,7 +119,7 @@ constexpr SectionNames sections[PageCount] = {
     {{{L"图形设备", L"Graphics device", L"描画デバイス"},
       {L"模型外观", L"Model appearance", L"モデル外観"}}, 2},
     {{}, 0},
-    {{{L"历史与自动备份", L"History & automatic backup", L"履歴と自動バックアップ"},
+    {{{L"历史、备份与缓存", L"History, backup & cache", L"履歴・バックアップ・キャッシュ"},
       {L"全部设置迁移", L"Settings transfer", L"設定ファイルの移行"}}, 2},
 };
 
@@ -98,25 +145,29 @@ int Group(UINT id, HMENU submenu) {
     switch (id) {
     case 260: case 310: case 311: case 281: case 301: case 32817: return General;
     case 32810: case 32819: case 32820: return Viewport;
-    case kCommand: case 32813: return Backup;
+    case kCommand: case 32813: case cache_manager_ui::kCommand: return Backup;
     default: return -1;
     }
 }
 int SectionOf(UINT id) {
     switch (id) {
-    case 260: case 310: case 311: return 0;             // General: language & translation
+    case 260: case 310: case 311: case langPacksReload: case langTemplateExport: return 0; // General: language & translation
     case 32817: case 281: case 301: return 1;           // General: window & display
     case 32810: case guideOpacity: return 0;            // Viewport: guides
-    case 32819: case 32820: case legIkPole: case multiKeyBatchDrag: return 1;   // Viewport: bone & pose editing
+    case 32819: case 32820: case legIkPole: case multiKeyBatchDrag:
+    case modelComboViewportPick: case shortcutViewportPickBone: case videoExportFrameProgress: return 1;   // Viewport: bone & pose editing
     case silhouetteHull: return 1;    // Rendering: model appearance
-    case kCommand: case 32813: return 0;                // Backup: history & autosave
+    case kCommand: case 32813: case cache_manager_ui::kCommand: return 0; // Backup: history, backup & cache
     case settingsImport: case settingsExport: return 1; // Backup: full settings transfer
     default: return 0;
     }
 }
 bool IsCheckboxCommand(UINT id) {
     switch (id) {
-    case 311: case 281: case 301: case 32819: case 32820: case legIkPole: case multiKeyBatchDrag: case silhouetteHull: return true;
+    case 311: case 281: case 301: case 32819: case 32820:
+    case legIkPole: case multiKeyBatchDrag:
+    case modelComboViewportPick: case shortcutViewportPickBone: case videoExportFrameProgress:
+    case silhouetteHull: return true;
     default: return false;
     }
 }
@@ -173,7 +224,34 @@ struct CenterState {
     std::vector<std::string> languageCodes;
     HWND catalog = nullptr;
     HFONT titleFont = nullptr;
+    HFONT customBodyFont = nullptr;
 };
+HFONT ActiveDialogFont(HWND dlg, const CenterState& state) {
+    return state.customBodyFont ? state.customBodyFont
+                                : reinterpret_cast<HFONT>(SendMessageW(dlg, WM_GETFONT, 0, 0));
+}
+void RefreshCustomFont(HWND dlg, CenterState& state) {
+    if (state.customBodyFont) {
+        DeleteObject(state.customBodyFont);
+        state.customBodyFont = nullptr;
+    }
+    try {
+        auto& loc = plugins::GlobalLocalizationService();
+        const std::string lang = loc.CurrentLanguage();
+        if (lang == "en" || lang == "ja" || lang == "zh-CN") return;
+        const std::string family = loc.CurrentFontFamily();
+        if (family.empty()) return;
+        const std::wstring wide = plugins::Wide(family);
+        if (wide.size() >= LF_FACESIZE) return;
+        if (HFONT base = reinterpret_cast<HFONT>(SendMessageW(dlg, WM_GETFONT, 0, 0))) {
+            LOGFONTW lf{};
+            if (GetObjectW(base, sizeof(lf), &lf)) {
+                wcscpy_s(lf.lfFaceName, wide.c_str());
+                state.customBodyFont = CreateFontIndirectW(&lf);
+            }
+        }
+    } catch (...) {}
+}
 void AddRow(std::vector<Row>& rows, MMDApp* app, UINT id, Caption caption, int section) {
     rows.push_back({id, nullptr, 0, Local(app, caption), section});
 }
@@ -187,14 +265,12 @@ HWND CreateChild(HWND dlg, const wchar_t* cls, const wchar_t* text, DWORD style,
     if (child) SendMessageW(child, WM_SETFONT, SendMessageW(dlg, WM_GETFONT, 0, 0), FALSE);
     return child;
 }
-void RefreshChrome(HWND dlg, const CenterState& state) {
-    SetWindowTextW(dlg, Local(state.app, title));
-    SetDlgItemTextW(dlg, IDCANCEL, Local(state.app, {L"关闭", L"Close", L"閉じる"}));
-    SetDlgItemTextW(dlg, footerHintId, Local(state.app, {
-        L"关闭后再次打开将保持当前页面",
-        L"Reopening Settings returns to this page",
-        L"閉じても次回同じページを開きます"}));
+void RefreshChrome(HWND dlg, CenterState& state) {
+    RefreshCustomFont(dlg, state);
+    SetWindowTextW(dlg, LocalizedText(state.app, "mms.dialog.settings", "Settings", title).c_str());
+    SetDlgItemTextW(dlg, IDCANCEL, LocalizedText(state.app, "mms.core", "Close", {L"关闭", L"Close", L"閉じる"}).c_str());
     HWND nav = GetDlgItem(dlg, navId);
+    SendMessageW(nav, WM_SETFONT, reinterpret_cast<WPARAM>(ActiveDialogFont(dlg, state)), FALSE);
     SendMessageW(nav, LB_RESETCONTENT, 0, 0);
     for (const auto page : pages)
         SendMessageW(nav, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(Local(state.app, page)));
@@ -235,6 +311,7 @@ void RefreshPage(HWND dlg, CenterState& state) {
     SetDlgItemTextW(dlg, headerDescId, Local(state.app, pageDescriptions[state.page]));
 
     std::vector<Row> allRows;
+    if (state.page == Backup) cache_manager_ui::RefreshMenu(state.app);
     HMENU help = Help(state.app);
     for (int i = 0; i < GetMenuItemCount(help); ++i) {
         ParkedItem item;
@@ -245,6 +322,12 @@ void RefreshPage(HWND dlg, CenterState& state) {
         else if ((item.item.fState & MFS_CHECKED) && !IsCheckboxCommand(item.item.wID)) item.label.insert(0, L"✓ ");
         allRows.push_back({item.item.wID, item.item.hSubMenu, item.item.fState, std::move(item.label),
             SectionOf(item.item.wID)});
+    }
+    if (state.page == General) {
+        AddRow(allRows, state.app, langPacksReload,
+            {L"语言包 / 重载…", L"Language Packs / Reload…", L"言語パック / 再読込…"}, 0);
+        AddRow(allRows, state.app, langTemplateExport,
+            {L"导出语言模板…", L"Export Language Template…", L"言語テンプレート出力…"}, 0);
     }
     if (state.page == Viewport) {
         AddRow(allRows, state.app, guideOpacity, {L"操作轴辅助线不透明度…", L"Axis guide opacity…", L"軸ガイドの不透明度…"}, 0);
@@ -260,9 +343,9 @@ void RefreshPage(HWND dlg, CenterState& state) {
         if (viewport_corner_settings::ModelComboViewportPickEnabled())
             allRows.back().flags |= MFS_CHECKED;
         AddRow(allRows, state.app, shortcutViewportPickBone,
-            {L"快捷键视口吸取骨骼（关闭时吸取并切换物体）",
-             L"Shortcut viewport pick selects bone (off: pick and switch model)",
-             L"ショートカット吸取でボーンを選択（オフ時はモデルを切替）"}, 1);
+            {L"模型视图吸取骨骼（关闭时吸取并切换物体）",
+             L"Model mode viewport pick selects bone (off: pick and switch model)",
+             L"モデル操作時のビューポート吸取でボーンを選択（オフ時はモデルを切替）"}, 1);
         if (viewport_corner_settings::ShortcutViewportPickBoneEnabled())
             allRows.back().flags |= MFS_CHECKED;
         AddRow(allRows, state.app, videoExportFrameProgress, {L"视频导出显示单帧进度条",
@@ -310,38 +393,64 @@ void RefreshPage(HWND dlg, CenterState& state) {
 
     LONG cursorY = 42;
     const int sectionCount = sections[state.page].count;
+    HFONT bodyFont = ActiveDialogFont(dlg, state);
+    const auto rowHeightFor = [&](const Row& row, const std::wstring& label) -> LONG {
+        if (row.command == 260) return 18;
+        const bool check = IsCheckboxCommand(row.command);
+        const LONG availW = (detailRight - 10) - (detailLeft + 10) - (check ? 16 : 12);
+        const LONG textW = MeasureTextDluWidth(dlg, bodyFont, label);
+        if (textW > availW) return check ? 24 : 28;
+        return check ? 14 : 18;
+    };
     for (int sec = 0; sec < sectionCount; ++sec) {
         std::vector<const Row*> groupRows;
+        std::vector<std::wstring> groupLabels;
+        std::vector<LONG> groupHeights;
         for (const Row& row : allRows)
-            if (row.section == sec) groupRows.push_back(&row);
+            if (row.section == sec) {
+                groupRows.push_back(&row);
+                std::wstring label = TranslateRowLabel(row.text);
+                groupHeights.push_back(rowHeightFor(row, label));
+                groupLabels.push_back(std::move(label));
+            }
         if (groupRows.empty()) continue;
 
         LONG contentHeight = 0;
         for (size_t i = 0; i < groupRows.size(); ++i) {
-            const bool check = IsCheckboxCommand(groupRows[i]->command);
-            contentHeight += check ? 14 : 18;
+            contentHeight += groupHeights[i];
             if (i + 1 < groupRows.size()) contentHeight += 4;
         }
         const LONG groupHeight = 14 + contentHeight + 8;
         HWND group = CreateChild(dlg, L"BUTTON", Local(state.app, sections[state.page].names[sec]),
             BS_GROUPBOX, -1, detailLeft, cursorY, detailRight, cursorY + groupHeight);
-        if (group) state.dynamicControls.push_back(group);
+        if (group) {
+            if (state.customBodyFont) SendMessageW(group, WM_SETFONT, reinterpret_cast<WPARAM>(state.customBodyFont), FALSE);
+            state.dynamicControls.push_back(group);
+        }
 
         LONG rowY = cursorY + 14;
         for (size_t i = 0; i < groupRows.size(); ++i) {
             const Row* row = groupRows[i];
             const bool check = IsCheckboxCommand(row->command);
-            const LONG rowH = check ? 14 : 18;
+            const LONG rowH = groupHeights[i];
             const int ctrlId = firstButton + static_cast<int>(state.visibleRows.size());
             if (row->command == 260) {
-                HWND label = CreateChild(dlg, L"STATIC",
-                    Local(state.app, {L"界面语言", L"Interface language", L"表示言語"}),
-                    SS_LEFT | SS_CENTERIMAGE, -1, detailLeft + 10, rowY, detailLeft + 92, rowY + rowH);
-                if (label) state.dynamicControls.push_back(label);
+                const std::wstring langText = LocalizedText(
+                    state.app, "mms.dialog.settings", "Interface language",
+                    {L"界面语言", L"Interface language", L"表示言語"});
+                const LONG measured = MeasureTextDluWidth(dlg, bodyFont, langText) + 6;
+                const LONG labelW = std::clamp<LONG>(measured, 82, 148);
+                HWND label = CreateChild(dlg, L"STATIC", langText.c_str(),
+                    SS_LEFT | SS_CENTERIMAGE, -1, detailLeft + 10, rowY, detailLeft + 10 + labelW, rowY + rowH);
+                if (label) {
+                    if (state.customBodyFont) SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(state.customBodyFont), FALSE);
+                    state.dynamicControls.push_back(label);
+                }
                 HWND combo = CreateChild(dlg, L"COMBOBOX", L"",
                     WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                    ctrlId, detailLeft + 96, rowY + 1, detailRight - 10, rowY + 90);
+                    ctrlId, detailLeft + 10 + labelW + 4, rowY + 1, detailRight - 10, rowY + 90);
                 if (combo) {
+                    if (state.customBodyFont) SendMessageW(combo, WM_SETFONT, reinterpret_cast<WPARAM>(state.customBodyFont), FALSE);
                     auto& languages = plugins::GlobalLocalizationService();
                     const auto current = languages.CurrentLanguage();
                     for (const auto& choice : languages.LanguageChoices()) {
@@ -358,10 +467,13 @@ void RefreshPage(HWND dlg, CenterState& state) {
                     state.dynamicControls.push_back(combo);
                 }
             } else {
-                HWND control = CreateChild(dlg, L"BUTTON", row->text.c_str(),
-                    WS_TABSTOP | (check ? BS_AUTOCHECKBOX : BS_PUSHBUTTON),
-                    ctrlId, detailLeft + 10, rowY, detailRight - 10, rowY + rowH);
+                const bool multiline = rowH > (check ? 14 : 18);
+                DWORD style = WS_TABSTOP | (check ? BS_AUTOCHECKBOX : BS_PUSHBUTTON);
+                if (multiline) style |= BS_MULTILINE;
+                HWND control = CreateChild(dlg, L"BUTTON", groupLabels[i].c_str(),
+                    style, ctrlId, detailLeft + 10, rowY, detailRight - 10, rowY + rowH);
                 if (control) {
+                    if (state.customBodyFont) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(state.customBodyFont), FALSE);
                     if (check) {
                         const bool checked = row->command == legIkPole
                             ? viewport_corner_settings::LegIkPoleEnabled()
@@ -438,6 +550,10 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             if (state && state->titleFont) {
                 DeleteObject(state->titleFont);
                 state->titleFont = nullptr;
+            }
+            if (state && state->customBodyFont) {
+                DeleteObject(state->customBodyFont);
+                state->customBodyFont = nullptr;
             }
             return FALSE;
         }
@@ -557,6 +673,58 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 MessageBoxW(dlg, Local(state->app, {L"无法保存模型轮廓线设置。", L"Could not save the outline settings.",
                     L"輪郭線の設定を保存できませんでした。"}), Local(state->app, title), MB_OK | MB_ICONERROR);
             }
+        } else if (row.command == langPacksReload || row.command == langTemplateExport) {
+            wchar_t exeDir[MAX_PATH]{};
+            const DWORD exeLen = GetModuleFileNameW(nullptr, exeDir, MAX_PATH);
+            if (exeLen == 0 || exeLen >= MAX_PATH) {
+                MessageBoxW(dlg, Local(state->app, {
+                    L"无法定位程序目录。",
+                    L"Could not locate application directory.",
+                    L"アプリケーションフォルダを特定できませんでした。"}),
+                    Local(state->app, title), MB_OK | MB_ICONERROR);
+                return TRUE;
+            }
+            std::wstring langDir(exeDir, exeLen);
+            const auto slash = langDir.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) langDir.resize(slash + 1);
+            langDir += L"languages";
+            CreateDirectoryW(langDir.c_str(), nullptr);
+            auto& loc = plugins::GlobalLocalizationService();
+            if (row.command == langPacksReload) {
+                const auto loaded = loc.LoadPacksFromDirectory(langDir);
+                const auto current = loc.CurrentLanguage();
+                RefreshChrome(dlg, *state);
+                RefreshPage(dlg, *state);
+                ShellExecuteW(dlg, L"open", langDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                std::wstring msg = Local(state->app, {
+                    L"当前语言：", L"Current language: ", L"現在の言語: "});
+                msg += std::wstring(current.begin(), current.end());
+                msg += Local(state->app, {
+                    L"\n已加载规则表：", L"\nLoaded rule tables: ", L"\n読み込み済みルール表: "});
+                msg += std::to_wstring(loaded);
+                msg += Local(state->app, {
+                    L"\n支持 .csv / .json 语言包，可直接添加新语言。",
+                    L"\nSupports .csv / .json language packs; custom languages are added automatically.",
+                    L"\n.csv / .json 言語パックに対応し、新規言語を自動追加します。"});
+                MessageBoxW(dlg, msg.c_str(), Local(state->app, title), MB_OK | MB_ICONINFORMATION);
+            } else {
+                const std::wstring outFile = langDir + L"\\export_template.csv";
+                if (loc.ExportCsvTemplate(outFile)) {
+                    ShellExecuteW(dlg, L"open", langDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    std::wstring msg = Local(state->app, {
+                        L"已导出语言模板：\n",
+                        L"Exported language template:\n",
+                        L"言語テンプレートを出力しました:\n"});
+                    msg += outFile;
+                    MessageBoxW(dlg, msg.c_str(), Local(state->app, title), MB_OK | MB_ICONINFORMATION);
+                } else {
+                    MessageBoxW(dlg, Local(state->app, {
+                        L"导出语言模板失败，请检查目录写入权限。",
+                        L"Failed to export language template. Check folder permissions.",
+                        L"言語テンプレートの出力に失敗しました。フォルダの権限を確認してください。"}),
+                        Local(state->app, title), MB_OK | MB_ICONERROR);
+                }
+            }
         } else if (row.command == settingsImport || row.command == settingsExport) {
             TransferAll(dlg, *state, row.command == settingsImport);
         } else if (IsInPlaceCommand(row.command)) {
@@ -584,6 +752,7 @@ void ShowSettingsCenter(MMDApp* app) {
         state.dynamicControls.clear();
         state.catalog = nullptr;
         state.titleFont = nullptr;
+        state.customBodyFont = nullptr;
         SendMessageW(app->MainWindow(), WM_COMMAND, command, 0);
     }
 }
