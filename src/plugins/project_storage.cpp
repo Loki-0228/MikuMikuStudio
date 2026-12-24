@@ -266,8 +266,12 @@ void DeleteOwnedStage(HANDLE file,const BY_HANDLE_FILE_INFORMATION& info) {
     }
     if(MarkStageForDeletion(file)!=FALSE)return;
     const DWORD deleteError=GetLastError();
-    if(readOnly&&setAttributes(attributes)==FALSE)
-        throw FileFailure("restore recovery stage attributes",GetLastError());
+    if(readOnly&&setAttributes(attributes)==FALSE) {
+        const DWORD restoreError=GetLastError();
+        const std::string detail="restore recovery stage attributes after remove error (Win32 "+
+            std::to_string(deleteError)+")";
+        throw FileFailure(detail.c_str(),restoreError);
+    }
     throw FileFailure("remove recovery stage",deleteError);
 }
 
