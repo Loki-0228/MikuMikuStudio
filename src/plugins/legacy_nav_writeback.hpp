@@ -343,4 +343,36 @@ inline MmsResult DecodeLegacyDisplayFlagWriteback(const LegacySceneMemoryEdits& 
     return MMS_OK;
 }
 
+// Decodes root-block edits strictly targeting MMDMainData::self_shadow_mode
+// (MMDAppState::selfShadowMode, 4-byte int32_t in 0..2). Authored project
+// state: callers MUST route the decoded mode through PlanSelfShadowMode / SharedHistory.
+inline MmsResult DecodeLegacySelfShadowModeWriteback(const LegacySceneMemoryEdits& edits,
+                                                     std::int32_t& outMode) noexcept {
+    outMode = 0;
+    if (!edits.Meshes().empty() || edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_E_UNSUPPORTED;
+
+    const std::size_t offMode = offsetof(MMDAppState, selfShadowMode);
+    bool touched = false;
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            if (!legacy_nav_detail::SpanInside(i, offMode, sizeof(MMDAppState::selfShadowMode)))
+                return MMS_E_UNSUPPORTED;
+            touched = true;
+        }
+    }
+    if (!touched) return MMS_E_UNSUPPORTED;
+    const std::int32_t mode = legacy_nav_detail::ReadField<std::int32_t>(block.after, offMode);
+    if (mode < 0 || mode > 2) return MMS_E_ARGUMENT;
+    outMode = mode;
+    return MMS_OK;
+}
+
 }  // namespace mikumikustudio::plugins

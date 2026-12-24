@@ -65,6 +65,7 @@ MmsResult ApplyBoundAccessoryFlag(MMDApp&, unsigned slot, unsigned field, bool e
 bool TryToggleBoundAccessoryFlag(MMDApp*, unsigned field) noexcept;
 // Self-shadow distance is authored float; mode is 0 (off), 1 or 2.
 MmsResult ApplyBoundShadowDistance(MMDApp&, float value, bool& changed) noexcept;
+MmsResult PlanSelfShadowMode(MMDApp&, std::int32_t mode, std::shared_ptr<HistoryChange>& out) noexcept;
 bool TrySetBoundShadowMode(MMDApp*, int mode) noexcept;
 // Live range slider 560; permits only this control to own mouse capture.
 bool TryCommitBoundShadowSlider(MMDApp*, HWND slider, UINT scrollCode = TB_ENDTRACK) noexcept;

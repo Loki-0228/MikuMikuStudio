@@ -6640,9 +6640,10 @@
     ],
     "runtime_evidence": [
       "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
-      "Round 16F (docs/records/abi-verified-env-scalars-2026-12-18.md): src/plugins/legacy_global_key_history.inc (LegacyEnvScalarChange / PlanEnvScalarBlock) + legacy_scene_history.cpp 接入 8 项重力/自阴影实时标量受控写回与撤销，legacy_scene_history CTest (EnvScalarHistory) PASS。"
+      "Round 16F (docs/records/abi-verified-env-scalars-2026-12-18.md): src/plugins/legacy_global_key_history.inc (LegacyEnvScalarChange / PlanEnvScalarBlock) + legacy_scene_history.cpp 接入 8 项重力/自阴影实时标量受控写回与撤销，legacy_scene_history CTest (EnvScalarHistory) PASS。",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacySelfShadowModeWriteback) + src/plugins/native_global_commands.cpp (PlanSelfShadowMode) + src/plugins/legacy_scene_session.cpp 接入单字段 SharedHistory 受控写回（0..2 校验、无变化不写空历史）；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
     ],
-    "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
+    "notes": "已接入外部只读快照的逐字段序列化与 SharedHistory 受控写回（DecodeLegacySelfShadowModeWriteback + PlanSelfShadowMode，0..2 范围校验，越界/混合/空编辑拒绝，无变化不写空历史）；通用原生 getter 生命周期与原版 DLL 端到端仍需后续补全。"
   },
   "类型:mmp::MMDAccessoryData:334d272ff66a": {
     "status": "部分实现",

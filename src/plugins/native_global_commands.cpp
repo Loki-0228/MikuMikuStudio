@@ -1069,6 +1069,19 @@ MmsResult ApplyBoundShadowField(MMDApp& app, float distance, int mode, bool edit
     });
 }
 }
+MmsResult PlanSelfShadowMode(MMDApp& app, std::int32_t mode, std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history || !Ready(app) || !mdl::KeyPoolIdentity(app.ShadowKeys())) return MMS_E_NOT_READY;
+        if (const auto result = history->CheckNativeEdit()) return result;
+        if (!std::isfinite(app.ShadowDistance()) || mode < 0 || mode > 2) return MMS_E_ARGUMENT;
+        if (app.SelfShadowMode() == mode) return MMS_OK;
+        out = std::make_shared<ShadowPoseChange>(app, app.ShadowDistance(), mode, true);
+        return MMS_OK;
+    });
+}
 MmsResult ApplyBoundShadowDistance(MMDApp& app, float value, bool& changed) noexcept {
     return ApplyBoundShadowField(app, value, app.SelfShadowMode(), false, changed);
 }

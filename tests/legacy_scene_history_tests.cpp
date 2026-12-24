@@ -3187,6 +3187,84 @@ void NavWritebackChecks() {
         f.app->state.blackBackgroundEnabled = origBlack;
     }
 
+    // Batch-2 authored self_shadow_mode (MMDAppState::selfShadowMode, 4-byte int32_t in 0..2) via PlanSelfShadowMode.
+    {
+        f.app->ShadowKeys() = mdl::KeyPoolCreate<mdl::SelfShadowKey>(4);
+        struct ShadowPoolGuard {
+            MMDApp* app;
+            SharedHistory* history;
+            ~ShadowPoolGuard() {
+                history->Reset();
+                mdl::KeyPoolDestroy(app->ShadowKeys());
+                app->ShadowKeys() = nullptr;
+            }
+        } shadowGuard{f.app.get(), &f.history};
+        const std::int32_t origShadowMode = f.app->state.selfShadowMode;
+        const float origShadowDistance = f.app->ShadowDistance();
+        f.app->state.selfShadowMode = 0;
+        f.app->ShadowDistance() = 0.01125f;
+        f.Refresh();
+        std::int32_t decodedMode = -1;
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const std::int32_t target = 2;
+            std::memcpy(rawRoot + offsetof(MMDAppState, selfShadowMode), &target, sizeof(target));
+            f.Capture();
+            Check(DecodeLegacySelfShadowModeWriteback(*f.edits, decodedMode) == MMS_OK && decodedMode == 2,
+                  "self_shadow_mode writeback decodes valid mode 2");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const std::int32_t bad = 3;
+            std::memcpy(rawRoot + offsetof(MMDAppState, selfShadowMode), &bad, sizeof(bad));
+            f.Capture();
+            Check(DecodeLegacySelfShadowModeWriteback(*f.edits, decodedMode) == MMS_E_ARGUMENT,
+                  "self_shadow_mode writeback rejects mode > 2");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const std::int32_t neg = -1;
+            std::memcpy(rawRoot + offsetof(MMDAppState, selfShadowMode), &neg, sizeof(neg));
+            f.Capture();
+            Check(DecodeLegacySelfShadowModeWriteback(*f.edits, decodedMode) == MMS_E_ARGUMENT,
+                  "self_shadow_mode writeback rejects mode < 0");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const std::int32_t target = 1;
+            std::memcpy(rawRoot + offsetof(MMDAppState, selfShadowMode), &target, sizeof(target));
+            rawRoot[offsetof(MMDAppState, slotIdx)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacySelfShadowModeWriteback(*f.edits, decodedMode) == MMS_E_UNSUPPORTED,
+                  "self_shadow_mode writeback rejects mixed edit");
+        }
+        // Verify SharedHistory commit/undo/redo path via PlanSelfShadowMode.
+        std::shared_ptr<HistoryChange> smChange;
+        const auto smUndoBefore = f.history.UndoCount();
+        Check(PlanSelfShadowMode(*f.app, 2, smChange) == MMS_OK && smChange != nullptr,
+              "PlanSelfShadowMode produces a history change");
+        std::unique_ptr<SharedHistory::NativeTransaction> smTx;
+        Check(f.history.PrepareNative(kShadowModeHistoryLabel, smChange, smTx,
+                  SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+              f.history.CommitNative(std::move(smTx)) == MMS_OK &&
+              f.app->state.selfShadowMode == 2 &&
+              f.history.UndoCount() == smUndoBefore + 1,
+              "self_shadow_mode commits through SharedHistory");
+        Check(f.history.History(false) == MMS_OK &&
+              f.app->state.selfShadowMode == 0 &&
+              f.history.UndoCount() == smUndoBefore && f.history.RedoCount() == 1,
+              "self_shadow_mode undo restores previous mode");
+        Check(f.history.History(true) == MMS_OK &&
+              f.app->state.selfShadowMode == 2 &&
+              f.history.UndoCount() == smUndoBefore + 1 && !f.history.RedoCount(),
+              "self_shadow_mode redo reapplies new mode");
+        f.app->state.selfShadowMode = origShadowMode;
+        f.app->ShadowDistance() = origShadowDistance;
+    }
+
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
 }
 
