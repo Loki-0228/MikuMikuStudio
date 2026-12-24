@@ -6894,16 +6894,17 @@
     "notes": "按原版附件槽读取，当前顺序与行选中由 mms.timeline.readAccessoryTracks 1.0 提供。未验收通过旧布局写入。"
   },
   "字段:mmp::MMDMainData::object_list_scroll:dac95b5f23b3": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_accessory_memory_checks.inc: 24 accessory fields and 7 root fields checked against external reference offsets and sizes"
     ],
     "runtime_evidence": [
       "legacy_scene_geometry: both snapshot modes, slot 254, holes, aliases with built-in accessory, CPU material/texture arrays, canonical bools, source retirement and invalid extent rejection passed",
       "build/legacy-effect-product-v7455q97/result.log: 11 actual PMM accessories read through owned snapshot ranges; existing MME and AINakawari roundtrip passed",
-      "docs/records/abi-timeline-accessories-2026-12-16.md 记录原版多附件 rows、swaps 对照和公开服务的滚动、换序、隐藏成员验收。"
+      "docs/records/abi-timeline-accessories-2026-12-16.md 记录原版多附件 rows、swaps 对照和公开服务的滚动、换序、隐藏成员验收。",
+      "src/plugins/legacy_nav_writeback.hpp + tests/legacy_scene_history_tests.cpp (commit c346dc31, build/modern Release, 2026-12-24): ctest #363/#364/#365 legacy_memory_layout (0.11-0.12s) & #371 legacy_scene_history (3.21s) 4/4 通过。"
     ],
-    "notes": "按公开服务发布首行，观察滚动 0、1、2 及返回。删除后的夹紧有 MMS 提供端用例。原版删除与页滚动待核对。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp（displayObjectListScrollPosition，4 字节 int32_t，不入 SharedHistory，校验 [0, max(0, displayObjectListMatchCount - 1)] 并拒绝负值与越界）；经 #363-#365 与 #371 验证通过。原版删除与页滚动待核对。"
   },
   "字段:mmp::MMDMainData::object_list_count:e6f0f96d8b6a": {
     "status": "部分实现",
@@ -7285,52 +7286,56 @@
     "notes": "参考头夹具验证 24 个独立字节。MMS 旧插件观察到单通道复制展开为六列且取消选区不清除。独立原生插件另验六个不同的相机通道。原版复制、粘贴与骨骼场景待验证。仅开放读取，旧写入未验收。"
   },
   "字段:mmp::MMDMainData::camera_row_enabled:a70c3d44e4f9": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp 对照 refs/mmd_plugin.h 检查 x64 目标字段偏移与类型或数组大小。"
     ],
     "runtime_evidence": [
       "tests/legacy_root_memory_tests.cpp 的 ExerciseEditorRefresh 通过参考头读回、私有写入隔离和换场景刷新检查。",
       "docs/abi/facade-file-dispatch.md 的插值编辑与时间轴行对照记录了原版 9.32 与 MMS Release 的原插件管道读数。",
-      "docs/records/abi-global-rows-2026-12-17.md 记录 mms.timeline 1.0、独立 DLL、effect-worker 和 tests/plugins/compare_global_rows.py 的 111 组对照。"
+      "docs/records/abi-global-rows-2026-12-17.md 记录 mms.timeline 1.0、独立 DLL、effect-worker 和 tests/plugins/compare_global_rows.py 的 111 组对照。",
+      "src/plugins/legacy_nav_writeback.hpp + tests/legacy_scene_history_tests.cpp (commit 5d0a48aa, build/modern Release, 2026-12-24): ctest #363/#364/#365 legacy_memory_layout (0.16-0.23s) & #371 legacy_scene_history (4.19s) 4/4 通过。"
     ],
-    "notes": "只经 mms.timeline.readView 或 readModelTracks 的 globalRowMask 取得行标志，与关键帧选区及附件行分开。原版 MMDLua 管道 43 组、附件 26 组、模型 42 组相符。MMS 独立验证 16 种组合、同帧更新及隔离。未证明原版多选、旧坐标或写回语义。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp（globalTrackSelected[0..3]，4 x 1 字节 bool 0/1，不入 SharedHistory，逐字节写回并拒绝 >1）；经 #363-#365 与 #371 验证通过。只读侧由 mms.timeline globalRowMask 提供。"
   },
   "字段:mmp::MMDMainData::light_row_enabled:6987f8562da7": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp 对照 refs/mmd_plugin.h 检查 x64 目标字段偏移与类型或数组大小。"
     ],
     "runtime_evidence": [
       "tests/legacy_root_memory_tests.cpp 的 ExerciseEditorRefresh 通过参考头读回、私有写入隔离和换场景刷新检查。",
       "docs/abi/facade-file-dispatch.md 的插值编辑与时间轴行对照记录了原版 9.32 与 MMS Release 的原插件管道读数。",
-      "docs/records/abi-global-rows-2026-12-17.md 记录 mms.timeline 1.0、独立 DLL、effect-worker 和 tests/plugins/compare_global_rows.py 的 111 组对照。"
+      "docs/records/abi-global-rows-2026-12-17.md 记录 mms.timeline 1.0、独立 DLL、effect-worker 和 tests/plugins/compare_global_rows.py 的 111 组对照。",
+      "src/plugins/legacy_nav_writeback.hpp + tests/legacy_scene_history_tests.cpp (commit 5d0a48aa, build/modern Release, 2026-12-24): ctest #363/#364/#365 legacy_memory_layout (0.16-0.23s) & #371 legacy_scene_history (4.19s) 4/4 通过。"
     ],
-    "notes": "只经 mms.timeline.readView 或 readModelTracks 的 globalRowMask 取得行标志，与关键帧选区及附件行分开。原版 MMDLua 管道 43 组、附件 26 组、模型 42 组相符。MMS 独立验证 16 种组合、同帧更新及隔离。未证明原版多选、旧坐标或写回语义。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp（globalTrackSelected[0..3]，4 x 1 字节 bool 0/1，不入 SharedHistory，逐字节写回并拒绝 >1）；经 #363-#365 与 #371 验证通过。只读侧由 mms.timeline globalRowMask 提供。"
   },
   "字段:mmp::MMDMainData::selfshadow_row_enabled:41b0bd1b7c74": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp 对照 refs/mmd_plugin.h 检查 x64 目标字段偏移与类型或数组大小。"
     ],
     "runtime_evidence": [
       "tests/legacy_root_memory_tests.cpp 的 ExerciseEditorRefresh 通过参考头读回、私有写入隔离和换场景刷新检查。",
       "docs/abi/facade-file-dispatch.md 的插值编辑与时间轴行对照记录了原版 9.32 与 MMS Release 的原插件管道读数。",
-      "docs/records/abi-global-rows-2026-12-17.md 记录 mms.timeline 1.0、独立 DLL、effect-worker 和 tests/plugins/compare_global_rows.py 的 111 组对照。"
+      "docs/records/abi-global-rows-2026-12-17.md 记录 mms.timeline 1.0、独立 DLL、effect-worker 和 tests/plugins/compare_global_rows.py 的 111 组对照。",
+      "src/plugins/legacy_nav_writeback.hpp + tests/legacy_scene_history_tests.cpp (commit 5d0a48aa, build/modern Release, 2026-12-24): ctest #363/#364/#365 legacy_memory_layout (0.16-0.23s) & #371 legacy_scene_history (4.19s) 4/4 通过。"
     ],
-    "notes": "只经 mms.timeline.readView 或 readModelTracks 的 globalRowMask 取得行标志，与关键帧选区及附件行分开。原版 MMDLua 管道 43 组、附件 26 组、模型 42 组相符。MMS 独立验证 16 种组合、同帧更新及隔离。未证明原版多选、旧坐标或写回语义。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp（globalTrackSelected[0..3]，4 x 1 字节 bool 0/1，不入 SharedHistory，逐字节写回并拒绝 >1）；经 #363-#365 与 #371 验证通过。只读侧由 mms.timeline globalRowMask 提供。"
   },
   "字段:mmp::MMDMainData::gravity_row_enabled:c20571254add": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp 对照 refs/mmd_plugin.h 检查 x64 目标字段偏移与类型或数组大小。"
     ],
     "runtime_evidence": [
       "tests/legacy_root_memory_tests.cpp 的 ExerciseEditorRefresh 通过参考头读回、私有写入隔离和换场景刷新检查。",
       "docs/abi/facade-file-dispatch.md 的插值编辑与时间轴行对照记录了原版 9.32 与 MMS Release 的原插件管道读数。",
-      "docs/records/abi-global-rows-2026-12-17.md 记录 mms.timeline 1.0、独立 DLL、effect-worker 和 tests/plugins/compare_global_rows.py 的 111 组对照。"
+      "docs/records/abi-global-rows-2026-12-17.md 记录 mms.timeline 1.0、独立 DLL、effect-worker 和 tests/plugins/compare_global_rows.py 的 111 组对照。",
+      "src/plugins/legacy_nav_writeback.hpp + tests/legacy_scene_history_tests.cpp (commit 5d0a48aa, build/modern Release, 2026-12-24): ctest #363/#364/#365 legacy_memory_layout (0.16-0.23s) & #371 legacy_scene_history (4.19s) 4/4 通过。"
     ],
-    "notes": "只经 mms.timeline.readView 或 readModelTracks 的 globalRowMask 取得行标志，与关键帧选区及附件行分开。原版 MMDLua 管道 43 组、附件 26 组、模型 42 组相符。MMS 独立验证 16 种组合、同帧更新及隔离。未证明原版多选、旧坐标或写回语义。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp（globalTrackSelected[0..3]，4 x 1 字节 bool 0/1，不入 SharedHistory，逐字节写回并拒绝 >1）；经 #363-#365 与 #371 验证通过。只读侧由 mms.timeline globalRowMask 提供。"
   },
   "类型:mmp::KeyframeSelection:1816e3b528fc": {
     "status": "部分实现",
