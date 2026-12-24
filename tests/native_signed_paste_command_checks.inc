@@ -278,27 +278,143 @@ void CrossZeroModelCommitUndoRedo(HistoryMode mode) {
         "one Redo restores both negative morph and frame-0 bone cross-zero pasted keys");
 }
 
-void CrossZeroModelDisplayRefused(HistoryMode mode) {
+void CrossZeroModelDisplayCommitUndoRedo(HistoryMode mode) {
     batch::BatchFixture f(mode);
     f.SelectMode(Mode::Model);
     nf::Reset(f.app.get());
     f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
     f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
     f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    f.model.m->displayKeys[0].visible=1;
+    f.model.m->loadComplete=1;
     Check(nf::RegisterMorph(f.model.raw(),0,-70,0.5f),"register negative morph at -70");
-    Check(nf::RegisterDisplay(f.model.raw(),-40),"register negative display at -40");
+    f.model.m->loadComplete=0;
+    const bool hasIk=f.model.m->ikChainCount>0 && f.model.m->ikChains && f.model.m->displayKeys[0].ikStates;
+    const unsigned char beforeIk=hasIk?f.model.m->displayKeys[0].ikStates[0]:0;
+    const unsigned char targetIk=beforeIk?0:1;
+    if(hasIk)f.model.m->ikChains[0].enabled=targetIk;
+    Check(nf::RegisterDisplay(f.model.raw(),-40),"register negative display (visible=0) at -40");
+    f.model.m->loadComplete=1;
+    if(hasIk)f.model.m->ikChains[0].enabled=beforeIk;
     f.SelectSources(false,true);
     const auto receipt=batch::Copy(f,Mode::Model,false,true);
     Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
         "display cross-zero receipt is negative-only");
-    const auto beforeCount=nf::Count(f.app.get());
     const auto beforeUndo=f.history.UndoCount();
+    const auto beforeCount=nf::Count(f.app.get());
     const auto beforeDisplayVis=f.model.m->displayKeys[0].visible;
-    f.app->CurrentFrame()=-30; // morph -> -30 (neg), display -> 0 (nonNeg, refused)
+    f.app->CurrentFrame()=-30; // morph -> -30 (neg), display -> 0 (nonNeg)
     CmdControl400(f.app.get(),nullptr,421,0);
-    Check(nf::Count(f.app.get())==beforeCount && f.history.UndoCount()==beforeUndo &&
-        f.model.m->displayKeys[0].visible==beforeDisplayVis,
-        "cross-zero model batch containing display key refuses atomically with zero partial writes");
+    Check(f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        f.model.m->displayKeys[0].visible==0 &&
+        (!hasIk || f.model.m->displayKeys[0].ikStates[0]==targetIk),
+        "cross-zero model batch commits negative morph and frame-0 display visibility/IK in one node");
+    Check(f.history.History(false)==MMS_OK &&
+        f.history.UndoCount()==beforeUndo && f.history.RedoCount()==1 &&
+        nf::Count(f.app.get())==beforeCount &&
+        f.model.m->displayKeys[0].visible==beforeDisplayVis &&
+        (!hasIk || f.model.m->displayKeys[0].ikStates[0]==beforeIk),
+        "undo reverts cross-zero display visibility/IK and negative morph");
+    Check(f.history.History(true)==MMS_OK &&
+        f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        f.model.m->displayKeys[0].visible==0 &&
+        (!hasIk || f.model.m->displayKeys[0].ikStates[0]==targetIk),
+        "redo reapplies cross-zero display visibility/IK and negative morph");
+}
+
+void CrossZeroModelMirrorCommitUndoRedo(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Model);
+    nf::Reset(f.app.get());
+    f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
+    f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
+    f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    f.model.m->boneKeys[0].position[0]=1.0f;
+    f.model.m->boneTable[0].slotIndex=-1;
+    f.model.m->boneTable[0].trans[0]=4.5f;f.model.m->boneTable[0].trans[1]=0;f.model.m->boneTable[0].trans[2]=0;
+    f.model.m->boneTable[0].rotQuat[0]=0.0f;f.model.m->boneTable[0].rotQuat[1]=0.2f;
+    f.model.m->boneTable[0].rotQuat[2]=0.0f;f.model.m->boneTable[0].rotQuat[3]=std::sqrt(1.0f-0.04f);
+    Check(nf::RegisterBone(f.model.raw(),0,-70),"register negative bone at -70 for mirror");
+    f.model.m->boneTable[0].trans[0]=8.25f;
+    f.model.m->boneTable[0].rotQuat[1]=0.25f;
+    f.model.m->boneTable[0].rotQuat[3]=std::sqrt(1.0f-0.0625f);
+    Check(nf::RegisterBone(f.model.raw(),0,-40),"register negative bone at -40 for mirror");
+    f.SelectSources(false,true);
+    const auto receipt=batch::Copy(f,Mode::Model,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "mirror cross-zero receipt is negative-only");
+    const auto beforeUndo=f.history.UndoCount();
+    const auto beforeCount=nf::Count(f.app.get());
+    f.app->CurrentFrame()=-30; // -70 -> -30 (neg), -40 -> 0 (nonNeg)
+    CmdControl400(f.app.get(),nullptr,422,0);
+    Check(f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        std::abs(f.model.m->boneKeys[0].position[0]+8.25f)<1e-4f &&
+        std::abs(f.model.m->boneKeys[0].rotation[1]+0.25f)<1e-4f,
+        "422 mirror cross-zero commits mirrored negative and frame-0 bone keys in one node");
+    Check(f.history.History(false)==MMS_OK &&
+        f.history.UndoCount()==beforeUndo && f.history.RedoCount()==1 &&
+        nf::Count(f.app.get())==beforeCount &&
+        std::abs(f.model.m->boneKeys[0].position[0]-1.0f)<1e-4f,
+        "undo reverts both mirrored negative and frame-0 bone keys");
+    Check(f.history.History(true)==MMS_OK &&
+        f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        std::abs(f.model.m->boneKeys[0].position[0]+8.25f)<1e-4f &&
+        std::abs(f.model.m->boneKeys[0].rotation[1]+0.25f)<1e-4f,
+        "redo restores both mirrored negative and frame-0 bone keys");
+}
+
+void CrossZeroModelMirrorLeftRightCommitUndoRedo(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Model);
+    nf::Reset(f.app.get());
+    f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
+    f.model.m->boneKeys[1].frame=0;f.model.m->boneKeys[1].previous=0;f.model.m->boneKeys[1].next=0;
+    f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
+    f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    std::strcpy(f.model.m->boneTable[0].name,"\x8d\xb6\x98\x72"); // Shift-JIS 左腕
+    std::strcpy(f.model.m->boneTable[1].name,"\x89\x45\x98\x72"); // Shift-JIS 右腕
+    f.model.m->boneTable[0].slotIndex=-1;
+    f.model.m->boneTable[1].slotIndex=-1;
+    f.model.m->boneKeys[0].position[0]=1.0f;
+    f.model.m->boneKeys[1].position[0]=2.0f;
+    f.model.m->boneTable[0].trans[0]=4.5f;
+    f.model.m->boneTable[0].rotQuat[0]=0.0f;f.model.m->boneTable[0].rotQuat[1]=0.2f;
+    f.model.m->boneTable[0].rotQuat[2]=0.0f;f.model.m->boneTable[0].rotQuat[3]=std::sqrt(1.0f-0.04f);
+    Check(nf::RegisterBone(f.model.raw(),0,-70),"register left bone at -70 for L/R mirror");
+    f.model.m->boneTable[0].trans[0]=8.25f;
+    f.model.m->boneTable[0].rotQuat[1]=0.25f;
+    f.model.m->boneTable[0].rotQuat[3]=std::sqrt(1.0f-0.0625f);
+    Check(nf::RegisterBone(f.model.raw(),0,-40),"register left bone at -40 for L/R mirror");
+    f.SelectSources(false,true);
+    const auto receipt=batch::Copy(f,Mode::Model,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "L/R mirror cross-zero receipt is negative-only");
+    const auto beforeUndo=f.history.UndoCount();
+    const auto beforeCount=nf::Count(f.app.get());
+    f.app->CurrentFrame()=-30;
+    CmdControl400(f.app.get(),nullptr,422,0);
+    const auto after=batch::source::Capture(*f.app);
+    Check(f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        std::abs(f.model.m->boneKeys[0].position[0]-1.0f)<1e-4f &&
+        std::abs(f.model.m->boneKeys[1].position[0]+8.25f)<1e-4f &&
+        std::abs(batch::source::Row(*after,1,-30,false).values[0]+4.5)<1e-4,
+        "422 L/R mirror maps both negative and frame-0 keys onto opposite bone");
+    Check(f.history.History(false)==MMS_OK &&
+        f.history.UndoCount()==beforeUndo && f.history.RedoCount()==1 &&
+        nf::Count(f.app.get())==beforeCount &&
+        std::abs(f.model.m->boneKeys[0].position[0]-1.0f)<1e-4f &&
+        std::abs(f.model.m->boneKeys[1].position[0]-2.0f)<1e-4f,
+        "undo reverts both L/R mirrored negative and frame-0 keys");
+    Check(f.history.History(true)==MMS_OK &&
+        f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        std::abs(f.model.m->boneKeys[1].position[0]+8.25f)<1e-4f,
+        "redo restores both L/R mirrored negative and frame-0 keys");
 }
 
 void CrossZeroGlobalBudgetRefused(HistoryMode mode) {
@@ -336,7 +452,9 @@ void NativeSignedPasteCommandChecks() {
         CrossZeroGlobalCommitUndoRedo(mode);
         CrossZeroGlobalBudgetRefused(mode);
         CrossZeroModelCommitUndoRedo(mode);
-        CrossZeroModelDisplayRefused(mode);
+        CrossZeroModelDisplayCommitUndoRedo(mode);
+        CrossZeroModelMirrorCommitUndoRedo(mode);
+        CrossZeroModelMirrorLeftRightCommitUndoRedo(mode);
         MixedDestinationRefused(mode,Mode::Global);
         MixedDestinationRefused(mode,Mode::Model);
     }

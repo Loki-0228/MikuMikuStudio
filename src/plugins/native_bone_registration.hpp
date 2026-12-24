@@ -173,7 +173,8 @@ MmsResult PlanBoneRangeScale(MMDApp&, unsigned modelSlot, const BoneRangeScaleOp
     std::shared_ptr<DisplayKeyDeletion> display = {}) noexcept;
 // Prepare target display-window sampling without deleting marked bone keys.
 MmsResult PlanBoneDisplayEvaluation(MMDApp&, unsigned modelSlot,
-    std::shared_ptr<DisplayKeyDeletion>, std::shared_ptr<HistoryChange>&) noexcept;
+    std::shared_ptr<DisplayKeyDeletion>, std::shared_ptr<HistoryChange>&,
+    bool allowNegativePlayhead = false) noexcept;
 struct BoneInterpolationOptions {
     // Bits 0..3 select native X/Y/Z/rotation; bit 4 selects scale. Values
     // contain x1/y1/x2/y2 in 0..127. A zero mask is a no-op.

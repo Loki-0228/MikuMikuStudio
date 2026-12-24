@@ -622,7 +622,7 @@ struct RegistrationChange final : BoneKeyDeletion, std::enable_shared_from_this<
                 candidate->currentTailActive.push_back(tailActiveTable?tailActiveTable[entry.bone]:0);
                 unsigned cursor=entry.bone;
                 if(!moving&&published&&candidate->tailFrame!=tailInitialFrame){
-                    if ((candidate->tailFrame < 0 && !signedPreparation && !batchMotionRange) ||
+                    if ((candidate->tailFrame < 0 && !signedPreparation && !batchMotionRange && !allowNegativePlayhead) ||
                         candidate->tailFrame > frame_limits::maximum) return MMS_E_NOT_READY;
                     const auto cursorFrame=unsigned((std::max)(candidate->tailFrame,0));
                     for(std::size_t hop=0;hop<candidate->growth->CandidateCapacity();++hop){
@@ -1229,7 +1229,7 @@ MmsResult PlanBoneKeyPaste(MMDApp& app,unsigned slot,bool mirror,const ModelPast
         if(aggregate){aggregate->maxFrame=model.maxFrame;aggregate->searchCursor=model.searchCursor;}
         const auto displayOnly=[&]()->MmsResult {
             if(aggregate&&display) {
-                if(auto result=PlanBoneDisplayEvaluation(app,slot,display,out))return result;
+                if(auto result=PlanBoneDisplayEvaluation(app,slot,display,out,allowNegativePlayhead))return result;
                 aggregate->change=out;
             }
             return MMS_OK;
@@ -2191,14 +2191,16 @@ MmsResult PlanBoneRangeScale(MMDApp& app, unsigned slot, const BoneRangeScaleOpt
     });
 }
 MmsResult PlanBoneDisplayEvaluation(MMDApp& app, unsigned slot, std::shared_ptr<DisplayKeyDeletion> display,
-    std::shared_ptr<HistoryChange>& out) noexcept {
+    std::shared_ptr<HistoryChange>& out, bool allowNegativePlayhead) noexcept {
     out.reset();
     if (!display) return MMS_OK;
     return Boundary([&]() -> MmsResult {
         if (!ReadyForKeyPlan(app, slot)) return MMS_E_NOT_READY;
         KeyPlan plan(*mdl::Mdl(app.ModelSlot(slot)), true);
         const auto owners = ValidateOwners(plan);
-        auto change = NewKeyChange(app, slot); change->publishMetadata = false;
+        auto change = NewKeyChange(app, slot);
+        change->publishMetadata = false;
+        change->allowNegativePlayhead = allowNegativePlayhead;
         FinishKeyPlan(plan, *change, owners); AttachDisplay(*change, std::move(display));
         out = std::move(change); return MMS_OK;
     });

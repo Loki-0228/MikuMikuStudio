@@ -121,6 +121,7 @@ MmsResult PlanDisplayRegistration(MMDApp&, unsigned modelSlot, int frame,
 MmsResult PlanDisplayKeyPaste(MMDApp&, unsigned modelSlot,
     std::shared_ptr<HistoryChange>& out, ModelPasteFamilyResult* aggregate = nullptr) noexcept;
 MmsResult PlanDisplayKeyPaste(MMDApp&,unsigned modelSlot,const ModelPasteSource&,
-    std::shared_ptr<HistoryChange>&,ModelPasteFamilyResult* aggregate=nullptr) noexcept;
+    std::shared_ptr<HistoryChange>&,ModelPasteFamilyResult* aggregate=nullptr,
+    bool allowNegativePlayhead=false) noexcept;
 }
 #endif

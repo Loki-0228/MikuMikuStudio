@@ -91,6 +91,6 @@ MmsResult PlanModelKeyPaste(MMDApp&,unsigned modelSlot,const ModelPasteSource&,
 // Same non-negative destination contract as PlanModelKeyPaste, but allows
 // a negative playhead so SignedPasteAggregate can pair it with a negative half.
 MmsResult PlanModelKeyPasteSigned(MMDApp&,unsigned modelSlot,const ModelPasteSource&,
-    std::shared_ptr<HistoryChange>&,ModelPasteReport* = nullptr) noexcept;
+    std::shared_ptr<HistoryChange>&,ModelPasteReport* = nullptr,bool mirror = false) noexcept;
 }
 #endif

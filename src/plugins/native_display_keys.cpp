@@ -241,7 +241,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
     };
     std::vector<PasteReference> pasteReferences;
     std::vector<Patch> patches;
-    bool registration=false,paste=false,aggregatePaste=false,publishedOnce=false,bakeSwitches=false;
+    bool registration=false,paste=false,aggregatePaste=false,allowNegativePlayhead=false,publishedOnce=false,bakeSwitches=false;
     bool preserveInitialState=false;std::uint64_t generation=1;
     unsigned registeredSlot=0;
     std::vector<unsigned char> boneMarks,morphMarks,displayMarks;
@@ -298,7 +298,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
     // Materialize the reachable target track from sparse patches and unchanged
     // live records. This also validates references before any frame publication.
     MmsResult Sample(bool forward,FrameState& out) const {
-        return Sample(forward,app.CurrentFrame(),true,out);
+        return Sample(forward,allowNegativePlayhead?(std::max)(0,app.CurrentFrame()):app.CurrentFrame(),true,out);
     }
     MmsResult Sample(bool forward,int sampleFrame,bool preserveDraft,FrameState& out) const {
         return SampleTrack(app,*mdl::Mdl(model),patches,forward,sampleFrame,
@@ -423,7 +423,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
         out=std::move(sampled);return MMS_OK;
     }
     MmsResult TargetSelectors(bool forward,std::vector<mdl::BoneOrderEntry>& out) const noexcept override {
-        return TargetSelectorsImpl(forward,app.CurrentFrame(),true,out);
+        return TargetSelectorsImpl(forward,allowNegativePlayhead?(std::max)(0,app.CurrentFrame()):app.CurrentFrame(),true,out);
     }
     MmsResult TargetSelectorsAt(bool forward,int sampleFrame,std::vector<mdl::BoneOrderEntry>& out) const noexcept override {
         if(!deletionOnly)return MMS_E_NOT_READY;
@@ -639,7 +639,7 @@ struct DisplayDeletion final : DisplayKeyDeletion,std::enable_shared_from_this<D
     MmsResult PrepareCandidate(bool forward,bool signedPreparation,std::unique_ptr<PreparedDisplayKeyDeletion>& out,bool readOnly=false) {
         if(readOnly&&(!signedPreparation||!patches.empty()||registration||paste||aggregatePaste))return MMS_E_NOT_READY;
         if(!Structure()||!InitialMoveMarks()||(moving&&!publishedOnce&&!forward))return MMS_E_STALE;
-        if(app.CurrentFrame()<(signedPreparation?frame_limits::minimum:0)||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
+        if(app.CurrentFrame()<((signedPreparation||allowNegativePlayhead)?frame_limits::minimum:0)||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
         return Boundary([&]()->MmsResult {
             auto& m=*mdl::Mdl(model);
             auto candidate=std::make_unique<Candidate>(shared_from_this(),forward);
@@ -1012,7 +1012,7 @@ MmsResult PlanDisplayKeyPaste(MMDApp& app,unsigned slot,std::shared_ptr<HistoryC
     return PlanDisplayKeyPaste(app,slot,source,out,aggregate);
 }
 MmsResult PlanDisplayKeyPaste(MMDApp& app,unsigned slot,const ModelPasteSource& input,
-    std::shared_ptr<HistoryChange>& out,ModelPasteFamilyResult* aggregate) noexcept {
+    std::shared_ptr<HistoryChange>& out,ModelPasteFamilyResult* aggregate,bool allowNegativePlayhead) noexcept {
     out.reset();
     if(aggregate)*aggregate={};
     if(slot>=kModelSlotCount||!app.ModelSlot(slot)||app.PlaybackActive()||app.FrameStepPlayback()||
@@ -1023,8 +1023,9 @@ MmsResult PlanDisplayKeyPaste(MMDApp& app,unsigned slot,const ModelPasteSource& 
         const auto& model=*mdl::Mdl(app.ModelSlot(slot));
         if(aggregate){aggregate->maxFrame=model.maxFrame;aggregate->searchCursor=model.searchCursor;}
         if(!count)return MMS_OK;
+        const int minFrame=allowNegativePlayhead?frame_limits::minimum:0;
         if(count>mdl::KeyPoolLimit<mdl::DisplayKey>()||
-            app.CurrentFrame()<0||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
+            app.CurrentFrame()<minFrame||app.CurrentFrame()>frame_limits::maximum)return MMS_E_ARGUMENT;
         if(!mdl::KeyPoolIdentity(model.displayKeys)||
             (model.boneKeys&&!mdl::BoneKeyPoolIdentity(model.boneKeys))||
             (model.morphKeys&&!mdl::MorphKeyPoolIdentity(model.morphKeys))||
@@ -1040,6 +1041,7 @@ MmsResult PlanDisplayKeyPaste(MMDApp& app,unsigned slot,const ModelPasteSource& 
         const auto capacity=mdl::KeyPoolCapacity(model.displayKeys);
         auto change=std::make_shared<DisplayDeletion>(app,slot,aggregate==nullptr);
         change->registration=aggregate==nullptr;change->paste=true;change->aggregatePaste=aggregate!=nullptr;
+        change->allowNegativePlayhead=allowNegativePlayhead;
         change->bakeSwitches=input.bakeIkSwitches;
         change->maxBefore=change->maxAfter=model.maxFrame;
         change->lastBefore=change->lastAfter=app.state.lastRegisteredFrame;

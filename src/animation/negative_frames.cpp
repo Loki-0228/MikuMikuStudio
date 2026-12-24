@@ -62,6 +62,7 @@
 #include "../plugins/native_signed_paste_aggregate.hpp"
 #include "../plugins/native_signed_global_convert.hpp"
 #include "../plugins/native_signed_model_convert.hpp"
+#include "../plugins/native_signed_display_convert.hpp"
 #include "../plugins/native_object_commands.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/runtime_log.hpp"

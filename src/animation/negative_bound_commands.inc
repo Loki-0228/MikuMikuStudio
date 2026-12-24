@@ -111,8 +111,43 @@ void RefreshNegativePaste(MMDApp& app) {
     if(app.Renderer() && app.PanelDC())PanelPaint(&app);else InvalidateRect(app.MainWindow(),nullptr,FALSE);
     RefreshControls(&app);curve_editor::NotifyOwnedChanged(app.MainWindow());SetFocus(app.MainWindow());
 }
+bool MirrorNegativeBoneKey(std::string_view sourceName,Key& key) {
+    if(key.target<0 || key.morph || !key.model || sourceName.size()>=20)return false;
+    const auto* rec=mdl::Mdl(key.model);
+    if(!rec || !rec->boneTable || unsigned(key.target)>=rec->boneCount)return false;
+    const auto& srcBone=rec->boneTable[key.target];
+    if(srcBone.type==mdl::BoneType::FixedAxis ||
+       (srcBone.type==mdl::BoneType::UnderIk && (srcBone.flags & mdl::kBoneFlagFixedAxis)))return false;
+    int mirroredTarget=key.target;
+    for(const auto& markers:{std::pair<const char*,const char*>{"\x8d\xb6","\x89\x45"},
+                             {"\x89\x45","\x8d\xb6"}}) {
+        const auto hit=sourceName.find(markers.first);
+        if(hit==std::string_view::npos)continue;
+        int found=-1;
+        for(unsigned b=0;b<rec->boneCount;++b) {
+            const auto len=strnlen_s(rec->boneTable[b].name,sizeof(rec->boneTable[b].name));
+            if(len==sizeof(rec->boneTable[b].name))return false;
+            const auto candidate=std::string_view(rec->boneTable[b].name,len);
+            const auto other=candidate.find(markers.second);
+            if(other!=std::string_view::npos && sourceName.substr(hit+2)==candidate.substr(other+2)) {
+                if(found>=0)return false;
+                found=int(b);
+            }
+        }
+        if(found>=0){mirroredTarget=found;break;}
+    }
+    const auto& dstBone=rec->boneTable[mirroredTarget];
+    if(dstBone.type==mdl::BoneType::FixedAxis ||
+       (dstBone.type==mdl::BoneType::UnderIk && (dstBone.flags & mdl::kBoneFlagFixedAxis)))return false;
+    key.target=mirroredTarget;
+    key.values[0]=-key.values[0];
+    key.values[4]=-key.values[4];
+    key.values[5]=-key.values[5];
+    for(int axis:{1,2,3,6})key.values[7+axis]=-key.values[7+axis];
+    return CopiedNegativeValue(key);
+}
 void PasteCopiedNegativeKeys(MMDApp& app,plugins::SharedHistory& history,const State* state,
-                            const plugins::FrameCopyBatch& batch) {
+                            const plugins::FrameCopyBatch& batch,bool mirror=false) {
     // For a production negative-only receipt, never retry with the mutable
     // side clipboard. A different mode can have replaced or cleared it.
     if(!NegativeCommandReady(app,history,state) || !plugins::FrameCopyBatchCurrent(app,batch) || !state)return;
@@ -120,6 +155,7 @@ void PasteCopiedNegativeKeys(MMDApp& app,plugins::SharedHistory& history,const S
     const auto first=batch.first;
     if(first<frame_limits::minimum || first>=0 || origin<frame_limits::minimum || origin>=0)return;
     const bool global=app.CameraMode()!=0;
+    if(mirror && global)return;
     const auto slot=app.SelectedModelSlot();
     const auto* model=global || slot>=kModelSlotCount?nullptr:app.SelectedModel();
     MmsObjectRef identity{};
@@ -148,8 +184,10 @@ void PasteCopiedNegativeKeys(MMDApp& app,plugins::SharedHistory& history,const S
     for(std::size_t i=0;i<batch.negative->keys.size();++i) {
         const auto& source=batch.negative->keys[i];
         if(source.frame<first || source.frame>=0)return;
+        if(mirror && (source.target<0 || source.morph))continue;
         intents.push_back({source.target,source.morph,std::int64_t(source.frame)-first,i});
     }
+    if(intents.empty())return;
     const auto partition=plugins::PlanSignedPastePartition(origin,intents,true);
     if(partition.status!=plugins::SignedPastePlanStatus::Ok)return;
 
@@ -161,6 +199,10 @@ void PasteCopiedNegativeKeys(MMDApp& app,plugins::SharedHistory& history,const S
         Key key{const_cast<unsigned char*>(source.model),source.identity,source.target,frame,source.morph,
             true,source.values,std::int64_t(source.frame)-first};
         if(!CopiedNegativeTarget(app,source,key) || !CopiedNegativeValue(key) || !CopiedNegativeParent(app,key))return;
+        if(mirror) {
+            const auto nameLen=strnlen(source.name.data(),source.name.size());
+            if(!MirrorNegativeBoneKey(std::string_view(source.name.data(),nameLen),key))return;
+        }
         if(!charge(sizeof(Key)+128) || !charge(authoring::RetainedBytes(source.author)))return;
         if(frame!=source.frame && source.author && source.author->Semantics()==authoring::Mode::Authored &&
            !charge(authoring::RetainedBytes(source.author)))return;
@@ -202,17 +244,82 @@ void PasteCopiedNegativeKeys(MMDApp& app,plugins::SharedHistory& history,const S
         if(plugins::PlanGlobalKeyPasteSigned(app,posSource,posChange)!=MMS_OK)return;
     } else {
         plugins::ModelPasteSource posSource;
+        std::vector<std::uint32_t> explicitDisplayVisibleFrames;
+        std::vector<std::pair<std::uint32_t,int>> displaySelectorsSeen;
         for(const auto& resolved:partition.nonNegative) {
             const auto& source=batch.negative->keys[resolved.sourceIndex];
             Key check{const_cast<unsigned char*>(source.model),source.identity,source.target,-1,source.morph,
                 true,source.values,std::int64_t(source.frame)-first};
-            if(!CopiedNegativeTarget(app,source,check) || check.target<0 ||
+            if(!CopiedNegativeTarget(app,source,check) ||
                !CopiedNegativeValue(check) || !CopiedNegativeParent(app,check))return;
             const auto nameLen=strnlen(source.name.data(),source.name.size());
+            const auto name=std::string_view(source.name.data(),nameLen);
+            if(check.target<0) {
+                int mappedBone=-1;
+                if(check.target<=-1000000) {
+                    if(name.size()>=20)return;
+                    const int selIdx=-1000000-check.target;
+                    const auto* rec=mdl::Mdl(check.model);
+                    if(!rec || selIdx<0 || static_cast<unsigned>(selIdx)>=rec->boneOrderCount)return;
+                    displaySelectorsSeen.emplace_back(static_cast<std::uint32_t>(resolved.destinationFrame),selIdx);
+                } else if(check.target<=-2) {
+                    if(name.size()>=20)return;
+                    const auto* rec=mdl::Mdl(check.model);
+                    const unsigned ikIdx=static_cast<unsigned>(-2-check.target);
+                    if(!rec || !rec->ikChains || ikIdx>=rec->ikChainCount)return;
+                    mappedBone=rec->ikChains[ikIdx].boneIndex;
+                }
+                if(!plugins::AppendSignedDisplayToPasteSource(check.target,mappedBone,name,
+                    resolved.destinationFrame,source.values,posSource))return;
+                if(check.target==-1)
+                    explicitDisplayVisibleFrames.push_back(static_cast<std::uint32_t>(resolved.destinationFrame));
+                continue;
+            }
             if(!plugins::AppendSignedModelToPasteSource(source.morph,check.target,
-                std::string_view(source.name.data(),nameLen),resolved.destinationFrame,source.values,posSource))return;
+                name,resolved.destinationFrame,source.values,posSource))return;
+            if(mirror && !source.morph) {
+                if(name.size()>=20)return;
+                // Let PlanBoneKeyPaste run its Shift-JIS left/right mirror mapping
+                // and uniqueness check instead of binding to the un-mirrored source bone.
+                posSource.bones.back().targetResolved=false;
+                posSource.bones.back().targetIndex=-1;
+            }
         }
-        if(plugins::PlanModelKeyPasteSigned(app,slot,posSource,posChange)!=MMS_OK)return;
+        // PlanDisplayKeyPaste assigns selectors[0] unconditionally to parents[0].
+        // Refuse any frame whose selectors omit slot 0, and place slot 0 first.
+        if(!displaySelectorsSeen.empty()) {
+            for(auto& drec:posSource.displays) {
+                if(drec.selectors.empty())continue;
+                int zeroIdx=-1;
+                std::size_t selPos=0;
+                for(const auto& [fr,sidx]:displaySelectorsSeen) {
+                    if(fr!=drec.frame)continue;
+                    if(sidx==0 && selPos<drec.selectors.size())zeroIdx=static_cast<int>(selPos);
+                    ++selPos;
+                }
+                if(zeroIdx<0)return;
+                if(zeroIdx>0)std::swap(drec.selectors[0],drec.selectors[zeroIdx]);
+            }
+        }
+        // Preserve existing visibility at frames where only IK/selector display keys are pasted.
+        if(!posSource.displays.empty() && slot<kModelSlotCount && app.ModelSlot(slot)) {
+            const auto& rec=*mdl::Mdl(app.ModelSlot(slot));
+            const auto cap=mdl::KeyPoolCapacity(rec.displayKeys);
+            for(auto& drec:posSource.displays) {
+                if(std::find(explicitDisplayVisibleFrames.begin(),explicitDisplayVisibleFrames.end(),
+                        drec.frame)!=explicitDisplayVisibleFrames.end())continue;
+                if(rec.displayKeys && cap>0) {
+                    unsigned cur=0;
+                    for(std::size_t hops=0;hops<cap;++hops) {
+                        const auto& dk=rec.displayKeys[cur];
+                        if(dk.frame==drec.frame){drec.visible=dk.visible;break;}
+                        if(dk.frame>drec.frame || !dk.next || dk.next>=cap)break;
+                        cur=dk.next;
+                    }
+                }
+            }
+        }
+        if(plugins::PlanModelKeyPasteSigned(app,slot,posSource,posChange,nullptr,mirror)!=MMS_OK)return;
     }
     std::shared_ptr<plugins::HistoryChange> negChange;
     if(!SameKeys(state->keys,next)) {
@@ -226,17 +333,33 @@ void PasteCopiedNegativeKeys(MMDApp& app,plugins::SharedHistory& history,const S
     }
     auto aggregate=std::make_shared<plugins::SignedPasteAggregate>(std::move(negChange),std::move(posChange));
     std::unique_ptr<plugins::SharedHistory::NativeTransaction> transaction;
-    if(history.PrepareNative("Paste signed keys",std::move(aggregate),transaction) || !current() ||
-       history.CommitNative(std::move(transaction)))return;
+    if(history.PrepareNative("Paste signed keys",std::move(aggregate),transaction)!=MMS_OK)return;
+    if(!current())return;
+    if(history.CommitNative(std::move(transaction))!=MMS_OK)return;
     plugins::PublishBoundPoseEdit(app,history);
     RefreshNegativePaste(app);
 }
 bool TryBoundNegativeCommand(MMDApp* app,unsigned id,bool useCopyReceipt) noexcept {
-    if(!app || (id!=421 && id!=423))return false;
+    if(!app || (id!=421 && id!=422 && id!=423))return false;
     auto* history=plugins::BoundNativePoseHistory(app);if(!history)return false;
     // The bound delete route owns both signs, including an empty selection.
     // Refusal cannot fall through to the old positive or negative history.
     if(id==423)return plugins::TryDeleteBoundKeys(app,false);
+    if(id==422) {
+        if(app->CameraMode()!=0 || !useCopyReceipt)return false;
+        try {
+            auto found=states.find(app);
+            State* state=found==states.end()?nullptr:&found->second;
+            std::shared_ptr<const plugins::FrameCopyBatch> batch;
+            const auto status=plugins::ReadFrameCopyBatch(*app,frame_clipboard::CopyMode::Model,batch);
+            if(status==frame_clipboard::CopyBatchStatus::Captured && batch && batch->negative &&
+               !batch->negative->keys.empty() && !batch->hasNative) {
+                PasteCopiedNegativeKeys(*app,*history,state,*batch,true);
+                return true;
+            }
+        } catch(...) { return true; }
+        return false;
+    }
     try {
         auto found=states.find(app);
         State* state=found==states.end()?nullptr:&found->second;
