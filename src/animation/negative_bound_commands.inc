@@ -118,7 +118,7 @@ bool MirrorNegativeBoneKey(std::string_view sourceName,Key& key) {
     const auto& srcBone=rec->boneTable[key.target];
     if(srcBone.type==mdl::BoneType::FixedAxis ||
        (srcBone.type==mdl::BoneType::UnderIk && (srcBone.flags & mdl::kBoneFlagFixedAxis)))return false;
-    int mirroredTarget=key.target;
+    int mirroredTarget=-1;
     for(const auto& markers:{std::pair<const char*,const char*>{"\x8d\xb6","\x89\x45"},
                              {"\x89\x45","\x8d\xb6"}}) {
         const auto hit=sourceName.find(markers.first);
@@ -135,6 +135,17 @@ bool MirrorNegativeBoneKey(std::string_view sourceName,Key& key) {
             }
         }
         if(found>=0){mirroredTarget=found;break;}
+    }
+    if(mirroredTarget<0) {
+        for(unsigned b=0;b<rec->boneCount;++b) {
+            const auto len=strnlen_s(rec->boneTable[b].name,sizeof(rec->boneTable[b].name));
+            if(len==sizeof(rec->boneTable[b].name))return false;
+            if(std::string_view(rec->boneTable[b].name,len)==sourceName) {
+                if(mirroredTarget>=0)return false;
+                mirroredTarget=int(b);
+            }
+        }
+        if(mirroredTarget<0)mirroredTarget=key.target;
     }
     const auto& dstBone=rec->boneTable[mirroredTarget];
     if(dstBone.type==mdl::BoneType::FixedAxis ||

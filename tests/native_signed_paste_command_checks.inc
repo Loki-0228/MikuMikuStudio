@@ -417,6 +417,63 @@ void CrossZeroModelMirrorLeftRightCommitUndoRedo(HistoryMode mode) {
         "redo restores both L/R mirrored negative and frame-0 keys");
 }
 
+void CrossZeroModelMirrorFixedAxisRefused(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Model);
+    nf::Reset(f.app.get());
+    f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
+    f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
+    f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    f.model.m->boneTable[0].slotIndex=-1;
+    f.model.m->boneTable[0].type=mdl::BoneType::FixedAxis;
+    f.model.m->boneKeys[0].position[0]=1.0f;
+    f.model.m->boneTable[0].trans[0]=4.5f;
+    Check(nf::RegisterBone(f.model.raw(),0,-70),"register fixed-axis bone at -70");
+    f.model.m->boneTable[0].trans[0]=8.25f;
+    Check(nf::RegisterBone(f.model.raw(),0,-40),"register fixed-axis bone at -40");
+    f.SelectSources(false,true);
+    const auto receipt=batch::Copy(f,Mode::Model,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "fixed-axis mirror receipt is negative-only");
+    const auto beforeUndo=f.history.UndoCount();
+    const auto beforeCount=nf::Count(f.app.get());
+    f.app->CurrentFrame()=-30;
+    CmdControl400(f.app.get(),nullptr,422,0);
+    Check(f.history.UndoCount()==beforeUndo && nf::Count(f.app.get())==beforeCount &&
+        std::abs(f.model.m->boneKeys[0].position[0]-1.0f)<1e-4f,
+        "422 mirror cross-zero atomically refuses FixedAxis bone");
+}
+
+void CrossZeroModelMirrorDuplicateNameRefused(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Model);
+    nf::Reset(f.app.get());
+    f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
+    f.model.m->boneKeys[1].frame=0;f.model.m->boneKeys[1].previous=0;f.model.m->boneKeys[1].next=0;
+    f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
+    f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    std::strcpy(f.model.m->boneTable[0].name,"dup_bone");
+    std::strcpy(f.model.m->boneTable[1].name,"dup_bone");
+    f.model.m->boneTable[0].slotIndex=-1;
+    f.model.m->boneTable[1].slotIndex=-1;
+    f.model.m->boneKeys[0].position[0]=1.0f;
+    f.model.m->boneTable[0].trans[0]=4.5f;
+    Check(nf::RegisterBone(f.model.raw(),0,-70),"register duplicate-name bone at -70");
+    f.model.m->boneTable[0].trans[0]=8.25f;
+    Check(nf::RegisterBone(f.model.raw(),0,-40),"register duplicate-name bone at -40");
+    f.SelectSources(false,true);
+    const auto receipt=batch::Copy(f,Mode::Model,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "duplicate-name mirror receipt is negative-only");
+    const auto beforeUndo=f.history.UndoCount();
+    const auto beforeCount=nf::Count(f.app.get());
+    f.app->CurrentFrame()=-30;
+    CmdControl400(f.app.get(),nullptr,422,0);
+    Check(f.history.UndoCount()==beforeUndo && nf::Count(f.app.get())==beforeCount &&
+        std::abs(f.model.m->boneKeys[0].position[0]-1.0f)<1e-4f,
+        "422 mirror cross-zero atomically refuses ambiguous duplicate bone name");
+}
+
 void CrossZeroGlobalBudgetRefused(HistoryMode mode) {
     batch::BatchFixture f(mode);
     f.SelectMode(Mode::Global);
@@ -455,6 +512,8 @@ void NativeSignedPasteCommandChecks() {
         CrossZeroModelDisplayCommitUndoRedo(mode);
         CrossZeroModelMirrorCommitUndoRedo(mode);
         CrossZeroModelMirrorLeftRightCommitUndoRedo(mode);
+        CrossZeroModelMirrorFixedAxisRefused(mode);
+        CrossZeroModelMirrorDuplicateNameRefused(mode);
         MixedDestinationRefused(mode,Mode::Global);
         MixedDestinationRefused(mode,Mode::Model);
     }
