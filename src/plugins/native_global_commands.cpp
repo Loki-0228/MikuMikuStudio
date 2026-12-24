@@ -700,6 +700,19 @@ MmsResult ApplyProjectDisplayFlag(MMDApp& app,unsigned field,bool enabled,bool& 
     });
 }
 }
+MmsResult PlanProjectDisplayFlag(MMDApp& app,unsigned field,bool enabled,std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();return Boundary([&]() -> MmsResult {
+        auto* bound=BoundNativePoseHistory(&app);
+        auto* history=bound ? bound : NativeHistory(&app);
+        if(!history || !Ready(app) || !mdl::KeyPoolIdentity(app.CameraKeys()))return MMS_E_NOT_READY;
+        if(field>=4)return MMS_E_ARGUMENT;
+        if(const auto result=history->CheckNativeEdit())return result;
+        const auto current=ProjectDisplayField(app,field);
+        if(field==3 ? ((current!=0)==enabled) : current==(enabled?1:0))return MMS_OK;
+        out=std::make_shared<ProjectDisplayChange>(app,field,enabled);
+        return MMS_OK;
+    });
+}
 MmsResult ApplyBoundGridDisplay(MMDApp& app,bool enabled,bool& changed) noexcept {
     return ApplyProjectDisplayFlag(app,0,enabled,changed);
 }

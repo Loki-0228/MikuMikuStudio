@@ -36,6 +36,9 @@ bool TryResetBoundCameraField(MMDApp*, unsigned field, bool activateCameraTrack 
 MmsResult ApplyBoundCameraField(MMDApp&, unsigned field, float value, bool& changed,
     bool activateCameraTrack = true) noexcept;
 // Project coordinate-axis/grid visibility; all menu/main/floating entries share it.
+// Fields: 0=groundGridEnabled, 1=groundShadowEnabled,
+//         2=projectedShadowBlendEnabled, 3=blackBackgroundEnabled.
+MmsResult PlanProjectDisplayFlag(MMDApp&, unsigned field, bool enabled, std::shared_ptr<HistoryChange>& out) noexcept;
 MmsResult ApplyBoundGridDisplay(MMDApp&, bool enabled, bool& changed) noexcept;
 bool TryToggleBoundGridDisplay(MMDApp*) noexcept;
 // Projected shadow flags: visibility 0, alpha blending 1. Independent deltas.

@@ -7,6 +7,7 @@
 #include MMS_MMD_REFERENCE_HEADER
 #include "legacy_scene_history.hpp"
 #include "legacy_nav_writeback.hpp"
+#include "native_global_commands.hpp"
 #include "native_physics_mode.hpp"
 #include "legacy_pose_projection.hpp"
 #include "local_pose_host.hpp"
@@ -3104,6 +3105,86 @@ void NavWritebackChecks() {
                   "floorVisible writeback rejects mixed edit");
         }
         f.app->state.floorVisible = origFloor;
+    }
+
+    // Batch-2 authored display flags (show_axis/ground_shadow/transparency/black_background) via PlanProjectDisplayFlag.
+    {
+        const unsigned char origGrid = f.app->state.groundGridEnabled;
+        const unsigned char origShadow = f.app->state.groundShadowEnabled;
+        const unsigned char origTrans = f.app->state.projectedShadowBlendEnabled;
+        const unsigned char origBlack = f.app->state.blackBackgroundEnabled;
+        f.app->state.groundGridEnabled = 0;
+        f.app->state.groundShadowEnabled = 0;
+        f.app->state.projectedShadowBlendEnabled = 0;
+        f.app->state.blackBackgroundEnabled = 0;
+        const std::size_t flagOffsets[4] = {
+            offsetof(MMDAppState, groundGridEnabled),
+            offsetof(MMDAppState, groundShadowEnabled),
+            offsetof(MMDAppState, projectedShadowBlendEnabled),
+            offsetof(MMDAppState, blackBackgroundEnabled),
+        };
+        for (unsigned k = 0; k < 4u; ++k) {
+            f.Refresh();
+            unsigned df = 99; bool en = false;
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[flagOffsets[k]] = 1;
+            f.Capture();
+            Check(DecodeLegacyDisplayFlagWriteback(*f.edits, df, en) == MMS_OK && df == k && en,
+                  "display flag writeback decodes single valid flag");
+        }
+        f.Refresh();
+        {
+            unsigned df = 99; bool en = false;
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, blackBackgroundEnabled)] = 2;
+            f.Capture();
+            Check(DecodeLegacyDisplayFlagWriteback(*f.edits, df, en) == MMS_E_ARGUMENT,
+                  "display flag writeback rejects value > 1");
+        }
+        f.Refresh();
+        {
+            unsigned df = 99; bool en = false;
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, groundGridEnabled)] = 1;
+            rawRoot[offsetof(MMDAppState, groundShadowEnabled)] = 1;
+            f.Capture();
+            Check(DecodeLegacyDisplayFlagWriteback(*f.edits, df, en) == MMS_E_UNSUPPORTED,
+                  "display flag writeback rejects multi-flag edit");
+        }
+        f.Refresh();
+        {
+            unsigned df = 99; bool en = false;
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, groundGridEnabled)] = 1;
+            rawRoot[offsetof(MMDAppState, slotIdx)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacyDisplayFlagWriteback(*f.edits, df, en) == MMS_E_UNSUPPORTED,
+                  "display flag writeback rejects mixed edit");
+        }
+        // Verify SharedHistory commit/undo/redo path via PlanProjectDisplayFlag (black_background = field 3).
+        std::shared_ptr<HistoryChange> dfChange;
+        const auto dfUndoBefore = f.history.UndoCount();
+        Check(PlanProjectDisplayFlag(*f.app, 3, true, dfChange) == MMS_OK && dfChange != nullptr,
+              "PlanProjectDisplayFlag produces a history change for black_background");
+        std::unique_ptr<SharedHistory::NativeTransaction> dfTx;
+        Check(f.history.PrepareNative(kBlackBackgroundHistoryLabel, dfChange, dfTx,
+                  SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+              f.history.CommitNative(std::move(dfTx)) == MMS_OK &&
+              f.app->state.blackBackgroundEnabled == 1 &&
+              f.history.UndoCount() == dfUndoBefore + 1,
+              "black_background commits through SharedHistory");
+        Check(f.history.History(false) == MMS_OK &&
+              f.app->state.blackBackgroundEnabled == 0 &&
+              f.history.UndoCount() == dfUndoBefore && f.history.RedoCount() == 1,
+              "black_background undo restores previous value");
+        Check(f.history.History(true) == MMS_OK &&
+              f.app->state.blackBackgroundEnabled == 1 &&
+              f.history.UndoCount() == dfUndoBefore + 1 && !f.history.RedoCount(),
+              "black_background redo reapplies new value");
+        f.app->state.groundGridEnabled = origGrid;
+        f.app->state.groundShadowEnabled = origShadow;
+        f.app->state.projectedShadowBlendEnabled = origTrans;
+        f.app->state.blackBackgroundEnabled = origBlack;
     }
 
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";

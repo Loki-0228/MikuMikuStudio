@@ -20,6 +20,7 @@
 #include "legacy_display_key_projection.hpp"
 #include "legacy_nav_writeback.hpp"
 #include "native_floor_history.hpp"
+#include "native_global_commands.hpp"
 #include "native_physics_mode.hpp"
 #include <optional>
 
@@ -679,6 +680,38 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
                 std::unique_ptr<SharedHistory::NativeTransaction> transaction;
                 if (auto r = s.history->PrepareNative({"Legacy floor collision", HistoryKind::Scene},
                         guarded, transaction, s.intent)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!s.InitialCurrent() || !s.view->IsCurrent(*edits)) return MMS_E_STALE;
+                if (auto r = s.history->CommitNative(std::move(transaction))) return r;
+                outcome.committed = true;
+                outcome.effects = s.history->LastPublicationEffects();
+                outcome.physicsReset = s.history->LastPublicationRequiresPhysicsReset();
+                s.view->DiscardChanges();
+                s.retryRefresh = true;
+                return s.Refresh();
+            }
+        }
+        {
+            unsigned displayField = 0;
+            bool displayEnabled = false;
+            const MmsResult dfDecode = DecodeLegacyDisplayFlagWriteback(*edits, displayField, displayEnabled);
+            if (dfDecode != MMS_E_UNSUPPORTED) {
+                if (dfDecode != MMS_OK) return dfDecode;
+                if (!s.history) return MMS_E_NOT_READY;
+                std::shared_ptr<HistoryChange> change;
+                if (auto r = PlanProjectDisplayFlag(s.app, displayField, displayEnabled, change)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!change) {
+                    s.view->DiscardChanges();
+                    s.retryRefresh = true;
+                    return s.Refresh();
+                }
+                const NativeHistoryAction labels[] = {
+                    kGridDisplayHistoryLabel, kProjectedShadowHistoryLabel,
+                    kTransparentShadowHistoryLabel, kBlackBackgroundHistoryLabel};
+                auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
+                std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+                if (auto r = s.history->PrepareNative(labels[displayField], guarded, transaction, s.intent)) return r;
                 if (s.retiring) return MMS_E_NOT_READY;
                 if (!s.InitialCurrent() || !s.view->IsCurrent(*edits)) return MMS_E_STALE;
                 if (auto r = s.history->CommitNative(std::move(transaction))) return r;

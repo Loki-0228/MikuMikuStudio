@@ -281,4 +281,66 @@ inline MmsResult DecodeLegacyFloorWriteback(const LegacySceneMemoryEdits& edits,
     return MMS_OK;
 }
 
+// Decodes root-block edits strictly targeting a single global display flag:
+//   0: show_axis                  -> MMDAppState::groundGridEnabled
+//   1: ground_shadow_enabled      -> MMDAppState::groundShadowEnabled
+//   2: ground_shadow_transparency -> MMDAppState::projectedShadowBlendEnabled
+//   3: black_background           -> MMDAppState::blackBackgroundEnabled
+// Callers MUST route the decoded flag through PlanProjectDisplayFlag / SharedHistory.
+inline MmsResult DecodeLegacyDisplayFlagWriteback(const LegacySceneMemoryEdits& edits,
+                                                  unsigned& outField, bool& outEnabled) noexcept {
+    outField = 0;
+    outEnabled = false;
+    if (!edits.Meshes().empty() || edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_E_UNSUPPORTED;
+
+    const std::size_t offsets[4] = {
+        offsetof(MMDAppState, groundGridEnabled),
+        offsetof(MMDAppState, groundShadowEnabled),
+        offsetof(MMDAppState, projectedShadowBlendEnabled),
+        offsetof(MMDAppState, blackBackgroundEnabled),
+    };
+    const std::size_t sizes[4] = {
+        sizeof(MMDAppState::groundGridEnabled),
+        sizeof(MMDAppState::groundShadowEnabled),
+        sizeof(MMDAppState::projectedShadowBlendEnabled),
+        sizeof(MMDAppState::blackBackgroundEnabled),
+    };
+    bool matched[4]{};
+    unsigned matchCount = 0;
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            bool hit = false;
+            for (unsigned f = 0; f < 4u; ++f) {
+                if (legacy_nav_detail::SpanInside(i, offsets[f], sizes[f])) {
+                    if (!matched[f]) {
+                        matched[f] = true;
+                        ++matchCount;
+                    }
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) return MMS_E_UNSUPPORTED;
+        }
+    }
+    if (matchCount != 1u) return MMS_E_UNSUPPORTED;
+    unsigned field = 0;
+    for (unsigned f = 0; f < 4u; ++f) {
+        if (matched[f]) { field = f; break; }
+    }
+    const std::uint8_t value = legacy_nav_detail::ReadField<std::uint8_t>(block.after, offsets[field]);
+    if (value > 1u) return MMS_E_ARGUMENT;
+    outField = field;
+    outEnabled = (value != 0u);
+    return MMS_OK;
+}
+
 }  // namespace mikumikustudio::plugins
