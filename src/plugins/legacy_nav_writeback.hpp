@@ -24,6 +24,7 @@ inline constexpr std::uint32_t kLegacyNavMaxObjectSlot =
 // - select_bone_type -> MMDAppState::editMode (4-byte int32_t, MMS_EDIT_MODE_* except TOOL_DRAG)
 // - select_object      -> MMDAppState::selectedObjectSlot (1-byte unsigned char, 0..kLegacyNavMaxObjectSlot-1)
 // - object_list_scroll -> MMDAppState::displayObjectListScrollPosition (4-byte int32_t, 0..max(0, count-1))
+// - camera/light/selfshadow/gravity_row_enabled -> MMDAppState::globalTrackSelected[0..3] (4 x 1-byte bool 0/1)
 // - now_frame          -> MMDAppState::currentFrame (4-byte int32_t)
 // - view_left_frame  -> MMDAppState::timelineStartFrame (4-byte int32_t)
 // Intentionally bypasses SharedHistory so read-only navigation never pollutes undo/redo.
@@ -38,6 +39,8 @@ struct LegacyNavWriteback {
     std::uint8_t selectObject = 0;
     bool hasObjectListScroll = false;
     std::int32_t objectListScroll = 0;
+    bool hasGlobalTrackSelected[4]{};
+    std::uint8_t globalTrackSelected[4]{};
     bool hasCurrentFrame = false;
     std::int32_t currentFrame = 0;
     bool hasViewLeftFrame = false;
@@ -45,7 +48,9 @@ struct LegacyNavWriteback {
 
     bool Any() const noexcept {
         return hasCameraMode || hasSelectModel || hasEditMode || hasSelectObject ||
-               hasObjectListScroll || hasCurrentFrame || hasViewLeftFrame;
+               hasObjectListScroll || hasGlobalTrackSelected[0] || hasGlobalTrackSelected[1] ||
+               hasGlobalTrackSelected[2] || hasGlobalTrackSelected[3] ||
+               hasCurrentFrame || hasViewLeftFrame;
     }
 };
 
@@ -65,7 +70,7 @@ inline T ReadField(const std::vector<unsigned char>& bytes, std::size_t off) noe
 }  // namespace legacy_nav_detail
 
 // Decodes root-block edits if and only if EVERY changed byte falls strictly
-// within the 7 supported navigation fields. Returns MMS_E_UNSUPPORTED for mixed
+// within the 11 supported navigation fields. Returns MMS_E_UNSUPPORTED for mixed
 // edits or other root fields so callers fall through to existing planners.
 inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
                                           LegacyNavWriteback& out) noexcept {
@@ -83,6 +88,7 @@ inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
     const std::size_t offEditMode = offsetof(MMDAppState, editMode);
     const std::size_t offObject = offsetof(MMDAppState, selectedObjectSlot);
     const std::size_t offObjectScroll = offsetof(MMDAppState, displayObjectListScrollPosition);
+    const std::size_t offGlobalTracks = offsetof(MMDAppState, globalTrackSelected);
     const std::size_t offFrame = offsetof(MMDAppState, currentFrame);
     const std::size_t offLeft = offsetof(MMDAppState, timelineStartFrame);
 
@@ -101,6 +107,8 @@ inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
                 out.hasSelectObject = true;
             } else if (legacy_nav_detail::SpanInside(i, offObjectScroll, sizeof(MMDAppState::displayObjectListScrollPosition))) {
                 out.hasObjectListScroll = true;
+            } else if (legacy_nav_detail::SpanInside(i, offGlobalTracks, sizeof(MMDAppState::globalTrackSelected))) {
+                out.hasGlobalTrackSelected[i - offGlobalTracks] = true;
             } else if (legacy_nav_detail::SpanInside(i, offFrame, sizeof(MMDAppState::currentFrame))) {
                 out.hasCurrentFrame = true;
             } else if (legacy_nav_detail::SpanInside(i, offLeft, sizeof(MMDAppState::timelineStartFrame))) {
@@ -144,6 +152,14 @@ inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
     if (out.hasObjectListScroll) {
         out.objectListScroll = legacy_nav_detail::ReadField<std::int32_t>(block.after, offObjectScroll);
         if (out.objectListScroll < 0) {
+            out = {};
+            return MMS_E_ARGUMENT;
+        }
+    }
+    for (std::size_t k = 0; k < 4u; ++k) {
+        if (!out.hasGlobalTrackSelected[k]) continue;
+        out.globalTrackSelected[k] = legacy_nav_detail::ReadField<std::uint8_t>(block.after, offGlobalTracks + k);
+        if (out.globalTrackSelected[k] > 1u) {
             out = {};
             return MMS_E_ARGUMENT;
         }
@@ -192,6 +208,8 @@ inline MmsResult ApplyLegacyNavWriteback(MMDApp& app, const LegacyNavWriteback& 
     if (nav.hasEditMode) app.state.editMode = nav.editMode;
     if (nav.hasSelectObject) app.state.selectedObjectSlot = nav.selectObject;
     if (nav.hasObjectListScroll) app.state.displayObjectListScrollPosition = nav.objectListScroll;
+    for (std::size_t k = 0; k < 4u; ++k)
+        if (nav.hasGlobalTrackSelected[k]) app.state.globalTrackSelected[k] = nav.globalTrackSelected[k];
     if (nav.hasCurrentFrame) app.state.currentFrame = nav.currentFrame;
     if (nav.hasViewLeftFrame) app.state.timelineStartFrame = nav.viewLeftFrame;
     app.MessageSeen() = 1;

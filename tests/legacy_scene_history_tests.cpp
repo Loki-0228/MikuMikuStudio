@@ -2974,6 +2974,37 @@ void NavWritebackChecks() {
     Check(ApplyLegacyNavWriteback(*f.app, outOfRangeScroll) == MMS_E_ARGUMENT &&
           f.app->state.displayObjectListScrollPosition == 3,
           "reject object_list_scroll >= match count");
+
+    // camera/light/selfshadow/gravity_row_enabled (globalTrackSelected[0..3]): 4 x 1-byte booleans (0/1).
+    for (std::size_t k = 0; k < 4u; ++k) f.app->state.globalTrackSelected[k] = 0;
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        rawRoot[offsetof(MMDAppState, globalTrackSelected) + 0] = 1;
+        rawRoot[offsetof(MMDAppState, globalTrackSelected) + 2] = 1;
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_OK &&
+              nav.hasGlobalTrackSelected[0] && nav.globalTrackSelected[0] == 1u &&
+              !nav.hasGlobalTrackSelected[1] &&
+              nav.hasGlobalTrackSelected[2] && nav.globalTrackSelected[2] == 1u &&
+              !nav.hasGlobalTrackSelected[3],
+              "nav writeback decodes valid globalTrackSelected bytes");
+    }
+    Check(ApplyLegacyNavWriteback(*f.app, nav) == MMS_OK &&
+          f.app->state.globalTrackSelected[0] == 1u &&
+          f.app->state.globalTrackSelected[1] == 0u &&
+          f.app->state.globalTrackSelected[2] == 1u &&
+          f.app->state.globalTrackSelected[3] == 0u &&
+          f.history.UndoCount() == undoBefore && f.history.RedoCount() == redoBefore,
+          "nav writeback applies globalTrackSelected without polluting SharedHistory");
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        rawRoot[offsetof(MMDAppState, globalTrackSelected) + 3] = 2;
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_ARGUMENT,
+              "reject globalTrackSelected byte > 1");
+    }
     f.app->state.playbackActive = 0;
 
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
