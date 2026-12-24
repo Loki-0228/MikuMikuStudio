@@ -217,4 +217,36 @@ inline MmsResult ApplyLegacyNavWriteback(MMDApp& app, const LegacyNavWriteback& 
     return MMS_OK;
 }
 
+// Decodes root-block edits strictly targeting MMDMainData::physics_mode
+// (MMDAppState::playbackPhysicsMode, 4-byte int32_t in 0..3). Authored project
+// state: callers MUST route the decoded mode through PlanPhysicsMode / SharedHistory.
+inline MmsResult DecodeLegacyPhysicsModeWriteback(const LegacySceneMemoryEdits& edits,
+                                                  std::int32_t& outMode) noexcept {
+    outMode = 0;
+    if (!edits.Meshes().empty() || edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_E_UNSUPPORTED;
+
+    const std::size_t offPhysics = offsetof(MMDAppState, playbackPhysicsMode);
+    bool touched = false;
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            if (!legacy_nav_detail::SpanInside(i, offPhysics, sizeof(MMDAppState::playbackPhysicsMode)))
+                return MMS_E_UNSUPPORTED;
+            touched = true;
+        }
+    }
+    if (!touched) return MMS_E_UNSUPPORTED;
+    const std::int32_t mode = legacy_nav_detail::ReadField<std::int32_t>(block.after, offPhysics);
+    if (mode < 0 || mode > 3) return MMS_E_ARGUMENT;
+    outMode = mode;
+    return MMS_OK;
+}
+
 }  // namespace mikumikustudio::plugins

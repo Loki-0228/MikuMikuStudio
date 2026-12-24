@@ -19,6 +19,7 @@
 #include "legacy_bone_key_projection.hpp"
 #include "legacy_display_key_projection.hpp"
 #include "legacy_nav_writeback.hpp"
+#include "native_physics_mode.hpp"
 #include <optional>
 
 namespace mikumikustudio::plugins {
@@ -629,6 +630,37 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
                 return s.Refresh();
             }
         }
+#if !MMD_ORIGINAL_PROFILE
+        {
+            std::int32_t physicsMode = 0;
+            const MmsResult pmDecode = DecodeLegacyPhysicsModeWriteback(*edits, physicsMode);
+            if (pmDecode != MMS_E_UNSUPPORTED) {
+                if (pmDecode != MMS_OK) return pmDecode;
+                if (!s.history) return MMS_E_NOT_READY;
+                std::shared_ptr<HistoryChange> change;
+                if (auto r = PlanPhysicsMode(s.app, physicsMode, change)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!change) {
+                    s.view->DiscardChanges();
+                    s.retryRefresh = true;
+                    return s.Refresh();
+                }
+                auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
+                std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+                if (auto r = s.history->PrepareNative({"Legacy physics mode", HistoryKind::Scene},
+                        guarded, transaction, s.intent)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!s.InitialCurrent() || !s.view->IsCurrent(*edits)) return MMS_E_STALE;
+                if (auto r = s.history->CommitNative(std::move(transaction))) return r;
+                outcome.committed = true;
+                outcome.effects = s.history->LastPublicationEffects();
+                outcome.physicsReset = s.history->LastPublicationRequiresPhysicsReset();
+                s.view->DiscardChanges();
+                s.retryRefresh = true;
+                return s.Refresh();
+            }
+        }
+#endif
         const bool accessoryBlock = std::any_of(edits->Blocks().begin(), edits->Blocks().end(), [](const auto& block) {
             return block.storageType && *block.storageType == typeid(mdl::AccessoryRecord);
         });

@@ -7,6 +7,7 @@
 #include MMS_MMD_REFERENCE_HEADER
 #include "legacy_scene_history.hpp"
 #include "legacy_nav_writeback.hpp"
+#include "native_physics_mode.hpp"
 #include "legacy_pose_projection.hpp"
 #include "local_pose_host.hpp"
 #include "legacy_bone_key_projection.hpp"
@@ -3006,6 +3007,71 @@ void NavWritebackChecks() {
               "reject globalTrackSelected byte > 1");
     }
     f.app->state.playbackActive = 0;
+
+    // Batch-2 authored field: physics_mode (playbackPhysicsMode, 4-byte int32_t in 0..3) via SharedHistory.
+    {
+        const std::int32_t origMode = f.app->state.playbackPhysicsMode;
+        f.app->state.playbackPhysicsMode = 0;
+        f.Refresh();
+        std::int32_t decodedMode = -1;
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const std::int32_t target = 2;
+            std::memcpy(rawRoot + offsetof(MMDAppState, playbackPhysicsMode), &target, sizeof(target));
+            f.Capture();
+            Check(DecodeLegacyPhysicsModeWriteback(*f.edits, decodedMode) == MMS_OK && decodedMode == 2,
+                  "physics_mode writeback decodes valid mode 2");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const std::int32_t bad = 4;
+            std::memcpy(rawRoot + offsetof(MMDAppState, playbackPhysicsMode), &bad, sizeof(bad));
+            f.Capture();
+            Check(DecodeLegacyPhysicsModeWriteback(*f.edits, decodedMode) == MMS_E_ARGUMENT,
+                  "physics_mode writeback rejects mode > 3");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const std::int32_t neg = -1;
+            std::memcpy(rawRoot + offsetof(MMDAppState, playbackPhysicsMode), &neg, sizeof(neg));
+            f.Capture();
+            Check(DecodeLegacyPhysicsModeWriteback(*f.edits, decodedMode) == MMS_E_ARGUMENT,
+                  "physics_mode writeback rejects mode < 0");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const std::int32_t target = 1;
+            std::memcpy(rawRoot + offsetof(MMDAppState, playbackPhysicsMode), &target, sizeof(target));
+            rawRoot[offsetof(MMDAppState, slotIdx)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacyPhysicsModeWriteback(*f.edits, decodedMode) == MMS_E_UNSUPPORTED,
+                  "physics_mode writeback rejects mixed edit");
+        }
+        // Verify SharedHistory commit/undo/redo path via PlanPhysicsMode.
+        std::shared_ptr<HistoryChange> pmChange;
+        const auto pmUndoBefore = f.history.UndoCount();
+        Check(PlanPhysicsMode(*f.app, 1, pmChange) == MMS_OK && pmChange != nullptr,
+              "PlanPhysicsMode produces a history change");
+        std::unique_ptr<SharedHistory::NativeTransaction> pmTx;
+        Check(f.history.PrepareNative({"Legacy physics mode", HistoryKind::Scene},
+                  pmChange, pmTx, SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+              f.history.CommitNative(std::move(pmTx)) == MMS_OK &&
+              f.app->state.playbackPhysicsMode == 1 &&
+              f.history.UndoCount() == pmUndoBefore + 1,
+              "physics_mode commits through SharedHistory");
+        Check(f.history.History(false) == MMS_OK &&
+              f.app->state.playbackPhysicsMode == 0 &&
+              f.history.UndoCount() == pmUndoBefore && f.history.RedoCount() == 1,
+              "physics_mode undo restores previous mode");
+        Check(f.history.History(true) == MMS_OK &&
+              f.app->state.playbackPhysicsMode == 1 &&
+              f.history.UndoCount() == pmUndoBefore + 1 && !f.history.RedoCount(),
+              "physics_mode redo reapplies new mode");
+        f.app->state.playbackPhysicsMode = origMode;
+    }
 
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
 }
