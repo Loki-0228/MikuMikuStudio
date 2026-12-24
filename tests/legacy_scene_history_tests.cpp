@@ -2941,6 +2941,39 @@ void NavWritebackChecks() {
     Check(ApplyLegacyNavWriteback(*f.app, emptyObj) == MMS_E_ARGUMENT &&
           f.app->state.selectedObjectSlot == 2u,
           "reject empty object slot");
+
+    // object_list_scroll (displayObjectListScrollPosition): 4-byte int32_t clamped to [0, max(0, count-1)].
+    f.app->state.displayObjectListMatchCount = 5;
+    f.app->state.displayObjectListScrollPosition = 0;
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        const std::int32_t scroll = 3;
+        std::memcpy(rawRoot + offsetof(MMDAppState, displayObjectListScrollPosition), &scroll, sizeof(scroll));
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_OK &&
+              nav.hasObjectListScroll && nav.objectListScroll == 3,
+              "nav writeback decodes valid object_list_scroll");
+    }
+    Check(ApplyLegacyNavWriteback(*f.app, nav) == MMS_OK &&
+          f.app->state.displayObjectListScrollPosition == 3 &&
+          f.history.UndoCount() == undoBefore && f.history.RedoCount() == redoBefore,
+          "nav writeback applies object_list_scroll without polluting SharedHistory");
+    f.Refresh();
+    {
+        auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+        const std::int32_t negScroll = -1;
+        std::memcpy(rawRoot + offsetof(MMDAppState, displayObjectListScrollPosition), &negScroll, sizeof(negScroll));
+        f.Capture();
+        Check(DecodeLegacyNavWriteback(*f.edits, nav) == MMS_E_ARGUMENT,
+              "reject negative object_list_scroll");
+    }
+    LegacyNavWriteback outOfRangeScroll{};
+    outOfRangeScroll.hasObjectListScroll = true;
+    outOfRangeScroll.objectListScroll = 5;
+    Check(ApplyLegacyNavWriteback(*f.app, outOfRangeScroll) == MMS_E_ARGUMENT &&
+          f.app->state.displayObjectListScrollPosition == 3,
+          "reject object_list_scroll >= match count");
     f.app->state.playbackActive = 0;
 
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";

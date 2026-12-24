@@ -22,8 +22,9 @@ inline constexpr std::uint32_t kLegacyNavMaxObjectSlot =
 // - camera_mode      -> MMDAppState::optflag[0] (1-byte unsigned char, 0 or 1)
 // - select_model     -> MMDAppState::slotIdx (1-byte unsigned char, 0..kLegacyNavMaxModelSlot-1)
 // - select_bone_type -> MMDAppState::editMode (4-byte int32_t, MMS_EDIT_MODE_* except TOOL_DRAG)
-// - select_object    -> MMDAppState::selectedObjectSlot (1-byte unsigned char, 0..kLegacyNavMaxObjectSlot-1)
-// - now_frame        -> MMDAppState::currentFrame (4-byte int32_t)
+// - select_object      -> MMDAppState::selectedObjectSlot (1-byte unsigned char, 0..kLegacyNavMaxObjectSlot-1)
+// - object_list_scroll -> MMDAppState::displayObjectListScrollPosition (4-byte int32_t, 0..max(0, count-1))
+// - now_frame          -> MMDAppState::currentFrame (4-byte int32_t)
 // - view_left_frame  -> MMDAppState::timelineStartFrame (4-byte int32_t)
 // Intentionally bypasses SharedHistory so read-only navigation never pollutes undo/redo.
 struct LegacyNavWriteback {
@@ -35,6 +36,8 @@ struct LegacyNavWriteback {
     std::int32_t editMode = 0;
     bool hasSelectObject = false;
     std::uint8_t selectObject = 0;
+    bool hasObjectListScroll = false;
+    std::int32_t objectListScroll = 0;
     bool hasCurrentFrame = false;
     std::int32_t currentFrame = 0;
     bool hasViewLeftFrame = false;
@@ -42,7 +45,7 @@ struct LegacyNavWriteback {
 
     bool Any() const noexcept {
         return hasCameraMode || hasSelectModel || hasEditMode || hasSelectObject ||
-               hasCurrentFrame || hasViewLeftFrame;
+               hasObjectListScroll || hasCurrentFrame || hasViewLeftFrame;
     }
 };
 
@@ -62,7 +65,7 @@ inline T ReadField(const std::vector<unsigned char>& bytes, std::size_t off) noe
 }  // namespace legacy_nav_detail
 
 // Decodes root-block edits if and only if EVERY changed byte falls strictly
-// within the 6 supported navigation fields. Returns MMS_E_UNSUPPORTED for mixed
+// within the 7 supported navigation fields. Returns MMS_E_UNSUPPORTED for mixed
 // edits or other root fields so callers fall through to existing planners.
 inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
                                           LegacyNavWriteback& out) noexcept {
@@ -79,6 +82,7 @@ inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
     const std::size_t offSlot = offsetof(MMDAppState, slotIdx);
     const std::size_t offEditMode = offsetof(MMDAppState, editMode);
     const std::size_t offObject = offsetof(MMDAppState, selectedObjectSlot);
+    const std::size_t offObjectScroll = offsetof(MMDAppState, displayObjectListScrollPosition);
     const std::size_t offFrame = offsetof(MMDAppState, currentFrame);
     const std::size_t offLeft = offsetof(MMDAppState, timelineStartFrame);
 
@@ -95,6 +99,8 @@ inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
                 out.hasEditMode = true;
             } else if (legacy_nav_detail::SpanInside(i, offObject, sizeof(MMDAppState::selectedObjectSlot))) {
                 out.hasSelectObject = true;
+            } else if (legacy_nav_detail::SpanInside(i, offObjectScroll, sizeof(MMDAppState::displayObjectListScrollPosition))) {
+                out.hasObjectListScroll = true;
             } else if (legacy_nav_detail::SpanInside(i, offFrame, sizeof(MMDAppState::currentFrame))) {
                 out.hasCurrentFrame = true;
             } else if (legacy_nav_detail::SpanInside(i, offLeft, sizeof(MMDAppState::timelineStartFrame))) {
@@ -135,6 +141,13 @@ inline MmsResult DecodeLegacyNavWriteback(const LegacySceneMemoryEdits& edits,
             return MMS_E_ARGUMENT;
         }
     }
+    if (out.hasObjectListScroll) {
+        out.objectListScroll = legacy_nav_detail::ReadField<std::int32_t>(block.after, offObjectScroll);
+        if (out.objectListScroll < 0) {
+            out = {};
+            return MMS_E_ARGUMENT;
+        }
+    }
     if (out.hasCurrentFrame) {
         out.currentFrame = legacy_nav_detail::ReadField<std::int32_t>(block.after, offFrame);
         if (out.currentFrame < kLegacyNavMinFrame || out.currentFrame > kLegacyNavMaxFrame) {
@@ -163,6 +176,12 @@ inline MmsResult ApplyLegacyNavWriteback(MMDApp& app, const LegacyNavWriteback& 
         return MMS_E_ARGUMENT;
     if (nav.hasSelectObject && !app.state.objectSlots[nav.selectObject])
         return MMS_E_ARGUMENT;
+    if (nav.hasObjectListScroll) {
+        const std::int32_t maxScroll = app.state.displayObjectListMatchCount > 0
+            ? (app.state.displayObjectListMatchCount - 1) : 0;
+        if (nav.objectListScroll < 0 || nav.objectListScroll > maxScroll)
+            return MMS_E_ARGUMENT;
+    }
     const bool effectiveCameraMode = nav.hasCameraMode ? (nav.cameraMode != 0) : (app.state.optflag[0] != 0);
     // Non-NONE edit mode in camera mode is a conflict per ui_timeline.h (MMS_EDIT_MODE_NONE == 2).
     if (nav.hasEditMode && effectiveCameraMode && nav.editMode != 2)
@@ -172,6 +191,7 @@ inline MmsResult ApplyLegacyNavWriteback(MMDApp& app, const LegacyNavWriteback& 
     if (nav.hasSelectModel) app.state.slotIdx = nav.selectModel;
     if (nav.hasEditMode) app.state.editMode = nav.editMode;
     if (nav.hasSelectObject) app.state.selectedObjectSlot = nav.selectObject;
+    if (nav.hasObjectListScroll) app.state.displayObjectListScrollPosition = nav.objectListScroll;
     if (nav.hasCurrentFrame) app.state.currentFrame = nav.currentFrame;
     if (nav.hasViewLeftFrame) app.state.timelineStartFrame = nav.viewLeftFrame;
     app.MessageSeen() = 1;
