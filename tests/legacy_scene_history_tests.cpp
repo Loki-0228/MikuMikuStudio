@@ -3073,6 +3073,39 @@ void NavWritebackChecks() {
         f.app->state.playbackPhysicsMode = origMode;
     }
 
+    // Batch-2 authored field: menu_11d_flag (floorVisible, 1-byte bool 0/1) via PlanFloor / SharedHistory.
+    {
+        const unsigned char origFloor = f.app->state.floorVisible;
+        f.app->state.floorVisible = 0;
+        f.Refresh();
+        bool decodedFloor = false;
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, floorVisible)] = 1;
+            f.Capture();
+            Check(DecodeLegacyFloorWriteback(*f.edits, decodedFloor) == MMS_OK && decodedFloor,
+                  "floorVisible writeback decodes valid 1");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, floorVisible)] = 2;
+            f.Capture();
+            Check(DecodeLegacyFloorWriteback(*f.edits, decodedFloor) == MMS_E_ARGUMENT,
+                  "floorVisible writeback rejects value > 1");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, floorVisible)] = 1;
+            rawRoot[offsetof(MMDAppState, slotIdx)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacyFloorWriteback(*f.edits, decodedFloor) == MMS_E_UNSUPPORTED,
+                  "floorVisible writeback rejects mixed edit");
+        }
+        f.app->state.floorVisible = origFloor;
+    }
+
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
 }
 

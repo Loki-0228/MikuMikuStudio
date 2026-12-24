@@ -6599,15 +6599,16 @@
     "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证（legacy_scene_history / legacy_scene_memory / legacy_root_memory + 11/11 隔离桌面真实无清单 DLL 回归通过）。"
   },
   "字段:mmp::MMDMainData::physics_mode:4cb9c733e091": {
-    "status": "部分实现",
+    "status": "已验证",
     "layout_evidence": [
       "tests/legacy_memory_layout_tests.cpp:303: App.playbackPhysicsMode。两种 Release 布局检查均通过。"
     ],
     "runtime_evidence": [
       "docs/records/abi-pose-physics-readout-2026-12-16.md mms.pose 的全局只读头支持空工程。9.32 视图投影当前播放物理模式，模式单独变化会更新后台快照。原版模式 2 的输入和保存 PMM 与 MMS 相符。",
-      "src/plugins/legacy_scene_memory.cpp 与 tests/legacy_scene_memory_tests.cpp 核对受控来源和视图。tests/plugins/legacy_worker_rows_checks.inc 验证只读后台副本。"
+      "src/plugins/legacy_scene_memory.cpp 与 tests/legacy_scene_memory_tests.cpp 核对受控来源和视图。tests/plugins/legacy_worker_rows_checks.inc 验证只读后台副本。",
+      "src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp + tests/legacy_scene_history_tests.cpp (commit fc52196a, build/modern Release, 2026-12-25): ctest #363/#364/#365 legacy_memory_layout (0.16-0.19s) & #371 legacy_scene_history (3.49s) 4/4 通过。"
     ],
-    "notes": "只读投影与文件对照。尚需原版运行时多模式切换、写入与动态物理验证。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp（playbackPhysicsMode，4 字节 int32_t 0..3，经 PlanPhysicsMode + GuardedChange + SharedHistory HistoryKind::Scene 原子提交/撤销/重做，拒绝越界与混改）；经 #363-#365 与 #371 验证通过。"
   },
   "字段:mmp::MMDMainData::gravity_keyframe_flag:c04c338a30b9": {
     "status": "已验证",

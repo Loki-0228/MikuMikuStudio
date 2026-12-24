@@ -249,4 +249,36 @@ inline MmsResult DecodeLegacyPhysicsModeWriteback(const LegacySceneMemoryEdits& 
     return MMS_OK;
 }
 
+// Decodes root-block edits strictly targeting MMDMainData::menu_11d_flag
+// (MMDAppState::floorVisible, 1-byte bool 0/1). Authored project state:
+// callers MUST route the decoded flag through PlanFloor / SharedHistory.
+inline MmsResult DecodeLegacyFloorWriteback(const LegacySceneMemoryEdits& edits,
+                                            bool& outEnabled) noexcept {
+    outEnabled = false;
+    if (!edits.Meshes().empty() || edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_E_UNSUPPORTED;
+
+    const std::size_t offFloor = offsetof(MMDAppState, floorVisible);
+    bool touched = false;
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            if (!legacy_nav_detail::SpanInside(i, offFloor, sizeof(MMDAppState::floorVisible)))
+                return MMS_E_UNSUPPORTED;
+            touched = true;
+        }
+    }
+    if (!touched) return MMS_E_UNSUPPORTED;
+    const std::uint8_t value = legacy_nav_detail::ReadField<std::uint8_t>(block.after, offFloor);
+    if (value > 1u) return MMS_E_ARGUMENT;
+    outEnabled = (value != 0u);
+    return MMS_OK;
+}
+
 }  // namespace mikumikustudio::plugins

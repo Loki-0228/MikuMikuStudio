@@ -19,6 +19,7 @@
 #include "legacy_bone_key_projection.hpp"
 #include "legacy_display_key_projection.hpp"
 #include "legacy_nav_writeback.hpp"
+#include "native_floor_history.hpp"
 #include "native_physics_mode.hpp"
 #include <optional>
 
@@ -648,6 +649,35 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
                 auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
                 std::unique_ptr<SharedHistory::NativeTransaction> transaction;
                 if (auto r = s.history->PrepareNative({"Legacy physics mode", HistoryKind::Scene},
+                        guarded, transaction, s.intent)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!s.InitialCurrent() || !s.view->IsCurrent(*edits)) return MMS_E_STALE;
+                if (auto r = s.history->CommitNative(std::move(transaction))) return r;
+                outcome.committed = true;
+                outcome.effects = s.history->LastPublicationEffects();
+                outcome.physicsReset = s.history->LastPublicationRequiresPhysicsReset();
+                s.view->DiscardChanges();
+                s.retryRefresh = true;
+                return s.Refresh();
+            }
+        }
+        {
+            bool floorEnabled = false;
+            const MmsResult flDecode = DecodeLegacyFloorWriteback(*edits, floorEnabled);
+            if (flDecode != MMS_E_UNSUPPORTED) {
+                if (flDecode != MMS_OK) return flDecode;
+                if (!s.history) return MMS_E_NOT_READY;
+                std::shared_ptr<HistoryChange> change;
+                if (auto r = PlanFloor(s.app, floorEnabled, change)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!change) {
+                    s.view->DiscardChanges();
+                    s.retryRefresh = true;
+                    return s.Refresh();
+                }
+                auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
+                std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+                if (auto r = s.history->PrepareNative({"Legacy floor collision", HistoryKind::Scene},
                         guarded, transaction, s.intent)) return r;
                 if (s.retiring) return MMS_E_NOT_READY;
                 if (!s.InitialCurrent() || !s.view->IsCurrent(*edits)) return MMS_E_STALE;
