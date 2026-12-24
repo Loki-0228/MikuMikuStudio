@@ -6382,9 +6382,10 @@
     ],
     "runtime_evidence": [
       "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
-      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。"
+      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。",
+      "src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp + tests/legacy_scene_history_tests.cpp (commit 87199bb6, build/modern Release, 2026-12-25): ctest #363-#365 legacy_memory_layout & #371 legacy_scene_history 4/4 通过 (3.73s)。"
     ],
-    "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp（groundGridEnabled，1 字节 bool 0/1，经 PlanProjectDisplayFlag(0) + GuardedChange + SharedHistory 原子提交/撤销/重做，拒绝越界与混改）；经 #363-#365 与 #371 验证通过。"
   },
   "字段:mmp::MMDMainData::show_info:6c06832c3747": {
     "status": "已验证",
@@ -7049,9 +7050,10 @@
     "runtime_evidence": [
       "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
       "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。ground_shadow_enabled 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 1、0、1。",
-      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。"
+      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。",
+      "src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp + tests/legacy_scene_history_tests.cpp (commit 87199bb6, build/modern Release, 2026-12-25): ctest #363-#365 legacy_memory_layout & #371 legacy_scene_history 4/4 通过 (3.73s)。"
     ],
-    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp（groundShadowEnabled，1 字节 bool 0/1，经 PlanProjectDisplayFlag(1) + GuardedChange + SharedHistory 原子提交/撤销/重做，拒绝越界与混改）；经 #363-#365 与 #371 验证通过。"
   },
   "字段:mmp::MMDMainData::character_transparency:990a8ccc295d": {
     "status": "已验证",
@@ -7097,9 +7099,10 @@
     "runtime_evidence": [
       "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
       "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。ground_shadow_transparency 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 1、0、1。",
-      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。"
+      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。",
+      "src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp + tests/legacy_scene_history_tests.cpp (commit 87199bb6, build/modern Release, 2026-12-25): ctest #363-#365 legacy_memory_layout & #371 legacy_scene_history 4/4 通过 (3.73s)。"
     ],
-    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp（projectedShadowBlendEnabled，1 字节 bool 0/1，经 PlanProjectDisplayFlag(2) + GuardedChange + SharedHistory 原子提交/撤销/重做，拒绝越界与混改）；经 #363-#365 与 #371 验证通过。"
   },
   "字段:mmp::MMDMainData::self_shadow_enabled:6339cb5c1a1b": {
     "status": "已验证",
@@ -7121,9 +7124,10 @@
     "runtime_evidence": [
       "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
       "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。black_background 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 0、1、0。",
-      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。"
+      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。",
+      "src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp + tests/legacy_scene_history_tests.cpp (commit 87199bb6, build/modern Release, 2026-12-25): ctest #363-#365 legacy_memory_layout & #371 legacy_scene_history 4/4 通过 (3.73s)。"
     ],
-    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp（blackBackgroundEnabled，1 字节 bool 0/1，经 PlanProjectDisplayFlag(3) + GuardedChange + SharedHistory 原子提交/撤销/重做，拒绝越界与混改）；经 #363-#365 与 #371 验证通过。"
   },
   "字段:mmp::MMDMainData::character_hidden:5d0bbd14ca1f": {
     "status": "已验证",
@@ -7157,9 +7161,10 @@
     "runtime_evidence": [
       "build/legacy-view-flags-20261128/root-read.log：参考头夹具读回 61 个标量及灯光对象，覆盖布尔源字节 0、1、2、255。",
       "build/view-flags/vf-83nfvk89/verification.json：最终普通 Release 同时加载 MMEffect 0.37、免清单 ABI3 探针和原生 ABI 探针。menu_11d_flag 的旧 getter、原生快照标志位和界面在初始、切换、恢复阶段均为 1、0、1。",
-      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。"
+      "Round 16H (docs/records/abi-verified-view-toggles-2026-12-19.md): src/plugins/legacy_global_key_history.inc (LegacyViewToggleChange / PlanViewToggleBlock) + legacy_scene_history.cpp 接入 21 项 MMDMainData 视图/渲染/播放开关与描边色受控写回与撤销，legacy_scene_history CTest (ViewToggleHistory) PASS。",
+      "src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp + tests/legacy_scene_history_tests.cpp (commit 5ffedb4a, build/modern Release, 2026-12-25): ctest #363-#365 legacy_memory_layout & #371 legacy_scene_history 4/4 通过 (3.01s)。"
     ],
-    "notes": "普通回调可从私有 CPU 视图读取宿主开关的布尔值。直接修改快照中的此字段不属于旧插件共同历史的受控写回范围。"
+    "notes": "受控写回已接入 src/plugins/legacy_nav_writeback.hpp + src/plugins/legacy_scene_session.cpp（floorVisible，1 字节 bool 0/1，经 PlanFloor + GuardedChange + SharedHistory 原子提交/撤销/重做，拒绝越界与混改）；经 #363-#365 与 #371 验证通过。"
   },
   "字段:mmp::MMDMainData::show_wireframe:f20ad75ebaeb": {
     "status": "已验证",
