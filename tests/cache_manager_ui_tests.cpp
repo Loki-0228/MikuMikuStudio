@@ -2240,7 +2240,7 @@ void CALLBACK Poll(HWND,UINT,UINT_PTR,DWORD) {
 BOOL WINAPI GatedDelete(HANDLE file,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID info,DWORD size){
     const DWORD incoming=GetLastError();
     bool match=false;
-    if(kind==FileDispositionInfo&&!busyTarget.empty()&&GetCurrentThreadId()!=busyUiThread) {
+    if((kind==FileDispositionInfo||static_cast<int>(kind)==21)&&!busyTarget.empty()&&GetCurrentThreadId()!=busyUiThread) {
         wchar_t path[1024]{};
         const auto n=GetFinalPathNameByHandleW(file,path,_countof(path),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
         match=n>4&&n<_countof(path)&&_wcsicmp(path+4,busyTarget.c_str())==0;
