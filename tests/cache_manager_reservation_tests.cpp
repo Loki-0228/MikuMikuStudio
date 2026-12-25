@@ -112,7 +112,7 @@ DWORD WINAPI WaitFault(HANDLE handle,DWORD timeout){
 }
 BOOL WINAPI DeleteFault(HANDLE file,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID info,DWORD size) {
     bool target=false;
-    if (kind==FileDispositionInfo && uncertainDelete.load()) {
+    if ((kind==FileDispositionInfo||static_cast<int>(kind)==21) && uncertainDelete.load()) {
         wchar_t path[1024]{};
         const auto n=GetFinalPathNameByHandleW(file,path,_countof(path),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
         target=n>4 && n<_countof(path) && _wcsicmp(path+4,uncertainDeletePath.c_str())==0;

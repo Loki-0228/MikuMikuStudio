@@ -57,7 +57,9 @@ thread_local Fault* fault=nullptr;decltype(&FlushFileBuffers) realFlush=nullptr;
 BOOL WINAPI FlushHook(HANDLE h)noexcept{const auto result=realFlush(h);const auto error=GetLastError();if(result&&fault&&!fault->partial&&!fault->hits&&fault->Match(h)){++fault->hits;SetLastError(ERROR_WRITE_FAULT);return FALSE;}SetLastError(error);return result;}
 BOOL WINAPI WriteHook(HANDLE h,LPCVOID bytes,DWORD count,LPDWORD done,LPOVERLAPPED overlap)noexcept{LARGE_INTEGER zero{},position{};if(fault&&fault->partial&&!fault->hits&&!overlap&&count>1&&fault->Match(h)&&SetFilePointerEx(h,zero,&position,FILE_CURRENT)&&position.QuadPart>=128){const auto result=realWrite(h,bytes,(std::min)(DWORD(17),count-1),done,overlap);if(result){++fault->hits;SetLastError(ERROR_WRITE_FAULT);return FALSE;}return result;}return realWrite(h,bytes,count,done,overlap);}
 BOOL WINAPI SetHook(HANDLE handle,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID value,DWORD bytes)noexcept{
-    if(fault&&fault->retainFailed&&fault->hits&&kind==FileDispositionInfo&&bytes>=sizeof(FILE_DISPOSITION_INFO)&&static_cast<FILE_DISPOSITION_INFO*>(value)->DeleteFile&&fault->Match(handle)){
+    const bool legacyDelete=kind==FileDispositionInfo&&value&&bytes>=sizeof(FILE_DISPOSITION_INFO)&&static_cast<FILE_DISPOSITION_INFO*>(value)->DeleteFile;
+    const bool exDelete=static_cast<int>(kind)==21&&value&&bytes>=sizeof(DWORD)&&((*static_cast<const DWORD*>(value)&0x1u)!=0);
+    if(fault&&fault->retainFailed&&fault->hits&&(legacyDelete||exDelete)&&fault->Match(handle)){
         ++fault->cleanupHits;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
     return realSet(handle,kind,value,bytes);
 }

@@ -97,7 +97,8 @@ HANDLE WINAPI CreateHook(LPCWSTR path,DWORD access,DWORD sharing,LPSECURITY_ATTR
     if(f&&f->blockDelete&&result!=INVALID_HANDLE_VALUE&&path&&f->failedTemp[0]&&(access&DELETE)&&disposition==OPEN_EXISTING&&!_wcsicmp(path,f->failedTemp))f->cleanupHandle=result;
     SetLastError(error);return result;}
 BOOL WINAPI SetInformationHook(HANDLE h,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID data,DWORD size)noexcept {auto* f=active;
-    if(f&&f->blockDelete&&h==f->cleanupHandle&&h!=INVALID_HANDLE_VALUE&&kind==FileDispositionInfo){++f->deletes;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
+    const bool isDisposition=kind==FileDispositionInfo||static_cast<int>(kind)==21;
+    if(f&&f->blockDelete&&h==f->cleanupHandle&&h!=INVALID_HANDLE_VALUE&&isDisposition){++f->deletes;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
     return realSetInformation(h,kind,data,size);}
 struct Hooks {Hooks(){Check(MH_Initialize()==MH_OK,"initialize scoped manager failure hooks");
     Check(MH_CreateHook(reinterpret_cast<void*>(&MoveFileExW),reinterpret_cast<void*>(&MoveHook),reinterpret_cast<void**>(&realMove))==MH_OK,"hook only this fixture index publication");
