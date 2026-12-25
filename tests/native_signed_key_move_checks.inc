@@ -209,7 +209,8 @@ void OverwriteOnRelease() {
     std::vector<unsigned> pool;
     for(unsigned i=m.boneCount;i<cap&&pool.size()<3;++i)
         if(!m.boneKeys[i].frame&&!m.boneKeys[i].allocated)pool.push_back(i);
-    if(pool.size()==3) {
+    Check(pool.size()==3,"bone overwrite test requires 3 free key slots");
+    {
         nf::SelectRange(f.app.get(),0,0);
         const auto base=m.boneKeys[bone];
         // Clear existing bone 0 chain first.
@@ -235,16 +236,35 @@ void OverwriteOnRelease() {
               "undo must restore overwritten frame 14 and original links");
         Check(f.history.History(true)==MMS_OK&&m.boneKeys[pool[0]].frame==14&&m.boneKeys[pool[2]].frame==0,
               "redo bone overwrite move");
+        // Negative-offset (-2) pass-over + exact overwrite: 0 -> 10 -> 11 -> 12(sel) -> 0 -> 10(was 12) -> 11.
+        Check(f.history.History(false)==MMS_OK,"reset bone chain for negative offset");
+        m.boneKeys[pool[0]]=base;m.boneKeys[pool[0]].frame=10;m.boneKeys[pool[0]].previous=bone;m.boneKeys[pool[0]].next=pool[1];m.boneKeys[pool[0]].allocated=0;m.boneKeys[pool[0]].position[0]=10.f;
+        m.boneKeys[pool[1]]=base;m.boneKeys[pool[1]].frame=11;m.boneKeys[pool[1]].previous=pool[0];m.boneKeys[pool[1]].next=pool[2];m.boneKeys[pool[1]].allocated=0;m.boneKeys[pool[1]].position[0]=11.f;
+        m.boneKeys[pool[2]]=base;m.boneKeys[pool[2]].frame=12;m.boneKeys[pool[2]].previous=pool[1];m.boneKeys[pool[2]].next=0;m.boneKeys[pool[2]].allocated=1;m.boneKeys[pool[2]].position[0]=12.f;
+        const auto n0=m.boneKeys[pool[0]],n1=m.boneKeys[pool[1]],n2=m.boneKeys[pool[2]];
+        auto negChange=Plan(*f.app,f.history,-2);Commit(f.history,negChange);
+        Check(m.boneKeys[pool[0]].frame==0&&m.boneKeys[pool[1]].frame==11&&m.boneKeys[pool[2]].frame==10,
+              "negative bone move must overwrite frame 10 and keep passed-over frame 11");
+        Check(m.boneKeys[bone].next==pool[2]&&m.boneKeys[pool[2]].next==pool[1]&&m.boneKeys[pool[1]].next==0&&
+              m.boneKeys[pool[2]].previous==bone&&m.boneKeys[pool[1]].previous==pool[2],
+              "negative bone move relink order must be 0 -> 10(was 12) -> 11");
+        Check(f.history.History(false)==MMS_OK&&
+              !std::memcmp(&m.boneKeys[pool[0]],&n0,sizeof(n0))&&
+              !std::memcmp(&m.boneKeys[pool[1]],&n1,sizeof(n1))&&
+              !std::memcmp(&m.boneKeys[pool[2]],&n2,sizeof(n2)),
+              "undo negative bone overwrite must restore frame 10 and original links");
     }
     // Morph overwrite + passed-over preservation + single undo/redo.
-    if(m.morphCount>0&&m.morphKeys) {
+    Check(m.morphCount>0&&m.morphKeys,"morph overwrite test requires morph keys");
+    {
         nf::SelectRange(f.app.get(),0,0);
         const unsigned morph=0;
         const auto mcap=mdl::MorphKeyCapacity(m.morphKeys);
         std::vector<unsigned> mpool;
         for(unsigned i=m.morphCount;i<mcap&&mpool.size()<3;++i)
             if(!m.morphKeys[i].frame&&!m.morphKeys[i].allocated)mpool.push_back(i);
-        if(mpool.size()==3) {
+        Check(mpool.size()==3,"morph overwrite test requires 3 free key slots");
+        {
             const auto mbase=m.morphKeys[morph];
             for(unsigned s=m.morphKeys[morph].next;s;) {
                 const auto nxt=m.morphKeys[s].next;m.morphKeys[s]={};s=nxt;
@@ -271,19 +291,23 @@ void OverwriteOnRelease() {
         }
     }
     // Display overwrite + passed-over preservation + single undo/redo.
-    if(m.displayKeys) {
+    Check(m.displayKeys!=nullptr,"display overwrite test requires display keys");
+    {
         nf::SelectRange(f.app.get(),0,0);
         if(m.morphKeys)for(std::size_t i=0;i<mdl::MorphKeyCapacity(m.morphKeys);++i)m.morphKeys[i].allocated=0;
+        if(m.boneKeys)for(std::size_t i=0;i<mdl::BoneKeyCapacity(m.boneKeys);++i)m.boneKeys[i].allocated=0;
+        for(unsigned s=m.displayKeys[0].next;s;) {
+            const auto nxt=m.displayKeys[s].next;
+            m.displayKeys[s].frame=0;m.displayKeys[s].previous=0;m.displayKeys[s].next=0;m.displayKeys[s].allocated=0;
+            s=nxt;
+        }
+        m.displayKeys[0].next=0;m.displayKeys[0].previous=0;
         const auto dcap=mdl::KeyPoolCapacity(m.displayKeys);
         std::vector<unsigned> dpool;
         for(unsigned i=1;i<dcap&&dpool.size()<3;++i)
             if(!m.displayKeys[i].frame&&!m.displayKeys[i].allocated)dpool.push_back(i);
-        if(dpool.size()==3) {
-            for(unsigned s=m.displayKeys[0].next;s;) {
-                const auto nxt=m.displayKeys[s].next;
-                m.displayKeys[s].frame=0;m.displayKeys[s].previous=0;m.displayKeys[s].next=0;m.displayKeys[s].allocated=0;
-                s=nxt;
-            }
+        Check(dpool.size()==3,"display overwrite test requires 3 free key slots");
+        {
             m.displayKeys[0].next=dpool[0];m.displayKeys[0].previous=0;
             m.displayKeys[dpool[0]].frame=12;m.displayKeys[dpool[0]].previous=0;m.displayKeys[dpool[0]].next=dpool[1];m.displayKeys[dpool[0]].allocated=1;m.displayKeys[dpool[0]].visible=1;
             m.displayKeys[dpool[1]].frame=13;m.displayKeys[dpool[1]].previous=dpool[0];m.displayKeys[dpool[1]].next=dpool[2];m.displayKeys[dpool[1]].allocated=0;m.displayKeys[dpool[1]].visible=0;
