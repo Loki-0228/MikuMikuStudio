@@ -511,4 +511,59 @@ inline MmsResult DecodeLegacyLightDirectionWriteback(const LegacySceneMemoryEdit
     return MMS_OK;
 }
 
+// Decodes root-block edits strictly targeting MMDMainData camera pose scalars:
+//   0..2: camera_pos.{x,y,z} (MMDAppState::cameraPos{X,Y,Z})
+//   3..5: camera_rot_{x,y,z} (MMDAppState::camera{Pitch,Yaw,Roll})
+//   6:    camera_distance    (MMDAppState::cameraDistance)
+// Uses exact per-field offsetof to avoid x64 padding bytes (e.g., pad38).
+// Authored project state: callers MUST route through PlanCameraPose / SharedHistory.
+inline MmsResult DecodeLegacyCameraPoseWriteback(const LegacySceneMemoryEdits& edits,
+                                                 std::array<float, 7>& outValues,
+                                                 unsigned& outMask) noexcept {
+    outValues = {};
+    outMask = 0;
+    if (!edits.Meshes().empty() || edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_E_UNSUPPORTED;
+
+    const std::array<std::size_t, 7> offsets = {
+        offsetof(MMDAppState, cameraPosX),
+        offsetof(MMDAppState, cameraPosY),
+        offsetof(MMDAppState, cameraPosZ),
+        offsetof(MMDAppState, cameraPitch),
+        offsetof(MMDAppState, cameraYaw),
+        offsetof(MMDAppState, cameraRoll),
+        offsetof(MMDAppState, cameraDistance),
+    };
+    unsigned mask = 0;
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            bool matched = false;
+            for (unsigned k = 0; k < 7u; ++k) {
+                if (legacy_nav_detail::SpanInside(i, offsets[k], sizeof(float))) {
+                    mask |= (1u << k);
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) return MMS_E_UNSUPPORTED;
+        }
+    }
+    if (!mask) return MMS_E_UNSUPPORTED;
+    std::array<float, 7> values{};
+    for (unsigned k = 0; k < 7u; ++k) {
+        values[k] = legacy_nav_detail::ReadField<float>(block.after, offsets[k]);
+        if ((mask & (1u << k)) && !std::isfinite(values[k])) return MMS_E_ARGUMENT;
+    }
+    outValues = values;
+    outMask = mask;
+    return MMS_OK;
+}
+
 }  // namespace mikumikustudio::plugins

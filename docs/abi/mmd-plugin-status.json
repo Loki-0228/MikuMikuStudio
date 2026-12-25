@@ -6348,24 +6348,33 @@
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
-    "runtime_evidence": "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
-    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证（legacy_scene_history / legacy_scene_memory / legacy_root_memory + 11/11 隔离桌面真实无清单 DLL 回归通过）。"
+    "runtime_evidence": [
+      "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacyCameraPoseWriteback) + src/plugins/native_global_commands.cpp (PlanCameraPose) + src/plugins/legacy_scene_session.cpp (!s.ordinary) 接入 7 分量原子 SharedHistory 受控写回（逐字段 offsetof 防 padding 误伤、有限 float 校验、拒绝 NaN/混合/空编辑）；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
+    ],
+    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证；并已补接非 ordinary 绑定会话单/多分量受控写回（DecodeLegacyCameraPoseWriteback + PlanCameraPose）。"
   },
   "字段:mmp::MMDMainData::camera_rot_y:c075fb894707": {
     "status": "已验证",
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
-    "runtime_evidence": "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
-    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证（legacy_scene_history / legacy_scene_memory / legacy_root_memory + 11/11 隔离桌面真实无清单 DLL 回归通过）。"
+    "runtime_evidence": [
+      "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacyCameraPoseWriteback) + src/plugins/native_global_commands.cpp (PlanCameraPose) + src/plugins/legacy_scene_session.cpp (!s.ordinary) 接入 7 分量原子 SharedHistory 受控写回；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
+    ],
+    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证；并已补接非 ordinary 绑定会话单/多分量受控写回（DecodeLegacyCameraPoseWriteback + PlanCameraPose）。"
   },
   "字段:mmp::MMDMainData::camera_rot_z:be7cb03b46c2": {
     "status": "已验证",
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
-    "runtime_evidence": "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
-    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证（legacy_scene_history / legacy_scene_memory / legacy_root_memory + 11/11 隔离桌面真实无清单 DLL 回归通过）。"
+    "runtime_evidence": [
+      "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacyCameraPoseWriteback) + src/plugins/native_global_commands.cpp (PlanCameraPose) + src/plugins/legacy_scene_session.cpp (!s.ordinary) 接入 7 分量原子 SharedHistory 受控写回；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
+    ],
+    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证；并已补接非 ordinary 绑定会话单/多分量受控写回（DecodeLegacyCameraPoseWriteback + PlanCameraPose）。"
   },
   "字段:mmp::MMDMainData::is_orthographic:62ec63922ff3": {
     "status": "已验证",
@@ -6436,8 +6445,11 @@
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
-    "runtime_evidence": "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
-    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证（legacy_scene_history / legacy_scene_memory / legacy_root_memory + 11/11 隔离桌面真实无清单 DLL 回归通过）。"
+    "runtime_evidence": [
+      "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacyCameraPoseWriteback) + src/plugins/native_global_commands.cpp (PlanCameraPose) + src/plugins/legacy_scene_session.cpp (!s.ordinary) 接入 7 分量原子 SharedHistory 受控写回（逐字段 offsetof 跳过 x64 pad38）；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
+    ],
+    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证；并已补接非 ordinary 绑定会话单/多分量受控写回（DecodeLegacyCameraPoseWriteback + PlanCameraPose）。"
   },
   "字段:mmp::MMDMainData::camera_watch_mode:2f08eabd138b": {
     "status": "已验证",
@@ -6605,8 +6617,11 @@
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
-    "runtime_evidence": "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
-    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证（legacy_scene_history / legacy_scene_memory / legacy_root_memory + 11/11 隔离桌面真实无清单 DLL 回归通过）。"
+    "runtime_evidence": [
+      "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacyCameraPoseWriteback) + src/plugins/native_global_commands.cpp (PlanCameraPose) + src/plugins/legacy_scene_session.cpp (!s.ordinary) 接入 7 分量原子 SharedHistory 受控写回；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
+    ],
+    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证；并已补接非 ordinary 绑定会话单/多分量受控写回（DecodeLegacyCameraPoseWriteback + PlanCameraPose）。"
   },
   "字段:mmp::MMDMainData::physics_mode:4cb9c733e091": {
     "status": "已验证",

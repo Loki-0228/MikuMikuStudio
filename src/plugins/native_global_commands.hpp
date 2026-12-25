@@ -35,6 +35,8 @@ bool TryResetBoundCameraField(MMDApp*, unsigned field, bool activateCameraTrack 
 // changes separately from no-op; notifications cannot turn a commit into failure.
 MmsResult ApplyBoundCameraField(MMDApp&, unsigned field, float value, bool& changed,
     bool activateCameraTrack = true) noexcept;
+MmsResult PlanCameraPose(MMDApp&, const std::array<float, 7>& values, unsigned fieldMask,
+    std::shared_ptr<HistoryChange>& out) noexcept;
 // Project coordinate-axis/grid visibility; all menu/main/floating entries share it.
 // Fields: 0=groundGridEnabled, 1=groundShadowEnabled,
 //         2=projectedShadowBlendEnabled, 3=blackBackgroundEnabled.

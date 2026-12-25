@@ -3531,6 +3531,94 @@ void NavWritebackChecks() {
         }
     }
 
+    // Batch-2 authored camera pose (camera_pos/rot/distance) via PlanCameraPose reusing CameraPoseChange.
+    {
+        const std::array<float, 7> origPose = {
+            f.app->CameraPositionX(), f.app->CameraPositionY(), f.app->CameraPositionZ(),
+            f.app->CameraPitch(), f.app->CameraYaw(), f.app->CameraRoll(), f.app->CameraDistance()
+        };
+        f.app->CameraPositionX() = 0.0f;
+        f.app->CameraPositionY() = 10.0f;
+        f.app->CameraPositionZ() = 0.0f;
+        f.app->CameraPitch() = 0.0f;
+        f.app->CameraYaw() = 0.0f;
+        f.app->CameraRoll() = 0.0f;
+        f.app->CameraDistance() = -45.0f;
+
+        std::array<float, 7> decodedPose{};
+        unsigned decodedMask = 0;
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float px = 1.5f;
+            const float dist = -60.0f;
+            std::memcpy(rawRoot + offsetof(MMDAppState, cameraPosX), &px, sizeof(px));
+            std::memcpy(rawRoot + offsetof(MMDAppState, cameraDistance), &dist, sizeof(dist));
+            f.Capture();
+            Check(DecodeLegacyCameraPoseWriteback(*f.edits, decodedPose, decodedMask) == MMS_OK &&
+                  decodedMask == ((1u << 0) | (1u << 6)) &&
+                  decodedPose[0] == 1.5f && decodedPose[6] == -60.0f,
+                  "camera pose writeback decodes pos.x and distance");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float nanVal = std::numeric_limits<float>::quiet_NaN();
+            std::memcpy(rawRoot + offsetof(MMDAppState, cameraYaw), &nanVal, sizeof(nanVal));
+            f.Capture();
+            Check(DecodeLegacyCameraPoseWriteback(*f.edits, decodedPose, decodedMask) == MMS_E_ARGUMENT,
+                  "camera pose writeback rejects NaN");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float py = 12.0f;
+            std::memcpy(rawRoot + offsetof(MMDAppState, cameraPosY), &py, sizeof(py));
+            rawRoot[offsetof(MMDAppState, slotIdx)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacyCameraPoseWriteback(*f.edits, decodedPose, decodedMask) == MMS_E_UNSUPPORTED,
+                  "camera pose writeback rejects mixed edit");
+        }
+        std::shared_ptr<HistoryChange> cpChange;
+        const auto cpUndoBefore = f.history.UndoCount();
+        Check(PlanCameraPose(*f.app, {0.0f, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, -45.0f}, 0x7Fu, cpChange) == MMS_OK &&
+              cpChange == nullptr,
+              "PlanCameraPose is no-op for unchanged pose");
+        const std::array<float, 7> nextPose = {1.5f, 10.0f, 0.0f, 0.0f, 0.25f, 0.0f, -60.0f};
+        const unsigned nextMask = (1u << 0) | (1u << 4) | (1u << 6);
+        Check(PlanCameraPose(*f.app, nextPose, nextMask, cpChange) == MMS_OK && cpChange != nullptr,
+              "PlanCameraPose produces a history change");
+        std::unique_ptr<SharedHistory::NativeTransaction> cpTx;
+        Check(f.history.PrepareNative(kCameraPoseFieldHistoryLabel, cpChange, cpTx,
+                  SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+              f.history.CommitNative(std::move(cpTx)) == MMS_OK &&
+              f.app->CameraPositionX() == 1.5f &&
+              f.app->CameraYaw() == 0.25f &&
+              f.app->CameraDistance() == -60.0f &&
+              f.history.UndoCount() == cpUndoBefore + 1,
+              "camera pose commits through SharedHistory");
+        Check(f.history.History(false) == MMS_OK &&
+              f.app->CameraPositionX() == 0.0f &&
+              f.app->CameraYaw() == 0.0f &&
+              f.app->CameraDistance() == -45.0f &&
+              f.history.UndoCount() == cpUndoBefore && f.history.RedoCount() == 1,
+              "camera pose undo restores previous pose");
+        Check(f.history.History(true) == MMS_OK &&
+              f.app->CameraPositionX() == 1.5f &&
+              f.app->CameraYaw() == 0.25f &&
+              f.app->CameraDistance() == -60.0f &&
+              f.history.UndoCount() == cpUndoBefore + 1 && !f.history.RedoCount(),
+              "camera pose redo reapplies new pose");
+
+        f.app->CameraPositionX() = origPose[0];
+        f.app->CameraPositionY() = origPose[1];
+        f.app->CameraPositionZ() = origPose[2];
+        f.app->CameraPitch() = origPose[3];
+        f.app->CameraYaw() = origPose[4];
+        f.app->CameraRoll() = origPose[5];
+        f.app->CameraDistance() = origPose[6];
+    }
+
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
 }
 

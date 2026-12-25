@@ -905,6 +905,32 @@ bool TryCommitBoundProjectedShadowSlider(MMDApp* app,HWND dialog,UINT scrollCode
         RefreshShadowAmbientReadout(*app,true,result==MMS_OK?int(position):-1);return MMS_OK;
     });return true;
 }
+MmsResult PlanCameraPose(MMDApp& app, const std::array<float, 7>& values, unsigned fieldMask,
+    std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history || !Ready(app) || !mdl::KeyPoolIdentity(app.CameraKeys())) return MMS_E_NOT_READY;
+        if (!fieldMask || (fieldMask & ~0x7Fu)) return MMS_E_ARGUMENT;
+        if (const auto result = history->CheckNativeEdit()) return result;
+        const auto before = CameraPoseChange::Read(app);
+        for (float source : before) if (!std::isfinite(source)) return MMS_E_ARGUMENT;
+        auto after = before;
+        unsigned changedMask = 0;
+        for (unsigned k = 0; k < 7u; ++k) {
+            if (!(fieldMask & (1u << k))) continue;
+            if (!std::isfinite(values[k])) return MMS_E_ARGUMENT;
+            if (after[k] != values[k]) {
+                after[k] = values[k];
+                changedMask |= (1u << k);
+            }
+        }
+        if (!changedMask) return MMS_OK;
+        out = std::make_shared<CameraPoseChange>(app, before, after, changedMask);
+        return MMS_OK;
+    });
+}
 MmsResult ApplyBoundCameraField(MMDApp& app, unsigned field, float value, bool& changed, bool activateCameraTrack) noexcept {
     changed = false;
     return Boundary([&]() -> MmsResult {
