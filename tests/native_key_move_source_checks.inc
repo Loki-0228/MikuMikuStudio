@@ -124,8 +124,12 @@ void AccessoryPools() {
     };
     plugins::NativePoseTestBinding binding(app,f.history);
     negative_frames::BeginDrag(&app);negative_frames::Drag(&app,3);
+    Check(negative_frames::NativeDragOffset(&app)==3&&!f.history.UndoCount(),
+          "private group preview is not clamped by the nearest accessory neighbour");
+    expect(4);
+    negative_frames::Drag(&app,2);
     Check(negative_frames::NativeDragOffset(&app)==2&&!f.history.UndoCount(),
-          "the nearest accessory neighbour limits a private group preview");
+          "returning preview offset before release keeps source untouched");
     expect(4);
     negative_frames::EndDrag(&app);
     Check(f.history.UndoCount()==1,"commit the complete group in one history entry");

@@ -1438,6 +1438,41 @@ static MmsResult PlanSignedMorphKeyMoveImpl(MMDApp& app,unsigned slot,int offset
             future[i].frame=unsigned(frame);affected.insert(owner->second);
         }
         if(affected.empty()){out.reset();return MMS_OK;}
+        // Relink affected morph chains and drop only exact-destination unselected collisions.
+        for(unsigned morph:affected) {
+            if(sourceOnly)break;
+            std::set<std::uint32_t> destFrames;
+            std::vector<unsigned> chain;
+            for(unsigned s=morph;;) {
+                chain.push_back(s);
+                if(s>=model.morphCount&&model.morphKeys[s].allocated)
+                    destFrames.insert(future[s].frame);
+                if(!model.morphKeys[s].next)break;
+                s=model.morphKeys[s].next;
+            }
+            std::vector<unsigned> survivors;
+            survivors.reserve(chain.size());
+            survivors.push_back(morph);
+            for(std::size_t pos=1;pos<chain.size();++pos) {
+                const unsigned s=chain[pos];
+                const auto& orig=model.morphKeys[s];
+                if(orig.allocated) {
+                    survivors.push_back(s);
+                } else if(destFrames.count(orig.frame)) {
+                    future[s]={};
+                } else {
+                    survivors.push_back(s);
+                }
+            }
+            std::sort(survivors.begin()+1,survivors.end(),[&](unsigned a,unsigned b){
+                return future[a].frame<future[b].frame;
+            });
+            for(std::size_t pos=0;pos<survivors.size();++pos) {
+                const unsigned cur=survivors[pos];
+                future[cur].previous=pos?survivors[pos-1]:0;
+                future[cur].next=pos+1<survivors.size()?survivors[pos+1]:0;
+            }
+        }
         Owners targetOwners;TrackChains(model.morphCount,capacity,[&](unsigned i){return future[i];},targetOwners);
         auto change=std::make_shared<MorphDeletion>(app,slot);
         change->moving=change->preserveEditedValues=change->preserveKeyMarks=true;

@@ -45,7 +45,7 @@ void Globals() {
         plugins::NativePoseTestBinding binding(*f.app,f.history);const g::Snapshot before(f);
         nf::BeginDrag(f.app.get());nf::Drag(f.app.get(),1000);
         const auto offset=nf::NativeDragOffset(f.app.get());
-        Check(offset==((mask&2)?9:18)&&before.Same(f),"all selected global tracks did not share the closest boundary");
+        Check(offset==((mask&2)?9:1000)&&before.Same(f),"global drag preview must honor frame-zero while allowing crossing stationary keys");
         failAfter=0;nf::EndDrag(f.app.get());failAfter=-1;
         Check(f.history.UndoCount()==1,"global signed release omitted history");
         if(mask&1)Check(f.app->CameraKeys()[1].frame==unsigned(12+offset)&&f.app->LightKeys()[1].frame==unsigned(12+offset),

@@ -881,13 +881,17 @@ static MmsResult PlanSignedDisplayKeyMoveImpl(MMDApp& app,unsigned slot,int offs
         const auto chain=Chain(model);CheckPayloadStorage(model);
         const auto capacity=mdl::KeyPoolCapacity(model.displayKeys);
         std::vector<bool> reachable(capacity,false);
-        std::uint32_t previous=0;bool changed=false;
+        std::set<std::uint32_t> destFrames;
+        bool changed=false;
         for(const auto& entry:chain) {
             reachable[entry.slot]=true;
             const bool selected=entry.slot&&entry.value.allocated;
-            const auto target=std::int64_t(entry.value.frame)+(selected?std::int64_t(offset):0);
-            if((entry.slot&&(target<=previous||target>frame_limits::maximum))||target<0)return MMS_E_ARGUMENT;
-            previous=std::uint32_t(target);changed|=selected;
+            if(selected) {
+                const auto target=std::int64_t(entry.value.frame)+std::int64_t(offset);
+                if(target<=0||target>frame_limits::maximum)return MMS_E_ARGUMENT;
+                destFrames.insert(std::uint32_t(target));
+                changed=true;
+            }
         }
         for(std::size_t i=0;i<capacity;++i)
             if(!reachable[i]&&(model.displayKeys[i].frame||model.displayKeys[i].allocated))return MMS_E_ARGUMENT;
@@ -897,14 +901,36 @@ static MmsResult PlanSignedDisplayKeyMoveImpl(MMDApp& app,unsigned slot,int offs
         change->moveMarks.reserve(capacity);
         for(std::size_t i=0;i<capacity;++i)change->moveMarks.push_back(model.displayKeys[i].allocated);
         // Retain the complete map: even stationary keys bound interpolation and
-        // parent windows. Replay rejects edits to any of these source payloads.
+        // parent windows. Exact destination collisions with unselected keys are
+        // unlinked and cleared; passed-over unselected keys are preserved.
+        std::vector<std::size_t> survivors;
+        survivors.reserve(chain.size());
         change->patches.reserve(chain.size());
-        for(const auto& entry:chain) {
+        for(std::size_t idx=0;idx<chain.size();++idx) {
+            const auto& entry=chain[idx];
             Patch patch;patch.slot=entry.slot;
             patch.before=Payload::Capture(model.displayKeys[entry.slot],model.ikChainCount,model.boneOrderCount);
             patch.after=patch.before;
-            if(entry.slot&&entry.value.allocated)patch.after.value.frame=std::uint32_t(std::int64_t(entry.value.frame)+offset);
+            if(entry.slot&&entry.value.allocated) {
+                patch.after.value.frame=std::uint32_t(std::int64_t(entry.value.frame)+offset);
+                survivors.push_back(idx);
+            } else if(!sourceOnly&&entry.slot&&destFrames.count(entry.value.frame)) {
+                patch.after=Payload::Empty(model.ikChainCount,model.boneOrderCount);
+                patch.after.value={};
+            } else {
+                survivors.push_back(idx);
+            }
             change->patches.push_back(std::move(patch));
+        }
+        if(!sourceOnly&&survivors.size()>1) {
+            std::sort(survivors.begin()+1,survivors.end(),[&](std::size_t a,std::size_t b){
+                return change->patches[a].after.value.frame<change->patches[b].after.value.frame;
+            });
+            for(std::size_t pos=0;pos<survivors.size();++pos) {
+                auto& v=change->patches[survivors[pos]].after.value;
+                v.previous=pos?change->patches[survivors[pos-1]].slot:0;
+                v.next=pos+1<survivors.size()?change->patches[survivors[pos+1]].slot:0;
+            }
         }
         std::sort(change->patches.begin(),change->patches.end(),[](const Patch& a,const Patch& b){return a.slot<b.slot;});
         // Frame changes can move a parent window across the playhead. Retain

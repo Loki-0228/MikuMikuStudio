@@ -2024,6 +2024,24 @@ MmsResult PlanEnvironmentGestureMove(MMDApp& app, int offset, const MoveGesture&
             }
         }
 
+        // Drop exact-destination unselected collisions (preserving passed-over
+        // unselected keys) and sort survivors before range validation.
+        const auto dedupeAndSort = [](auto& rows) {
+            std::vector<int> destFrames;
+            for (const auto& row : rows)
+                if (row.selected) destFrames.push_back(row.frame);
+            if (!destFrames.empty()) {
+                std::sort(destFrames.begin(), destFrames.end());
+                rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const auto& row) {
+                    return !row.selected && std::binary_search(destFrames.begin(), destFrames.end(), row.frame);
+                }), rows.end());
+            }
+            std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.frame < b.frame; });
+        };
+        dedupeAndSort(positiveCamera);
+        for (auto& rows : positiveRows) dedupeAndSort(rows);
+        for (auto& [slot, rows] : positiveAccessories) dedupeAndSort(rows);
+
         // Verify reconstructed native intervals before publication, including
         // the near-end fraction used by gravity's original integer noise.
         std::vector<const Key*> ordered;
@@ -4382,29 +4400,12 @@ void PrepareDragSelection(MMDApp* app,State& state) {
             if(key.selected && Current(*app,key) && (app->CameraMode()?!key.model:key.model==app->SelectedModel()))
                 state.dragging.emplace_back(i,key.frame);
         }
-        // Only the nearest selected key on either side of a stationary key
-        // can hit it first. A fully selected timeline has no such boundaries.
-        std::map<DragTrack,std::vector<int>> moving;
+        // During preview, negative keys may cross or overlap stationary
+        // negative neighbours; only the negative frame limits bound the drag.
         std::int64_t low=frame_limits::minimum,high=frame_limits::maximum;
         for(const auto& [index,frame]:state.dragging) {
             low=std::max(low,std::int64_t(frame_limits::minimum)-frame);
             high=std::min(high,std::int64_t(-1)-frame);
-            if(state.dragging.size()!=state.keys.size())
-                moving[TrackOf(state.keys[index])].push_back(frame);
-        }
-        if(!moving.empty()) {
-            for(auto& row:moving)std::sort(row.second.begin(),row.second.end());
-            auto selected=state.dragging.begin();
-            for(std::size_t i=0;i<state.keys.size();++i) {
-                if(selected!=state.dragging.end()&&selected->first==i){++selected;continue;}
-                const auto& key=state.keys[i];
-                const auto row=moving.find(TrackOf(key));
-                if(row==moving.end())continue;
-                const auto& frames=row->second;
-                const auto [before,after]=std::equal_range(frames.begin(),frames.end(),key.frame);
-                if(before!=frames.begin())high=std::min(high,std::int64_t(key.frame)-1-*(before-1));
-                if(after!=frames.end())low=std::max(low,std::int64_t(key.frame)+1-*after);
-            }
         }
         state.dragMin=low;state.dragMax=high;
         state.dragGeneration=state.keysGeneration;

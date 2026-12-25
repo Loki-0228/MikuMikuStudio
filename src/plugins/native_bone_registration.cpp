@@ -871,7 +871,8 @@ using CurveFrameMaps = std::map<unsigned, std::vector<std::pair<int,int>>>;
 using BakedAuthors = std::map<unsigned, const bone_curve::Tracks*>;
 void ReconcilePlannedCurves(const KeyPlan& plan, RegistrationChange& change, std::set<unsigned>& affected,
     const CurveRegistrations& registrations, const CurveFrameMaps* frameMaps = nullptr, bool frameOnlyMove = false,
-    const std::pair<int,int>* replacedRange = nullptr, const BakedAuthors* authors = nullptr) {
+    const std::pair<int,int>* replacedRange = nullptr, const BakedAuthors* authors = nullptr,
+    const std::vector<bool>* relinkedBones = nullptr) {
     struct Context { const KeyPlan& plan; const bone_scale::AuthoringState& scale; } context{plan,change.scaleAfter};
     bone_curve::NativeKeyView view;view.context=&context;view.capacity=plan.capacity;
     view.key=[](const void* pointer,std::uint32_t slot) noexcept ->const mdl::BoneKey* {
@@ -905,7 +906,12 @@ void ReconcilePlannedCurves(const KeyPlan& plan, RegistrationChange& change, std
         const auto* map=frameMaps?(mapped==frameMaps->end()?&emptyMap:&mapped->second):nullptr;
         if(frameOnlyMove) {
             if(!map)throw std::invalid_argument("missing bone move frame map");
-            if(change.curveAfter->RetimeTarget(int(bone),sourceView,view,*map))affected.insert(bone);
+            if(relinkedBones&&bone<relinkedBones->size()&&(*relinkedBones)[bone]) {
+                // Crossing/overwriting moves change chain order or drop exact-destination keys.
+                // Reconcile out-of-band native edits first, then remap survivors by frame.
+                change.curveAfter->ReconcileTarget(int(bone),sourceView,none,nullptr,nullptr);
+                if(change.curveAfter->ReconcileTarget(int(bone),view,none,map,nullptr))affected.insert(bone);
+            } else if(change.curveAfter->RetimeTarget(int(bone),sourceView,view,*map))affected.insert(bone);
         } else if(change.curveAfter->ReconcileTarget(int(bone),view,registered==registrations.end()?none:registered->second,map,replacedRange))affected.insert(bone);
     }
 }
@@ -2051,24 +2057,23 @@ static MmsResult PlanSignedBoneKeyMoveImpl(MMDApp& app,unsigned slot,int offset,
         // stationary neighbours. Only authored rows need explicit curve maps.
         KeyPlan plan(model);
         std::vector<unsigned> owners(plan.capacity, model.boneCount);
+        std::vector<std::vector<unsigned>> chains(model.boneCount);
         std::size_t occupied = 0;
         std::set<unsigned> affected;
+        std::vector<bool> relinked(model.boneCount, false);
         CurveFrameMaps maps;
-        std::int64_t previousFrame = 0;
         bool authored = false;
         VisitBoneChains(plan, [&](unsigned index, unsigned bone, const mdl::BoneKey& key) {
             if (owners[index] != model.boneCount) throw std::invalid_argument("shared bone chain slot");
             owners[index] = bone;
+            chains[bone].push_back(index);
             ++occupied;
             if (index == bone) authored = !sourceOnly && bone_curve::HasAuthoredTrack(app.ModelSlot(slot), int(bone));
-            const auto frame = std::int64_t(key.frame) + (index != bone && key.allocated ? offset : 0);
-            if ((index != bone && frame <= previousFrame) || frame > frame_limits::maximum)
-                throw std::invalid_argument("bone move crosses a stationary key");
-            previousFrame = frame;
-            if (authored) maps[bone].emplace_back(int(key.frame), int(frame));
-            if (frame != key.frame) {
-                affected.insert(bone);
-                if (authored) plan.Write(index).frame = unsigned(frame);
+            if (index != bone && key.allocated) {
+                const auto frame = std::int64_t(key.frame) + offset;
+                if (frame <= 0 || frame > frame_limits::maximum)
+                    throw std::invalid_argument("bone move destination out of range");
+                if (frame != key.frame) affected.insert(bone);
             }
         });
         for (std::size_t index = 0; index < plan.capacity; ++index)
@@ -2079,17 +2084,82 @@ static MmsResult PlanSignedBoneKeyMoveImpl(MMDApp& app,unsigned slot,int offset,
         change->moving = change->deletionRecord = true;
         change->publishMetadata = false;
         change->moveMarks.reserve(plan.capacity);
+        for (unsigned index = 0; index < plan.capacity; ++index)
+            change->moveMarks.push_back(model.boneKeys[index].allocated);
+        std::vector<mdl::BoneKey> afterKeys;
+        if (!sourceOnly) {
+            for (unsigned bone = 0; bone < model.boneCount; ++bone) {
+                const auto& chain = chains[bone];
+                std::int64_t prevFrame = 0;
+                bool needsRelink = false;
+                for (std::size_t pos = 1; pos < chain.size(); ++pos) {
+                    const auto& key = model.boneKeys[chain[pos]];
+                    const auto frame = std::int64_t(key.frame) + (key.allocated ? offset : 0);
+                    if (frame <= prevFrame) { needsRelink = true; break; }
+                    prevFrame = frame;
+                }
+                if (!needsRelink) continue;
+                relinked[bone] = true;
+                if (afterKeys.empty()) afterKeys.assign(model.boneKeys, model.boneKeys + plan.capacity);
+                std::set<std::uint32_t> destFrames;
+                for (std::size_t pos = 1; pos < chain.size(); ++pos) {
+                    const auto idx = chain[pos];
+                    const auto& key = model.boneKeys[idx];
+                    if (key.allocated)
+                        destFrames.insert(std::uint32_t(std::int64_t(key.frame) + offset));
+                }
+                std::vector<unsigned> survivors;
+                survivors.reserve(chain.size());
+                survivors.push_back(bone);
+                for (std::size_t pos = 1; pos < chain.size(); ++pos) {
+                    const auto idx = chain[pos];
+                    const auto& key = model.boneKeys[idx];
+                    if (key.allocated) {
+                        afterKeys[idx].frame = std::uint32_t(std::int64_t(key.frame) + offset);
+                        survivors.push_back(idx);
+                    } else if (destFrames.count(key.frame)) {
+                        // Exact destination collision: overwrite (unlink and clear) unselected key.
+                        afterKeys[idx] = {};
+                        affected.insert(bone);
+                    } else {
+                        survivors.push_back(idx);
+                    }
+                }
+                std::sort(survivors.begin() + 1, survivors.end(), [&](unsigned a, unsigned b) {
+                    return afterKeys[a].frame < afterKeys[b].frame;
+                });
+                for (std::size_t pos = 0; pos < survivors.size(); ++pos) {
+                    const unsigned cur = survivors[pos];
+                    afterKeys[cur].previous = pos ? survivors[pos - 1] : 0;
+                    afterKeys[cur].next = pos + 1 < survivors.size() ? survivors[pos + 1] : 0;
+                }
+            }
+        }
         change->timelineKeys.reserve(occupied);
-        for (unsigned index = 0; index < plan.capacity; ++index) {
-            const auto& key = model.boneKeys[index];
-            change->moveMarks.push_back(key.allocated);
-            if (owners[index] == model.boneCount) continue;
-            change->timelineKeys.push_back({index, key, {key.frame}});
-            if (index >= model.boneCount && key.allocated)
-                change->timelineKeys.back().key.frame = unsigned(std::int64_t(key.frame) + offset);
+        for (unsigned bone = 0; bone < model.boneCount; ++bone) {
+            const bool isAuthored = !sourceOnly && bone_curve::HasAuthoredTrack(app.ModelSlot(slot), int(bone));
+            for (const unsigned idx : chains[bone]) {
+                const auto& before = model.boneKeys[idx];
+                if (relinked[bone]) {
+                    const auto& after = afterKeys[idx];
+                    if (isAuthored && (idx == bone || after.frame != 0))
+                        maps[bone].emplace_back(int(before.frame), int(after.frame));
+                    if (std::memcmp(&before, &after, sizeof(mdl::BoneKey)) != 0)
+                        change->keys.push_back({idx, before, after, true, true});
+                    if (isAuthored) plan.Write(idx) = after;
+                } else {
+                    const unsigned newFrame = (idx >= model.boneCount && before.allocated && !sourceOnly)
+                        ? unsigned(std::int64_t(before.frame) + offset)
+                        : before.frame;
+                    if (isAuthored) maps[bone].emplace_back(int(before.frame), int(newFrame));
+                    change->timelineKeys.push_back({idx, before, {before.frame}});
+                    change->timelineKeys.back().key.frame = newFrame;
+                    if (isAuthored && newFrame != before.frame) plan.Write(idx).frame = newFrame;
+                }
+            }
         }
         if (!maps.empty()) {
-            ReconcilePlannedCurves(plan, *change, affected, {}, &maps, true);
+            ReconcilePlannedCurves(plan, *change, affected, {}, &maps, true, nullptr, nullptr, &relinked);
             change->curvesChanged = !change->curveBefore->Equals(*change->curveAfter);
         }
         change->evaluationBones.assign(affected.begin(), affected.end());

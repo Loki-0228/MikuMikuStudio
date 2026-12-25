@@ -123,10 +123,6 @@ MmsResult CaptureSignedEnvironmentMove(MMDApp& app, const State& state, std::uin
             const std::int64_t frame = row.frame;
             move.minOffset = (std::max)(move.minOffset, std::int64_t(frame_limits::minimum) - frame);
             move.maxOffset = (std::min)(move.maxOffset, std::int64_t(frame_limits::maximum) - frame);
-            if (i && !rows[i - 1].selected)
-                move.minOffset = (std::max)(move.minOffset, std::int64_t(rows[i - 1].frame) + 1 - frame);
-            if (i + 1 < rows.size() && !rows[i + 1].selected)
-                move.maxOffset = (std::min)(move.maxOffset, std::int64_t(rows[i + 1].frame) - 1 - frame);
             move.zeroOffsets.push_back(-row.frame);
         }
         return MMS_OK;
@@ -142,9 +138,10 @@ MmsResult CaptureSignedEnvironmentMove(MMDApp& app, const State& state, std::uin
     return MMS_OK;
 }
 
-// The press snapshot has already validated the linked lists. Each selected
-// run must stay between its two stationary neighbours. Intersect the ranges
-// across all rows and both signs, keeping the native root fixed even if marked.
+// The press snapshot has already validated the linked lists. During drag the
+// preview may cross or overlap stationary neighbours; only frame-zero and pool
+// frame limits bound the common offset. Exact destination collisions are
+// overwritten atomically on release.
 bool CacheModelDragRange(MMDApp& app, State& state, std::size_t minimumBatch) {
     const auto* model = app.SelectedModel();
     if (!model) return false;
@@ -162,13 +159,9 @@ bool CacheModelDragRange(MMDApp& app, State& state, std::size_t minimumBatch) {
                 if (key.allocated) {
                     ++count;
                     const std::int64_t frame = key.frame;
-                    if (previous == row || !keys[previous].allocated)
-                        low = std::max(low, std::int64_t(keys[previous].frame) + 1 - frame);
+                    low = std::max(low, std::int64_t(1) - frame);
+                    high = std::min(high, std::int64_t(frame_limits::maximum) - frame);
                     if (key.next >= capacity) return false;
-                    if (!key.next || !keys[key.next].allocated) {
-                        const auto last = key.next ? std::int64_t(keys[key.next].frame) - 1 : frame_limits::maximum;
-                        high = std::min(high, last - frame);
-                    }
                 }
                 previous = i;
             }
@@ -281,8 +274,8 @@ MmsResult BeginBoundDrag(MMDApp& app, State& state, bool lockedGesture = false) 
         // Author-only points or unsupported tracks still use exact planning.
         next->pluginGesture = lockedGesture;
         next->deferred = next->camera
-            ? lockedGesture && next->environmentMove.has_value()
-            : (lockedGesture || next->ordinary) && CacheModelDragRange(app, state, lockedGesture ? 1 : 256);
+            ? next->environmentMove.has_value()
+            : (lockedGesture || next->ordinary) && CacheModelDragRange(app, state, 1);
         state.boundDrag = std::move(next); return MMS_OK;
     });
     // Refusal owns the gesture too: never fall back to unjournaled writes.
