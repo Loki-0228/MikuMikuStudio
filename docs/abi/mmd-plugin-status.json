@@ -6372,8 +6372,11 @@
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
-    "runtime_evidence": "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
-    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证（legacy_scene_history / legacy_scene_memory / legacy_root_memory + 11/11 隔离桌面真实无清单 DLL 回归通过）。"
+    "runtime_evidence": [
+      "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacyCameraProjectionWriteback) + src/plugins/native_global_commands.cpp (PlanCameraProjection) + src/plugins/legacy_scene_session.cpp 接入单字段 SharedHistory 受控写回（0..1 布尔校验、无变化不写空历史）；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
+    ],
+    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证；并已补接 LegacySceneSession 单字段受控写回（DecodeLegacyCameraProjectionWriteback + PlanCameraProjection）。"
   },
   "字段:mmp::MMDMainData::show_axis:25a86856a416": {
     "status": "已验证",
@@ -6479,8 +6482,11 @@
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
-    "runtime_evidence": "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
-    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证（legacy_scene_history / legacy_scene_memory / legacy_root_memory + 11/11 隔离桌面真实无清单 DLL 回归通过）。"
+    "runtime_evidence": [
+      "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacyCameraFovWriteback) + src/plugins/native_global_commands.cpp (PlanCameraFov) + src/plugins/legacy_scene_session.cpp 接入单字段 SharedHistory 受控写回（有限 float 校验、拒绝 NaN/混合/空编辑、无变化不写空历史）；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
+    ],
+    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证；并已补接 LegacySceneSession 单字段受控写回（DecodeLegacyCameraFovWriteback + PlanCameraFov）。"
   },
   "字段:mmp::MMDMainData::frame_time_sec:63db8ffad8ba": {
     "status": "已验证",
@@ -6629,9 +6635,10 @@
     ],
     "runtime_evidence": [
       "legacy_root_memory: 48 scalar mappings and full light read back through reference header; four byte-flag patterns, snapshot/source write isolation and source destruction passed",
-      "Round 16F (docs/records/abi-verified-env-scalars-2026-12-18.md): src/plugins/legacy_global_key_history.inc (LegacyEnvScalarChange / PlanEnvScalarBlock) + legacy_scene_history.cpp 接入 8 项重力/自阴影实时标量受控写回与撤销，legacy_scene_history CTest (EnvScalarHistory) PASS。"
+      "Round 16F (docs/records/abi-verified-env-scalars-2026-12-18.md): src/plugins/legacy_global_key_history.inc (LegacyEnvScalarChange / PlanEnvScalarBlock) + legacy_scene_history.cpp 接入 8 项重力/自阴影实时标量受控写回与撤销，legacy_scene_history CTest (EnvScalarHistory) PASS。",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacySelfShadowDistanceWriteback) + src/plugins/native_global_commands.cpp (PlanSelfShadowDistance) + src/plugins/legacy_scene_session.cpp 接入单字段 SharedHistory 受控写回（有限 float 校验、拒绝 NaN/Inf/混合/空编辑、无变化不写空历史）；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
     ],
-    "notes": "已接入外部只读快照的逐字段序列化；x64 场景灯光来自独立 SceneLight 对象。参考头测试验证数据转换，真实工程仅验证现有流程回归；通用原生 getter 生命周期及受控写回尚未接入，不能视为完整兼容。"
+    "notes": "已接入外部只读快照的逐字段序列化与 SharedHistory 受控写回（DecodeLegacySelfShadowDistanceWriteback + PlanSelfShadowDistance，有限 float 校验，拒绝 NaN/Inf/混合/空编辑，无变化不写空历史）；通用原生 getter 生命周期与原版 DLL 端到端仍需后续补全。"
   },
   "字段:mmp::MMDMainData::self_shadow_mode:1a0874329a1f": {
     "status": "已验证",

@@ -751,6 +751,90 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
                 return s.Refresh();
             }
         }
+        {
+            float shadowDistance = 0.0f;
+            const MmsResult sdDecode = DecodeLegacySelfShadowDistanceWriteback(*edits, shadowDistance);
+            if (sdDecode != MMS_E_UNSUPPORTED) {
+                if (sdDecode != MMS_OK) return sdDecode;
+                if (!s.history) return MMS_E_NOT_READY;
+                std::shared_ptr<HistoryChange> change;
+                if (auto r = PlanSelfShadowDistance(s.app, shadowDistance, change)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!change) {
+                    s.view->DiscardChanges();
+                    s.retryRefresh = true;
+                    return s.Refresh();
+                }
+                auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
+                std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+                if (auto r = s.history->PrepareNative(kShadowDistanceHistoryLabel, guarded, transaction, s.intent)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!s.InitialCurrent() || !s.view->IsCurrent(*edits)) return MMS_E_STALE;
+                if (auto r = s.history->CommitNative(std::move(transaction))) return r;
+                outcome.committed = true;
+                outcome.effects = s.history->LastPublicationEffects();
+                outcome.physicsReset = s.history->LastPublicationRequiresPhysicsReset();
+                s.view->DiscardChanges();
+                s.retryRefresh = true;
+                return s.Refresh();
+            }
+        }
+        {
+            bool orthographic = false;
+            const MmsResult cpDecode = DecodeLegacyCameraProjectionWriteback(*edits, orthographic);
+            if (cpDecode != MMS_E_UNSUPPORTED) {
+                if (cpDecode != MMS_OK) return cpDecode;
+                if (!s.history) return MMS_E_NOT_READY;
+                std::shared_ptr<HistoryChange> change;
+                if (auto r = PlanCameraProjection(s.app, orthographic, change)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!change) {
+                    s.view->DiscardChanges();
+                    s.retryRefresh = true;
+                    return s.Refresh();
+                }
+                auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
+                std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+                if (auto r = s.history->PrepareNative(kCameraProjectionHistoryLabel, guarded, transaction, s.intent)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!s.InitialCurrent() || !s.view->IsCurrent(*edits)) return MMS_E_STALE;
+                if (auto r = s.history->CommitNative(std::move(transaction))) return r;
+                outcome.committed = true;
+                outcome.effects = s.history->LastPublicationEffects();
+                outcome.physicsReset = s.history->LastPublicationRequiresPhysicsReset();
+                s.view->DiscardChanges();
+                s.retryRefresh = true;
+                return s.Refresh();
+            }
+        }
+        {
+            float cameraFov = 0.0f;
+            const MmsResult cfDecode = DecodeLegacyCameraFovWriteback(*edits, cameraFov);
+            if (cfDecode != MMS_E_UNSUPPORTED) {
+                if (cfDecode != MMS_OK) return cfDecode;
+                if (!s.history) return MMS_E_NOT_READY;
+                std::shared_ptr<HistoryChange> change;
+                if (auto r = PlanCameraFov(s.app, cameraFov, change)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!change) {
+                    s.view->DiscardChanges();
+                    s.retryRefresh = true;
+                    return s.Refresh();
+                }
+                auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
+                std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+                if (auto r = s.history->PrepareNative(kCameraFovHistoryLabel, guarded, transaction, s.intent)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!s.InitialCurrent() || !s.view->IsCurrent(*edits)) return MMS_E_STALE;
+                if (auto r = s.history->CommitNative(std::move(transaction))) return r;
+                outcome.committed = true;
+                outcome.effects = s.history->LastPublicationEffects();
+                outcome.physicsReset = s.history->LastPublicationRequiresPhysicsReset();
+                s.view->DiscardChanges();
+                s.retryRefresh = true;
+                return s.Refresh();
+            }
+        }
 #endif
         const bool accessoryBlock = std::any_of(edits->Blocks().begin(), edits->Blocks().end(), [](const auto& block) {
             return block.storageType && *block.storageType == typeid(mdl::AccessoryRecord);

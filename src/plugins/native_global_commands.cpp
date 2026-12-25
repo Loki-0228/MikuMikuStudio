@@ -974,6 +974,33 @@ MmsResult ApplyBoundCameraProjectionField(MMDApp& app, float fov, std::uint8_t p
     });
 }
 }
+MmsResult PlanCameraFov(MMDApp& app, float fov, std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history || !Ready(app) || !mdl::KeyPoolIdentity(app.CameraKeys())) return MMS_E_NOT_READY;
+        if (!std::isfinite(fov) || !std::isfinite(app.CameraFov())) return MMS_E_ARGUMENT;
+        if (const auto result = history->CheckNativeEdit()) return result;
+        if (app.CameraFov() == fov) return MMS_OK;
+        out = std::make_shared<CameraProjectionChange>(app, fov, app.CameraPerspective(), false);
+        return MMS_OK;
+    });
+}
+MmsResult PlanCameraProjection(MMDApp& app, bool orthographic, std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history || !Ready(app) || !mdl::KeyPoolIdentity(app.CameraKeys())) return MMS_E_NOT_READY;
+        if (!std::isfinite(app.CameraFov())) return MMS_E_ARGUMENT;
+        if (const auto result = history->CheckNativeEdit()) return result;
+        const std::uint8_t target = orthographic ? 1 : 0;
+        if (app.CameraPerspective() == target) return MMS_OK;
+        out = std::make_shared<CameraProjectionChange>(app, app.CameraFov(), target, true);
+        return MMS_OK;
+    });
+}
 MmsResult ApplyBoundCameraFov(MMDApp& app, float value, bool& changed) noexcept {
     return ApplyBoundCameraProjectionField(app, value, app.CameraPerspective(), false, changed);
 }
@@ -1068,6 +1095,19 @@ MmsResult ApplyBoundShadowField(MMDApp& app, float distance, int mode, bool edit
         return MMS_OK;
     });
 }
+}
+MmsResult PlanSelfShadowDistance(MMDApp& app, float distance, std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history || !Ready(app) || !mdl::KeyPoolIdentity(app.ShadowKeys())) return MMS_E_NOT_READY;
+        if (const auto result = history->CheckNativeEdit()) return result;
+        if (!std::isfinite(distance) || !std::isfinite(app.ShadowDistance())) return MMS_E_ARGUMENT;
+        if (app.ShadowDistance() == distance) return MMS_OK;
+        out = std::make_shared<ShadowPoseChange>(app, distance, app.SelfShadowMode(), false);
+        return MMS_OK;
+    });
 }
 MmsResult PlanSelfShadowMode(MMDApp& app, std::int32_t mode, std::shared_ptr<HistoryChange>& out) noexcept {
     out.reset();

@@ -65,15 +65,18 @@ MmsResult ApplyBoundAccessoryFlag(MMDApp&, unsigned slot, unsigned field, bool e
 bool TryToggleBoundAccessoryFlag(MMDApp*, unsigned field) noexcept;
 // Self-shadow distance is authored float; mode is 0 (off), 1 or 2.
 MmsResult ApplyBoundShadowDistance(MMDApp&, float value, bool& changed) noexcept;
+MmsResult PlanSelfShadowDistance(MMDApp&, float distance, std::shared_ptr<HistoryChange>& out) noexcept;
 MmsResult PlanSelfShadowMode(MMDApp&, std::int32_t mode, std::shared_ptr<HistoryChange>& out) noexcept;
 bool TrySetBoundShadowMode(MMDApp*, int mode) noexcept;
 // Live range slider 560; permits only this control to own mouse capture.
 bool TryCommitBoundShadowSlider(MMDApp*, HWND slider, UINT scrollCode = TB_ENDTRACK) noexcept;
 MmsResult ApplyBoundCameraFov(MMDApp&, float value, bool& changed) noexcept;
+MmsResult PlanCameraFov(MMDApp&, float fov, std::shared_ptr<HistoryChange>& out) noexcept;
 // Main viewport FOV trackbar 447; only its own capture permits live edits.
 bool TryCommitBoundCameraFovSlider(MMDApp*, HWND slider, UINT scrollCode = TB_ENDTRACK) noexcept;
 // true selects orthographic; false selects perspective (legacy byte is inverted).
 MmsResult ApplyBoundCameraProjection(MMDApp&, bool orthographic, bool& changed) noexcept;
+MmsResult PlanCameraProjection(MMDApp&, bool orthographic, std::shared_ptr<HistoryChange>& out) noexcept;
 bool TryToggleBoundCameraPerspective(MMDApp*) noexcept;
 // True consumes the bound command, including busy/invalid/no-op outcomes.
 // These read controls before planning and never enter a legacy registrar.

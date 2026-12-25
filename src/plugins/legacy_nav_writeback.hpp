@@ -5,6 +5,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -372,6 +373,102 @@ inline MmsResult DecodeLegacySelfShadowModeWriteback(const LegacySceneMemoryEdit
     const std::int32_t mode = legacy_nav_detail::ReadField<std::int32_t>(block.after, offMode);
     if (mode < 0 || mode > 2) return MMS_E_ARGUMENT;
     outMode = mode;
+    return MMS_OK;
+}
+
+// Decodes root-block edits strictly targeting MMDMainData::self_shadow_param
+// (MMDAppState::physicsInterval / MMDApp::ShadowDistance(), 4-byte finite float).
+// Authored project state: callers MUST route through PlanSelfShadowDistance / SharedHistory.
+inline MmsResult DecodeLegacySelfShadowDistanceWriteback(const LegacySceneMemoryEdits& edits,
+                                                         float& outDistance) noexcept {
+    outDistance = 0.0f;
+    if (!edits.Meshes().empty() || edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_E_UNSUPPORTED;
+
+    const std::size_t offDist = offsetof(MMDAppState, physicsInterval);
+    bool touched = false;
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            if (!legacy_nav_detail::SpanInside(i, offDist, sizeof(MMDAppState::physicsInterval)))
+                return MMS_E_UNSUPPORTED;
+            touched = true;
+        }
+    }
+    if (!touched) return MMS_E_UNSUPPORTED;
+    const float distance = legacy_nav_detail::ReadField<float>(block.after, offDist);
+    if (!std::isfinite(distance)) return MMS_E_ARGUMENT;
+    outDistance = distance;
+    return MMS_OK;
+}
+
+// Decodes root-block edits strictly targeting MMDMainData::is_orthographic
+// (MMDAppState::cameraPerspective, 1-byte boolean 0=perspective, 1=orthographic).
+// Authored project state: callers MUST route through PlanCameraProjection / SharedHistory.
+inline MmsResult DecodeLegacyCameraProjectionWriteback(const LegacySceneMemoryEdits& edits,
+                                                       bool& outOrthographic) noexcept {
+    outOrthographic = false;
+    if (!edits.Meshes().empty() || edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_E_UNSUPPORTED;
+
+    const std::size_t offProj = offsetof(MMDAppState, cameraPerspective);
+    bool touched = false;
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            if (!legacy_nav_detail::SpanInside(i, offProj, sizeof(MMDAppState::cameraPerspective)))
+                return MMS_E_UNSUPPORTED;
+            touched = true;
+        }
+    }
+    if (!touched) return MMS_E_UNSUPPORTED;
+    const std::uint8_t value = block.after[offProj];
+    if (value > 1u) return MMS_E_ARGUMENT;
+    outOrthographic = (value != 0u);
+    return MMS_OK;
+}
+
+// Decodes root-block edits strictly targeting MMDMainData::fov
+// (MMDAppState::cameraFov, 4-byte finite float).
+// Authored project state: callers MUST route through PlanCameraFov / SharedHistory.
+inline MmsResult DecodeLegacyCameraFovWriteback(const LegacySceneMemoryEdits& edits,
+                                                float& outFov) noexcept {
+    outFov = 0.0f;
+    if (!edits.Meshes().empty() || edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_E_UNSUPPORTED;
+
+    const std::size_t offFov = offsetof(MMDAppState, cameraFov);
+    bool touched = false;
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            if (!legacy_nav_detail::SpanInside(i, offFov, sizeof(MMDAppState::cameraFov)))
+                return MMS_E_UNSUPPORTED;
+            touched = true;
+        }
+    }
+    if (!touched) return MMS_E_UNSUPPORTED;
+    const float fov = legacy_nav_detail::ReadField<float>(block.after, offFov);
+    if (!std::isfinite(fov)) return MMS_E_ARGUMENT;
+    outFov = fov;
     return MMS_OK;
 }
 

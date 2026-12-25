@@ -3262,7 +3262,181 @@ void NavWritebackChecks() {
               f.history.UndoCount() == smUndoBefore + 1 && !f.history.RedoCount(),
               "self_shadow_mode redo reapplies new mode");
         f.app->state.selfShadowMode = origShadowMode;
+
+        // Batch-2 authored self_shadow_param (MMDAppState::physicsInterval / ShadowDistance, finite float).
+        f.app->ShadowDistance() = 0.01125f;
+        f.Refresh();
+        float decodedDist = 0.0f;
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float target = 0.025f;
+            std::memcpy(rawRoot + offsetof(MMDAppState, physicsInterval), &target, sizeof(target));
+            f.Capture();
+            Check(DecodeLegacySelfShadowDistanceWriteback(*f.edits, decodedDist) == MMS_OK &&
+                  decodedDist == 0.025f,
+                  "self_shadow_param writeback decodes valid finite distance");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float nanVal = std::numeric_limits<float>::quiet_NaN();
+            std::memcpy(rawRoot + offsetof(MMDAppState, physicsInterval), &nanVal, sizeof(nanVal));
+            f.Capture();
+            Check(DecodeLegacySelfShadowDistanceWriteback(*f.edits, decodedDist) == MMS_E_ARGUMENT,
+                  "self_shadow_param writeback rejects NaN");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float infVal = std::numeric_limits<float>::infinity();
+            std::memcpy(rawRoot + offsetof(MMDAppState, physicsInterval), &infVal, sizeof(infVal));
+            f.Capture();
+            Check(DecodeLegacySelfShadowDistanceWriteback(*f.edits, decodedDist) == MMS_E_ARGUMENT,
+                  "self_shadow_param writeback rejects infinity");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float target = 0.025f;
+            std::memcpy(rawRoot + offsetof(MMDAppState, physicsInterval), &target, sizeof(target));
+            rawRoot[offsetof(MMDAppState, slotIdx)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacySelfShadowDistanceWriteback(*f.edits, decodedDist) == MMS_E_UNSUPPORTED,
+                  "self_shadow_param writeback rejects mixed edit");
+        }
+        std::shared_ptr<HistoryChange> sdChange;
+        const auto sdUndoBefore = f.history.UndoCount();
+        Check(PlanSelfShadowDistance(*f.app, 0.01125f, sdChange) == MMS_OK && sdChange == nullptr,
+              "PlanSelfShadowDistance is no-op for unchanged value");
+        Check(PlanSelfShadowDistance(*f.app, 0.025f, sdChange) == MMS_OK && sdChange != nullptr,
+              "PlanSelfShadowDistance produces a history change");
+        std::unique_ptr<SharedHistory::NativeTransaction> sdTx;
+        Check(f.history.PrepareNative(kShadowDistanceHistoryLabel, sdChange, sdTx,
+                  SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+              f.history.CommitNative(std::move(sdTx)) == MMS_OK &&
+              f.app->ShadowDistance() == 0.025f &&
+              f.history.UndoCount() == sdUndoBefore + 1,
+              "self_shadow_param commits through SharedHistory");
+        Check(f.history.History(false) == MMS_OK &&
+              f.app->ShadowDistance() == 0.01125f &&
+              f.history.UndoCount() == sdUndoBefore && f.history.RedoCount() == 1,
+              "self_shadow_param undo restores previous distance");
+        Check(f.history.History(true) == MMS_OK &&
+              f.app->ShadowDistance() == 0.025f &&
+              f.history.UndoCount() == sdUndoBefore + 1 && !f.history.RedoCount(),
+              "self_shadow_param redo reapplies new distance");
         f.app->ShadowDistance() = origShadowDistance;
+    }
+
+    // Batch-2 authored is_orthographic (MMDAppState::cameraPerspective) and fov (MMDAppState::cameraFov)
+    // via PlanCameraProjection / PlanCameraFov reusing CameraProjectionChange.
+    {
+        const unsigned char origPersp = f.app->state.cameraPerspective;
+        const float origFov = f.app->state.cameraFov;
+        f.app->state.cameraPerspective = 0;
+        f.app->state.cameraFov = 30.0f;
+
+        f.Refresh();
+        bool decodedOrtho = false;
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, cameraPerspective)] = 1;
+            f.Capture();
+            Check(DecodeLegacyCameraProjectionWriteback(*f.edits, decodedOrtho) == MMS_OK && decodedOrtho,
+                  "is_orthographic writeback decodes valid 1");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, cameraPerspective)] = 2;
+            f.Capture();
+            Check(DecodeLegacyCameraProjectionWriteback(*f.edits, decodedOrtho) == MMS_E_ARGUMENT,
+                  "is_orthographic writeback rejects value > 1");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, cameraPerspective)] = 1;
+            rawRoot[offsetof(MMDAppState, slotIdx)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacyCameraProjectionWriteback(*f.edits, decodedOrtho) == MMS_E_UNSUPPORTED,
+                  "is_orthographic writeback rejects mixed edit");
+        }
+        std::shared_ptr<HistoryChange> cpChange;
+        const auto cpUndoBefore = f.history.UndoCount();
+        Check(PlanCameraProjection(*f.app, false, cpChange) == MMS_OK && cpChange == nullptr,
+              "PlanCameraProjection is no-op for unchanged value");
+        Check(PlanCameraProjection(*f.app, true, cpChange) == MMS_OK && cpChange != nullptr,
+              "PlanCameraProjection produces a history change");
+        std::unique_ptr<SharedHistory::NativeTransaction> cpTx;
+        Check(f.history.PrepareNative(kCameraProjectionHistoryLabel, cpChange, cpTx,
+                  SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+              f.history.CommitNative(std::move(cpTx)) == MMS_OK &&
+              f.app->state.cameraPerspective == 1 &&
+              f.history.UndoCount() == cpUndoBefore + 1,
+              "is_orthographic commits through SharedHistory");
+        Check(f.history.History(false) == MMS_OK &&
+              f.app->state.cameraPerspective == 0 &&
+              f.history.UndoCount() == cpUndoBefore && f.history.RedoCount() == 1,
+              "is_orthographic undo restores previous value");
+        Check(f.history.History(true) == MMS_OK &&
+              f.app->state.cameraPerspective == 1 &&
+              f.history.UndoCount() == cpUndoBefore + 1 && !f.history.RedoCount(),
+              "is_orthographic redo reapplies new value");
+
+        f.Refresh();
+        float decodedFov = 0.0f;
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float target = 45.0f;
+            std::memcpy(rawRoot + offsetof(MMDAppState, cameraFov), &target, sizeof(target));
+            f.Capture();
+            Check(DecodeLegacyCameraFovWriteback(*f.edits, decodedFov) == MMS_OK && decodedFov == 45.0f,
+                  "fov writeback decodes valid finite float");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float nanVal = std::numeric_limits<float>::quiet_NaN();
+            std::memcpy(rawRoot + offsetof(MMDAppState, cameraFov), &nanVal, sizeof(nanVal));
+            f.Capture();
+            Check(DecodeLegacyCameraFovWriteback(*f.edits, decodedFov) == MMS_E_ARGUMENT,
+                  "fov writeback rejects NaN");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float target = 45.0f;
+            std::memcpy(rawRoot + offsetof(MMDAppState, cameraFov), &target, sizeof(target));
+            rawRoot[offsetof(MMDAppState, slotIdx)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacyCameraFovWriteback(*f.edits, decodedFov) == MMS_E_UNSUPPORTED,
+                  "fov writeback rejects mixed edit");
+        }
+        std::shared_ptr<HistoryChange> cfChange;
+        const auto cfUndoBefore = f.history.UndoCount();
+        Check(PlanCameraFov(*f.app, 30.0f, cfChange) == MMS_OK && cfChange == nullptr,
+              "PlanCameraFov is no-op for unchanged value");
+        Check(PlanCameraFov(*f.app, 45.0f, cfChange) == MMS_OK && cfChange != nullptr,
+              "PlanCameraFov produces a history change");
+        std::unique_ptr<SharedHistory::NativeTransaction> cfTx;
+        Check(f.history.PrepareNative(kCameraFovHistoryLabel, cfChange, cfTx,
+                  SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+              f.history.CommitNative(std::move(cfTx)) == MMS_OK &&
+              f.app->state.cameraFov == 45.0f &&
+              f.history.UndoCount() == cfUndoBefore + 1,
+              "fov commits through SharedHistory");
+        Check(f.history.History(false) == MMS_OK &&
+              f.app->state.cameraFov == 30.0f &&
+              f.history.UndoCount() == cfUndoBefore && f.history.RedoCount() == 1,
+              "fov undo restores previous value");
+        Check(f.history.History(true) == MMS_OK &&
+              f.app->state.cameraFov == 45.0f &&
+              f.history.UndoCount() == cfUndoBefore + 1 && !f.history.RedoCount(),
+              "fov redo reapplies new value");
+
+        f.app->state.cameraPerspective = origPersp;
+        f.app->state.cameraFov = origFov;
     }
 
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
