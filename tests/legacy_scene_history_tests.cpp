@@ -3579,6 +3579,16 @@ void NavWritebackChecks() {
             Check(DecodeLegacyCameraPoseWriteback(*f.edits, decodedPose, decodedMask) == MMS_E_UNSUPPORTED,
                   "camera pose writeback rejects mixed edit");
         }
+#if defined(_M_X64)
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            rawRoot[offsetof(MMDAppState, pad38)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacyCameraPoseWriteback(*f.edits, decodedPose, decodedMask) == MMS_E_UNSUPPORTED,
+                  "camera pose writeback rejects x64 pad38 byte edit");
+        }
+#endif
         std::shared_ptr<HistoryChange> cpChange;
         const auto cpUndoBefore = f.history.UndoCount();
         Check(PlanCameraPose(*f.app, {0.0f, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, -45.0f}, 0x7Fu, cpChange) == MMS_OK &&
@@ -3651,6 +3661,7 @@ int wmain(int argc, wchar_t** argv) {
         UiLatchHistory();
         DisjointRebaseAndArbiterChecks();
         NavWritebackChecks();
+        Batch2ScalarSessionEndChecks();
         NegativeBoundDragChecks();
         ReferenceDll(argv[1]); ReferenceDll(argv[2]); ReferenceBoneDll(argv[1]); ReferenceBoneDll(argv[2]);
         SessionDll(argv[1], argv[2]); SessionCancellation(); SessionFailureRecovery(); SessionMeshes(argv[1]); SessionMeshes(argv[2]);

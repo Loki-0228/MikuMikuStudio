@@ -545,3 +545,88 @@ void SessionFailureRecovery() {
         Check(journal.History(false) == MMS_OK && allocation.app->CameraPositionX() == 1, "guarded publication undo after retirement");
     }
 }
+
+void Batch2ScalarSessionEndChecks() {
+    Scene f;
+    f.app->LightKeys() = mdl::KeyPoolCreate<mdl::LightKey>(4);
+    f.app->ShadowKeys() = mdl::KeyPoolCreate<mdl::SelfShadowKey>(4);
+    struct GlobalPoolGuard {
+        MMDApp* app;
+        SharedHistory* history;
+        ~GlobalPoolGuard() {
+            history->Reset();
+            mdl::KeyPoolDestroy(app->LightKeys());
+            app->LightKeys() = nullptr;
+            mdl::KeyPoolDestroy(app->ShadowKeys());
+            app->ShadowKeys() = nullptr;
+        }
+    } poolGuard{f.app.get(), &f.history};
+    f.app->state.selfShadowMode = 0;
+    f.app->ShadowDistance() = 0.01125f;
+    f.app->state.cameraPerspective = 0;
+    f.app->state.cameraFov = 30.0f;
+    f.app->LightColor()[0] = 0.6f; f.app->LightColor()[1] = 0.6f; f.app->LightColor()[2] = 0.6f;
+    f.app->LightDirection()[0] = -0.5f; f.app->LightDirection()[1] = -1.0f; f.app->LightDirection()[2] = 0.5f;
+    f.app->CameraPositionX() = 0.0f; f.app->CameraPositionY() = 10.0f; f.app->CameraPositionZ() = 0.0f;
+    f.app->CameraPitch() = 0.0f; f.app->CameraYaw() = 0.0f; f.app->CameraRoll() = 0.0f;
+    f.app->CameraDistance() = -45.0f;
+
+    LegacySceneSession session(*f.app, f.history, SyntheticSessionCapture(*f.app));
+    auto runStep = [&](auto mutate, auto verifyAfter, auto verifyUndo, const char* label) {
+        const auto undoBefore = f.history.UndoCount();
+        Check(session.Begin() == MMS_OK, label);
+        {
+            auto lease = session.Acquire();
+            Check(bool(lease), label);
+            mutate(*static_cast<Reference*>(lease.get()));
+        }
+        const auto end = session.End();
+        Check(end.result == MMS_OK && end.committed && f.history.UndoCount() == undoBefore + 1, label);
+        verifyAfter();
+        Check(f.history.History(false) == MMS_OK && f.history.UndoCount() == undoBefore && f.history.RedoCount() == 1, label);
+        verifyUndo();
+        Check(f.history.History(true) == MMS_OK && f.history.UndoCount() == undoBefore + 1 && !f.history.RedoCount(), label);
+        verifyAfter();
+    };
+
+    runStep([](Reference& r) { r.self_shadow_mode = 2; },
+            [&] { Check(f.app->state.selfShadowMode == 2, "session e2e self_shadow_mode applied"); },
+            [&] { Check(f.app->state.selfShadowMode == 0, "session e2e self_shadow_mode undone"); },
+            "session e2e self_shadow_mode");
+    runStep([](Reference& r) { r.self_shadow_param = 0.025f; },
+            [&] { Check(f.app->ShadowDistance() == 0.025f, "session e2e self_shadow_param applied"); },
+            [&] { Check(f.app->ShadowDistance() == 0.01125f, "session e2e self_shadow_param undone"); },
+            "session e2e self_shadow_param");
+    runStep([](Reference& r) { r.is_orthographic = true; },
+            [&] { Check(f.app->state.cameraPerspective == 1, "session e2e is_orthographic applied"); },
+            [&] { Check(f.app->state.cameraPerspective == 0, "session e2e is_orthographic undone"); },
+            "session e2e is_orthographic");
+    runStep([](Reference& r) { r.fov = 45.0f; },
+            [&] { Check(f.app->state.cameraFov == 45.0f, "session e2e fov applied"); },
+            [&] { Check(f.app->state.cameraFov == 30.0f, "session e2e fov undone"); },
+            "session e2e fov");
+    runStep([](Reference& r) { r.light_direction.x = 0.25f; r.light_direction.y = -0.75f; },
+            [&] { Check(f.app->LightDirection()[0] == 0.25f && f.app->LightDirection()[1] == -0.75f, "session e2e light_direction applied"); },
+            [&] { Check(f.app->LightDirection()[0] == -0.5f && f.app->LightDirection()[1] == -1.0f, "session e2e light_direction undone"); },
+            "session e2e light_direction");
+    runStep([](Reference& r) { r.camera_pos.x = 2.5f; r.camera_rot_y = 0.25f; r.camera_distance = -60.0f; },
+            [&] { Check(f.app->CameraPositionX() == 2.5f && f.app->CameraYaw() == 0.25f && f.app->CameraDistance() == -60.0f, "session e2e camera pose applied"); },
+            [&] { Check(f.app->CameraPositionX() == 0.0f && f.app->CameraYaw() == 0.0f && f.app->CameraDistance() == -45.0f, "session e2e camera pose undone"); },
+            "session e2e camera pose");
+
+    // No-op writeback through LegacySceneSession::End commits nothing.
+    {
+        const auto undoBefore = f.history.UndoCount();
+        Check(session.Begin() == MMS_OK, "session e2e no-op begin");
+        {
+            auto lease = session.Acquire();
+            Check(bool(lease), "session e2e no-op acquire");
+            static_cast<Reference*>(lease.get())->self_shadow_mode = 2;
+        }
+        const auto end = session.End();
+        Check(end.result == MMS_OK && !end.committed && f.history.UndoCount() == undoBefore,
+              "session e2e unchanged self_shadow_mode is no-op");
+    }
+    Check(session.Retire(), "batch2 session e2e retire");
+    std::cout << "PASS Batch-2 scalar writeback LegacySceneSession::End end-to-end checks\n";
+}
