@@ -500,6 +500,128 @@ void CrossZeroGlobalBudgetRefused(HistoryMode mode) {
         f.app->CameraKeys()[0].eye[0]==beforeCam0X,
         "over-budget cross-zero global paste publishes neither negative nor frame-0 key");
 }
+
+void FilterNegativeDisplayRows(MMDApp& app, bool dropVisible, bool dropSelector0) {
+    pmm_extension::Document doc;
+    nf::Capture(app, doc);
+    std::vector<pmm_extension::Record> outRecords;
+    constexpr std::size_t kStride = 164;
+    auto readU32 = [](const std::uint8_t* p) -> std::uint32_t {
+        return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
+               (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
+    };
+    auto writeU32 = [](std::uint8_t* p, std::uint32_t v) {
+        p[0] = std::uint8_t(v & 0xFF); p[1] = std::uint8_t((v >> 8) & 0xFF);
+        p[2] = std::uint8_t((v >> 16) & 0xFF); p[3] = std::uint8_t((v >> 24) & 0xFF);
+    };
+    for (const auto& rec : doc.records) {
+        if (rec.key != nf::kPmmKey) continue;
+        Check(rec.value.size() >= 8 && (rec.value.size() - 8) % kStride == 0,
+            "kPmmKey payload has valid stride");
+        const auto count = readU32(rec.value.data() + 4);
+        std::vector<std::uint8_t> kept(rec.value.begin(), rec.value.begin() + 8);
+        std::uint32_t outCount = 0;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto* row = rec.value.data() + 8 + std::size_t(i) * kStride;
+            const auto kind = readU32(row + 4);
+            const auto target = static_cast<std::int32_t>(readU32(row + 8));
+            if (kind == 3 && ((dropVisible && target == -1) || (dropSelector0 && target == -1000000)))
+                continue;
+            kept.insert(kept.end(), row, row + kStride);
+            ++outCount;
+        }
+        writeU32(kept.data() + 4, outCount);
+        outRecords.push_back({rec.key, std::move(kept)});
+    }
+    doc.records = std::move(outRecords);
+    Check(nf::Load(app, doc), "reload filtered negative display keys");
+}
+
+void CrossZeroModelDisplayPreservesExistingVisible(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Model);
+    nf::Reset(f.app.get());
+    f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
+    f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
+    f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    f.model.m->displayKeys[0].visible=0;
+    f.model.m->loadComplete=1;
+    Check(nf::RegisterMorph(f.model.raw(),0,-70,0.5f),"register negative morph at -70 for preserve-visible");
+    f.model.m->loadComplete=0;
+    const bool hasIk=f.model.m->ikChainCount>0 && f.model.m->ikChains && f.model.m->displayKeys[0].ikStates;
+    const unsigned char beforeIk=hasIk?f.model.m->displayKeys[0].ikStates[0]:0;
+    const unsigned char targetIk=beforeIk?0:1;
+    if(hasIk)f.model.m->ikChains[0].enabled=targetIk;
+    Check(nf::RegisterDisplay(f.model.raw(),-40),"register negative display at -40 for preserve-visible");
+    f.model.m->loadComplete=1;
+    if(hasIk)f.model.m->ikChains[0].enabled=beforeIk;
+    FilterNegativeDisplayRows(*f.app, true, false);
+    f.SelectSources(false,true);
+    const auto receipt=batch::Copy(f,Mode::Model,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "preserve-visible receipt is negative-only");
+    const auto beforeUndo=f.history.UndoCount();
+    const auto beforeCount=nf::Count(f.app.get());
+    f.app->CurrentFrame()=-30; // morph -> -30 (neg), display IK/selector -> 0 (nonNeg)
+    CmdControl400(f.app.get(),nullptr,421,0);
+    Check(f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        f.model.m->displayKeys[0].visible==0 &&
+        (!hasIk || f.model.m->displayKeys[0].ikStates[0]==targetIk),
+        "cross-zero display paste without target==-1 preserves existing frame-0 visible==0");
+    Check(f.history.History(false)==MMS_OK &&
+        f.history.UndoCount()==beforeUndo && f.history.RedoCount()==1 &&
+        nf::Count(f.app.get())==beforeCount &&
+        f.model.m->displayKeys[0].visible==0 &&
+        (!hasIk || f.model.m->displayKeys[0].ikStates[0]==beforeIk),
+        "undo reverts preserve-visible display paste cleanly");
+}
+
+void CrossZeroModelDisplayMissingSelectorSlot0Refused(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Model);
+    nf::Reset(f.app.get());
+    f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
+    f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
+    f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    f.model.m->displayKeys[0].visible=1;
+    std::array<mdl::BoneOrderEntry,2> order{};
+    order[0].boneIndex=-1;order[0].linkedModel=-1;order[0].linkedBone=-1;
+    order[1].boneIndex=0;order[1].linkedModel=-1;order[1].linkedBone=-1;
+    std::array<mdl::BoneReference,2> parentStorage{};
+    parentStorage[0]={-1,-1};parentStorage[1]={-1,-1};
+    auto* origOrder=f.model.m->boneOrderTable;
+    const auto origOrderCount=f.model.m->boneOrderCount;
+    auto* origParents=f.model.m->displayKeys[0].selectorStates;
+    f.model.m->boneOrderTable=order.data();
+    f.model.m->boneOrderCount=2;
+    f.model.m->displayKeys[0].selectorStates=parentStorage.data();
+    struct OrderGuard {
+        mdl::ModelRecord* m;
+        void* origOrder;
+        std::uint32_t origOrderCount;
+        mdl::BoneReference* origParents;
+        ~OrderGuard() {
+            m->boneOrderTable=origOrder;
+            m->boneOrderCount=origOrderCount;
+            m->displayKeys[0].selectorStates=origParents;
+        }
+    } guard{f.model.m.get(), origOrder, origOrderCount, origParents};
+    f.model.m->loadComplete=1;
+    Check(nf::RegisterMorph(f.model.raw(),0,-70,0.5f),"register negative morph at -70 for missing-slot0");
+    Check(nf::RegisterDisplay(f.model.raw(),-40),"register negative display at -40 for missing-slot0");
+    FilterNegativeDisplayRows(*f.app, false, true);
+    f.SelectSources(false,true);
+    const auto receipt=batch::Copy(f,Mode::Model,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "missing-slot0 receipt is negative-only");
+    const auto beforeUndo=f.history.UndoCount();
+    const auto beforeCount=nf::Count(f.app.get());
+    f.app->CurrentFrame()=-30; // morph -> -30 (neg), display selector[1] without slot 0 -> 0 (nonNeg)
+    CmdControl400(f.app.get(),nullptr,421,0);
+    Check(f.history.UndoCount()==beforeUndo && nf::Count(f.app.get())==beforeCount,
+        "cross-zero display paste omitting external parent selector slot 0 is atomically refused");
+}
 }
 
 void NativeSignedPasteCommandChecks() {
@@ -510,6 +632,8 @@ void NativeSignedPasteCommandChecks() {
         CrossZeroGlobalBudgetRefused(mode);
         CrossZeroModelCommitUndoRedo(mode);
         CrossZeroModelDisplayCommitUndoRedo(mode);
+        CrossZeroModelDisplayPreservesExistingVisible(mode);
+        CrossZeroModelDisplayMissingSelectorSlot0Refused(mode);
         CrossZeroModelMirrorCommitUndoRedo(mode);
         CrossZeroModelMirrorLeftRightCommitUndoRedo(mode);
         CrossZeroModelMirrorFixedAxisRefused(mode);
