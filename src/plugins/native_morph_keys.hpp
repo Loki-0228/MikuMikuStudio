@@ -56,7 +56,8 @@ struct ModelPasteSource;
 MmsResult PlanMorphKeyPaste(MMDApp&, unsigned modelSlot, std::shared_ptr<HistoryChange>& out,
     ModelPasteFamilyResult* aggregate = nullptr) noexcept;
 MmsResult PlanMorphKeyPaste(MMDApp&,unsigned modelSlot,const ModelPasteSource&,
-    std::shared_ptr<HistoryChange>&,ModelPasteFamilyResult* aggregate=nullptr) noexcept;
+    std::shared_ptr<HistoryChange>&,ModelPasteFamilyResult* aggregate=nullptr,
+    bool allowNegativePlayhead=false) noexcept;
 MmsResult PlanMorphKeyDeletion(MMDApp&, unsigned modelSlot,
     std::shared_ptr<HistoryChange>& out, bool allowOtherMarks = false,
     const std::vector<unsigned>* selectedSlots = nullptr) noexcept;

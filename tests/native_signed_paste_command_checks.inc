@@ -622,6 +622,70 @@ void CrossZeroModelDisplayMissingSelectorSlot0Refused(HistoryMode mode) {
     Check(f.history.UndoCount()==beforeUndo && nf::Count(f.app.get())==beforeCount,
         "cross-zero display paste omitting external parent selector slot 0 is atomically refused");
 }
+
+void CrossZeroModelPreservesFrame0Authoring(HistoryMode mode) {
+    batch::BatchFixture f(mode);
+    f.SelectMode(Mode::Model);
+    nf::Reset(f.app.get());
+    f.model.m->boneKeys[0].frame=0;f.model.m->boneKeys[0].previous=0;f.model.m->boneKeys[0].next=0;
+    f.model.m->morphKeys[0].frame=0;f.model.m->morphKeys[0].previous=0;f.model.m->morphKeys[0].next=0;
+    f.model.m->displayKeys[0].frame=0;f.model.m->displayKeys[0].previous=0;f.model.m->displayKeys[0].next=0;
+    // Seed authored frame-0 bone and morph values.
+    f.model.m->boneTable[0].slotIndex=-1;
+    f.model.m->boneKeys[0].position[0]=1.25f;
+    f.model.m->boneKeys[0].position[1]=2.5f;
+    f.model.m->boneKeys[0].position[2]=3.75f;
+    f.model.m->boneKeys[0].rotation[0]=0.0f;
+    f.model.m->boneKeys[0].rotation[1]=0.0f;
+    f.model.m->boneKeys[0].rotation[2]=0.0f;
+    f.model.m->boneKeys[0].rotation[3]=1.0f;
+    f.model.m->morphKeys[0].value=0.25f;
+    // Copy negative bone at -70 (-> -30 neg) and morph at -40 (-> 0 nonNeg).
+    f.model.bones[0].trans[0]=6.0f;
+    Check(nf::RegisterBone(f.model.raw(),0,-70),"register negative bone at -70 for frame-0 authoring");
+    f.model.morphs[0].value=0.85f;
+    Check(nf::RegisterMorph(f.model.raw(),0,-40,0.85f),"register negative morph at -40 for frame-0 authoring");
+    f.SelectSources(false,true);
+    const auto receipt=batch::Copy(f,Mode::Model,false,true);
+    Check(receipt && !receipt->hasNative && plugins::FrameCopyBatchCurrent(*f.app,*receipt),
+        "frame-0 authoring receipt is negative-only");
+    const auto beforeUndo=f.history.UndoCount();
+    const auto beforeCount=nf::Count(f.app.get());
+    f.app->CurrentFrame()=-30;
+    CmdControl400(f.app.get(),nullptr,421,0);
+    const auto after=batch::source::Capture(*f.app);
+    Check(f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount(),
+        "frame-0 authoring paste committed one undo node");
+    Check(nf::Count(f.app.get())==beforeCount+1,
+        "frame-0 authoring paste added one negative bone key");
+    Check(batch::source::Row(*after,0,-30,false).values[0]==6.0,
+        "frame-0 authoring paste stored negative bone x=6.0 at -30");
+    Check(f.model.m->morphKeys[0].value==0.85f,
+        "frame-0 authoring paste updated frame-0 morph to 0.85");
+    Check(f.model.m->boneKeys[0].position[0]==1.25f &&
+        f.model.m->boneKeys[0].position[1]==2.5f &&
+        f.model.m->boneKeys[0].position[2]==3.75f,
+        "frame-0 authoring paste preserved untouched frame-0 bone authoring");
+    HistoryCommand(f,400);
+    Check(f.history.UndoCount()==beforeUndo && f.history.RedoCount()==1,
+        "frame-0 authoring undo traversed one history node");
+    Check(nf::Count(f.app.get())==beforeCount,
+        "frame-0 authoring undo removed negative bone key");
+    Check(f.model.m->morphKeys[0].value==0.25f,
+        "frame-0 authoring undo restored frame-0 morph to 0.25");
+    Check(f.model.m->boneKeys[0].position[0]==1.25f &&
+        f.model.m->boneKeys[0].position[1]==2.5f &&
+        f.model.m->boneKeys[0].position[2]==3.75f,
+        "frame-0 authoring undo preserved untouched frame-0 bone authoring");
+    HistoryCommand(f,401);
+    Check(f.history.UndoCount()==beforeUndo+1 && !f.history.RedoCount() &&
+        nf::Count(f.app.get())==beforeCount+1 &&
+        f.model.m->morphKeys[0].value==0.85f &&
+        f.model.m->boneKeys[0].position[0]==1.25f &&
+        f.model.m->boneKeys[0].position[1]==2.5f &&
+        f.model.m->boneKeys[0].position[2]==3.75f,
+        "one redo reapplies frame-0 morph and leaves untouched frame-0 bone intact");
+}
 }
 
 void NativeSignedPasteCommandChecks() {
@@ -634,6 +698,7 @@ void NativeSignedPasteCommandChecks() {
         CrossZeroModelDisplayCommitUndoRedo(mode);
         CrossZeroModelDisplayPreservesExistingVisible(mode);
         CrossZeroModelDisplayMissingSelectorSlot0Refused(mode);
+        CrossZeroModelPreservesFrame0Authoring(mode);
         CrossZeroModelMirrorCommitUndoRedo(mode);
         CrossZeroModelMirrorLeftRightCommitUndoRedo(mode);
         CrossZeroModelMirrorFixedAxisRefused(mode);

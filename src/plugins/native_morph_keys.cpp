@@ -1037,11 +1037,13 @@ MmsResult PlanMorphKeyPaste(MMDApp& app,unsigned slot,std::shared_ptr<HistoryCha
 }
 static MmsResult PlanMorphPaste(MMDApp& app,unsigned slot,const ModelPasteSource& input,
     std::shared_ptr<HistoryChange>& out,ModelPasteFamilyResult* aggregate,
-    const std::vector<RegisteredMorphKey>* negativeRows) noexcept {
+    const std::vector<RegisteredMorphKey>* negativeRows,
+    bool allowNegativePlayhead=false) noexcept {
     out.reset();if(aggregate)*aggregate={};
     if (slot>=kModelSlotCount || !app.ModelSlot(slot) || app.PlaybackActive() || app.FrameStepPlayback() ||
         app.state.recordPlaybackStartPending || app.SceneMutationInProgress()) return MMS_E_NOT_READY;
-    if (app.CurrentFrame() < (negativeRows ? frame_limits::minimum : 0) || app.CurrentFrame()>frame_limits::maximum) return MMS_E_ARGUMENT;
+    const bool allowNeg = negativeRows != nullptr || allowNegativePlayhead;
+    if (app.CurrentFrame() < (allowNeg ? frame_limits::minimum : 0) || app.CurrentFrame()>frame_limits::maximum) return MMS_E_ARGUMENT;
     if(auto result=ValidateModelPasteSource(input,ModelPasteMorphs))return result;
     if(!aggregate&&(!input.bones.empty()||!input.displays.empty()))return MMS_E_NOT_READY;
     if(input.morphs.empty() && (!negativeRows || negativeRows->empty()))return MMS_OK;
@@ -1082,7 +1084,7 @@ static MmsResult PlanMorphPaste(MMDApp& app,unsigned slot,const ModelPasteSource
         const auto primary = copies.empty() ? negativeRows->front().morph : copies.front().morph;
         auto change=std::make_shared<MorphPaste>(app,slot,primary,app.CurrentFrame());change->aggregate=aggregate!=nullptr;
         change->clearPeerMarks = !aggregate && !input.forceDestination;
-        change->signedInput = negativeRows != nullptr;
+        change->signedInput = allowNeg;
         change->pasteNameTargets.assign(nameTargets.begin(),nameTargets.end());
         const auto capacity=mdl::MorphKeyCapacity(model.morphKeys);auto targetCapacity=capacity;
         std::map<unsigned,RegistrationPatch> planned;
@@ -1173,8 +1175,9 @@ static MmsResult PlanMorphPaste(MMDApp& app,unsigned slot,const ModelPasteSource
     });
 }
 MmsResult PlanMorphKeyPaste(MMDApp& app, unsigned slot, const ModelPasteSource& input,
-    std::shared_ptr<HistoryChange>& out, ModelPasteFamilyResult* aggregate) noexcept {
-    return PlanMorphPaste(app, slot, input, out, aggregate, nullptr);
+    std::shared_ptr<HistoryChange>& out, ModelPasteFamilyResult* aggregate,
+    bool allowNegativePlayhead) noexcept {
+    return PlanMorphPaste(app, slot, input, out, aggregate, nullptr, allowNegativePlayhead);
 }
 MmsResult PlanVsqMorphImport(MMDApp& app, unsigned slot, const std::vector<RegisteredMorphKey>& keys,
     std::shared_ptr<HistoryChange>& out) noexcept {

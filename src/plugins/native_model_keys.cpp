@@ -1161,7 +1161,7 @@ MmsResult PlanModelKeyPasteImpl(MMDApp& app,unsigned slot,const ModelPasteSource
         }
         if(!source.morphs.empty()||!source.morphCurveBlock.empty()){
             std::shared_ptr<HistoryChange> part;
-            if(auto error=PlanMorphKeyPaste(app,slot,source,part,&results[1]))return error;
+            if(auto error=PlanMorphKeyPaste(app,slot,source,part,&results[1],allowNegativePlayhead))return error;
         }
         const bool boneCurvesSkipped=results[0].curveBlockSkipped;
         if(!results[0].dataChanged&&!results[1].dataChanged&&!results[2].dataChanged){
