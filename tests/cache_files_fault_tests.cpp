@@ -123,8 +123,11 @@ BOOL WINAPI FlushHook(HANDLE h)noexcept{
 }
 BOOL WINAPI InfoHook(HANDLE h,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID data,DWORD size)noexcept{
     auto* fault=active;
-    if(!fault||kind!=FileDispositionInfo||size!=sizeof(FILE_DISPOSITION_INFO)||!data||
-        !static_cast<FILE_DISPOSITION_INFO*>(data)->DeleteFile||!fault->Matches(h))return realInfo(h,kind,data,size);
+    const bool legacyDelete=kind==FileDispositionInfo&&size==sizeof(FILE_DISPOSITION_INFO)&&data&&
+        static_cast<FILE_DISPOSITION_INFO*>(data)->DeleteFile;
+    const bool exDelete=static_cast<int>(kind)==21&&size>=sizeof(DWORD)&&data&&
+        ((*static_cast<const DWORD*>(data)&0x1u)!=0);
+    if(!fault||(!legacyDelete&&!exDelete)||!fault->Matches(h))return realInfo(h,kind,data,size);
     ++fault->dispositions;
     if(fault->mode==Mode::CleanupFailure||fault->mode==Mode::RemoveFailure){++fault->deleteFaults;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
     return realInfo(h,kind,data,size);

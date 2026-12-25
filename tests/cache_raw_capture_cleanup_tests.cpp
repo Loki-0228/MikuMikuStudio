@@ -43,8 +43,11 @@ HANDLE WINAPI CreateHook(LPCWSTR name,DWORD access,DWORD share,LPSECURITY_ATTRIB
     return file;
 }
 BOOL WINAPI InformationHook(HANDLE file,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID value,DWORD bytes){
-    if(failDisposition&&file==capturedHandle&&kind==FileDispositionInfo&&value&&bytes==sizeof(FILE_DISPOSITION_INFO)&&
-        static_cast<FILE_DISPOSITION_INFO*>(value)->DeleteFile){++dispositionFailures;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
+    const bool legacyDelete=kind==FileDispositionInfo&&value&&bytes==sizeof(FILE_DISPOSITION_INFO)&&
+        static_cast<FILE_DISPOSITION_INFO*>(value)->DeleteFile;
+    const bool exDelete=static_cast<int>(kind)==21&&value&&bytes>=sizeof(DWORD)&&
+        ((*static_cast<const DWORD*>(value)&0x1u)!=0);
+    if(failDisposition&&file==capturedHandle&&(legacyDelete||exDelete)){++dispositionFailures;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
     return realInformation(file,kind,value,bytes);
 }
 struct Hooks{

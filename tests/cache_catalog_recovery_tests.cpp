@@ -119,8 +119,11 @@ BOOL WINAPI FlushHook(HANDLE h) noexcept {
 }
 BOOL WINAPI InfoHook(HANDLE h,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID data,DWORD size) noexcept {
     auto* f=active;
-    if(!f||kind!=FileDispositionInfo||size!=sizeof(FILE_DISPOSITION_INFO)||!data||
-        !static_cast<FILE_DISPOSITION_INFO*>(data)->DeleteFile||f->Match(h)!=1)return realInfo(h,kind,data,size);
+    const bool legacyDelete=kind==FileDispositionInfo&&size==sizeof(FILE_DISPOSITION_INFO)&&data&&
+        static_cast<FILE_DISPOSITION_INFO*>(data)->DeleteFile;
+    const bool exDelete=static_cast<int>(kind)==21&&size>=sizeof(DWORD)&&data&&
+        ((*static_cast<const DWORD*>(data)&0x1u)!=0);
+    if(!f||(!legacyDelete&&!exDelete)||f->Match(h)!=1)return realInfo(h,kind,data,size);
     ++f->evidence.dispositions;
     if(f->mode==Mode::FlushOrphan){++f->evidence.deleteFaults;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
     const BOOL ok=realInfo(h,kind,data,size);if(ok)++f->evidence.dispositionSuccess;return ok;

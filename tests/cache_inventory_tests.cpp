@@ -85,7 +85,7 @@ HANDLE WINAPI CreateHook(LPCWSTR path,DWORD access,DWORD sharing,LPSECURITY_ATTR
     SetLastError(error);return result;
 }
 BOOL WINAPI InformationHook(HANDLE h,LPBY_HANDLE_FILE_INFORMATION info)noexcept {auto* f=fault;
-    if(f&&((f->mode==Mode::Receipt&&h==f->created)||(f->mode==Mode::Information&&f->Matches(h)))){++f->hits;SetLastError(ERROR_READ_FAULT);return FALSE;}
+    if(f&&((f->mode==Mode::Receipt&&!f->hits&&h==f->created)||(f->mode==Mode::Information&&f->Matches(h)))){++f->hits;SetLastError(ERROR_READ_FAULT);return FALSE;}
     const auto result=realInformation(h,info);const auto error=GetLastError();auto* m=mutation;
     if(result&&m&&m->grow&&!m->stream&&!m->triggers){wchar_t path[32768]{};const auto n=GetFinalPathNameByHandleW(h,path,32768,VOLUME_NAME_GUID);if(n&&n<32768&&!_wcsicmp(path,m->observedPath.c_str()))Trigger(*m);}
     SetLastError(error);return result;
@@ -96,7 +96,8 @@ BOOL WINAPI InformationExHook(HANDLE h,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID dat
     if(result&&kind==FileStreamInfo&&m&&m->stream&&!m->triggers){wchar_t path[32768]{};const auto n=GetFinalPathNameByHandleW(h,path,32768,VOLUME_NAME_GUID);if(n&&n<32768&&!_wcsicmp(path,m->observedPath.c_str()))Trigger(*m);}
     SetLastError(error);return result;}
 BOOL WINAPI SetInformationHook(HANDLE h,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID data,DWORD size)noexcept {auto* f=fault;
-    if(f&&f->mode==Mode::Receipt&&h==f->created&&kind==FileDispositionInfo){++f->secondary;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}return realSetInformation(h,kind,data,size);}
+    const bool isDisposition=kind==FileDispositionInfo||static_cast<int>(kind)==21;
+    if(f&&f->mode==Mode::Receipt&&h==f->created&&isDisposition){++f->secondary;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}return realSetInformation(h,kind,data,size);}
 BOOL WINAPI WriteHook(HANDLE h,LPCVOID bytes,DWORD count,LPDWORD done,LPOVERLAPPED overlap)noexcept {auto* f=fault;
     if(f&&f->mode==Mode::PartialWrite&&!f->hits&&!overlap&&f->Matches(h)){LARGE_INTEGER zero{},position{};
         if(SetFilePointerEx(h,zero,&position,FILE_CURRENT)&&position.QuadPart>=128&&count>1){const auto ok=realWrite(h,bytes,(std::min)(DWORD(17),count-1),done,overlap);if(ok){++f->hits;SetLastError(ERROR_WRITE_FAULT);return FALSE;}return ok;}}

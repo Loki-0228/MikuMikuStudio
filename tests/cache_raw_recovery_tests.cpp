@@ -51,7 +51,8 @@ decltype(&WriteFile) realWrite=nullptr;decltype(&SetFileInformationByHandle) rea
 BOOL WINAPI WriteHook(HANDLE h,LPCVOID p,DWORD size,LPDWORD done,LPOVERLAPPED overlap)noexcept{
     const auto result=realWrite(h,p,size,done,overlap);if(result&&fault&&fault->cancel&&Matches(h)){++fault->hits;fault->cancel->store(true);}return result;}
 BOOL WINAPI InfoHook(HANDLE h,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID p,DWORD n)noexcept{
-    if(fault&&fault->disposition&&kind==FileDispositionInfo&&Matches(h)){++fault->hits;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
+    const bool isDisposition=kind==FileDispositionInfo||static_cast<int>(kind)==21;
+    if(fault&&fault->disposition&&isDisposition&&Matches(h)){++fault->hits;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
     return realInfo(h,kind,p,n);}
 struct Hooks{Hooks(){Check(MH_Initialize()==MH_OK,"initialize local fault hooks");
     Check(MH_CreateHook(reinterpret_cast<void*>(&WriteFile),reinterpret_cast<void*>(&WriteHook),reinterpret_cast<void**>(&realWrite))==MH_OK,"hook exact raw copy write");

@@ -136,7 +136,9 @@ BOOL WINAPI FlushHook(HANDLE h) noexcept {
 }
 BOOL WINAPI InfoHook(HANDLE h,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID data,DWORD size) noexcept {
     auto* f=active;wchar_t name[38]{};const int k=f?f->Match(h,name):-1;
-    const bool deleting=k>=0&&k<4&&kind==FileDispositionInfo&&size==sizeof(FILE_DISPOSITION_INFO)&&data&&static_cast<FILE_DISPOSITION_INFO*>(data)->DeleteFile;
+    const bool legacyDelete=kind==FileDispositionInfo&&size==sizeof(FILE_DISPOSITION_INFO)&&data&&static_cast<FILE_DISPOSITION_INFO*>(data)->DeleteFile;
+    const bool exDelete=static_cast<int>(kind)==21&&size>=sizeof(DWORD)&&data&&((*static_cast<const DWORD*>(data)&0x1u)!=0);
+    const bool deleting=k>=0&&k<4&&(legacyDelete||exDelete);
     if(deleting)++f->evidence.deleteAttempts[k];
     const BOOL ok=realInfo(h,kind,data,size);
     if(!ok||!deleting)return ok;
