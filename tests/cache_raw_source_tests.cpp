@@ -145,9 +145,12 @@ BOOL WINAPI IdentityHook(HANDLE h,LPBY_HANDLE_FILE_INFORMATION out)noexcept{
     return realIdentity(h,out);
 }
 BOOL WINAPI InformationHook(HANDLE h,FILE_INFO_BY_HANDLE_CLASS kind,LPVOID value,DWORD bytes)noexcept{
-    auto* f=active;if(f&&GetCurrentThreadId()==f->thread&&
-        h==f->created&&h!=INVALID_HANDLE_VALUE&&kind==FileDispositionInfo&&bytes==sizeof(FILE_DISPOSITION_INFO)&&value&&
-        static_cast<FILE_DISPOSITION_INFO*>(value)->DeleteFile){
+    auto* f=active;
+    const bool legacyDelete=kind==FileDispositionInfo&&bytes==sizeof(FILE_DISPOSITION_INFO)&&value&&
+        static_cast<FILE_DISPOSITION_INFO*>(value)->DeleteFile;
+    const bool exDelete=static_cast<int>(kind)==21&&bytes>=sizeof(DWORD)&&value&&
+        ((*static_cast<const DWORD*>(value)&0x1u)!=0);
+    if(f&&GetCurrentThreadId()==f->thread&&h==f->created&&h!=INVALID_HANDLE_VALUE&&(legacyDelete||exDelete)){
         ++f->dispositionCalls;
         if(f->mode==Mode::IdentityAndDisposition||f->mode==Mode::Disposition){
             ++f->hits;++f->dispositionFaults;SetLastError(ERROR_ACCESS_DENIED);return FALSE;}}
