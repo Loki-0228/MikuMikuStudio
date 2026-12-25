@@ -338,12 +338,19 @@ void CaseInsensitivePendingRemoval(const fs::path& root){Fixture f(root,L"case-p
         Check(metadata.value!=INVALID_HANDLE_VALUE,"hold actual zero-access metadata handle through disposition");const auto result=f.journal->Recover(operation.id);
         FILE_STANDARD_INFO standard{};const bool inspected=GetFileInformationByHandleEx(metadata.value,FileStandardInfo,&standard,sizeof standard)!=FALSE;
         names.clear();const auto listed=f.raw.EnumerateAll(32,names);const bool present=listed==f::Result::Ok&&std::find(names.begin(),names.end(),upper)!=names.end();
-        if(result!=R::NeedsCleanup||!inspected||!standard.DeletePending||!present)std::fprintf(stderr,"DIAG case pending result=%u inspected=%u deletePending=%u listed=%u present=%u\n",unsigned(result),unsigned(inspected),unsigned(standard.DeletePending),unsigned(listed),unsigned(present));
-        Check(result==R::NeedsCleanup&&inspected&&standard.DeletePending&&present,"case-insensitive absence check never treats still-listed delete-pending file as removed");
-        const auto pending=f.ReadRoot();Check(pending.sources.operations.size()==1&&pending.sources.operations[0].stage==b::SourceStage::AbortCaptured&&pending.sources.operations[0].plan.name==info.name,"pending uppercase file retains exact canonical cleanup responsibility");
+        Check(listed==f::Result::Ok&&inspected&&standard.DeletePending,"zero-access metadata handle observes accepted delete-pending disposition");
+        if(present){
+            Check(result==R::NeedsCleanup,"case-insensitive absence check never treats still-listed delete-pending file as removed");
+            const auto pending=f.ReadRoot();Check(pending.sources.operations.size()==1&&pending.sources.operations[0].stage==b::SourceStage::AbortCaptured&&pending.sources.operations[0].plan.name==info.name,"pending uppercase file retains exact canonical cleanup responsibility");
+        }else{
+            // Win10+ NTFS with FileDispositionInfoEx POSIX semantics unlinks
+            // the directory entry immediately while the metadata handle stays open.
+            Check(result==R::Ok&&f.ReadRoot().sources.operations.empty(),"unlinked POSIX delete-pending uppercase file clears cleanup responsibility");
+        }
     }
-    names.clear();Check(f.raw.EnumerateAll(32,names)==f::Result::Ok&&std::find(names.begin(),names.end(),upper)==names.end(),"closing final metadata handle completes actual namespace removal");
-    Check(f.journal->Recover(operation.id)==R::Ok&&f.ReadRoot().sources.operations.empty(),"retry clears responsibility only after real case-variant name disappears");
+    names.clear();Check(f.raw.EnumerateAll(32,names)==f::Result::Ok&&std::find(names.begin(),names.end(),upper)==names.end(),"closing final metadata handle leaves no case-variant directory entry");
+    if(!f.ReadRoot().sources.operations.empty())
+        Check(f.journal->Recover(operation.id)==R::Ok&&f.ReadRoot().sources.operations.empty(),"retry clears responsibility only after real case-variant name disappears");
 }
 }
 int wmain(int argc,wchar_t** argv){try{
