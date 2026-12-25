@@ -3439,6 +3439,98 @@ void NavWritebackChecks() {
         f.app->state.cameraFov = origFov;
     }
 
+    // Batch-2 authored light_direction (MMDAppState::lightDirection[3]) via PlanLightDirection.
+    {
+        f.app->LightKeys() = mdl::KeyPoolCreate<mdl::LightKey>(4);
+        struct LightPoolGuard {
+            MMDApp* app;
+            SharedHistory* history;
+            ~LightPoolGuard() {
+                history->Reset();
+                mdl::KeyPoolDestroy(app->LightKeys());
+                app->LightKeys() = nullptr;
+            }
+        } lightGuard{f.app.get(), &f.history};
+        const std::array<float, 3> origDir = {
+            f.app->LightDirection()[0], f.app->LightDirection()[1], f.app->LightDirection()[2]
+        };
+        const std::array<float, 3> origColor = {
+            f.app->LightColor()[0], f.app->LightColor()[1], f.app->LightColor()[2]
+        };
+        f.app->LightColor()[0] = 0.6f; f.app->LightColor()[1] = 0.6f; f.app->LightColor()[2] = 0.6f;
+        f.app->LightDirection()[0] = -0.5f; f.app->LightDirection()[1] = -1.0f; f.app->LightDirection()[2] = 0.5f;
+
+        std::array<float, 3> decodedDir{};
+        unsigned decodedMask = 0;
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float nx = 0.25f;
+            std::memcpy(rawRoot + offsetof(MMDAppState, lightDirection), &nx, sizeof(nx));
+            f.Capture();
+            Check(DecodeLegacyLightDirectionWriteback(*f.edits, decodedDir, decodedMask) == MMS_OK &&
+                  decodedMask == 0x1u && decodedDir[0] == 0.25f,
+                  "light_direction writeback decodes single-axis edit");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float vec[3] = {0.25f, -0.75f, 0.5f};
+            std::memcpy(rawRoot + offsetof(MMDAppState, lightDirection), vec, sizeof(vec));
+            f.Capture();
+            Check(DecodeLegacyLightDirectionWriteback(*f.edits, decodedDir, decodedMask) == MMS_OK &&
+                  decodedMask == 0x3u && decodedDir[0] == 0.25f && decodedDir[1] == -0.75f,
+                  "light_direction writeback decodes multi-axis edit mask");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float nanVal = std::numeric_limits<float>::quiet_NaN();
+            std::memcpy(rawRoot + offsetof(MMDAppState, lightDirection) + sizeof(float), &nanVal, sizeof(nanVal));
+            f.Capture();
+            Check(DecodeLegacyLightDirectionWriteback(*f.edits, decodedDir, decodedMask) == MMS_E_ARGUMENT,
+                  "light_direction writeback rejects NaN");
+        }
+        f.Refresh();
+        {
+            auto* rawRoot = static_cast<unsigned char*>(f.view->Root());
+            const float nx = 0.25f;
+            std::memcpy(rawRoot + offsetof(MMDAppState, lightDirection), &nx, sizeof(nx));
+            rawRoot[offsetof(MMDAppState, slotIdx)] ^= 0x1;
+            f.Capture();
+            Check(DecodeLegacyLightDirectionWriteback(*f.edits, decodedDir, decodedMask) == MMS_E_UNSUPPORTED,
+                  "light_direction writeback rejects mixed edit");
+        }
+        std::shared_ptr<HistoryChange> ldChange;
+        const auto ldUndoBefore = f.history.UndoCount();
+        Check(PlanLightDirection(*f.app, {-0.5f, -1.0f, 0.5f}, 0x7u, ldChange) == MMS_OK && ldChange == nullptr,
+              "PlanLightDirection is no-op for unchanged direction");
+        Check(PlanLightDirection(*f.app, {0.25f, -0.75f, 0.5f}, 0x3u, ldChange) == MMS_OK && ldChange != nullptr,
+              "PlanLightDirection produces a history change");
+        std::unique_ptr<SharedHistory::NativeTransaction> ldTx;
+        Check(f.history.PrepareNative(kLightPoseFieldHistoryLabel, ldChange, ldTx,
+                  SharedHistory::NativeIntent::ExplicitCommit) == MMS_OK &&
+              f.history.CommitNative(std::move(ldTx)) == MMS_OK &&
+              f.app->LightDirection()[0] == 0.25f &&
+              f.app->LightDirection()[1] == -0.75f &&
+              f.history.UndoCount() == ldUndoBefore + 1,
+              "light_direction commits through SharedHistory");
+        Check(f.history.History(false) == MMS_OK &&
+              f.app->LightDirection()[0] == -0.5f &&
+              f.app->LightDirection()[1] == -1.0f &&
+              f.history.UndoCount() == ldUndoBefore && f.history.RedoCount() == 1,
+              "light_direction undo restores previous direction");
+        Check(f.history.History(true) == MMS_OK &&
+              f.app->LightDirection()[0] == 0.25f &&
+              f.app->LightDirection()[1] == -0.75f &&
+              f.history.UndoCount() == ldUndoBefore + 1 && !f.history.RedoCount(),
+              "light_direction redo reapplies new direction");
+        for (unsigned k = 0; k < 3u; ++k) {
+            f.app->LightDirection()[k] = origDir[k];
+            f.app->LightColor()[k] = origColor[k];
+        }
+    }
+
     std::cout << "PASS Batch-1 MMDMainData nav controlled write-back (no SharedHistory pollution)\n";
 }
 

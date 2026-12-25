@@ -6466,8 +6466,11 @@
     "layout_evidence": [
       "tests/legacy_root_memory_tests.cpp: external mmd_plugin.h exact destination offset/type assertions; D3DLIGHT9 field offsets and sizes verified"
     ],
-    "runtime_evidence": "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
-    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证（legacy_scene_history / legacy_scene_memory / legacy_root_memory + 11/11 隔离桌面真实无清单 DLL 回归通过）。"
+    "runtime_evidence": [
+      "src/plugins/legacy_scene_history.cpp; src/plugins/legacy_light_history.inc; src/plugins/legacy_morph_history.inc; tests/legacy_scene_history_tests.cpp; build/legacy-scene-dispatch-36vp27um/summary.json; docs/records/abi-verified-controlled-writeback-2026-12-18.md",
+      "src/plugins/legacy_nav_writeback.hpp (DecodeLegacyLightDirectionWriteback) + src/plugins/native_global_commands.cpp (PlanLightDirection) + src/plugins/legacy_scene_session.cpp 接入单/多轴 SharedHistory 受控写回（有限 float 校验、拒绝 NaN/混合/空编辑、无变化不写空历史）；ctest #363-#365 & #371 legacy_scene_history 4/4 PASS。"
+    ],
+    "notes": "Round 16A：已完成 x64 布局断言、隔离快照读回、经 SharedHistory/公开 MMS ABI 受控写回、原子提交/撤销重做、过时代次拒绝与卸载存活全闭环验证；并已补接 LegacySceneSession 单/多轴受控写回（DecodeLegacyLightDirectionWriteback + PlanLightDirection）。"
   },
   "字段:mmp::MMDMainData::light:569c93df185f": {
     "status": "已验证",

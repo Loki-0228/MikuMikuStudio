@@ -56,6 +56,8 @@ bool TryCommitBoundProjectedShadowSlider(MMDApp*, HWND dialog, UINT scrollCode =
 // Fields 0..2 color (authored float), 3..5 direction. CPU mirror publication
 // is atomic; device and readout updates happen only after journal publication.
 MmsResult ApplyBoundLightField(MMDApp&, unsigned field, float value, bool& changed) noexcept;
+MmsResult PlanLightDirection(MMDApp&, const std::array<float, 3>& direction, unsigned componentMask,
+    std::shared_ptr<HistoryChange>& out) noexcept;
 // Main light trackbars 455..460; only the source control may own capture.
 bool TryCommitBoundLightSlider(MMDApp*, HWND slider, UINT scrollCode = TB_ENDTRACK) noexcept;
 // Accessory fields: position 0..2, radians 3..5, scale 6, opacity 7.

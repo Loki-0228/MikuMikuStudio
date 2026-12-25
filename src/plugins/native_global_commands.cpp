@@ -1293,6 +1293,32 @@ MmsResult ApplyBoundLightFieldImpl(MMDApp& app, unsigned field, float value, boo
     });
 }
 }
+MmsResult PlanLightDirection(MMDApp& app, const std::array<float, 3>& direction, unsigned componentMask,
+    std::shared_ptr<HistoryChange>& out) noexcept {
+    out.reset();
+    return Boundary([&]() -> MmsResult {
+        auto* bound = BoundNativePoseHistory(&app);
+        auto* history = bound ? bound : NativeHistory(&app);
+        if (!history || !Ready(app) || !mdl::KeyPoolIdentity(app.LightKeys())) return MMS_E_NOT_READY;
+        if (!componentMask || (componentMask & ~0x7u)) return MMS_E_ARGUMENT;
+        if (const auto result = history->CheckNativeEdit()) return result;
+        const auto before = LightPoseChange::Read(app);
+        for (float source : before) if (!std::isfinite(source)) return MMS_E_ARGUMENT;
+        auto after = before;
+        unsigned changedMask = 0;
+        for (unsigned k = 0; k < 3u; ++k) {
+            if (!(componentMask & (1u << k))) continue;
+            if (!std::isfinite(direction[k])) return MMS_E_ARGUMENT;
+            if (after[3u + k] != direction[k]) {
+                after[3u + k] = direction[k];
+                changedMask |= (1u << (3u + k));
+            }
+        }
+        if (!changedMask) return MMS_OK;
+        out = std::make_shared<LightPoseChange>(app, before, after, changedMask);
+        return MMS_OK;
+    });
+}
 MmsResult ApplyBoundLightField(MMDApp& app, unsigned field, float value, bool& changed) noexcept {
     return ApplyBoundLightFieldImpl(app, field, value, changed);
 }

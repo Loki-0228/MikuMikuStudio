@@ -472,4 +472,43 @@ inline MmsResult DecodeLegacyCameraFovWriteback(const LegacySceneMemoryEdits& ed
     return MMS_OK;
 }
 
+// Decodes root-block edits strictly targeting MMDMainData::light_direction
+// (MMDAppState::lightDirection[3], three finite floats). Authored project state:
+// callers MUST route through PlanLightDirection / SharedHistory.
+inline MmsResult DecodeLegacyLightDirectionWriteback(const LegacySceneMemoryEdits& edits,
+                                                     std::array<float, 3>& outDirection,
+                                                     unsigned& outMask) noexcept {
+    outDirection = {};
+    outMask = 0;
+    if (!edits.Meshes().empty() || edits.Blocks().size() != 1u) return MMS_E_UNSUPPORTED;
+    const auto& block = edits.Blocks().front();
+    if (block.allocationIndex != 0u || !block.changedPointers.empty()) return MMS_E_UNSUPPORTED;
+    if (block.before.size() != block.after.size() || block.before.size() < sizeof(MMDAppState))
+        return MMS_E_UNSUPPORTED;
+    if (block.changed.empty()) return MMS_E_UNSUPPORTED;
+
+    const std::size_t offDir = offsetof(MMDAppState, lightDirection);
+    unsigned mask = 0;
+    for (const auto& span : block.changed) {
+        if (span.bytes == 0 || span.offset > block.after.size() ||
+            span.bytes > block.after.size() - span.offset)
+            return MMS_E_UNSUPPORTED;
+        for (std::size_t i = span.offset; i < span.offset + span.bytes; ++i) {
+            if (!legacy_nav_detail::SpanInside(i, offDir, sizeof(MMDAppState::lightDirection)))
+                return MMS_E_UNSUPPORTED;
+            const std::size_t component = (i - offDir) / sizeof(float);
+            mask |= (1u << component);
+        }
+    }
+    if (!mask) return MMS_E_UNSUPPORTED;
+    std::array<float, 3> dir{};
+    for (unsigned k = 0; k < 3u; ++k) {
+        dir[k] = legacy_nav_detail::ReadField<float>(block.after, offDir + k * sizeof(float));
+        if ((mask & (1u << k)) && !std::isfinite(dir[k])) return MMS_E_ARGUMENT;
+    }
+    outDirection = dir;
+    outMask = mask;
+    return MMS_OK;
+}
+
 }  // namespace mikumikustudio::plugins

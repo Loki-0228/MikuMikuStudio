@@ -835,6 +835,35 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
                 return s.Refresh();
             }
         }
+        {
+            std::array<float, 3> lightDir{};
+            unsigned lightMask = 0;
+            const MmsResult ldDecode = DecodeLegacyLightDirectionWriteback(*edits, lightDir, lightMask);
+            if (ldDecode != MMS_E_UNSUPPORTED) {
+                if (ldDecode != MMS_OK) return ldDecode;
+                if (!s.history) return MMS_E_NOT_READY;
+                std::shared_ptr<HistoryChange> change;
+                if (auto r = PlanLightDirection(s.app, lightDir, lightMask, change)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!change) {
+                    s.view->DiscardChanges();
+                    s.retryRefresh = true;
+                    return s.Refresh();
+                }
+                auto guarded = std::make_shared<GuardedChange>(std::move(change), s.permit);
+                std::unique_ptr<SharedHistory::NativeTransaction> transaction;
+                if (auto r = s.history->PrepareNative(kLightPoseFieldHistoryLabel, guarded, transaction, s.intent)) return r;
+                if (s.retiring) return MMS_E_NOT_READY;
+                if (!s.InitialCurrent() || !s.view->IsCurrent(*edits)) return MMS_E_STALE;
+                if (auto r = s.history->CommitNative(std::move(transaction))) return r;
+                outcome.committed = true;
+                outcome.effects = s.history->LastPublicationEffects();
+                outcome.physicsReset = s.history->LastPublicationRequiresPhysicsReset();
+                s.view->DiscardChanges();
+                s.retryRefresh = true;
+                return s.Refresh();
+            }
+        }
 #endif
         const bool accessoryBlock = std::any_of(edits->Blocks().begin(), edits->Blocks().end(), [](const auto& block) {
             return block.storageType && *block.storageType == typeid(mdl::AccessoryRecord);
