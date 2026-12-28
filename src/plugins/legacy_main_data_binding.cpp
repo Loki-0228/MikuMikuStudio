@@ -91,9 +91,73 @@ struct Image {
     }
 };
 
+struct AnchorRegistry {
+    std::mutex mutex;
+    std::map<uintptr_t, LegacyAnchorInfo> entries;
+    double lastVersion = 9.32;
+    static AnchorRegistry& Instance() noexcept {
+        static auto* inst = new AnchorRegistry();
+        return *inst;
+    }
+    void Add(void* base, size_t sizeOfImage, size_t entryRva, double version) noexcept {
+        if (!base) return;
+        try {
+            std::lock_guard<std::mutex> lock(mutex);
+            entries[reinterpret_cast<uintptr_t>(base)] = {
+                static_cast<HMODULE>(base), sizeOfImage, entryRva, version
+            };
+            lastVersion = version;
+        } catch (...) {}
+    }
+    double ActiveVersion() noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!entries.empty()) return entries.rbegin()->second.version;
+            return lastVersion;
+        } catch (...) { return 9.32; }
+    }
+    void Remove(void* base) noexcept {
+        if (!base) return;
+        try {
+            std::lock_guard<std::mutex> lock(mutex);
+            entries.erase(reinterpret_cast<uintptr_t>(base));
+        } catch (...) {}
+    }
+    bool FindExact(HMODULE module, LegacyAnchorInfo& out) noexcept {
+        if (!module) return false;
+        try {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto it = entries.find(reinterpret_cast<uintptr_t>(module));
+            if (it == entries.end()) return false;
+            out = it->second;
+            return true;
+        } catch (...) { return false; }
+    }
+    bool FindByAddress(LPCVOID address, LegacyAnchorInfo& out) noexcept {
+        if (!address) return false;
+        const auto addr = reinterpret_cast<uintptr_t>(address);
+        try {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = entries.upper_bound(addr);
+            if (it == entries.begin()) return false;
+            --it;
+            const auto baseAddr = it->first;
+            const auto span = rootRva + sizeof(void*);
+            if (addr >= baseAddr && addr - baseAddr < span) {
+                out = it->second;
+                return true;
+            }
+            return false;
+        } catch (...) { return false; }
+    }
+};
+
 struct Anchor {
     void* base = nullptr;
     explicit Anchor(double mmdVersion = 9.32) {
+        const bool is926 = mmdVersion < 9.30;
+        const size_t sizeOfImage = is926 ? 0x1A9000u : 0x1A8000u;
+        const size_t entryRva = 0x1000u;
         base = VirtualAlloc(nullptr, rootRva + sizeof(void*), MEM_RESERVE, PAGE_NOACCESS);
         Require(base != nullptr, "legacy getter: cannot reserve anchor");
         SYSTEM_INFO info{}; GetSystemInfo(&info);
@@ -123,7 +187,6 @@ struct Anchor {
             throw std::runtime_error("legacy getter: cannot commit header anchor");
         }
         if (headerPage != rootPage && headerPage != verPage) {
-            const bool is926 = mmdVersion < 9.30;
             IMAGE_DOS_HEADER dos{};
             dos.e_magic = IMAGE_DOS_SIGNATURE;
             dos.e_lfanew = 0x80;
@@ -132,8 +195,20 @@ struct Anchor {
             nt.FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
             nt.FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
             nt.FileHeader.TimeDateStamp = is926 ? 0x549168F1u : 0x5DEC0538u;
+            nt.FileHeader.Characteristics = IMAGE_FILE_EXECUTABLE_IMAGE | IMAGE_FILE_LARGE_ADDRESS_AWARE;
             nt.OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
-            nt.OptionalHeader.SizeOfImage = is926 ? 0x1A9000u : 0x1A8000u;
+            nt.OptionalHeader.ImageBase = reinterpret_cast<ULONGLONG>(base);
+            nt.OptionalHeader.AddressOfEntryPoint = static_cast<DWORD>(entryRva);
+            nt.OptionalHeader.SectionAlignment = 0x1000u;
+            nt.OptionalHeader.FileAlignment = 0x200u;
+            nt.OptionalHeader.MajorOperatingSystemVersion = 5;
+            nt.OptionalHeader.MinorOperatingSystemVersion = 2;
+            nt.OptionalHeader.MajorSubsystemVersion = 5;
+            nt.OptionalHeader.MinorSubsystemVersion = 2;
+            nt.OptionalHeader.SizeOfImage = static_cast<DWORD>(sizeOfImage);
+            nt.OptionalHeader.SizeOfHeaders = 0x400u;
+            nt.OptionalHeader.Subsystem = IMAGE_SUBSYSTEM_WINDOWS_GUI;
+            nt.OptionalHeader.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
             std::memcpy(headerPage, &dos, sizeof(dos));
             std::memcpy(headerPage + dos.e_lfanew, &nt, sizeof(nt));
             if (!VirtualProtect(headerPage, info.dwPageSize, PAGE_READONLY, &ignored)) {
@@ -141,8 +216,14 @@ struct Anchor {
                 throw std::runtime_error("legacy getter: cannot protect header anchor");
             }
         }
+        AnchorRegistry::Instance().Add(base, sizeOfImage, entryRva, mmdVersion);
     }
-    ~Anchor() { if (base) VirtualFree(base, 0, MEM_RELEASE); }
+    ~Anchor() {
+        if (base) {
+            AnchorRegistry::Instance().Remove(base);
+            VirtualFree(base, 0, MEM_RELEASE);
+        }
+    }
     void** Slot() const { return reinterpret_cast<void**>(static_cast<unsigned char*>(base) + rootRva); }
     void Set(void* root) {
         DWORD previous = 0;
@@ -805,5 +886,17 @@ bool LegacyMainDataBinding::Unbind() noexcept {
     }
     if (restored) state_.reset();
     return restored;
+}
+
+double QueryActiveLegacyVersion() noexcept {
+    return AnchorRegistry::Instance().ActiveVersion();
+}
+
+bool QueryLegacyAnchor(HMODULE module, LegacyAnchorInfo& out) noexcept {
+    return AnchorRegistry::Instance().FindExact(module, out);
+}
+
+bool QueryLegacyAnchorByAddress(LPCVOID address, LegacyAnchorInfo& out) noexcept {
+    return AnchorRegistry::Instance().FindByAddress(address, out);
 }
 }

@@ -312,6 +312,7 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
     bool published=false,preserveSelection=false,rootReset=false,dataChanged=false,moving=false,registeredRange=false;
     bool signedTimelineMove=false;
     bool legacyCameraSlots=false;
+    bool hasOverwrites=false;
     std::uint32_t movedLast=0;
     std::array<double,12> initialPose;
     mdl::AccessoryRecord* object=nullptr;std::shared_ptr<RetainedSceneObject> owner;std::uint64_t objectGeneration=0;
@@ -404,9 +405,27 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
             }
         }
         std::set<int> removed;
+        std::set<std::uint32_t> moveDestFrames;
+        if(moving) {
+            for(std::size_t i=1;i<original.size();++i) {
+                if(!original[i].selected)continue;
+                if(!member[i])throw std::invalid_argument("marked spare global key");
+                const auto target = std::int64_t(original[i].frame) + *move;
+                if(target <= 0 || target > frame_limits::maximum) throw std::invalid_argument("global move destination");
+                moveDestFrames.insert(std::uint32_t(target));
+            }
+        }
         for(std::size_t i=0;i<expected.size();++i){auto& key=expected[i];
             const bool selected=fallback?(member[i]&&key.frame==unsigned(initialFrame)):original[i].selected!=0;
-            if(!selected)continue;
+            if(!selected) {
+                if(moving && i && member[i] && moveDestFrames.count(original[i].frame)) {
+                    removed.insert(int(original[i].frame));
+                    hasOverwrites=true;
+                    key.frame=key.previous=key.next=0;
+                    ResetDeleted(a,key,false);
+                }
+                continue;
+            }
             if(!member[i])throw std::invalid_argument("marked spare global key");
             if(moving) {
                 if(!i) continue;
@@ -420,6 +439,18 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
                 key.frame=key.previous=key.next=0;}
             ResetDeleted(a,key,i==0);
         }
+        if(moving && !moveDestFrames.empty()) {
+            std::vector<unsigned> survivors;
+            survivors.push_back(0);
+            for(std::size_t i=1;i<expected.size();++i)if(member[i]&&expected[i].frame)survivors.push_back(unsigned(i));
+            std::sort(survivors.begin()+1,survivors.end(),[&](unsigned lhs,unsigned rhs){
+                return expected[lhs].frame<expected[rhs].frame;
+            });
+            for(std::size_t pos=0;pos<survivors.size();++pos) {
+                expected[survivors[pos]].previous=pos?survivors[pos-1]:0;
+                expected[survivors[pos]].next=pos+1<survivors.size()?survivors[pos+1]:0;
+            }
+        }
         ValidateChain(expected);ValidateNativeFallback(expected);
         std::vector<int> frames;authoring.RetimingFrames(frames);
         for(std::size_t i=0;i<original.size();++i)if(!i||member[i])frames.push_back(int(original[i].frame));
@@ -427,12 +458,12 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
         std::map<int,int> movedFrames;
         if(moving) for(std::size_t i=1;i<original.size();++i) if(member[i] && original[i].selected)
             movedFrames.emplace(int(original[i].frame), int(expected[i].frame));
-        int previousTarget = -1;
         for(const int frame:frames) {
             const auto moved = movedFrames.find(frame);
-            const int target = moving ? (moved == movedFrames.end() ? frame : moved->second) : (removed.count(frame)?-1:frame);
-            if(moving && target <= previousTarget) throw std::invalid_argument("global move authored collision");
-            frameMap.push_back({frame,target}); previousTarget = target;
+            const int target = moving
+                ? (moved != movedFrames.end() ? moved->second : (removed.count(frame) ? -1 : frame))
+                : (removed.count(frame)?-1:frame);
+            frameMap.push_back({frame,target});
         }
         CapturePatches();
     }
@@ -716,8 +747,8 @@ template<class K>struct FamilyDelete final:DeletePart,std::enable_shared_from_th
                     if(const auto result=curve_host::MeasureGlobalDeletionRetimingPreparation(authoring,View(candidate->current),frameMap,!forward,resetChannels,bytes,moving))return result;
                     budget->Charge(bytes);
                 }
-                candidate->curves=authoring.PrepareRetimed(View(candidate->target),frameMap,forward,resetChannels,!moving,moving);
-                candidate->sourceCurves=authoring.PrepareRetimed(View(candidate->current),frameMap,!forward,resetChannels,!moving,moving);
+                candidate->curves=authoring.PrepareRetimed(View(candidate->target),frameMap,forward,resetChannels,!moving||hasOverwrites,moving);
+                candidate->sourceCurves=authoring.PrepareRetimed(View(candidate->current),frameMap,!forward,resetChannels,!moving||hasOverwrites,moving);
             }
             const auto sample=[&](const auto& curves,const auto& keys,int sampleFrame){
                 if(!curves->Authored())return NativePose<K>(keys,unsigned(sampleFrame));

@@ -83,4 +83,15 @@ public:
     // module and null-root anchors until exit, as does a later foreign hook.
     bool Unbind() noexcept;
 };
+
+struct LegacyAnchorInfo {
+    HMODULE base = nullptr;
+    std::size_t sizeOfImage = 0;
+    std::size_t entryRva = 0;
+    double version = 0.0;
+};
+
+double QueryActiveLegacyVersion() noexcept;
+bool QueryLegacyAnchor(HMODULE module, LegacyAnchorInfo& out) noexcept;
+bool QueryLegacyAnchorByAddress(LPCVOID address, LegacyAnchorInfo& out) noexcept;
 }

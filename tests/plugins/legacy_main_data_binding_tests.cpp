@@ -1,6 +1,7 @@
 #include "legacy_main_data_binding.hpp"
 #include "legacy_module_redirect.hpp"
 #include "legacy_scene_memory.hpp"
+#include <array>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -358,6 +359,117 @@ void VersionAnchorChecks(Fixture& v926Fixture, Fixture& v932Fixture) {
     v926Fixture.OrdinaryQueries(); v932Fixture.OrdinaryQueries();
 }
 
+void AnchorMetadataAndRedirectChecks(Fixture& fixture) {
+    using namespace mikumikustudio::plugins;
+    LegacyMainDataBinding binding(fixture.module, false, false, LegacyMmdVersion::V926,
+        LegacyMainDataBinding::VersionRead::WithOwnerScene);
+    const auto verW = Function<double(*)()>(fixture.module, "ReferenceVersionW");
+    Check(verW() == 9.26, "9.26 anchor version");
+    Check(QueryActiveLegacyVersion() == 9.26, "active legacy version reflects 9.26 anchor");
+
+    // A legacy plugin that SHA-256 hashes the complete host EXE must see the
+    // digest of the original 9.26 executable instead of MikuMikuStudio's.
+    {
+        HCRYPTPROV provider = 0;
+        Check(CryptAcquireContextW(&provider, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) != FALSE,
+              "crypto provider for host hash check");
+        HCRYPTHASH hostHash = 0;
+        Check(LegacyCryptCreateHash(provider, CALG_SHA_256, 0, 0, &hostHash) != FALSE && hostHash,
+              "create host hash");
+        wchar_t hostPath[32768]{};
+        const DWORD hostLen = GetModuleFileNameW(nullptr, hostPath, 32768);
+        Check(hostLen > 0 && hostLen < 32768, "real host path for hash check");
+        HANDLE hostFile = CreateFileW(hostPath, GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(hostFile != INVALID_HANDLE_VALUE, "open real host EXE");
+        std::array<unsigned char, 0x4000> chunk{};
+        DWORD read = 0;
+        while (ReadFile(hostFile, chunk.data(), static_cast<DWORD>(chunk.size()), &read, nullptr) && read > 0)
+            Check(LegacyCryptHashData(hostHash, chunk.data(), read, 0) != FALSE, "hash real host EXE chunk");
+        CloseHandle(hostFile);
+        std::array<unsigned char, 32> digest{};
+        DWORD digestLen = static_cast<DWORD>(digest.size());
+        Check(LegacyCryptGetHashParam(hostHash, HP_HASHVAL, digest.data(), &digestLen, 0) != FALSE &&
+              digestLen == digest.size(), "read forged host hash");
+        static constexpr unsigned char kOriginal926[32] = {
+            0x72, 0xC3, 0x4B, 0x7A, 0xB6, 0x07, 0xAE, 0xF7, 0xB1, 0x89, 0x74, 0x74, 0x2A, 0xE1, 0x8C, 0xE6,
+            0x2F, 0x11, 0x5F, 0x6A, 0x61, 0x4B, 0xBE, 0xDC, 0x1A, 0x43, 0x10, 0xE4, 0xA5, 0x40, 0x6F, 0x72};
+        static constexpr unsigned char kOriginal932[32] = {
+            0x07, 0x51, 0x6F, 0xD3, 0xBF, 0x1E, 0x6B, 0x13, 0x39, 0x83, 0x6B, 0x67, 0x73, 0xA1, 0x56, 0xF6,
+            0x1B, 0xDD, 0x6F, 0x84, 0x8E, 0xEB, 0x62, 0x1F, 0xDD, 0xA0, 0x12, 0x37, 0x5D, 0xF3, 0x13, 0xA1};
+        const auto& expected926 = detail::LegacyHostSha256ForVersion(9.26);
+        const auto& expected932 = detail::LegacyHostSha256ForVersion(9.32);
+        Check(std::memcmp(expected926.data(), kOriginal926, 32) == 0, "9.26 digest constant matches original");
+        Check(std::memcmp(expected932.data(), kOriginal932, 32) == 0, "9.32 digest constant matches original");
+        Check(std::memcmp(digest.data(), expected926.data(), digest.size()) == 0,
+              "9.26 hash gate reports original 9.26 digest");
+        DWORD queryLen = 0;
+        Check(LegacyCryptGetHashParam(hostHash, HP_HASHVAL, nullptr, &queryLen, 0) != FALSE && queryLen == 32,
+              "forged hash size query");
+        DWORD shortLen = 8;
+        Check(LegacyCryptGetHashParam(hostHash, HP_HASHVAL, digest.data(), &shortLen, 0) == FALSE &&
+              shortLen == 32 && GetLastError() == ERROR_MORE_DATA, "forged hash short buffer");
+        Check(LegacyCryptDestroyHash(hostHash) != FALSE, "destroy host hash");
+
+        HCRYPTHASH otherHash = 0;
+        Check(LegacyCryptCreateHash(provider, CALG_SHA_256, 0, 0, &otherHash) != FALSE && otherHash,
+              "create passthrough hash");
+        const char text[] = "hello";
+        Check(LegacyCryptHashData(otherHash, reinterpret_cast<const BYTE*>(text), 5, 0) != FALSE,
+              "hash unrelated input");
+        std::array<unsigned char, 32> otherDigest{};
+        digestLen = static_cast<DWORD>(otherDigest.size());
+        Check(LegacyCryptGetHashParam(otherHash, HP_HASHVAL, otherDigest.data(), &digestLen, 0) != FALSE &&
+              digestLen == 32, "read passthrough hash");
+        static constexpr unsigned char kHello[32] = {
+            0x2c, 0xf2, 0x4d, 0xba, 0x5f, 0xb0, 0xa3, 0x0e,
+            0x26, 0xe8, 0x3b, 0x2a, 0xc5, 0xb9, 0xe2, 0x9e,
+            0x1b, 0x16, 0x1e, 0x5c, 0x1f, 0xa7, 0x42, 0x5e,
+            0x73, 0x04, 0x33, 0x62, 0x93, 0x8b, 0x98, 0x24};
+        Check(std::memcmp(otherDigest.data(), kHello, 32) == 0, "unrelated sha256 unchanged");
+        Check(LegacyCryptDestroyHash(otherHash) != FALSE, "destroy passthrough hash");
+        CryptReleaseContext(provider, 0);
+    }
+
+    // GetModuleFileNameW/A(nullptr) MUST remain real EXE (Q1=no spoofing).
+    wchar_t realExeW[MAX_PATH]{};
+    const DWORD realLenW = LegacyGetModuleFileNameW(nullptr, realExeW, MAX_PATH);
+    wchar_t sysExeW[MAX_PATH]{};
+    const DWORD sysLenW = GetModuleFileNameW(nullptr, sysExeW, MAX_PATH);
+    Check(realLenW == sysLenW && std::wcscmp(realExeW, sysExeW) == 0,
+          "GetModuleFileNameW(nullptr) must preserve real EXE path");
+
+    // Version info for logical MikuMikuDance.exe path reports 9.26.0.0.
+    DWORD handle = 0;
+    const DWORD szW = LegacyGetFileVersionInfoSizeW(L"MikuMikuDance.exe", &handle);
+    Check(szW > 0, "logical host version size W");
+    std::vector<unsigned char> verBufW(szW);
+    Check(LegacyGetFileVersionInfoW(L"MikuMikuDance.exe", 0, szW, verBufW.data()) != FALSE,
+          "logical host version data W");
+    LPVOID fixedPtr = nullptr;
+    UINT fixedLen = 0;
+    Check(LegacyVerQueryValueW(verBufW.data(), L"\\", &fixedPtr, &fixedLen) != FALSE &&
+          fixedPtr && fixedLen == sizeof(VS_FIXEDFILEINFO), "VerQueryValueW fixed info");
+    const auto* fixed = static_cast<const VS_FIXEDFILEINFO*>(fixedPtr);
+    Check(HIWORD(fixed->dwFileVersionMS) == 9 && LOWORD(fixed->dwFileVersionMS) == 26,
+          "logical host version matches 9.26");
+
+    const DWORD szA = LegacyGetFileVersionInfoSizeA("MikuMikuDance.exe", &handle);
+    Check(szA > 0, "logical host version size A");
+    std::vector<unsigned char> verBufA(szA);
+    Check(LegacyGetFileVersionInfoA("MikuMikuDance.exe", 0, szA, verBufA.data()) != FALSE,
+          "logical host version data A");
+    Check(LegacyVerQueryValueA(verBufA.data(), "\\", &fixedPtr, &fixedLen) != FALSE &&
+          fixedPtr && fixedLen == sizeof(VS_FIXEDFILEINFO), "VerQueryValueA fixed info");
+
+    // Non-anchor VirtualQuery must remain unchanged.
+    MEMORY_BASIC_INFORMATION mbi{};
+    Check(LegacyVirtualQuery(fixture.module, &mbi, sizeof(mbi)) != 0 && mbi.Type == MEM_IMAGE,
+          "VirtualQuery passthrough for real module");
+    Check(binding.Unbind(), "anchor metadata binding cleanup");
+}
+
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -411,6 +523,7 @@ int wmain(int argc, wchar_t** argv) {
         QueryLogChecks(unoptimized);
         VersionAnchorChecks(optimized, unoptimized);
         VersionAnchorChecks(unoptimized, optimized);
+        AnchorMetadataAndRedirectChecks(optimized);
         Check(FreeLibrary(optimized.module) != 0, "release optimized fixture"); optimized.module = nullptr;
         Check(FreeLibrary(unoptimized.module) != 0, "release unoptimized fixture"); unoptimized.module = nullptr;
         Check(!GetModuleHandleW(argv[1]) && !GetModuleHandleW(argv[2]), "binding retained a module after successful teardown");

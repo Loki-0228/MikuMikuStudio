@@ -1,6 +1,10 @@
 #pragma once
 #include "../../include/mikumikustudio/win32_file_path.hpp"
+#include "legacy_main_data_binding.hpp"
+#include "legacy_crypt_hash_spoof.hpp"
 #include <windows.h>
+#include <Psapi.h>
+#include <winver.h>
 #include <intrin.h>
 #include <algorithm>
 #include <cstring>
@@ -262,6 +266,10 @@ __declspec(noinline) inline FARPROC WINAPI LegacyGetProcAddress(HMODULE module, 
     const auto lookup = alias && raw && (raw >> 16) == 0
         ? reinterpret_cast<LPCSTR>(MapMMHackOrdinal(raw)) : procName;
     const auto result = ::GetProcAddress(alias ? UnwrapHackAliasHandle(module) : module, lookup);
+    if (result) {
+        if (FARPROC replacement = detail::LegacyCryptExportReplacement(result))
+            return replacement;
+    }
     if (!result) {
         const DWORD error = ::GetLastError();
         // Report the caller's original request, including unshifted MMHack
@@ -418,6 +426,311 @@ inline constexpr const char* legacyLoaderLibraries[] = {
     "kernel32.dll", "kernelbase.dll",
     "api-ms-win-core-libraryloader-l1-1-0.dll", "api-ms-win-core-libraryloader-l1-2-0.dll",
 };
+inline constexpr const char* legacyPsapiLibraries[] = {
+    "psapi.dll", "kernel32.dll", "kernelbase.dll",
+    "api-ms-win-core-psapi-l1-1-0.dll",
+};
+inline constexpr const char* legacyMemoryLibraries[] = {
+    "kernel32.dll", "kernelbase.dll",
+    "api-ms-win-core-memory-l1-1-0.dll",
+};
+inline constexpr const char* legacyVersionLibraries[] = {
+    "version.dll", "api-ms-win-core-version-l1-1-0.dll",
+};
+inline constexpr const char* legacyCryptLibraries[] = {
+    "advapi32.dll", "cryptbase.dll",
+};
+
+namespace detail {
+inline std::wstring LegacyLogicalHostPathW() {
+    std::wstring exe(32768, L'\0');
+    const DWORD n = ::GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+    if (!n || n >= exe.size()) return L"MikuMikuDance.exe";
+    exe.resize(n);
+    const auto slash = exe.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return L"MikuMikuDance.exe";
+    return exe.substr(0, slash + 1) + L"MikuMikuDance.exe";
+}
+inline std::string LegacyWideToAnsi(const std::wstring& wide) {
+    if (wide.empty()) return {};
+    const int bytes = ::WideCharToMultiByte(CP_ACP, 0, wide.data(), static_cast<int>(wide.size()),
+                                            nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string out(bytes, '\0');
+    ::WideCharToMultiByte(CP_ACP, 0, wide.data(), static_cast<int>(wide.size()),
+                          out.data(), bytes, nullptr, nullptr);
+    return out;
+}
+inline DWORD CopyLegacyStringW(const std::wstring& value, LPWSTR out, DWORD cap) noexcept {
+    if (!out || cap == 0) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+    const std::size_t n = (std::min)(value.size(), static_cast<std::size_t>(cap - 1));
+    std::wmemcpy(out, value.data(), n);
+    out[n] = L'\0';
+    if (n != value.size()) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return cap; }
+    return static_cast<DWORD>(n);
+}
+inline DWORD CopyLegacyStringA(const std::string& value, LPSTR out, DWORD cap) noexcept {
+    if (!out || cap == 0) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+    const std::size_t n = (std::min)(value.size(), static_cast<std::size_t>(cap - 1));
+    std::memcpy(out, value.data(), n);
+    out[n] = '\0';
+    if (n != value.size()) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return cap; }
+    return static_cast<DWORD>(n);
+}
+inline bool IsLogicalHostExePathW(LPCWSTR path) noexcept {
+    if (!path || !*path) return false;
+    if (EqualsIgnoreCase(path, L"MikuMikuDance.exe")) return true;
+    try { return EqualsIgnoreCase(path, LegacyLogicalHostPathW().c_str()); }
+    catch (...) { return false; }
+}
+inline bool IsLogicalHostExePathA(LPCSTR path) noexcept {
+    if (!path || !*path) return false;
+    if (EqualsIgnoreCase(path, "MikuMikuDance.exe")) return true;
+    try { return EqualsIgnoreCase(path, LegacyWideToAnsi(LegacyLogicalHostPathW()).c_str()); }
+    catch (...) { return false; }
+}
+struct SyntheticVersionBlock {
+    static constexpr DWORD kMagic = 0x4D4D4456u; // 'MMDV'
+    DWORD magic = kMagic;
+    DWORD versionMinor = 32;
+    VS_FIXEDFILEINFO info{};
+};
+inline void FillSyntheticVersionBlock(SyntheticVersionBlock& block, double mmdVersion) noexcept {
+    const DWORD minor = mmdVersion < 9.30 ? 26u : 32u;
+    block.magic = SyntheticVersionBlock::kMagic;
+    block.versionMinor = minor;
+    block.info = {};
+    block.info.dwSignature = VS_FFI_SIGNATURE;
+    block.info.dwStrucVersion = VS_FFI_STRUCVERSION;
+    block.info.dwFileVersionMS = MAKELONG(minor, 9);
+    block.info.dwFileVersionLS = MAKELONG(0, 0);
+    block.info.dwProductVersionMS = MAKELONG(minor, 9);
+    block.info.dwProductVersionLS = MAKELONG(0, 0);
+    block.info.dwFileFlagsMask = VS_FFI_FILEFLAGSMASK;
+    block.info.dwFileOS = VOS_NT_WINDOWS32;
+    block.info.dwFileType = VFT_APP;
+}
+inline double ActiveLegacyVersionDouble() noexcept {
+    return QueryActiveLegacyVersion();
+}
+inline HMODULE LegacyVersionDll() noexcept {
+    static const HMODULE mod = ::LoadLibraryW(L"version.dll");
+    return mod;
+}
+inline DWORD WINAPI NativeGetFileVersionInfoSizeW(LPCWSTR path, LPDWORD handle) noexcept {
+    using Fn = DWORD(WINAPI*)(LPCWSTR, LPDWORD);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "GetFileVersionInfoSizeW") : nullptr);
+    return fn ? fn(path, handle) : 0;
+}
+inline DWORD WINAPI NativeGetFileVersionInfoSizeA(LPCSTR path, LPDWORD handle) noexcept {
+    using Fn = DWORD(WINAPI*)(LPCSTR, LPDWORD);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "GetFileVersionInfoSizeA") : nullptr);
+    return fn ? fn(path, handle) : 0;
+}
+inline BOOL WINAPI NativeGetFileVersionInfoW(LPCWSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
+    using Fn = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "GetFileVersionInfoW") : nullptr);
+    return fn ? fn(path, handle, len, data) : FALSE;
+}
+inline BOOL WINAPI NativeGetFileVersionInfoA(LPCSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
+    using Fn = BOOL(WINAPI*)(LPCSTR, DWORD, DWORD, LPVOID);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "GetFileVersionInfoA") : nullptr);
+    return fn ? fn(path, handle, len, data) : FALSE;
+}
+inline DWORD WINAPI NativeGetFileVersionInfoSizeExW(DWORD flags, LPCWSTR path, LPDWORD handle) noexcept {
+    using Fn = DWORD(WINAPI*)(DWORD, LPCWSTR, LPDWORD);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "GetFileVersionInfoSizeExW") : nullptr);
+    return fn ? fn(flags, path, handle) : 0;
+}
+inline DWORD WINAPI NativeGetFileVersionInfoSizeExA(DWORD flags, LPCSTR path, LPDWORD handle) noexcept {
+    using Fn = DWORD(WINAPI*)(DWORD, LPCSTR, LPDWORD);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "GetFileVersionInfoSizeExA") : nullptr);
+    return fn ? fn(flags, path, handle) : 0;
+}
+inline BOOL WINAPI NativeGetFileVersionInfoExW(DWORD flags, LPCWSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
+    using Fn = BOOL(WINAPI*)(DWORD, LPCWSTR, DWORD, DWORD, LPVOID);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "GetFileVersionInfoExW") : nullptr);
+    return fn ? fn(flags, path, handle, len, data) : FALSE;
+}
+inline BOOL WINAPI NativeGetFileVersionInfoExA(DWORD flags, LPCSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
+    using Fn = BOOL(WINAPI*)(DWORD, LPCSTR, DWORD, DWORD, LPVOID);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "GetFileVersionInfoExA") : nullptr);
+    return fn ? fn(flags, path, handle, len, data) : FALSE;
+}
+inline BOOL WINAPI NativeVerQueryValueW(LPCVOID block, LPCWSTR subBlock, LPVOID* buffer, PUINT len) noexcept {
+    using Fn = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "VerQueryValueW") : nullptr);
+    return fn ? fn(block, subBlock, buffer, len) : FALSE;
+}
+inline BOOL WINAPI NativeVerQueryValueA(LPCVOID block, LPCSTR subBlock, LPVOID* buffer, PUINT len) noexcept {
+    using Fn = BOOL(WINAPI*)(LPCVOID, LPCSTR, LPVOID*, PUINT);
+    static const auto fn = reinterpret_cast<Fn>(LegacyVersionDll() ? ::GetProcAddress(LegacyVersionDll(), "VerQueryValueA") : nullptr);
+    return fn ? fn(block, subBlock, buffer, len) : FALSE;
+}
+}  // namespace detail
+
+// Per-module forwarding for scene-view anchors without spoofing GetModuleFileName(NULL).
+inline DWORD WINAPI LegacyGetModuleFileNameW(HMODULE module, LPWSTR output, DWORD capacity) noexcept {
+    LegacyAnchorInfo anchor{};
+    if (QueryLegacyAnchor(module, anchor)) {
+        try { return detail::CopyLegacyStringW(detail::LegacyLogicalHostPathW(), output, capacity); }
+        catch (...) { ::SetLastError(ERROR_OUTOFMEMORY); return 0; }
+    }
+    return ::GetModuleFileNameW(module, output, capacity);
+}
+inline DWORD WINAPI LegacyGetModuleFileNameA(HMODULE module, LPSTR output, DWORD capacity) noexcept {
+    LegacyAnchorInfo anchor{};
+    if (QueryLegacyAnchor(module, anchor)) {
+        try { return detail::CopyLegacyStringA(detail::LegacyWideToAnsi(detail::LegacyLogicalHostPathW()), output, capacity); }
+        catch (...) { ::SetLastError(ERROR_OUTOFMEMORY); return 0; }
+    }
+    return ::GetModuleFileNameA(module, output, capacity);
+}
+inline BOOL WINAPI LegacyGetModuleInformation(HANDLE process, HMODULE module, LPMODULEINFO info, DWORD cb) noexcept {
+    LegacyAnchorInfo anchor{};
+    if (process == ::GetCurrentProcess() && QueryLegacyAnchor(module, anchor)) {
+        if (!info || cb < sizeof(MODULEINFO)) { ::SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        info->lpBaseOfDll = anchor.base;
+        info->SizeOfImage = static_cast<DWORD>(anchor.sizeOfImage);
+        info->EntryPoint = reinterpret_cast<unsigned char*>(anchor.base) + anchor.entryRva;
+        return TRUE;
+    }
+    return ::GetModuleInformation(process, module, info, cb);
+}
+inline DWORD WINAPI LegacyGetModuleBaseNameW(HANDLE process, HMODULE module, LPWSTR out, DWORD cap) noexcept {
+    LegacyAnchorInfo anchor{};
+    if (process == ::GetCurrentProcess() && QueryLegacyAnchor(module, anchor))
+        return detail::CopyLegacyStringW(L"MikuMikuDance.exe", out, cap);
+    return ::GetModuleBaseNameW(process, module, out, cap);
+}
+inline DWORD WINAPI LegacyGetModuleBaseNameA(HANDLE process, HMODULE module, LPSTR out, DWORD cap) noexcept {
+    LegacyAnchorInfo anchor{};
+    if (process == ::GetCurrentProcess() && QueryLegacyAnchor(module, anchor))
+        return detail::CopyLegacyStringA("MikuMikuDance.exe", out, cap);
+    return ::GetModuleBaseNameA(process, module, out, cap);
+}
+inline DWORD WINAPI LegacyGetModuleFileNameExW(HANDLE process, HMODULE module, LPWSTR out, DWORD cap) noexcept {
+    LegacyAnchorInfo anchor{};
+    if (process == ::GetCurrentProcess() && QueryLegacyAnchor(module, anchor)) {
+        try { return detail::CopyLegacyStringW(detail::LegacyLogicalHostPathW(), out, cap); }
+        catch (...) { ::SetLastError(ERROR_OUTOFMEMORY); return 0; }
+    }
+    return ::GetModuleFileNameExW(process, module, out, cap);
+}
+inline DWORD WINAPI LegacyGetModuleFileNameExA(HANDLE process, HMODULE module, LPSTR out, DWORD cap) noexcept {
+    LegacyAnchorInfo anchor{};
+    if (process == ::GetCurrentProcess() && QueryLegacyAnchor(module, anchor)) {
+        try { return detail::CopyLegacyStringA(detail::LegacyWideToAnsi(detail::LegacyLogicalHostPathW()), out, cap); }
+        catch (...) { ::SetLastError(ERROR_OUTOFMEMORY); return 0; }
+    }
+    return ::GetModuleFileNameExA(process, module, out, cap);
+}
+inline SIZE_T WINAPI LegacyVirtualQuery(LPCVOID address, PMEMORY_BASIC_INFORMATION mbi, SIZE_T length) noexcept {
+    const SIZE_T result = ::VirtualQuery(address, mbi, length);
+    if (result && mbi) {
+        LegacyAnchorInfo anchor{};
+        if (QueryLegacyAnchorByAddress(address, anchor)) {
+            mbi->AllocationBase = anchor.base;
+            mbi->Type = MEM_IMAGE;
+        }
+    }
+    return result;
+}
+inline SIZE_T WINAPI LegacyVirtualQueryEx(HANDLE process, LPCVOID address, PMEMORY_BASIC_INFORMATION mbi, SIZE_T length) noexcept {
+    const SIZE_T result = ::VirtualQueryEx(process, address, mbi, length);
+    if (result && mbi && process == ::GetCurrentProcess()) {
+        LegacyAnchorInfo anchor{};
+        if (QueryLegacyAnchorByAddress(address, anchor)) {
+            mbi->AllocationBase = anchor.base;
+            mbi->Type = MEM_IMAGE;
+        }
+    }
+    return result;
+}
+inline DWORD WINAPI LegacyGetFileVersionInfoSizeW(LPCWSTR path, LPDWORD handle) noexcept {
+    if (detail::IsLogicalHostExePathW(path)) {
+        if (handle) *handle = 0;
+        return sizeof(detail::SyntheticVersionBlock);
+    }
+    return detail::NativeGetFileVersionInfoSizeW(path, handle);
+}
+inline DWORD WINAPI LegacyGetFileVersionInfoSizeA(LPCSTR path, LPDWORD handle) noexcept {
+    if (detail::IsLogicalHostExePathA(path)) {
+        if (handle) *handle = 0;
+        return sizeof(detail::SyntheticVersionBlock);
+    }
+    return detail::NativeGetFileVersionInfoSizeA(path, handle);
+}
+inline DWORD WINAPI LegacyGetFileVersionInfoSizeExW(DWORD flags, LPCWSTR path, LPDWORD handle) noexcept {
+    if (detail::IsLogicalHostExePathW(path)) {
+        if (handle) *handle = 0;
+        return sizeof(detail::SyntheticVersionBlock);
+    }
+    return detail::NativeGetFileVersionInfoSizeExW(flags, path, handle);
+}
+inline DWORD WINAPI LegacyGetFileVersionInfoSizeExA(DWORD flags, LPCSTR path, LPDWORD handle) noexcept {
+    if (detail::IsLogicalHostExePathA(path)) {
+        if (handle) *handle = 0;
+        return sizeof(detail::SyntheticVersionBlock);
+    }
+    return detail::NativeGetFileVersionInfoSizeExA(flags, path, handle);
+}
+inline BOOL WINAPI LegacyGetFileVersionInfoW(LPCWSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
+    if (detail::IsLogicalHostExePathW(path)) {
+        if (!data || len < sizeof(detail::SyntheticVersionBlock)) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data), detail::ActiveLegacyVersionDouble());
+        return TRUE;
+    }
+    return detail::NativeGetFileVersionInfoW(path, handle, len, data);
+}
+inline BOOL WINAPI LegacyGetFileVersionInfoA(LPCSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
+    if (detail::IsLogicalHostExePathA(path)) {
+        if (!data || len < sizeof(detail::SyntheticVersionBlock)) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data), detail::ActiveLegacyVersionDouble());
+        return TRUE;
+    }
+    return detail::NativeGetFileVersionInfoA(path, handle, len, data);
+}
+inline BOOL WINAPI LegacyGetFileVersionInfoExW(DWORD flags, LPCWSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
+    if (detail::IsLogicalHostExePathW(path)) {
+        if (!data || len < sizeof(detail::SyntheticVersionBlock)) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data), detail::ActiveLegacyVersionDouble());
+        return TRUE;
+    }
+    return detail::NativeGetFileVersionInfoExW(flags, path, handle, len, data);
+}
+inline BOOL WINAPI LegacyGetFileVersionInfoExA(DWORD flags, LPCSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
+    if (detail::IsLogicalHostExePathA(path)) {
+        if (!data || len < sizeof(detail::SyntheticVersionBlock)) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data), detail::ActiveLegacyVersionDouble());
+        return TRUE;
+    }
+    return detail::NativeGetFileVersionInfoExA(flags, path, handle, len, data);
+}
+inline BOOL WINAPI LegacyVerQueryValueW(LPCVOID block, LPCWSTR subBlock, LPVOID* buffer, PUINT len) noexcept {
+    if (block && static_cast<const detail::SyntheticVersionBlock*>(block)->magic == detail::SyntheticVersionBlock::kMagic) {
+        if (!buffer || !len) return FALSE;
+        if (!subBlock || !*subBlock || std::wcscmp(subBlock, L"\\") == 0) {
+            *buffer = const_cast<VS_FIXEDFILEINFO*>(&static_cast<const detail::SyntheticVersionBlock*>(block)->info);
+            *len = sizeof(VS_FIXEDFILEINFO);
+            return TRUE;
+        }
+        return FALSE;
+    }
+    return detail::NativeVerQueryValueW(block, subBlock, buffer, len);
+}
+inline BOOL WINAPI LegacyVerQueryValueA(LPCVOID block, LPCSTR subBlock, LPVOID* buffer, PUINT len) noexcept {
+    if (block && static_cast<const detail::SyntheticVersionBlock*>(block)->magic == detail::SyntheticVersionBlock::kMagic) {
+        if (!buffer || !len) return FALSE;
+        if (!subBlock || !*subBlock || std::strcmp(subBlock, "\\") == 0) {
+            *buffer = const_cast<VS_FIXEDFILEINFO*>(&static_cast<const detail::SyntheticVersionBlock*>(block)->info);
+            *len = sizeof(VS_FIXEDFILEINFO);
+            return TRUE;
+        }
+        return FALSE;
+    }
+    return detail::NativeVerQueryValueA(block, subBlock, buffer, len);
+}
 
 template<class Rewrite>
 inline void BindLegacyLookup(HMODULE module, const char* library, const char* name, void* address,
@@ -449,12 +762,48 @@ inline void BindLegacyModuleLookups(HMODULE module, bool bindHandles,
     for (const auto* library : legacyLoaderLibraries) {
         add(library, "GetModuleHandleExW", &LegacyGetModuleHandleExW);
         add(library, "GetModuleHandleExA", &LegacyGetModuleHandleExA);
+        add(library, "GetModuleFileNameW", &LegacyGetModuleFileNameW);
+        add(library, "GetModuleFileNameA", &LegacyGetModuleFileNameA);
         add(library, "LoadLibraryW", &LegacyLoadLibraryW<Rewrite>);
         add(library, "LoadLibraryA", &LegacyLoadLibraryA<Rewrite>);
         add(library, "LoadLibraryExW", &LegacyLoadLibraryExW<Rewrite>);
         add(library, "LoadLibraryExA", &LegacyLoadLibraryExA<Rewrite>);
         add(library, "GetProcAddress", &LegacyGetProcAddress);
         add(library, "FreeLibrary", &LegacyFreeLibrary<Rewrite>);
+    }
+    for (const auto* library : legacyPsapiLibraries) {
+        add(library, "GetModuleInformation", &LegacyGetModuleInformation);
+        add(library, "K32GetModuleInformation", &LegacyGetModuleInformation);
+        add(library, "GetModuleBaseNameW", &LegacyGetModuleBaseNameW);
+        add(library, "K32GetModuleBaseNameW", &LegacyGetModuleBaseNameW);
+        add(library, "GetModuleBaseNameA", &LegacyGetModuleBaseNameA);
+        add(library, "K32GetModuleBaseNameA", &LegacyGetModuleBaseNameA);
+        add(library, "GetModuleFileNameExW", &LegacyGetModuleFileNameExW);
+        add(library, "K32GetModuleFileNameExW", &LegacyGetModuleFileNameExW);
+        add(library, "GetModuleFileNameExA", &LegacyGetModuleFileNameExA);
+        add(library, "K32GetModuleFileNameExA", &LegacyGetModuleFileNameExA);
+    }
+    for (const auto* library : legacyMemoryLibraries) {
+        add(library, "VirtualQuery", &LegacyVirtualQuery);
+        add(library, "VirtualQueryEx", &LegacyVirtualQueryEx);
+    }
+    for (const auto* library : legacyVersionLibraries) {
+        add(library, "GetFileVersionInfoSizeW", &LegacyGetFileVersionInfoSizeW);
+        add(library, "GetFileVersionInfoSizeA", &LegacyGetFileVersionInfoSizeA);
+        add(library, "GetFileVersionInfoSizeExW", &LegacyGetFileVersionInfoSizeExW);
+        add(library, "GetFileVersionInfoSizeExA", &LegacyGetFileVersionInfoSizeExA);
+        add(library, "GetFileVersionInfoW", &LegacyGetFileVersionInfoW);
+        add(library, "GetFileVersionInfoA", &LegacyGetFileVersionInfoA);
+        add(library, "GetFileVersionInfoExW", &LegacyGetFileVersionInfoExW);
+        add(library, "GetFileVersionInfoExA", &LegacyGetFileVersionInfoExA);
+        add(library, "VerQueryValueW", &LegacyVerQueryValueW);
+        add(library, "VerQueryValueA", &LegacyVerQueryValueA);
+    }
+    for (const auto* library : legacyCryptLibraries) {
+        add(library, "CryptCreateHash", &LegacyCryptCreateHash);
+        add(library, "CryptHashData", &LegacyCryptHashData);
+        add(library, "CryptGetHashParam", &LegacyCryptGetHashParam);
+        add(library, "CryptDestroyHash", &LegacyCryptDestroyHash);
     }
 }
 }  // namespace mikumikustudio::plugins

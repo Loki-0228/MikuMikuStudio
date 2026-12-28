@@ -138,7 +138,7 @@ DWORD WINAPI OriginalModuleFileNameW(HMODULE module, LPWSTR output, DWORD capaci
         const auto entry = sourcePaths.find(module);
         if (entry != sourcePaths.end()) return CopyModulePath(entry->second.wide, output, capacity);
     }
-    return GetModuleFileNameW(module, output, capacity);
+    return plugins::LegacyGetModuleFileNameW(module, output, capacity);
 }
 
 DWORD WINAPI OriginalModuleFileNameA(HMODULE module, LPSTR output, DWORD capacity) {
@@ -148,7 +148,7 @@ DWORD WINAPI OriginalModuleFileNameA(HMODULE module, LPSTR output, DWORD capacit
         if (entry != sourcePaths.end() && !entry->second.ansi.empty())
             return CopyModulePath(entry->second.ansi, output, capacity);
     }
-    return GetModuleFileNameA(module, output, capacity);
+    return plugins::LegacyGetModuleFileNameA(module, output, capacity);
 }
 
 using ModuleImportRoutes = std::vector<std::unique_ptr<plugins::LegacyImportRewrite>>;

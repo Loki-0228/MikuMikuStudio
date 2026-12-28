@@ -640,7 +640,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         target_compile_options(legacy_main_data_fixture_unoptimized PRIVATE /Od)
         add_executable(legacy_main_data_binding_tests EXCLUDE_FROM_ALL tests/plugins/legacy_main_data_binding_tests.cpp)
         target_include_directories(legacy_main_data_binding_tests PRIVATE src/plugins)
-        target_link_libraries(legacy_main_data_binding_tests PRIVATE mms_plugin_runtime)
+        target_link_libraries(legacy_main_data_binding_tests PRIVATE mms_plugin_runtime advapi32)
         add_dependencies(legacy_main_data_binding_tests legacy_main_data_fixture_optimized legacy_main_data_fixture_unoptimized)
         add_test(NAME legacy_main_data_binding COMMAND legacy_main_data_binding_tests
             "$<TARGET_FILE:legacy_main_data_fixture_optimized>" "$<TARGET_FILE:legacy_main_data_fixture_unoptimized>")
