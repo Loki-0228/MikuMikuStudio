@@ -220,6 +220,12 @@ public:
     MmsResult RecordDx12Postprocess(MmsDx12PostprocessFrameV1, const Dx12PostprocessCommandSink&) noexcept;
     void RetireDx12Postprocess(uint64_t) noexcept;
     void SetDx12MaterialRedraw(std::function<bool()> callback);
+    struct CacheHost {
+        std::function<uint32_t()> queryFlags;
+        std::function<std::filesystem::path()> root;
+        std::function<void(const std::filesystem::path&)> touch;
+    };
+    void SetCacheHost(CacheHost host);
     bool HasDx12MaterialSelectors(std::uint32_t minimumMinor = 0) const noexcept;
     bool SelectingDxfxMaterial() const noexcept;
     ID3D12PipelineState* SelectDx12Material(const MmsDx12MaterialDrawV1&, bool* programReady, std::uint32_t mode) noexcept;

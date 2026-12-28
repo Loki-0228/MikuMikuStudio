@@ -5,6 +5,7 @@
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include <mms/settings.h>
+#include <mms/cache.h>
 #include <mms/recovery.h>
 #include "mikumikustudio/mme_render_startup.hpp"
 #include "ui_preferences_file.hpp"
@@ -698,6 +699,7 @@ struct Manager::Impl {
     HWND dx12EditorWindow = nullptr;
     Instance* dx12EditorOwner = nullptr;
     std::function<bool()> dx12MaterialRedraw;
+    Manager::CacheHost cacheHost;
     Instance* selectingDx12Material = nullptr;
     bool dispatchingDx12Postprocess = false;
     std::vector<Instance*> dx12PostprocessClients;
@@ -4723,6 +4725,64 @@ struct Manager::Impl {
         if (id == "mms.storage") {
             return Table(major, minor, bytes, out, storage.Api(i.storage));
         }
+        if (id == "mms.cache") {
+            if (major != 1 || minor != 0) return MMS_E_VERSION;
+            if (!cacheHost.queryFlags || !cacheHost.root) return MMS_E_NOT_READY;
+            MmsCacheApiV1 api{{sizeof(api), 1, 0}, &i};
+            api.queryPolicy = [](void* context, MmsCachePolicyV1* outPolicy) -> MmsResult {
+                return Boundary([&] {
+                    if (!context || !outPolicy || outPolicy->h.size < sizeof(MmsCachePolicyV1)) return MMS_E_ARGUMENT;
+                    auto& instance = *static_cast<Instance*>(context);
+                    if (!instance.host || !instance.host->cacheHost.queryFlags) return MMS_E_NOT_READY;
+                    outPolicy->h = {sizeof(MmsCachePolicyV1), 1, 0};
+                    outPolicy->flags = instance.host->cacheHost.queryFlags();
+                    outPolicy->reserved = 0;
+                    return MMS_OK;
+                });
+            };
+            api.getDirectory = [](void* context, MmsString namespaceUtf8, char* buffer,
+                                  uint64_t capacity, uint64_t* outBytes) -> MmsResult {
+                return Boundary([&] {
+                    if (!context || !outBytes || !namespaceUtf8.data || namespaceUtf8.bytes == 0)
+                        return MMS_E_ARGUMENT;
+                    std::string_view ns(namespaceUtf8.data, static_cast<size_t>(namespaceUtf8.bytes));
+                    if (ns == "." || ns == "..") return MMS_E_ARGUMENT;
+                    for (unsigned char c : ns) {
+                        if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' ||
+                            c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+                            return MMS_E_ARGUMENT;
+                    }
+                    auto& instance = *static_cast<Instance*>(context);
+                    if (!instance.host || !instance.host->cacheHost.queryFlags || !instance.host->cacheHost.root)
+                        return MMS_E_NOT_READY;
+                    const uint32_t flags = instance.host->cacheHost.queryFlags();
+                    if (!(flags & MMS_CACHE_FLAG_ENABLED) || (flags & MMS_CACHE_FLAG_MEMORY_ONLY))
+                        return MMS_E_NOT_READY;
+                    const auto root = instance.host->cacheHost.root();
+                    if (root.empty()) return MMS_E_NOT_READY;
+                    const auto dir = root / L"plugins" / std::filesystem::u8path(ns);
+                    const auto utf8 = dir.u8string();
+                    const uint64_t required = static_cast<uint64_t>(utf8.size()) + 1u;
+                    *outBytes = required;
+                    if (!buffer || capacity < required) return MMS_E_MEMORY;
+                    std::memcpy(buffer, utf8.data(), utf8.size());
+                    buffer[utf8.size()] = '\0';
+                    return MMS_OK;
+                });
+            };
+            api.touch = [](void* context, MmsString absolutePathUtf8) -> MmsResult {
+                return Boundary([&] {
+                    if (!context || !absolutePathUtf8.data || absolutePathUtf8.bytes == 0)
+                        return MMS_E_ARGUMENT;
+                    auto& instance = *static_cast<Instance*>(context);
+                    if (!instance.host || !instance.host->cacheHost.touch) return MMS_E_NOT_READY;
+                    std::string_view raw(absolutePathUtf8.data, static_cast<size_t>(absolutePathUtf8.bytes));
+                    instance.host->cacheHost.touch(std::filesystem::u8path(raw));
+                    return MMS_OK;
+                });
+            };
+            return Table(major, minor, bytes, out, api);
+        }
         if (id == "mms.edit" && edits) {
             if (major != 1 || minor != 0) return MMS_E_VERSION;
             auto api = EditApi(i);
@@ -6162,6 +6222,9 @@ void Manager::RetireDx12Postprocess(uint64_t generation) noexcept {
 void Manager::SetDx12MaterialRedraw(std::function<bool()> callback) {
     if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("material redraw boundary");
     impl_->dx12MaterialRedraw = std::move(callback);
+}
+void Manager::SetCacheHost(CacheHost host) {
+    impl_->cacheHost = std::move(host);
 }
 bool Manager::HasDx12MaterialSelectors(std::uint32_t) const noexcept {
     const auto& host = *impl_;

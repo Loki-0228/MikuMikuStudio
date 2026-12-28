@@ -1,4 +1,7 @@
 #include "mikumikustudio/local_data_path.hpp"
+#include "mikumikustudio/cache_manager.hpp"
+#include "mikumikustudio/cache_storage_policy.hpp"
+#include <mms/cache.h>
 #include "mikumikustudio/system_settings.hpp"
 #include "mikumikustudio/isolated_test_desktop.hpp"
 #include "manager.hpp"
@@ -1352,6 +1355,20 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             InvalidateD3D12MaterialPreview();
             updates::RequestViewport(app);
             return true;
+        });
+        manager->SetCacheHost({
+            []() -> uint32_t {
+                uint32_t flags = 0;
+                if (cache_manager::Enabled()) flags |= MMS_CACHE_FLAG_ENABLED;
+                if (cache_storage_policy::MemoryOnly()) flags |= MMS_CACHE_FLAG_MEMORY_ONLY;
+                return flags;
+            },
+            []() -> std::filesystem::path {
+                return cache_manager::Root();
+            },
+            [](const std::filesystem::path& path) {
+                cache_manager::Touch(path);
+            }
         });
         if (manager->Storage().Prepare(currentProject.records) != MMS_OK || !manager->Storage().Commit()) throw std::runtime_error("initialize plugin project data");
         history = std::make_unique<SharedHistory>(manager->Storage(), [app] {
