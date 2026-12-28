@@ -1301,7 +1301,9 @@ struct NativeUi::Impl {
             } else ++it;
         }
         const HMENU menu = GetMenu(main); const bool hasMenu = !Children("mms.menu.plugins").empty();
+        bool barChanged = false;
         if (menu != root || Position() < 0) {
+            if (popup) barChanged = true;
             Detach();
             if (menu && hasMenu) {
                 const HMENU created = CreatePopupMenu();
@@ -1320,18 +1322,29 @@ struct NativeUi::Impl {
                 MENUITEMINFOW item{sizeof(item)}; item.fMask = MIIM_SUBMENU | MIIM_STRING | MIIM_DATA;
                 item.hSubMenu = popup; item.dwTypeData = const_cast<wchar_t*>(PluginsMenuLabel()); item.dwItemData = reinterpret_cast<ULONG_PTR>(this);
                 if (!InsertMenuItemW(root, insertAt, TRUE, &item)) throw std::runtime_error("plugin root menu publication");
+                barChanged = true;
             }
         } else if (menu == root && popup) {
             const int pos = Position();
             if (pos >= 0) {
-                MENUITEMINFOW item{sizeof(item)};
-                item.fMask = MIIM_STRING;
-                item.dwTypeData = const_cast<wchar_t*>(PluginsMenuLabel());
-                SetMenuItemInfoW(root, static_cast<UINT>(pos), TRUE, &item);
+                const wchar_t* label = PluginsMenuLabel();
+                wchar_t current[128]{};
+                MENUITEMINFOW existing{sizeof(existing)};
+                existing.fMask = MIIM_STRING;
+                existing.dwTypeData = current;
+                existing.cch = ARRAYSIZE(current);
+                const bool changed = !GetMenuItemInfoW(root, static_cast<UINT>(pos), TRUE, &existing) ||
+                    wcscmp(current, label) != 0;
+                if (changed) {
+                    MENUITEMINFOW item{sizeof(item)};
+                    item.fMask = MIIM_STRING;
+                    item.dwTypeData = const_cast<wchar_t*>(label);
+                    if (SetMenuItemInfoW(root, static_cast<UINT>(pos), TRUE, &item)) barChanged = true;
+                }
             }
         }
         if (overflowButton) SetWindowTextW(overflowButton, MoreLabel());
-        if (!hasMenu && popup) Detach();
+        if (!hasMenu && popup) { Detach(); barChanged = true; }
         if (popup) Menu(popup, reinterpret_cast<ULONG_PTR>(this), "mms.menu.plugins");
         std::vector<RefreshPresentation> targets; targets.reserve(menuStates.size());
         for (const auto& [id, state] : menuStates) {
@@ -1343,7 +1356,7 @@ struct NativeUi::Impl {
             p.stateRefresh = p.stateVisibility = true; p.visible = p.stateVisible = state->visible;
             targets.push_back(std::move(p));
         }
-        if (root && !DrawMenuBar(main)) throw std::runtime_error("plugin menu bar redraw");
+        if (root && barChanged && !DrawMenuBar(main)) throw std::runtime_error("plugin menu bar redraw");
         registry.Refresh().SyncMenuTargets(targets);
     }
     void Gather(const std::string& parent, std::vector<std::string>& out, unsigned depth = 0) {

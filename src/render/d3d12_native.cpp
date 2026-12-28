@@ -6948,8 +6948,11 @@ static D3D12ViewportResult RenderViewportBatch(MMDApp* app, const float world[16
             return Result::Unavailable;
         };
         if(!MmeAllowsNativeViewport(app))return fallback("Legacy MME viewport active");
-        if(app->RecordingWindow()||app->FloatingWindow()||app->FullscreenMode())
-            return fallback("D3D9 fallback: recording/floating/fullscreen");
+        if(app->RecordingWindow()||app->FloatingWindow()||app->FullscreenMode()) {
+            SuspendD3D12Native();
+            status="D3D9 fallback: recording/floating/fullscreen";
+            return Result::Unavailable;
+        }
         // A parked preview (recording/floating/fullscreen or bake capture)
         // resumes on the same device and keeps its compiled pipelines.
         if (native) native->ResumePresentation();

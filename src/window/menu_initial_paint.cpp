@@ -125,7 +125,7 @@ bool nativeDescribe(HWND window, Popup& popup) noexcept {
 
 void nativePaint(HWND popup) noexcept {
     RedrawWindow(popup, nullptr, nullptr,
-                 RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
+                 RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW);
 }
 
 UINT_PTR nativeArm(HWND owner, UINT_PTR timer, UINT interval) noexcept {
