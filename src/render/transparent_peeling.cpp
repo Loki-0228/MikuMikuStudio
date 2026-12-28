@@ -279,8 +279,8 @@ bool TransparentPeeling::BeginMaterial(void* originalEffect){
 void TransparentPeeling::EndMaterial(){auto& p=*impl;if(p.active){FxEndPass(p.program->effect);FxEnd(p.program->effect);p.active=false;}}
 int TransparentPeeling::EndLayer(){
  auto& p=*impl;auto* d=p.d;if(FAILED(p.query->Issue(D3DISSUE_END)))return -1;
- DWORD pixels=0;HRESULT hr=S_FALSE;const ULONGLONG start=GetTickCount64();
- while((hr=p.query->GetData(&pixels,sizeof(pixels),D3DGETDATA_FLUSH))==S_FALSE){if(GetTickCount64()-start>10000)return -1;Sleep(0);}
+ DWORD pixels=0;HRESULT hr=S_FALSE;const ULONGLONG start=GetTickCount64();unsigned spins=0;
+ while((hr=p.query->GetData(&pixels,sizeof(pixels),D3DGETDATA_FLUSH))==S_FALSE){if(GetTickCount64()-start>10000)return -1;if(spins<32)SwitchToThread();else if(spins<128)Sleep(0);else Sleep(1);++spins;}
  if(FAILED(hr))return -1;if(!pixels)return 0;
  if(const char* prefix=std::getenv("MIKUMIKUSTUDIO_PEEL_DUMP")) {
   if(p.layer<3 || p.layer==8 || p.layer==127 || p.layer==1023) {

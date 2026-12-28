@@ -469,27 +469,7 @@ if (MSVC)
 endif()
 
 add_library(mikumikustudio_core STATIC
-    src/animation/animation_curve_host.cpp
-    src/animation/native_frame_retime.cpp
-    src/animation/frame_rate_correction.cpp
-    src/animation/morph_curve.cpp
-    src/animation/sequence_scatter.cpp
     src/animation/negative_frames.cpp
-    src/window/sequence_scatter_dialog.cpp
-    src/animation/bone_curve.cpp
-    src/animation/bone_motion_snapshot.cpp
-    src/animation/bone_definition_snapshot.cpp
-    src/animation/mesh_definition_snapshot.cpp
-    src/animation/mesh_evaluation.cpp
-    src/animation/mesh_scene_evaluation.cpp
-    src/animation/bone_evaluation.cpp
-    src/animation/morph_definition_snapshot.cpp
-    src/animation/morph_evaluation.cpp
-    src/animation/display_motion_snapshot.cpp
-    src/window/frame_rate_dialog.cpp
-    src/window/animation_curve_host_ui.cpp
-    src/render/native_mesh.cpp
-    src/mmv4mms/host.cpp
     src/window/plugin_menu.cpp
     src/app/mmd_app.cpp
     src/app/globals.cpp
@@ -518,9 +498,6 @@ add_library(mikumikustudio_core STATIC
     src/window/frame_line_edit.cpp
     src/window/accessory_paste.cpp
     src/media/wave_audio.cpp
-    src/media/native_media.cpp
-    src/media/native_video.cpp
-    src/media/wic_mov_recorder.cpp
     src/render/transparent_capture.cpp
     src/media/media_load.cpp
     src/media/background_picture_source.cpp
@@ -540,18 +517,8 @@ add_library(mikumikustudio_core STATIC
     src/app/pump_edit_keys.cpp
     src/app/pump_navigation.cpp
     src/physics/physics_create.cpp
-    src/physics/physics_scale.cpp
     src/physics/physics_frame.cpp
-    src/animation/channel_bake.cpp
     src/model/bone_key_pool.cpp
-    src/physics/physics_bake.cpp
-    src/physics/physics_bake_settings.cpp
-    src/io/alembic_export.cpp
-    src/render/mesh_bake_capture.cpp
-    src/io/mesh_bake_cache.cpp
-    src/render/deformed_mesh_capture.cpp
-    src/render/vertex_capture.cpp
-    src/window/alembic_export_dialog.cpp
     src/physics/scene_create.cpp
     src/render/d3d_init.cpp
     src/render/default_effect.cpp
@@ -576,8 +543,6 @@ add_library(mikumikustudio_core STATIC
     src/render/shadow_filter.cpp
     src/render/shadow_depth_filter.cpp
     src/exports/effect_display.cpp
-    src/render/transparent_geometry.cpp
-    src/render/transparent_peeling.cpp
     src/render/bg_overlay.cpp
     src/render/device_reset.cpp
     src/app/avi_record_start.cpp
@@ -585,13 +550,11 @@ add_library(mikumikustudio_core STATIC
     src/media/image_sequence_export.cpp
     src/window/image_sequence_dialog.cpp
     src/app/dshow_record_graph.cpp
-    src/app/mf_h264_recorder.cpp
     src/model/model_init.cpp
     src/model/path_resolve.cpp
     src/model/pmd_load.cpp
     src/model/model_geometry_cache.cpp
     src/model/model_index_storage.cpp
-    src/model/bone_scale.cpp
     src/model/bone_transform.cpp
     src/model/model_keyframe_advance.cpp
     src/model/model_keyframe_edit.cpp
@@ -629,7 +592,6 @@ add_library(mikumikustudio_core STATIC
     src/window/ui_language_settings.cpp
     src/window/rotation_edit.cpp
     src/window/bone_euler_order.cpp
-    src/window/physics_bake_dialog.cpp
     src/model/pmx_load.cpp
     src/physics/pmx21.cpp
     src/physics/physics_backend.cpp
@@ -725,18 +687,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
     target_sources(mikumikustudio_core PRIVATE src/plugins/legacy_memory_bridge.cpp)
 endif()
 if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
-    target_sources(mikumikustudio_core PRIVATE src/animation/model_motion_bake.cpp src/animation/bake_fbx.cpp
-        src/animation/bake_fbx_source.cpp
-        src/animation/motion_reduction.cpp src/animation/kinematic_bake.cpp src/io/legacy_bake_vmd.cpp
-        src/plugins/modern_edit_tools.cpp)
-    target_sources(mikumikustudio_core PRIVATE src/window/offscreen_gdi_surface.cpp src/window/offscreen_gdi_runtime.cpp)
-endif()
-if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
-    get_target_property(MMD_ORIGINAL_CORE_SOURCES mikumikustudio_core SOURCES)
-    list(REMOVE_ITEM MMD_ORIGINAL_CORE_SOURCES
-        src/animation/sequence_scatter.cpp src/window/sequence_scatter_dialog.cpp
-        src/model/bone_scale.cpp src/physics/physics_scale.cpp
-        src/animation/animation_curve_host.cpp src/animation/morph_curve.cpp src/animation/bone_curve.cpp
+    target_sources(mikumikustudio_core PRIVATE
+        src/animation/sequence_scatter.cpp
+        src/window/sequence_scatter_dialog.cpp
+        src/model/bone_scale.cpp
+        src/physics/physics_scale.cpp
+        src/animation/animation_curve_host.cpp
+        src/animation/morph_curve.cpp
+        src/animation/bone_curve.cpp
         src/animation/bone_motion_snapshot.cpp
         src/animation/bone_definition_snapshot.cpp
         src/animation/mesh_definition_snapshot.cpp
@@ -746,17 +704,35 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
         src/animation/morph_definition_snapshot.cpp
         src/animation/morph_evaluation.cpp
         src/animation/display_motion_snapshot.cpp
-        src/window/animation_curve_host_ui.cpp src/window/frame_rate_dialog.cpp
-        src/animation/frame_rate_correction.cpp src/animation/native_frame_retime.cpp
-        src/window/physics_bake_dialog.cpp src/physics/physics_bake.cpp
-        src/physics/physics_bake_settings.cpp src/animation/channel_bake.cpp
-        src/mmv4mms/host.cpp src/render/native_mesh.cpp
-        src/render/deformed_mesh_capture.cpp src/render/vertex_capture.cpp
-        src/io/alembic_export.cpp src/io/mesh_bake_cache.cpp src/render/mesh_bake_capture.cpp
+        src/window/animation_curve_host_ui.cpp
+        src/window/frame_rate_dialog.cpp
+        src/animation/frame_rate_correction.cpp
+        src/animation/native_frame_retime.cpp
+        src/window/physics_bake_dialog.cpp
+        src/physics/physics_bake.cpp
+        src/physics/physics_bake_settings.cpp
+        src/animation/channel_bake.cpp
+        src/mmv4mms/host.cpp
+        src/render/native_mesh.cpp
+        src/render/deformed_mesh_capture.cpp
+        src/render/vertex_capture.cpp
+        src/io/alembic_export.cpp
+        src/io/mesh_bake_cache.cpp
+        src/render/mesh_bake_capture.cpp
         src/window/alembic_export_dialog.cpp
-        src/render/transparent_geometry.cpp src/render/transparent_peeling.cpp
-        src/media/native_media.cpp src/media/native_video.cpp src/media/wic_mov_recorder.cpp src/app/mf_h264_recorder.cpp)
-    set_property(TARGET mikumikustudio_core PROPERTY SOURCES "${MMD_ORIGINAL_CORE_SOURCES}")
+        src/render/transparent_geometry.cpp
+        src/render/transparent_peeling.cpp
+        src/media/native_media.cpp
+        src/media/native_video.cpp
+        src/media/wic_mov_recorder.cpp
+        src/app/mf_h264_recorder.cpp
+        src/animation/model_motion_bake.cpp src/animation/bake_fbx.cpp
+        src/animation/bake_fbx_source.cpp
+        src/animation/motion_reduction.cpp src/animation/kinematic_bake.cpp src/io/legacy_bake_vmd.cpp
+        src/plugins/modern_edit_tools.cpp
+        src/window/offscreen_gdi_surface.cpp src/window/offscreen_gdi_runtime.cpp)
+endif()
+if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
     target_sources(mikumikustudio_core PRIVATE
         src/model/bone_scale_original.cpp src/physics/physics_scale_original.cpp
         src/animation/animation_extensions_original.cpp src/window/animation_ui_original.cpp

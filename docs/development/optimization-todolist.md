@@ -31,10 +31,10 @@
 
 ## 二、高优先级：构建与结构可维护性
 
-- [ ] **CMake 测试目标样板抽象**：`CMakeLists.txt`（2,648 行）与 `cmake/plugin_abi.cmake`（1,849 行）存在大量复制的 `add_executable` / 链接 / `/MANIFEST:NO` / `RUNTIME_OUTPUT_DIRECTORY` 块，建议抽为 `mms_add_test(...)` / `mms_add_host_test(...)` 辅助函数，并统一输出目录（当前混用 `${CMAKE_BINARY_DIR}/tests` 与 `${CMAKE_BINARY_DIR}/tests/$<CONFIG>`）。
-- [ ] **翻转 `mmd932` 源列表逻辑**：`CMakeLists.txt:543+` 先无条件加入所有 `full` 源文件，再 `list(REMOVE_ITEM ...)` 移除约 35 个文件。建议改为在 `if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")` 下追加完整档专属源文件。
-- [ ] **渐进消除全局 `/Zc:offsetof-` 与手动剔除模式**：`cmake/plugin_abi.cmake:19-21, 34-36` 需手工 `list(REMOVE_ITEM ... /Zc:offsetof-)`，建议改为仅对需要该选项的目标设置 `PRIVATE` 编译选项。
-- [ ] **按职责拆分超大单文件**（仅在触及对应模块时渐进拆分，避免无目的大重构）：
+- [ ] **CMake 测试目标样板抽象**：`CMakeLists.txt`（2,642 行）与 `cmake/plugin_abi.cmake`（1,849 行）存在大量复制的 `add_executable` / 链接 / `/MANIFEST:NO` / `RUNTIME_OUTPUT_DIRECTORY` 块，建议后续新目标统一通过辅助函数登记，存量目标需逐一核对外部脚本对输出路径（`${CMAKE_BINARY_DIR}/tests` vs `${CMAKE_BINARY_DIR}/tests/$<CONFIG>`）的依赖后再迁移。
+- [x] **翻转 `mmd932` 源列表逻辑**：已将 38 个完整档专属源文件从无条件 `mikumikustudio_core` 列表移入 `if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")`，移除 `if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")` 中的 `list(REMOVE_ITEM MMD_ORIGINAL_CORE_SOURCES ...)` 剔除逻辑。
+- [ ] **渐进消除全局 `/Zc:offsetof-` 与手动剔除模式**：`cmake/plugin_abi.cmake:19-21, 34-36` 需手工 `list(REMOVE_ITEM ... /Zc:offsetof-)`，后续改为仅对依赖该布局规则的目标设置 `PRIVATE` 编译选项（需同步验证 `full` 与 `mmd932`）。
+- [ ] **按职责拆分超大单文件**（仅在触及对应模块时渐进拆分，避免与未提交工作产生大面积合并冲突）：
   - `src/window/animation_curve_editor.cpp`（8,598 行）
   - `src/render/d3d12_native.cpp`（7,150 行，外加 11 个同匿名命名空间 `.inc` 片段）
   - `src/plugins/manager.cpp`（6,211 行）
@@ -46,19 +46,19 @@
 
 ## 三、中优先级：性能、I/O 与同步热点
 
-- [ ] **合并 `viewport_corner_settings.cpp` 启动期重复读取/解析**：`src/app/viewport_corner_settings.cpp:190-339` 中 8 个辅助函数各自调用 `system_settings::ReadSection("viewport", ...)` 并重复解析同一 JSON 对象；合并为单次 `ReadViewportSection()` 可消除 7 次冗余读取与约 100 行重复代码。
-- [ ] **CPU 蒙皮热路径复用暂存缓冲**：`src/model/model_skinning.cpp` 中 `SkinPmx`（`:817, :922`）、`UpdateCachedOutline`（`:964`）与 `SkinModelSample`（`:1031-1051`）每帧分配 `std::vector`；可参考 `src/physics/physics_frame.cpp:1033` 与 `src/model/bone_transform.cpp:1428-1430` 改为 `thread_local` 复用缓冲（需防重入污染）。
-- [ ] **DX12 热路径 `std::map` 替换评估**：`src/render/d3d12_native.cpp:331-346, 501, 557, 796, 831, 838, 855`（`textures`、`scriptMipViews`、`frameSamplers`、`scenePipelines` 等）多处使用节点式 `std::map`（含 tuple 键），可评估替换为 `std::unordered_map` 或平坦数组以改善缓存局部性。
-- [ ] **D3D9 遮挡查询忙等优化**：`src/render/transparent_peeling.cpp:283` 的 `GetData(..., D3DGETDATA_FLUSH)` 循环使用 `Sleep(0)` 最长空转 10 秒；可考虑 `SwitchToThread` / 渐进退避或减少逐层读回。
-- [ ] **插件任务 `Drain()` 减少锁抖动**：`src/plugins/manager.cpp:4855-4915` 在逐任务循环内多次获取/释放 `mutex` 与 `budgetedMutex`；在安全范围内批量更新完成状态可降低与工作线程的锁竞争。
+- [ ] **合并 `viewport_corner_settings.cpp` 启动期重复读取/解析**：`src/app/viewport_corner_settings.cpp:190-339` 中 8 个辅助函数各自调用 `system_settings::ReadSection("viewport", ...)` 并重复解析同一 JSON 对象（当前工作区该文件含未提交改动，暂缓修改以避免冲突）。
+- [x] **CPU 蒙皮热路径复用暂存缓冲**：`src/model/model_skinning.cpp` 中 `SkinPmx`（`edgeMaterials`、`auxTable`）与 `UpdateCachedOutline`（`materials`）已改为 `thread_local std::vector` 复用缓冲，均在 `#pragma omp parallel for` 前完成填充且只读访问；`SkinModelSample` 的独立样本输出保持按次分配。
+- [ ] **DX12 热路径 `std::map` 替换评估**：`src/render/d3d12_native.cpp:331-346, 501, 557, 796, 831, 838, 855`（`textures`、`scriptMipViews`、`frameSamplers`、`scenePipelines` 等）多处使用节点式 `std::map`（含 tuple 键），需配合帧基准对照（见 [benchmarks.md](benchmarks.md)）评估替换为 `std::unordered_map` 或平坦数组。
+- [x] **D3D9 遮挡查询忙等优化**：`src/render/transparent_peeling.cpp:283` 已改为分级退避（前 32 次 `SwitchToThread()`，32～128 次 `Sleep(0)`，其后 `Sleep(1)`），保留 10 秒超时语义。
+- [x] **插件任务 `Drain()` 锁粒度审计（保留现状）**：复核 `src/plugins/manager.cpp:4855-4915` 后确认逐任务加锁/解锁用于保证回调执行期间另一任务取消、停止标志与状态查询的即时可见性，不适合合并为跨回调批锁。
 - [ ] **Vulkan 离线提交流水线化**（仅当后续用于实时播放时）：`src/vulkan/compute.cpp:323`、`src/vulkan/offscreen.cpp:464`、`src/vulkan/triangle_sort.cpp:229` 每次提交立即 `vkWaitForFences(..., UINT64_MAX)`；当前离线/测试场景可接受，若推广至实时播放需引入多帧在途栅栏。
 
 ---
 
 ## 四、低优先级：错误处理、跨平台解耦与文档治理
 
-- [ ] **审计静默吞异常的 `catch (...) {}`**：优先排查 `src/app/viewport_corner_settings.cpp:196, 210, 224, 238, 252, 266, 279, 340`、`src/app/frame_modes.cpp:1531, 1578`、`src/model/model_geometry_cache.cpp:213, 305, 389, 482, 508`，按需改为窄异常捕获或补充诊断日志。
-- [ ] **解除 Vulkan 着色器对 DX12 文件的跨目录引用**：`src/vulkan/sort.comp.hlsl:11` 直接 `#include "../render/d3d12_sort.hlsl"`（`src/vulkan/triangle_sort.cpp:14` 依赖其 `Vertex` 布局），后续可将共享结构体抽至平台无关头。
+- [x] **审计静默吞异常的 `catch (...) {}`**：已复核 `src/model/model_geometry_cache.cpp`（5 处均位于 `noexcept` 方法边界，属刻意异常隔离）与 `src/app/frame_modes.cpp:1531, 1578`（`RequestViewport` 尽最大努力通知，不应影响拾取返回值），保留现状。`src/app/viewport_corner_settings.cpp` 因工作区含未提交改动暂缓。
+- [x] **审查 Vulkan 着色器对 DX12 文件的跨目录引用（保留现状）**：`src/vulkan/sort.comp.hlsl:11` 通过宏封装 `#include "../render/d3d12_sort.hlsl"` 刻意复用单一排序内核，避免双端比较/平局/深度计算逻辑分叉。
 - [ ] **诊断/捕获路径字符串拼接整理**：`src/render/d3d12_native_mesh_capture.inc:77, 193, 319, 382`、`src/render/antialias.cpp:191-193` 等非热路径可在触及该文件时简化。
 - [ ] **中大型文档治理**：
   - [ ] **`README.md` 开头三语顺序与精简**：当前 `README.md:3-7` 为 中文 / English / 日本語，与 `docs/SKILL.md` 及正文要求的 English / 中文 / 日本語 不一致（因工作区 `README.md` 含用户未提交的增强摄像机条目，暂缓编辑以免冲突）；且正文约 826 行，后续可将详尽规格下沉至 `docs/guides/` 与 `docs/reference/`，减少三语漂移。

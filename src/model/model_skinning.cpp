@@ -814,7 +814,8 @@ void SkinPmx(unsigned char* model, const mdl::BoneRecord* bones,
     // every vertex. Keep the size separate so the expansion's multiply order
     // and the shadow pass's forced alpha stay exactly the same.
     struct EdgeMaterial { std::uint32_t color; float size; };
-    std::vector<EdgeMaterial> edgeMaterials(record.materialCount);
+    thread_local std::vector<EdgeMaterial> edgeMaterials;
+    edgeMaterials.resize(record.materialCount);
     for (std::size_t i = 0; i < edgeMaterials.size(); ++i)
         edgeMaterials[i] = {PackPmxEdgeColor(materials[i], opaqueEdge),
                             materials[i].edgeSize};
@@ -919,7 +920,7 @@ bool UpdatePmxModelVertexBuffers(MMDApp* app, unsigned char* model,
 
     // One precomputation per bone per frame (polar factors, inverse
     // transpose, rigid test); the per-vertex workers only read it.
-    std::vector<affine::BoneAux> auxTable;
+    thread_local std::vector<affine::BoneAux> auxTable;
     const auto* bones = display_preview::Bones(state);
     BuildPmxBoneAux(bones, static_cast<int>(state.boneCount), d3dxApi, auxTable);
     const auto outlineCamera = ResolveOutlineCamera(app, model, frameWorld);
@@ -961,7 +962,7 @@ bool UpdateCachedOutline(MMDApp* app, unsigned char* model, const model_vertex_c
     if (count != state.vertexCount || !state.vertexBuffer2) return false;
     const bool pmx = state.physicsMode == 2;
     struct EdgeMaterial { std::uint32_t color; float size; };
-    std::vector<EdgeMaterial> materials;
+    thread_local std::vector<EdgeMaterial> materials;
     if (pmx) {
         if (!state.pmxVertices || !state.materials) return false;
         materials.resize(state.materialCount);
