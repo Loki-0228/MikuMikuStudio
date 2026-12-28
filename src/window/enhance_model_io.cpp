@@ -1149,7 +1149,7 @@ constexpr MenuText kMocapMenu[] = {
 constexpr MenuText kHelpMenu[] = {
     // Command 260 uses the next registered language's own name in EnsureItem.
     {1, "Current model default language: Auto", "Current model default language: Auto", L"当前模型默认语言：自动", 310 },
-    {2, "Model language auto-translation", "Model language auto-translation", L"模型语言自动翻译", 311 },
+    {2, "Bone language auto-translation", "Bone language auto-translation", L"骨骼语言自动翻译", 311 },
     {2, "Enhance model(&M)",
      "\x83\x82\x83\x66\x83\x8b\x8a\x67\x92\xa3\x28\x26\x4d\x29", L"模型扩展编辑(&M)", 0, 259 },
     {4, "Restore texture(&R)",
@@ -1555,7 +1555,7 @@ void RefreshMenuLanguage(MMDApp* app) {  // was Sub40B5A0, VA 0x0040B5A0
             setting.dwTypeData = const_cast<wchar_t*>(labels[ui][pref <= 2 ? pref : 0]);
             SetMenuItemInfoW(popup, 310, FALSE, &setting);
             const wchar_t* translationLabels[] = {
-                L"模型语言自动翻译", L"Model language auto-translation", L"モデル名を自動翻訳"};
+                L"骨骼语言自动翻译", L"Bone language auto-translation", L"ボーン名を自動翻訳"};
             setting.dwTypeData = const_cast<wchar_t*>(translationLabels[ui]);
             SetMenuItemInfoW(popup, 311, FALSE, &setting);
             CheckMenuItem(popup, 311, MF_BYCOMMAND |

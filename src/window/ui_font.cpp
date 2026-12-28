@@ -87,14 +87,18 @@ bool KeepClassFont(int id) {
 HFONT UiFontForControl(MMDApp* app, HWND control, int id) {
     if (!app || !control || KeepClassFont(id)) return nullptr;
     HFONT font = app->state.hFontUI;
-    if (id == panel::kIkChainCombo && app->EnglishUI() == kUiChinese) {
+    const bool compactChineseCombo =
+        id == panel::kIkChainCombo ||
+        id == panel::kMorphCombo0 || id == panel::kMorphCombo1 ||
+        id == panel::kMorphCombo2 || id == panel::kMorphCombo3;
+    if (compactChineseCombo && app->EnglishUI() == kUiChinese) {
         // Use cell height here. The normal Chinese character height makes
-        // the closed combo touch the first IK radio in the fixed panel.
-        static HFONT ikComboFont = CreateFontW(14, 0, 0, 0,
+        // the closed combo taller than its 22 px row (or touch the first IK radio).
+        static HFONT compactComboFont = CreateFontW(14, 0, 0, 0,
             FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, PROOF_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-        if (ikComboFont) return ikComboFont;
+        if (compactComboFont) return compactComboFont;
     }
     wchar_t className[32]{};
     GetClassNameW(control, className, 32);

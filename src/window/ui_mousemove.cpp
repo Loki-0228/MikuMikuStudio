@@ -68,8 +68,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 #include "mikumikustudio/accessory_layout.hpp"
+#include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "timeline_rows.hpp"
@@ -452,8 +454,119 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
             negative_frames::Drag(app,row);
             if (controlledTimelineDrag) {
                 // The preview belongs to the common transaction. Do not run
-                // legacy pool remapping, mark dirty or seek over live drafts.
+                // legacy pool remapping, mark dirty or leave key edits behind.
+                // Temporarily evaluate the preview pose for the viewport, then
+                // restore every key slot before returning.
                 PanelPaint(app);
+                if (app->state.optflag[0] == 0) {
+                    if (unsigned char* model = CurrentModel(app)) {
+                        const int previewOffset = negative_frames::NativeDragOffset(app);
+                        if (previewOffset != 0) {
+                            if (mdl::ModelRecord* record = mdl::Mdl(model)) {
+                                auto previewChain = [&](auto* keys, std::size_t capacity, unsigned roots) {
+                                    using KeyT = std::remove_pointer_t<decltype(keys)>;
+                                    std::vector<std::pair<std::size_t, KeyT>> saved;
+                                    if (!keys || capacity < roots) return saved;
+                                    std::vector<std::uint32_t> chain;
+                                    std::vector<std::uint32_t> destFrames;
+                                    std::vector<std::uint32_t> survivors;
+                                    for (unsigned r = 0; r < roots; ++r) {
+                                        chain.clear();
+                                        destFrames.clear();
+                                        survivors.clear();
+                                        bool anySelected = false;
+                                        std::uint32_t cur = r;
+                                        for (std::size_t hop = 0; hop < capacity; ++hop) {
+                                            chain.push_back(cur);
+                                            if (cur >= roots && keys[cur].allocated) {
+                                                const auto dest = std::int64_t(keys[cur].frame) + previewOffset;
+                                                if (dest > 0 && dest <= frame_limits::maximum) {
+                                                    anySelected = true;
+                                                    destFrames.push_back(std::uint32_t(dest));
+                                                }
+                                            }
+                                            const auto next = keys[cur].next;
+                                            if (!next || next >= capacity) break;
+                                            cur = next;
+                                        }
+                                        if (!anySelected) continue;
+                                        std::sort(destFrames.begin(), destFrames.end());
+                                        survivors.push_back(r);
+                                        for (std::size_t i = 1; i < chain.size(); ++i) {
+                                            const auto s = chain[i];
+                                            saved.emplace_back(s, keys[s]);
+                                            if (keys[s].allocated) {
+                                                const auto dest = std::int64_t(keys[s].frame) + previewOffset;
+                                                if (dest > 0 && dest <= frame_limits::maximum) {
+                                                    keys[s].frame = std::uint32_t(dest);
+                                                    survivors.push_back(s);
+                                                }
+                                            } else if (!std::binary_search(destFrames.begin(), destFrames.end(), keys[s].frame)) {
+                                                survivors.push_back(s);
+                                            }
+                                        }
+                                        saved.emplace_back(r, keys[r]);
+                                        std::sort(survivors.begin() + 1, survivors.end(), [&](std::uint32_t a, std::uint32_t b) {
+                                            return keys[a].frame < keys[b].frame;
+                                        });
+                                        for (std::size_t i = 0; i < survivors.size(); ++i) {
+                                            const auto s = survivors[i];
+                                            keys[s].previous = i ? survivors[i - 1] : 0;
+                                            keys[s].next = i + 1 < survivors.size() ? survivors[i + 1] : 0;
+                                        }
+                                    }
+                                    return saved;
+                                };
+                                auto restoreChain = [&](auto* keys, const auto& saved) {
+                                    if (!keys) return;
+                                    for (const auto& entry : saved) keys[entry.first] = entry.second;
+                                };
+                                std::vector<std::uint32_t> savedBoneCursors;
+                                std::vector<unsigned char> savedBoneActive;
+                                std::vector<std::uint32_t> savedMorphCursors;
+                                std::vector<unsigned char> savedMorphActive;
+                                if (record->boneKeyCursors)
+                                    savedBoneCursors.assign(record->boneKeyCursors, record->boneKeyCursors + record->boneCount);
+                                if (record->boneTrackActive)
+                                    savedBoneActive.assign(record->boneTrackActive, record->boneTrackActive + record->boneCount);
+                                if (record->morphKeyCursors)
+                                    savedMorphCursors.assign(record->morphKeyCursors, record->morphKeyCursors + record->morphCount);
+                                if (record->morphTrackActive)
+                                    savedMorphActive.assign(record->morphTrackActive, record->morphTrackActive + record->morphCount);
+                                const std::uint32_t savedDisplayCursor = record->displayKeyCursor;
+                                const unsigned char savedDisplayActive = record->displayTrackActive;
+                                std::vector<std::pair<std::size_t, mdl::BoneKey>> savedBones;
+                                std::vector<std::pair<std::size_t, mdl::MorphKey>> savedMorphs;
+                                std::vector<std::pair<std::size_t, mdl::DisplayKey>> savedDisplay;
+                                auto restoreAll = [&]() {
+                                    restoreChain(mdl::DisplayKeys(model), savedDisplay);
+                                    restoreChain(mdl::MorphKeys(model), savedMorphs);
+                                    restoreChain(mdl::BoneKeys(model), savedBones);
+                                    if (record->boneKeyCursors && !savedBoneCursors.empty())
+                                        std::copy(savedBoneCursors.begin(), savedBoneCursors.end(), record->boneKeyCursors);
+                                    if (record->boneTrackActive && !savedBoneActive.empty())
+                                        std::copy(savedBoneActive.begin(), savedBoneActive.end(), record->boneTrackActive);
+                                    if (record->morphKeyCursors && !savedMorphCursors.empty())
+                                        std::copy(savedMorphCursors.begin(), savedMorphCursors.end(), record->morphKeyCursors);
+                                    if (record->morphTrackActive && !savedMorphActive.empty())
+                                        std::copy(savedMorphActive.begin(), savedMorphActive.end(), record->morphTrackActive);
+                                    record->displayKeyCursor = savedDisplayCursor;
+                                    record->displayTrackActive = savedDisplayActive;
+                                };
+                                struct RestoreGuard {
+                                    decltype(restoreAll)& fn;
+                                    ~RestoreGuard() { fn(); }
+                                } guard{restoreAll};
+                                savedBones = previewChain(mdl::BoneKeys(model), mdl::BoneKeyCapacity(*record), record->boneCount);
+                                savedMorphs = previewChain(mdl::MorphKeys(model), mdl::MorphKeyCapacity(*record), record->morphCount);
+                                savedDisplay = previewChain(mdl::DisplayKeys(model), mdl::KeyPoolCapacity(mdl::DisplayKeys(model)), 1);
+                                if (!savedBones.empty() || !savedMorphs.empty() || !savedDisplay.empty()) {
+                                    SeekModelFrame(model, app->state.currentFrame, app->state.playbackPhysicsMode);
+                                }
+                            }
+                        }
+                    }
+                }
                 return;
             }
             app->SceneModified() = 1;

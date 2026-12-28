@@ -123,8 +123,7 @@ void PaintCheckboxPanelBackground(HWND hwnd, HDC hdc) {
     OffsetViewportOrgEx(hdc, -origin.x, -origin.y, nullptr);
     IntersectClipRect(hdc, origin.x + own.left, origin.y + own.top,
                       origin.x + own.right, origin.y + own.bottom);
-    const bool shadow = GetDlgCtrlID(hwnd) == panel::kAdaptiveShadowCheckbox ||
-                        GetDlgCtrlID(hwnd) == panel::kShadowFilterCheckbox;
+    const bool shadow = GetDlgCtrlID(hwnd) == panel::kAdaptiveShadowCheckbox;
     const int panelTop = MainPanelLayout(app, mainRc.bottom).bottomTop + 3;
     FillPanelBottom(hdc, origin.x + own.left - 1, panelTop,
                     origin.x + own.right + 1, mainRc.bottom - (shadow ? 3 : 0x52),
@@ -658,7 +657,7 @@ void InstallPanelCheckboxPaint(HWND control) {
     const int id = GetDlgCtrlID(control);
     if (id != panel::kCameraRefModelCheckbox &&
         id != panel::kCameraRefBoneCheckbox && id != panel::kPanOrbitCheckbox &&
-        id != panel::kAdaptiveShadowCheckbox && id != panel::kShadowFilterCheckbox)
+        id != panel::kAdaptiveShadowCheckbox)
         return;
     SetWindowSubclass(control, WhiteReferenceCheckboxProc,
                       static_cast<UINT_PTR>(id), 0);

@@ -1096,49 +1096,8 @@ void RunNativeAaIdleSequence(MMDApp* app) {
 }
 
 void RunNativeShadowFilterIdle(MMDApp* app) {
-    const HWND checkbox = GetDlgItem(app->MainWindow(), panel::kShadowFilterCheckbox);
-    Check(checkbox && IsWindowEnabled(checkbox), "production enhanced shadow filter checkbox is enabled");
-    const bool initialFilter = app->ShadowFilterEnhanced();
-    Check(app->ShadowMode() > 0 &&
-          SendMessageW(checkbox, BM_GETCHECK, 0, 0) == (initialFilter ? BST_CHECKED : BST_UNCHECKED),
-          "native self-shadow checkbox reflects the startup filter preference");
-    // A cold first draw can exceed the normal quiet observation interval.
-    // Start the click test only after the production startup gate drains.
-    const auto beforeStartup = app->frameRate.presentedFrames;
-    NativeAaIdleWindow startup{};
-    Check(PumpNativeAaIdle(app, "shadow-filter-startup", kNativeAaIdleStageMs,
-        [&]() {
-            return app->frameRate.presentedFrames > beforeStartup && app->MessageSeen() == 0 &&
-                   GetTickCount64() - startup.lastPresentMs >= kNativeAaIdleQuietMs;
-        }, startup) && !startup.leftHidden && !startup.becameActive,
-        "native viewport finishes its real startup presents before the first filter click");
-    ObserveNativeAaIdleStability(app, initialFilter ? "shadow-filter-initial-on" : "shadow-filter-initial-off");
-    const auto initial = shadow_filter::ReadNativeSamplingState(app);
-    Check(initial.texture && initial.enhanced == initialFilter, "initial native sampling matches the checkbox");
-
-    for (const bool enabled : {!initialFilter, initialFilter}) {
-        const auto before = app->frameRate.presentedFrames;
-        const char* stage = enabled ? "shadow-filter-enable" : "shadow-filter-disable";
-        SendMessageW(checkbox, BM_CLICK, 0, 0);
-        Check(app->ShadowFilterEnhanced() == enabled &&
-              SendMessageW(checkbox, BM_GETCHECK, 0, 0) == (enabled ? BST_CHECKED : BST_UNCHECKED),
-              "production checkbox changes both the control and the filter preference");
-        NativeAaIdleWindow window{};
-        const bool settled = PumpNativeAaIdle(app, stage, kNativeAaIdleStageMs,
-            [&]() { return GetTickCount64() - window.lastPresentMs >= kNativeAaIdleQuietMs; }, window);
-        const auto sampling = shadow_filter::ReadNativeSamplingState(app);
-        const auto after = app->frameRate.presentedFrames;
-        std::printf("SHADOW_FILTER_IDLE phase=%s requested=%d enhanced=%d size=%.0fx%.0f "
-                    "presentedBefore=%llu presentedAfter=%llu\n",
-                    stage, int(enabled), int(sampling.enhanced), sampling.mapSize[0], sampling.mapSize[1],
-                    static_cast<unsigned long long>(before), static_cast<unsigned long long>(after));
-        Check(settled && window.frameDrivers > 0 && !window.leftHidden && !window.becameActive,
-              "ordinary paused loop processed the filter click while genuinely hidden");
-        Check(after > before, "changing the enhanced filter refreshes the paused viewport");
-        Check(sampling.texture && sampling.enhanced == enabled,
-              "the refreshed native shadow receiver uses the requested filter");
-        ObserveNativeAaIdleStability(app, stage);
-    }
+    // Enhanced shadow filter checkbox and feature were removed.
+    (void)app;
 }
 
 void CheckNativeAaIdle(MMDApp* app, const wchar_t* projectPath, bool shadowFilterOnly) {

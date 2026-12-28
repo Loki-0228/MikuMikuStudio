@@ -236,8 +236,6 @@ public:
 
     bool SceneMutationInProgress() const { return m_sceneMutationDepth != 0; }
     bool& AdaptiveShadowResolution() { return m_adaptiveShadowResolution; }
-    static constexpr bool kDefaultShadowFilterEnhanced = !build_profile::original;
-    bool& ShadowFilterEnhanced() { return m_shadowFilterEnhanced; }
     unsigned& ShadowResolutionLimit() { return m_shadowResolutionLimit; }
     // Actual shadow map size for this frame, independent of the saved preference.
     unsigned& DynamicShadowQuality() { return m_dynamicShadowQuality; }
@@ -1675,7 +1673,6 @@ private:
     pmm_settings::State m_pmmProjectSettings;
     bool m_transparentMaterialIndexOrderDirty = false;
     bool m_adaptiveShadowResolution = false;
-    bool m_shadowFilterEnhanced = kDefaultShadowFilterEnhanced;
     unsigned m_shadowResolutionLimit = 4096;
     unsigned m_dynamicShadowQuality = 0;
     TransparentSortPrecision m_transparentMaterialSortPrecision = kDefaultTransparentSortPrecision;

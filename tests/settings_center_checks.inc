@@ -26,8 +26,7 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 Check(SendMessageW(nav, LB_GETCURSEL, 0, 0) == 0, "initial open starts on General & Interface");
                 row(602, text);
                 Check(wcsstr(text, L"General") != nullptr, "page header displays current page title");
-                row(606, text);
-                Check(wcsstr(text, L"Reopening") != nullptr, "footer hint explains page persistence");
+                Check(GetDlgItem(dialog, 606) == nullptr, "footer persistence hint is removed");
                 auto& languages = plugins::GlobalLocalizationService();
                 plugins::LocalizationService::Client listener{&languages, "test.settings.listener"};
                 auto events = languages.Api(listener);
@@ -49,13 +48,17 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                     row(620, text);
                     Check(!wcscmp(text, label), "rebuilding General retains the selected language, including plugin languages");
                 };
-                const HWND prevDir = GetDlgItem(dialog, 621);
-                Check(prevDir != nullptr, "general page keeps the previous-directory row");
                 row(621, text);
+                Check(wcsstr(text, L"Language Packs") != nullptr, "general page exposes built-in language pack reload button");
+                row(622, text);
+                Check(wcsstr(text, L"Export Language Template") != nullptr, "general page exposes built-in language template export button");
+                const HWND prevDir = GetDlgItem(dialog, 623);
+                Check(prevDir != nullptr, "general page keeps the previous-directory row");
+                row(623, text);
                 Check(wcsstr(text, L"Previous directory") != nullptr && wcsstr(text, L"✓") == nullptr,
                       "toggleable menu setting renders without fake checkmark prefix");
                 Check((GetWindowLongW(prevDir, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX &&
-                      IsDlgButtonChecked(dialog, 621) == BST_CHECKED,
+                      IsDlgButtonChecked(dialog, 623) == BST_CHECKED,
                       "toggleable menu setting renders as a checked native checkbox");
 
                 selectPage(1);
@@ -105,8 +108,10 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 row(620, text);
                 Check(wcsstr(text, L"Undo history") != nullptr, "backup page starts with the undo/history row");
                 row(621, text);
-                Check(wcsstr(text, L"Import all") != nullptr, "backup page has the import all settings button");
+                Check(wcsstr(text, L"Cache") != nullptr, "backup page includes the cache manager button");
                 row(622, text);
+                Check(wcsstr(text, L"Import all") != nullptr, "backup page has the import all settings button");
+                row(623, text);
                 Check(wcsstr(text, L"Export all") != nullptr, "backup page has the export all settings button");
 
                 // Leave on Keyboard Shortcuts (page 3) before closing to verify reopen persistence.

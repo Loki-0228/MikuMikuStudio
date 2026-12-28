@@ -102,8 +102,6 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
         CheckDlgButton(dialog,107,progress_dialog::DefaultTopmost()?BST_CHECKED:BST_UNCHECKED);
         CheckDlgButton(dialog,108,ReadCacheEnabledPref()?BST_CHECKED:BST_UNCHECKED);
         buttonY += 46;
-        Control(dialog,L"BUTTON",Text(app,L"语言包 / 一键翻译…",L"Language Packs / Translate…",L"言語パック / 一括翻訳…"),
-            BS_PUSHBUTTON|WS_TABSTOP,109,8,buttonY,148,16);
         Control(dialog,L"BUTTON",Text(app,L"保存",L"Save",L"保存"),BS_DEFPUSHBUTTON|WS_TABSTOP,IDOK,166,buttonY,52,16);
         Control(dialog,L"BUTTON",Text(app,L"取消",L"Cancel",L"キャンセル"),BS_PUSHBUTTON|WS_TABSTOP,IDCANCEL,224,buttonY,52,16);
         CheckRadioButton(dialog,101,102,state->preference.recordAdjustments?101:102);return TRUE;
@@ -111,27 +109,6 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
     if(!state)return FALSE;
     if(message==WM_CLOSE){EndDialog(dialog,IDCANCEL);return TRUE;}
     if(message==WM_COMMAND&&LOWORD(wp)==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
-    if(message==WM_COMMAND&&LOWORD(wp)==109) {
-        const auto count = plugins::GlobalLocalizationService().CurrentLanguage();
-        wchar_t exeDir[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, exeDir, MAX_PATH);
-        std::wstring langDir(exeDir);
-        const auto slash = langDir.find_last_of(L"\\/");
-        if (slash != std::wstring::npos) langDir.resize(slash + 1);
-        langDir += L"languages";
-        CreateDirectoryW(langDir.c_str(), nullptr);
-        std::wstring msg = Text(state->app,
-            L"当前语言：", L"Current language: ", L"現在の言語: ");
-        msg += std::wstring(count.begin(), count.end());
-        msg += Text(state->app,
-            L"\n语言包目录已打开（支持 .ods / JSON 语言包）。\n如需大模型一键翻译，请启用 llm_translator 插件。",
-            L"\nOpened language pack folder (.ods / JSON).\nEnable the llm_translator plugin for one-click LLM translation.",
-            L"\n言語パックフォルダを開きました（.ods / JSON 対応）。\n一括翻訳を使う場合は llm_translator プラグインを有効にしてください。");
-        ShellExecuteW(dialog, L"open", langDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        MessageBoxW(dialog, msg.c_str(),
-            Text(state->app, L"语言包管理", L"Language Packs", L"言語パック管理"), MB_OK|MB_ICONINFORMATION);
-        return TRUE;
-    }
     if(message==WM_COMMAND&&LOWORD(wp)==105) {
         MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);
         const unsigned budget=GlobalMemoryStatusEx(&memory)?unsigned(std::clamp<ULONGLONG>(memory.ullAvailPhys/(16ull*1024*1024),16,256)):64;

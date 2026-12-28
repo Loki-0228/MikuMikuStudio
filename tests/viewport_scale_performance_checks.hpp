@@ -77,7 +77,7 @@ void CheckViewportScalePerformance(MMDApp* app, const wchar_t* output) {
         app->state.selfShadowEnabled=1;app->SelfShadowMode()=1;app->ShadowResolutionLimit()=4096;
         Check(antialias::Select(app,antialias::Algorithm::MmdOriginal,error),"fixed AA for scale throughput");
     }
-    const bool savedEnhanced=app->ShadowFilterEnhanced(),savedAdaptive=app->AdaptiveShadowResolution();
+    const bool savedAdaptive=app->AdaptiveShadowResolution();
     auto* device=app->Renderer()->device;
     void* presentAddress=nullptr;
     if(capture) {
@@ -129,10 +129,10 @@ void CheckViewportScalePerformance(MMDApp* app, const wchar_t* output) {
         frame_rate::Presented(app,SUCCEEDED(hr));
         if(FAILED(hr))Check(false,"benchmark frame presented");
     };
-    for(bool enhanced:{false,true})for(bool adaptive:{false,true}) {
-        if(projectSettings ? (enhanced!=savedEnhanced || adaptive!=savedAdaptive) :
-           (std::getenv("MMS_SCALE_QUICK") && (enhanced || adaptive)))continue;
-        app->ShadowFilterEnhanced()=enhanced;app->AdaptiveShadowResolution()=adaptive;
+    for(bool adaptive:{false,true}) {
+        if(projectSettings ? (adaptive!=savedAdaptive) :
+           (std::getenv("MMS_SCALE_QUICK") && adaptive))continue;
+        app->AdaptiveShadowResolution()=adaptive;
         unsigned fullShadow=0,fullFiltered=0;
         for(int block=0;block<4;++block) {
             motionFrame=0;

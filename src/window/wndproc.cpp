@@ -769,7 +769,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         const int controlId = GetDlgCtrlID(control);
         if (controlId == panel::kCameraRefModelCheckbox ||
             controlId == panel::kCameraRefBoneCheckbox || controlId == panel::kPanOrbitCheckbox ||
-            controlId == panel::kAdaptiveShadowCheckbox || controlId == panel::kShadowFilterCheckbox)
+            controlId == panel::kAdaptiveShadowCheckbox)
             return HandleCtlColor(control, reinterpret_cast<HDC>(wParam));
         if (PaintBottomControlBackground(control, reinterpret_cast<HDC>(wParam)))
             return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));

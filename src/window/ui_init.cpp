@@ -579,19 +579,6 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     ApplyUiFontToControl(app, adaptiveShadow, panel::kAdaptiveShadowCheckbox);
     InstallControlSubclass(app, adaptiveShadow, panel::kAdaptiveShadowCheckbox);
     InstallPanelCheckboxPaint(adaptiveShadow);
-    HWND shadowFilter = CreateWindowExW(0, L"BUTTON", L"平滑化",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 84, 18, hwnd,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(panel::kShadowFilterCheckbox)), hInst, nullptr);
-    if (!shadowFilter) return false;
-    SendMessageW(shadowFilter, BM_SETCHECK, app->ShadowFilterEnhanced() ? BST_CHECKED : BST_UNCHECKED, 0);
-    D3DCAPS9 shadowCaps{};
-    const bool dx9Filter = app->Renderer()->device &&
-        SUCCEEDED(app->Renderer()->device->GetDeviceCaps(&shadowCaps)) &&
-        shadowCaps.PixelShaderVersion >= D3DPS_VERSION(3, 0);
-    EnableWindow(shadowFilter, D3D12NativeAvailable() || dx9Filter);
-    ApplyUiFontToControl(app, shadowFilter, panel::kShadowFilterCheckbox);
-    InstallControlSubclass(app, shadowFilter, panel::kShadowFilterCheckbox);
-    InstallPanelCheckboxPaint(shadowFilter);
 #endif
 
     // UI-init tail (original 0x004675FB / 0x00467602, adjacent calls):

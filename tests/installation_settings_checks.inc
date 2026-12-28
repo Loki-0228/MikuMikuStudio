@@ -269,7 +269,7 @@ void SettingsLocationChecks(const fs::path& executable,const std::wstring& mode)
         auto probe=std::make_unique<MMDApp>();::new(static_cast<void*>(&probe->state)) MMDAppState{};
         wcscpy_s(probe->state.exeDir, folder.c_str());
         constexpr bool fullProfile = !build_profile::original;
-        Check(!probe->AdaptiveShadowResolution() && probe->ShadowFilterEnhanced() == fullProfile,
+        Check(!probe->AdaptiveShadowResolution(),
             "application shadow defaults match the build profile before UI setup");
         antialias::ReloadUserSettings(probe.get());
         if (migrationMode) {
@@ -290,11 +290,11 @@ void SettingsLocationChecks(const fs::path& executable,const std::wstring& mode)
             Check(viewport_corner_settings::Current()==viewport_tool_layout::Corner::TopLeft,
                 "viewport corner imports local INI once");
             LoadShadowResolutionPreference(probe.get());
-            Check(probe->AdaptiveShadowResolution() == fullProfile && probe->ShadowFilterEnhanced() == fullProfile,
-                "legacy numeric precision leaves enhanced filtering at its default");
-            { std::ofstream out(folder/L"data"/L"adaptive_shadow.ini"); out << "0\nfilter_enhanced=0\n"; }
+            Check(probe->AdaptiveShadowResolution() == fullProfile,
+                "legacy numeric precision leaves adaptive precision at its migrated value");
+            { std::ofstream out(folder/L"data"/L"adaptive_shadow.ini"); out << "0\n"; }
             LoadShadowResolutionPreference(probe.get());
-            Check(probe->AdaptiveShadowResolution() == fullProfile && probe->ShadowFilterEnhanced() == fullProfile,
+            Check(probe->AdaptiveShadowResolution() == fullProfile,
                 "central shadow settings take precedence over later legacy changes");
             { std::ofstream out(folder/L"data"/L"antialias.ini"); out << "[Antialias]\nAlgorithm=0\nEnabled=1\nOutlineMode=0\n"; }
             antialias::ReloadUserSettings(probe.get());
@@ -304,8 +304,8 @@ void SettingsLocationChecks(const fs::path& executable,const std::wstring& mode)
             RecentProjectsMigrationChecks(*probe,folder);
         } else {
             LoadShadowResolutionPreference(probe.get());
-            Check(!probe->AdaptiveShadowResolution() && probe->ShadowFilterEnhanced() == fullProfile,
-                "fresh installation uses fixed precision and the profile's filter default");
+            Check(!probe->AdaptiveShadowResolution(),
+                "fresh installation uses fixed precision");
             Check(probe->antialiasing.algorithm==antialias::Algorithm::MmdOriginal && probe->antialiasing.enabled,
                 "antialias initialization ignores another installation shared system profile");
             Check(system_settings::WriteSection("antialias", "{\"algorithm\":4,\"enabled\":false}")==system_settings::Result::Ok,

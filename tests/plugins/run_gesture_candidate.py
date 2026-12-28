@@ -15,7 +15,7 @@ def run(release):
     with TemporaryDirectory(prefix="gesture-host-", dir=release.parent) as directory:
         root = Path(directory)
         (root / "plugins").mkdir()
-        for filename in ("MikuMikuStudio.exe", "MMDFacade.dll", "plugins/MmsAlembicIO.dll", "MMSNvidiaAAFix.dll"):
+        for filename in ("MikuMikuStudio.exe", "MMDFacade.dll", "plugins/MmsAlembicIO.dll", "plugins/MMSNvidiaAAFix.dll"):
             shutil.copy2(release / filename, root / filename)
         trace = root / "startup.log"
         env = dict(isolated_env(root), MIKUMIKUSTUDIO_TRACE_FILE=str(trace))

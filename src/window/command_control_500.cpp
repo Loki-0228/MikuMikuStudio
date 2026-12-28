@@ -830,15 +830,6 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         PostViewRefresh(app);
         break;
     }
-    case panel::kShadowFilterCheckbox: {
-        app->ShadowFilterEnhanced() = SendMessageW(GetDlgItem(hwnd, panel::kShadowFilterCheckbox),
-            BM_GETCHECK, 0, 0) == BST_CHECKED;
-        shadow_filter::Invalidate(app);
-        SaveShadowResolutionPreference(app);
-        InvalidateRect(hwnd, nullptr, FALSE);
-        PostViewRefresh(app);
-        break;
-    }
     case panel::kAdaptiveShadowCheckbox: {
         app->AdaptiveShadowResolution() = SendMessageW(GetDlgItem(hwnd, panel::kAdaptiveShadowCheckbox),
             BM_GETCHECK, 0, 0) == BST_CHECKED;

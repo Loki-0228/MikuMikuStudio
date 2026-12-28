@@ -288,6 +288,17 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
     const LANGID userLanguage = GetUserDefaultUILanguage();
     s.EnglishUI() = ResolveStartupUiLanguage(-1, userLanguage);
     RegisterBuiltinUiTranslations();
+    {
+        wchar_t exePath[MAX_PATH]{};
+        const DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        if (len > 0 && len < MAX_PATH) {
+            std::wstring langDir(exePath, len);
+            const auto slash = langDir.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) langDir.resize(slash + 1);
+            langDir += L"languages";
+            plugins::GlobalLocalizationService().LoadPacksFromDirectory(langDir);
+        }
+    }
     plugins::GlobalLocalizationService().SetCurrentLanguage(
         plugins::LocalizationService::CodeForLegacyUiByte(s.EnglishUI()), false);
     runtime_log::SetUiLanguage(s.EnglishUI());

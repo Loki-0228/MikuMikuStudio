@@ -168,7 +168,7 @@ LRESULT HandleCtlColor(HWND control, HDC dc) {
 
     // Panel captions use color.txt's shared text color, including custom themes.
     const int controlId = GetDlgCtrlID(ctrl);
-    if (controlId == panel::kAdaptiveShadowCheckbox || controlId == panel::kShadowFilterCheckbox) {
+    if (controlId == panel::kAdaptiveShadowCheckbox) {
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(app->UiTextRed(), app->UiTextGreen(), app->UiTextBlue()));
         // The checkbox subclass paints the matching panel gradient at its

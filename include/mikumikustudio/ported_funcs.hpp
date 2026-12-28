@@ -150,6 +150,9 @@ int SeekModelFrame(unsigned char* model, int frame,
 void FinishAviRecord(MMDApp* app, bool reachedRequestedEnd = false);  // was Sub464A00, VA 0x00464A00
                                   // (recording-end epilogue; full port)
 bool TeardownDShowGraph(DShowRecorder* rec, bool* completed = nullptr);
+void SetPendingRecordingAudioDelay(DShowRecorder* rec,
+                                   std::uint64_t leadingSilenceSamples);
+void CleanupPendingRecordingAudioTempFile(DShowRecorder* rec);
 void StopPlayback(MMDApp* app);  // was Sub4341E0, VA 0x004341E0
                                 // (playback-end UI restore; full port)
 void CloseDataFile(void* file);                       // VA 0x004C2680 (ui_refresh.cpp)

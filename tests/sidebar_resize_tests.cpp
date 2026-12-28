@@ -1281,7 +1281,7 @@ void CheckResponsiveBottomPanel(MMDApp* app) {
     Check(ui_scale::Percent() == 200 && BottomPanelFontPercent(app) < 200,
         "200 percent on a narrow host constrains font growth to available panel width");
     checkLightActions();
-    for (int id : {562, 563, 564, panel::kAdaptiveShadowCheckbox, panel::kShadowFilterCheckbox, 565}) {
+    for (int id : {562, 563, 564, panel::kAdaptiveShadowCheckbox, 565}) {
         const HWND child = GetDlgItem(host, id);
         RECT rect{};
         GetClientRect(child, &rect);
@@ -1294,7 +1294,7 @@ void CheckResponsiveBottomPanel(MMDApp* app) {
         const bool measured = GetTextExtentPoint32W(dc, text, len, &size) && GetTextMetricsW(dc, &metrics);
         SelectObject(dc, old);
         ReleaseDC(child, dc);
-        const int reserved = id == panel::kAdaptiveShadowCheckbox || id == panel::kShadowFilterCheckbox
+        const int reserved = id == panel::kAdaptiveShadowCheckbox
             ? GetSystemMetrics(SM_CXMENUCHECK) + 4 : 6;
         Check(len > 0 && measured && size.cx + reserved <= rect.right && metrics.tmHeight <= rect.bottom,
             "Chinese shadow captions fit their actual button or checkbox client at 200 percent");
@@ -1779,60 +1779,32 @@ namespace {
 void CheckShadowFilter(MMDApp* app) {
     std::string previous;
     const bool existed = system_settings::ReadSection("shadow", previous) == system_settings::Result::Ok;
-    const bool adaptive = app->AdaptiveShadowResolution(), filter = app->ShadowFilterEnhanced();
+    const bool adaptive = app->AdaptiveShadowResolution();
     const float range = app->ShadowDistance();
     const int modified = app->SceneModified(), language = app->EnglishUI();
     HWND host = app->MainWindow();
     HWND dynamic = GetDlgItem(host, panel::kAdaptiveShadowCheckbox);
-    HWND button = GetDlgItem(host, panel::kShadowFilterCheckbox);
     Check(dynamic != nullptr && IsWindowEnabled(dynamic), "full build offers dynamic precision");
-    Check(button != nullptr && IsWindowEnabled(button), "full build offers the spline filter");
-    // The ABI branch stores shadow preferences in the central settings file.
-    // A missing dynamic key falls back to the uniform precision.
-    Check(system_settings::WriteSection("shadow", "{\"filterEnhanced\":false}") ==
+    Check(system_settings::WriteSection("shadow", "{}") ==
           system_settings::Result::Ok, "seed central shadow preferences for this run");
     app->AdaptiveShadowResolution() = true;
     LoadShadowResolutionPreference(app);
     Check(!app->AdaptiveShadowResolution(), "missing dynamic preference selects the uniform precision");
-    Check(system_settings::WriteSection("shadow", "{\"adaptive\":true,\"filterEnhanced\":false}") ==
+    Check(system_settings::WriteSection("shadow", "{\"adaptive\":true}") ==
           system_settings::Result::Ok, "seed central dynamic precision preference");
     LoadShadowResolutionPreference(app);
-    Check(app->AdaptiveShadowResolution() && !app->ShadowFilterEnhanced(),
-          "central preference restores dynamic precision without enabling the filter");
-    for (bool enabled : {true, false, true}) {
-        SendMessageW(button, BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(host, WM_COMMAND, MAKEWPARAM(panel::kShadowFilterCheckbox, BN_CLICKED), reinterpret_cast<LPARAM>(button));
-        Check(app->ShadowFilterEnhanced() == enabled, "filter checkbox dispatches its real setting");
-        app->ShadowFilterEnhanced() = !enabled;
-        LoadShadowResolutionPreference(app);
-        Check(app->ShadowFilterEnhanced() == enabled && app->AdaptiveShadowResolution(),
-              "filter preference round trips independently of dynamic precision");
-        Check(app->ShadowDistance() == range && app->SceneModified() == modified,
-              "filter toggle preserves project shadow range and modified state");
-    }
+    Check(app->AdaptiveShadowResolution(), "central preference restores dynamic precision");
     for (int lang : {0, 1, 2}) {
         app->EnglishUI() = lang; LocalizeUI(app); HandleWindowSize(app);
-        const RECT left = ControlBounds(host, panel::kAdaptiveShadowCheckbox);
-        const RECT right = ControlBounds(host, panel::kShadowFilterCheckbox);
-        Check(left.right <= right.left && left.top == right.top,
-              "filter sits to the right of dynamic precision on the same row");
-        wchar_t caption[64]{}, dynamicCaption[64]{};
-        GetWindowTextW(button, caption, 64);
+        wchar_t dynamicCaption[64]{};
         GetWindowTextW(dynamic, dynamicCaption, 64);
-        Check(std::wcscmp(caption, lang == 2 ? L"滤波加强" : lang == 1 ? L"Smoothing" : L"平滑化") == 0,
-              "filter caption follows the UI language");
         Check(std::wcscmp(dynamicCaption, lang == 2 ? L"动态精度" : lang == 1 ? L"Dynamic" : L"動的精度") == 0,
               "dynamic precision caption follows the UI language");
-        HDC dc = GetDC(button);
-        HGDIOBJ font = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(button, WM_GETFONT, 0, 0)));
-        SIZE extent{}; GetTextExtentPoint32W(dc, caption, static_cast<int>(std::wcslen(caption)), &extent);
-        SelectObject(dc, font); ReleaseDC(button, dc);
-        Check(extent.cx + 18 <= right.right - right.left, "filter caption and checkbox fit their control");
     }
     app->EnglishUI() = language; LocalizeUI(app);
-    app->AdaptiveShadowResolution() = adaptive; app->ShadowFilterEnhanced() = filter;
-    SendMessageW(button, BM_SETCHECK, filter ? BST_CHECKED : BST_UNCHECKED, 0);
+    app->AdaptiveShadowResolution() = adaptive;
     SendMessageW(dynamic, BM_SETCHECK, adaptive ? BST_CHECKED : BST_UNCHECKED, 0);
+    (void)range; (void)modified;
     if (existed) Check(system_settings::WriteSection("shadow", previous) == system_settings::Result::Ok,
                        "restore prior central shadow preferences");
     else SaveShadowResolutionPreference(app);

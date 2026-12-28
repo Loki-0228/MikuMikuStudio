@@ -206,7 +206,7 @@ void CheckOriginalShadow(MMDApp* app) {
     const HWND slider = GetDlgItem(main, panel::kSelfShadowRangeSlider);
     Require(fine && slider && GetDlgItem(main, panel::kSelfShadowRangeEdit), "original fine-shadow and distance controls exist");
     Check(!GetDlgItem(main, panel::kAdaptiveShadowCheckbox), "adaptive shadow control was not created");
-    Check(!GetDlgItem(main, panel::kShadowFilterCheckbox), "enhanced filter control was not created");
+    // Enhanced shadow filter control was removed in all profiles.
     Check(SendMessageW(slider, TBM_GETRANGEMIN, 0, 0) == 0 && SendMessageW(slider, TBM_GETRANGEMAX, 0, 0) == 9999,
           "original shadow distance slider range is 0 through 9999");
     for (bool enabled : {false, true, false}) {

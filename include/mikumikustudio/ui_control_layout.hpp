@@ -356,6 +356,9 @@ inline void SetComboCollapsedHeight(HWND combo, int targetHeight) {
              reinterpret_cast<HANDLE>(INT_PTR(targetHeight) + 1));
     layout_detail::ApplyComboTargetHeight(combo);
 }
+inline void ReapplyComboCollapsedHeight(HWND combo) {
+    layout_detail::ApplyComboTargetHeight(combo);
+}
 inline void MoveLayoutWindow(HWND control, int x, int y, int width, int height, bool deferPaint) {
     if (!control) return;
     // The transaction owns all layout calls made in its scope, including
