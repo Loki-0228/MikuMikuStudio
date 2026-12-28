@@ -30,6 +30,7 @@ P0外部阻塞时记录阻塞证据和解除条件，继续其他就绪任务；
 
 1. **P0 数据与稳定性。** 先处理真实 MME 复现的 PMM／EMM 跨快照保存。分别追踪普通后台保存、另存、增量与定时备份的风险和证据。需要提供者或用户决策时写明解除条件。
 2. **P0 画面和实时性能。** 固定版本、场景、相机、GPU 与设置。分别验收前台 AA／排序／阴影画面及交错采样性能。静态阴影恢复复用原证据，前台不可用时推进独立就绪项。
+   - **渲染提交与物理步进双线程化（定向通过，联动 REN-02 / CMP-03）：** DXFX12 重渲染或 GPU 忙推迟呈现时，不再阻断固定步物理推进；将渲染耗时/Fence 等待与物理追赶债务（`budgetDebtSeconds`）分离；DX12 `ExecuteCommandLists` / `Signal` / `Present` 交由专用提交线程与 UI 主线程固定步物理并行执行，零 SDK ABI 改动，保留 `MMS_ASYNC_RENDER_SUBMIT=0` 同步对照开关。已通过 `output_time`、`hybrid_physics_backend`、`playback_timing_tests`（含 `ShouldSkipForDebt` 与 `Dx12RenderSubmitWorker` 单测）及 `dx12_four_view_step` 双模式（异步 4/4、同步 2/2）定向回归。
 3. **P1 固定候选并跑完整操作。** 从当前源码构建 ABI Release 并与指定 main 一起冻结，完成打开、编辑、保存、重开和导出。以[候选版验收表](candidate-acceptance.md)的剩余动作组织十组验收。固定候选可与 P0 保存工作并行。
 4. **P1 插件与平台。** EDIT-02 的普通启动编辑事务已放行。后续插件专项与真实设备按各自的验收范围跟踪。[H1U 总收据](../../build/edit02-prod-h1u-20261205/verification.json)
 5. **P2 ABI扩展**：按求值/编辑基础、动画/UI/数据、计算/绑定/仿真、渲染/烘焙等实际依赖推进。具体顺序以子步骤就绪为准，不以整个父模块完成为前提。

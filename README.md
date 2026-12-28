@@ -147,7 +147,42 @@ PMM は従来の `0002` 形式を優先します。未使用の予約領域で�
 
 ## English
 
-MikuMikuStudio (MMS) is a Windows desktop application for creating and editing MMD dance animations. The following features describe the current full-build source. See [Downloads and package differences](#downloads-and-package-differences) for the full and minimal builds and their format compatibility.
+MikuMikuStudio (MMS) is a Windows desktop application for creating and editing MMD dance animations. The following sections describe the current MMS-ABI source architecture, single-Facade legacy compatibility, and features. See [Downloads and package differences](#downloads-and-package-differences) for the full and minimal builds and their format compatibility.
+
+### ABI architecture refactoring
+
+- **Unified C ABI 1.0**: Plugins receive `MmsHostV1` and query full service tables with `(name, 1, 0)` through `queryService`, with no linking against the host EXE or legacy bridges. Native DLLs can embed `MMS_PLUGIN_MANIFEST_V1` as an `RCDATA` resource or be auto-discovered by exporting `MMSPluginGetApi` (assigned a deterministic `auto.native.*` ID). *(Personal development habit: before the official stable release, ABI changes are folded directly into `1.0` without keeping minor compatibility structs; formal versioned updates begin only after release.)*
+- **Modular service surface**: Core capabilities are separated into explicit services declared under `sdk/mms/include/mms/` and wired in `src/plugins/manager.cpp`:
+  - Scene, animation & data: `mms.scene`, `mms.scene.evaluate`, `mms.scene.topology`, `mms.animation.time`, `mms.animation.layers`, `mms.animation.bone_curve`, `mms.edit`, `mms.events`, `mms.tasks`, `mms.data.schema`, `mms.formats`, `mms.settings`, `mms.storage`.
+  - UI, layout & refresh: `mms.ui`, `mms.ui.catalog`, `mms.ui.surface`, `mms.ui.layout`, `mms.ui.layout.session`, `mms.ui.style`, `mms.ui.canvas`, and asynchronous `mms.ui.refresh` (`bind`, `subscribe`, `property`, `dependencies`, `state`), plus gesture/HUD interfaces on modern Windows builds.
+  - Compute & rendering: `mms.compute.deformer`, `mms.compute.parameters`, `mms.render`, `mms.render.image`, and DX12 extensions (`mms.render.dx12.material`, `mms.render.dx12.postprocess`, `mms.render.dx12.depth-transfer`, `mms.render.dx12.export-history`, plus named frame layers).
+- **Shared history and transactional editing**: `SharedHistory` unifies undo/redo and state transitions across native host edits, ABI plugins, and legacy plugin callbacks.
+- **Separated platform backends**: Windows keeps Win32 + DirectX (`modern-x64` and `win7-x64` built independently). The repository also houses cross-platform core, Linux headless/Vulkan compute (including a Verlet/Jacobi cloth solver), Qt adaptive compact layout (`QSplitter` for landscape/portrait), and macOS/iOS arm64 CI build entries (pending Apple SDK/hardware verification where noted in docs).
+
+### Single-Facade legacy compatibility
+
+- **One `MMDFacade.dll`, two layouts**: The Windows full build ships a single `MMDFacade.dll` alongside `MikuMikuStudio.exe`, supporting both **MMD 9.32** and **9.26** x64 layouts (one layout per process).
+- **Zero-rename & automatic layout selection**: Neither renaming the executable to `MikuMikuDance.exe` nor installing extra `MMDPlugin.dll` / `MMHack.dll` proxies is required. Place legacy packages under `plugins/legacy932/` or `plugins/legacy926/` (defaults to 9.32; if both contain packages, a conflict warning is logged and 9.32 is used).
+- **Two isolated paths**:
+  - **Legacy MME**: Forwards 37 `Exp*` host exports and provides a built-in MME bridge (with optional explicit external MMHack selection), preserving D3D9 / D3D9On12 rendering when legacy effects are active.
+  - **Legacy MMDPlugin**: Exposes legacy entries such as `getHWND` and `createWM_APP_ID`, isolating memory views by layout version and bridging menus, input, drawing, and device events.
+- **Controlled `MMDMainData` writebacks**: `legacy_mmd_plugin.cpp` routes legacy callback mutations through `LegacySceneSession` and `SharedHistory` for controlled writebacks including `select_object`, `select_bone_type`, `object_list_scroll`, global row/display flags, `physics_mode`, `floorVisible`, `self_shadow_mode`, `self_shadow_param`, `is_orthographic`, `fov`, `light_direction`, and camera pose scalars—preventing silent corruption or bypassed undo history.
+
+### Installing legacy MMD 9.26 plugins
+
+1. Keep a **separate installation** directory for 9.26 if you also use 9.32 legacy plugins (each process supports only one `MMDMainData` layout; mixing both logs a conflict warning and falls back to 9.32).
+2. Extract each 9.26 plugin package (DLL plus its dependencies/resources) directly into a subfolder under `plugins/legacy926/` (e.g., `plugins/legacy926/<package>/`).
+3. Ensure `plugins/config.json` sets a sufficient `maxDepth` (the Facade release package defaults to `maxDepth: 2`; depth resets to `0` inside `plugins/legacy926/` and `plugins/legacy932/`).
+4. Restart `MikuMikuStudio.exe`. The host detects `plugins/legacy926/` automatically and switches the process layout to **9.26**.
+
+### Recent ABI additions
+
+- **DX12 named frame layers & compositing**: Cooperative layer producers and host compositor ABI, paired with M4Layer-style named layer compositing, model filtering, and alpha cutout in the path-tracing plugin.
+- **Per-model hybrid physics routing**: Per-model backend assignment with proxy isolation and UI, allowing external physics plugins (Bullet3, PPFBone, PhysX 5, Nedo) to coexist with the built-in Bullet 2.75 solver.
+- **Fitted outline hull**: DX9/DX12 renderers use a fitted outline hull and remove the old vector outline path.
+- **Unified touchpad gestures & HUD**: Precision touchpad and touch gestures route to the unified camera with live readout alongside two-finger pan/pinch in the viewport, timeline, and curve editor.
+- **Legacy config import & managed cache**: Imports `MMV.Deformer` v2–v4 (`.vmm`) and `MMV.Preset` v1 (`.vem`) configs via `mms.data.schema` with strict float validation; moves `video_source_index.dat` into the managed cache directory with safe inspection/clearing in the cache manager.
+- **Cross-zero & signed history editing**: Supports cross-zero signed paste for global and model keys (421 display and 422 mirror paste, rejecting ambiguous duplicate bone names) and HIS-02 pass-over/exact overwrite relinking for signed key moves.
 
 ### Features
 
@@ -296,7 +331,7 @@ original usage habits nor compatibility requirements, and builders may delete
 them by editing the code.
 
 - **Native bone scaling**: Uniform and XYZ controls support local, global and view axes for every bone. PMM preserves full scale data; VMD stores scale in a versioned tail extension while preserving its standard prefix. See [bone scaling](docs/guides/bone-scaling.md).
-- **Extended self-shadow range**: Removes the original MMD restriction on the range where self-shadows can be generated.
+- **Extended self-shadow range**: Removes the original MMD restriction on the range where self-shadows can be generated. Note: because MMS changes the self-shadow lighting mode compared to original MMD, loading non-rendered models that contain a skybox may appear completely dark and produce different visual results.
 - **Dynamic shadow scaling**: Matches shadow-map resolution to the projected density of visible geometry within the shadow-quality and device limits. Dynamic and fixed resolution share one shadow-range slider; there is no separate precision value. The full build preserves shadow coverage at high precision to reduce clipping.
 - **Error reporting**: The program writes no log files by default; diagnostic file tracing can be enabled explicitly. A fatal error raises a
   modal window whose text can be copied with Ctrl+C, and the PDB under
@@ -352,7 +387,42 @@ Bullet Physics (zlib), Alembic and Imath (BSD-3-Clause), MinHook (BSD-2-Clause),
 
 ## 中文
 
-MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌面应用。以下功能说明以当前完整档源码为准，完整包、最小包的范围及格式兼容性见[下载与版本区别](#下载与版本区别)。
+MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌面应用。以下说明以当前 MMS-ABI 源码为准，并结合提交记录补充结构重构、单 Facade 兼容机制及新增功能；完整包、最小包的范围及格式兼容性见[下载与版本区别](#下载与版本区别)。
+
+### ABI 版本结构重构特色
+
+- **统一 C ABI 1.0**：宿主通过 `MmsHostV1` 与 `queryService(name, 1, 0, ...)` 提供完整服务表，原生插件无需链接宿主 EXE 或旧插件桥。支持在 DLL 中嵌入 `MMS_PLUGIN_MANIFEST_V1`（`RCDATA` 资源）描述清单，也支持仅导出 `MMSPluginGetApi` 的无清单自动发现（生成确定性 `auto.native.*` ID）。*（注：正式发布前将 ABI 变更直接合入 `1.0`、不叠加历史次版本仅为个人开发习惯，不属于架构特色；正式发布后才会按版本演进更新。）*
+- **模块化服务分层**：能力按职责拆分到 `sdk/mms/include/mms/` 并在 `src/plugins/manager.cpp` 注册：
+  - 场景、动画与数据：`mms.scene`、`mms.scene.evaluate`、`mms.scene.topology`、`mms.animation.time`、`mms.animation.layers`、`mms.animation.bone_curve`、`mms.edit`、`mms.events`、`mms.tasks`、`mms.data.schema`、`mms.formats`、`mms.settings`、`mms.storage`。
+  - 界面、布局与异步刷新：`mms.ui`、`mms.ui.catalog`、`mms.ui.surface`、`mms.ui.layout`、`mms.ui.layout.session`、`mms.ui.style`、`mms.ui.canvas` 及 `mms.ui.refresh`（含 `bind`、`subscribe`、`property`、`dependencies`、`state`），现代 Windows 档同时启用手势与 HUD 接口。
+  - 计算与渲染：`mms.compute.deformer`、`mms.compute.parameters`、`mms.render`、`mms.render.image` 及 DX12 扩展（`mms.render.dx12.material`、`mms.render.dx12.postprocess`、`mms.render.dx12.depth-transfer`、`mms.render.dx12.export-history` 与命名帧图层接口）。
+- **共享历史与事务化编辑**：引入 `SharedHistory` 统一宿主原生操作、ABI 插件和旧版插件回调的编辑事务与撤销/重做。
+- **跨平台后端解耦**：Windows 保持 Win32 + DirectX（现代档 `modern-x64` 与 Win7 档 `win7-x64` 独立构建）；仓库另有跨平台核心、Linux 无界面/Vulkan 计算（含 Verlet/Jacobi 布料求解器）、Qt 横竖屏自适应 `QSplitter` 紧凑布局及 macOS/iOS arm64 构建工作流入口（部分 Apple 平台仍待真机与 SDK 验证）。
+
+### 单 Facade 兼容特色
+
+- **单个 `MMDFacade.dll` 兼容双布局**：Windows 完整档只交付一个与 `MikuMikuStudio.exe` 配套的 `MMDFacade.dll`，同时支持 **MMD 9.32** 与 **9.26** 两种 x64 布局（每进程一种）。
+- **免改名与目录自动择一**：无需把主程序改名为 `MikuMikuDance.exe`，也无需另装 `MMDPlugin.dll` 或 `MMHack.dll`。旧插件分别放入 `plugins/legacy932/` 或 `plugins/legacy926/` 即可自动切换（默认 9.32；两目录均有旧包时记录冲突警告并退回 9.32）。
+- **双路径隔离与桥接**：
+  - **旧 MME 路径**：转发 37 个 `Exp*` 宿主导出并集成内置 MME 桥（支持显式切换外部 MMHack），启用旧效果时保留 D3D9 / D3D9On12 绘制路径。
+  - **旧 MMDPlugin 路径**：提供 `getHWND`、`createWM_APP_ID` 等旧入口，按目标布局提供隔离内存视图并桥接菜单、输入、绘制与设备事件。
+- **`MMDMainData` 受控写回**：`legacy_mmd_plugin.cpp` 通过 `LegacySceneSession` 与 `SharedHistory` 接管旧插件回调写回（覆盖 `select_object`、`select_bone_type`、`object_list_scroll`、全局行与显示标记、`physics_mode`、`floorVisible`、`self_shadow_mode`、`self_shadow_param`、`is_orthographic`、`fov`、`light_direction` 及镜头姿态标量等），避免绕过撤销历史或破坏宿主状态。
+
+### 原版 MMD 9.26 插件安装方式
+
+1. 若同时需要 9.32 与 9.26 旧插件，请准备**两份独立的 MMS 安装目录**（每个进程仅启用一种 `MMDMainData` 布局；两目录共存时宿主会记录冲突警告并退回 9.32）。
+2. 将 9.26 插件包（DLL 及其所需资源/依赖）直接解压到 `plugins/legacy926/` 下的独立子目录（如 `plugins/legacy926/<插件包>/`）。
+3. 确认 `plugins/config.json` 中的 `maxDepth` 足够（Facade 发行包默认设为 `2`；进入 `plugins/legacy926/` 与 `plugins/legacy932/` 后扫描深度会重置为 `0`）。
+4. 重启 `MikuMikuStudio.exe`，宿主会自动识别 `plugins/legacy926/` 并将当前进程切换为 **9.26 布局**。
+
+### ABI 新增功能
+
+- **DX12 命名帧图层与合成**：新增 DX12 命名帧图层 ABI、协作图层生产者与宿主合成器；`path_tracing` 插件支持类似 M4Layer 的命名图层合成、模型过滤与 Alpha 裁切。
+- **每模型混合物理路由**：支持按模型指定物理后端并做代理隔离与 UI 配置，外部插件（Bullet3、PPFBone、PhysX 5、Nedo 等）可与内置 Bullet 2.75 共存。
+- **贴合轮廓壳渲染**：DX9/DX12 渲染器采用贴合轮廓壳方案，并移除旧矢量轮廓线路径。
+- **触控板手势与统一相机/HUD**：精密触控板与触屏手势路由到统一相机并带实时读数，主视口、时间轴与曲线编辑器支持双指平移与捏合缩放。
+- **旧版配置导入与缓存管理**：通过 `mms.data.schema` 解析 `MMV.Deformer` v2–v4（`.vmm`）与 `MMV.Preset` v1（`.vem`）配置并做严格浮点校验；`video_source_index.dat` 纳入受管缓存目录，缓存管理器支持查看与安全清理。
+- **跨零点与有符号历史编辑**：支持全局与模型关键帧跨零点有符号粘贴、421 显示与 422 镜像粘贴（拒绝歧义重名骨骼），以及 HIS-02 有符号移动的越过与精确覆盖重链。
 
 ### 功能
 
@@ -501,7 +571,7 @@ ctest --test-dir build/modern -C Release -R keyboard_input_regressions --output-
 特性添加仅为方便本人使用，非MMD原本使用习惯或适配需求，编译者可编辑代码删去。
 
 - **原生骨骼缩放**：所有骨骼支持整体及 XYZ 缩放，统一使用局部、全局和视图坐标系。PMM 保存完整数据，VMD 在保留标准前缀的同时，将缩放写入同一文件尾部。见[骨骼缩放说明](docs/guides/bone-scaling.md)。
-- **扩展自阴影产生范围**：取消原版 MMD 对自阴影产生范围的限制。
+- **扩展自阴影产生范围**：取消原版 MMD 对自阴影产生范围的限制。**注意**：由于 MMS 更改了自阴影光照模式（与原版 MMD 不同），载入带有天空盒的无渲染模型时可能会显示全暗，从而导致画面效果与原版不同。
 - **动态缩放**：按可见几何的投影密度匹配阴影贴图分辨率，受美影设置和显卡上限限制。动态与固定精度共用同一阴影范围滑条，不再保存独立精度值；完整包在高精度下保留覆盖范围，减少裁切。
 - **错误提示**：程序默认不写日志文件，可显式开启诊断文件跟踪。遇到致命错误时会弹出对话框，可按 `Ctrl+C` 复制内容。
   开发者可结合 `build/symbols/` 下对应构建的 PDB 定位源码。
@@ -550,7 +620,37 @@ MMS-ABI 本体的原版及修改版均可免费再发布，禁止以本体本身
 
 ## 日本語
 
-MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・編集する Windows デスクトップアプリです。以下は現在の完全版ソースの説明です。完全版・最小版の範囲と形式の互換性は[ダウンロードとパッケージの違い](#ダウンロードとパッケージの違い)を参照してください。
+MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・編集する Windows デスクトップアプリです。以下は現在の MMS-ABI ソースに基づく構造再構成、単一 Facade 互換、追加機能の説明です。完全版・最小版の範囲と形式の互換性は[ダウンロードとパッケージの違い](#ダウンロードとパッケージの違い)を参照してください。
+
+### ABI 版の構造再構成の特徴
+
+- **統一 C ABI 1.0**：プラグインは `MmsHostV1` と `queryService(name, 1, 0, ...)` で完全なサービステーブルを取得し、ホスト EXE や旧ブリッジへのリンクは不要です。`MMS_PLUGIN_MANIFEST_V1`（`RCDATA` リソース）の埋め込み、または `MMSPluginGetApi` のみの自動検出（`auto.native.*` ID）に対応します。*（注：正式リリース前に ABI 変更を `1.0` に直接まとめる運用は個人の開発習慣であり、特徴ではありません。正式リリース後からバージョン管理による更新を行います。）*
+- **モジュール化されたサービス構成**：`sdk/mms/include/mms/` と `src/plugins/manager.cpp` により、シーン／アニメーション／データ、UI／レイアウト／非同期更新（`mms.ui.refresh`）、計算／描画（`mms.compute.deformer`、`mms.render`、DX12 拡張および名前付きフレームレイヤー）を分離しています。
+- **共有履歴とトランザクション編集**：`SharedHistory` により、本体・ABI プラグイン・旧プラグインの編集と元に戻す／やり直しを統一管理します。
+- **プラットフォームバックエンドの分離**：Windows は Win32 + DirectX（`modern-x64` と `win7-x64` を個別ビルド）を維持し、リポジトリには Linux ヘッドレス／Vulkan 計算（Verlet/Jacobi 布ソルバーを含む）、Qt 適応型 `QSplitter` コンパクトレイアウト、macOS/iOS arm64 ビルドワークフロー入口を含みます（一部 Apple 環境は実機検証待ち）。
+
+### 単一 Facade 互換の特徴
+
+- **1 つの `MMDFacade.dll` で 2 レイアウト対応**：Windows 完全版は `MikuMikuStudio.exe` と組み合わせた単一の `MMDFacade.dll` のみで、**MMD 9.32** と **9.26** の x64 レイアウトを切り替えます（プロセスごとに 1 種）。
+- **リネーム不要・ディレクトリ自動選択**：`MikuMikuDance.exe` への改名や `MMDPlugin.dll` / `MMHack.dll` の追加配置は不要です。`plugins/legacy932/` または `plugins/legacy926/` に配置した旧プラグインからレイアウトを自動判定します（既定は 9.32。両方に存在する場合は警告を出して 9.32 にフォールバック）。
+- **2 つの分離パス**：旧 MME（37 個の `Exp*` 転送と内蔵ブリッジ、有効時は D3D9 / D3D9On12 維持）と旧 MMDPlugin（`getHWND` / `createWM_APP_ID`、レイアウト別メモリビュー、メニュー・入力・描画・デバイスイベントのブリッジ）。
+- **`MMDMainData` の制御付き書き戻し**：`legacy_mmd_plugin.cpp` が `LegacySceneSession` と `SharedHistory` を介して選択状態・スクロール・表示フラグ・`physics_mode`・`floorVisible`・シャドウ／投影／視野角・ライト方向・カメラ姿勢スカラーなどを安全に書き戻します。
+
+### 旧 MMD 9.26 プラグインの導入方法
+
+1. 9.32 と 9.26 の両方の旧プラグインを使う場合は、**別々のインストールフォルダー**を用意してください（1 プロセスにつき 1 つの `MMDMainData` レイアウトのみ有効です。両方置くと警告を出力して 9.32 にフォールバックします）。
+2. 各 9.26 プラグイン（DLL および必要なリソース／依存ファイル）を `plugins/legacy926/` 以下の個別フォルダー（例：`plugins/legacy926/<パッケージ>/`）へそのまま展開します。
+3. `plugins/config.json` の `maxDepth` を確認してください（Facade 配布パッケージの既定値は `2` で、`plugins/legacy926/` と `plugins/legacy932/` に入ると階層が `0` にリセットされます）。
+4. `MikuMikuStudio.exe` を再起動すると、`plugins/legacy926/` が自動検出され、レイアウトが **9.26** に切り替わります。
+
+### ABI 版の主な追加機能
+
+- **DX12 名前付きフレームレイヤーと合成**：協調レイヤープロデューサーとホスト合成器 ABI を追加し、`path_tracing` プラグインで M4Layer 風の名前付きレイヤー合成、モデル絞り込み、アルファ抜きに対応。
+- **モデル単位のハイブリッド物理ルーティング**：プロキシ分離と UI を備え、内蔵 Bullet 2.75 と外部物理プラグイン（Bullet3 / PPFBone / PhysX 5 / Nedo）をモデル単位で混在可能。
+- **フィット輪郭線シェル**：DX9/DX12 レンダラーでフィット輪郭線シェルを採用し、旧ベクター輪郭線パスを廃止。
+- **タッチパッドジェスチャーと統合カメラ／HUD**：高精度タッチパッド／タッチ操作を統合カメラへルーティングし、ライブ表示とともにビューポート・タイムライン・カーブエディターでの 2 本指操作に対応。
+- **旧設定インポートと管理キャッシュ**：`mms.data.schema` 経由で `MMV.Deformer` v2–v4（`.vmm`）および `MMV.Preset` v1（`.vem`）を厳格な検証付きで読み込み。`video_source_index.dat` を管理キャッシュへ移行し、安全な確認・削除に対応。
+- **ゼロ跨ぎ編集と符号付き履歴操作**：グローバル／モデルキーのゼロ跨ぎ貼り付け、421 表示／422 ミラー貼り付け（曖昧な同名ボーンを拒否）、HIS-02 の追い越し／上書き再リンクに対応。
 
 ### 機能
 
@@ -669,7 +769,7 @@ cmake --install build/modern --config Release --prefix build/install/modern-x64
 ビルドする方はコードを編集して削除できます。
 
 - **ボーンスケール**：すべてのボーンを一括または XYZ 軸ごとに拡大縮小できます。ローカル・グローバル・ビュー座標に対応し、PMM に保存します。VMD は標準部分を維持し、同じファイルの末尾にスケール拡張を保存します。[詳細](docs/guides/bone-scaling.md)。
-- **セルフシャドウ範囲の拡張**：オリジナル MMD にあるセルフシャドウ生成範囲の制限をなくしました。
+- **セルフシャドウ範囲の拡張**：オリジナル MMD にあるセルフシャドウ生成範囲の制限をなくしました。**注意**：MMS はオリジナル MMD と異なるセルフシャドウの照明モードを採用しているため、スカイボックスを含む非描画モデルを読み込むと真っ暗に表示され、見た目が異なる場合があります。
 - **動的スケーリング**：表示中のジオメトリの投影密度に応じて、シャドウ品質と GPU の上限内で影マップの解像度を調整します。動的精度と固定精度は同じ影範囲スライダーを使い、独立した精度値は保存しません。完全版は高精度時も影の範囲を保持して欠けを抑えます。
 - **エラー表示**：既定ではログファイルを出力しません。診断用のファイル記録は明示的に有効にできます。致命的エラー時はモーダルなエラーウィンドウを
   表示します（Ctrl+C で内容をコピーでき、`build/symbols/` の PDB でソース行を特定できます）。

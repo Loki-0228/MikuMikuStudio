@@ -28,6 +28,7 @@
 | 已修复，定向通过 | **自阴影贴图的发布时机。** 帧准备可读拟合矩阵，绘制后才可借用当前帧实际比较的纹理。 | [九帧切换测试](../../tests/d3d12_view_shadow_checks.inc)核对 ZPlot 红色通道、关闭时空结果、原生深度三种状态。尝试移动 CPU 准备工作后没有测得稳定的整帧收益，已撤回该试验，见[对照](../abi/dx12-accessory-prefix.md#尝试把-cpu-准备移入读回等待)。 |
 | 已修复，定向通过 | **变形时钟按实际提交推进。** 导出帧准备失败后，已执行的变形仍计入求解时钟，放弃的列表不计入。 | [同代导出重试](../../tests/d3d12_layer_checks.inc)核对首次变形、下一帧丢弃、同戳提交和再次重试，时间增量依次为 0、1/30、1/30 和 0 秒。 |
 | 已修复，定向通过 | **转动相机时的场景光。** [视口帧](../../sdk/mms/dx12-viewport.md#同帧副相机)提供世界光向量，MME 捕获保留设备光。DXFX12 遇到设备光平行 Z 轴时改用 Y 轴构造可逆的光源视图。 | 同一宿主、工程与诊断 FX，偏航 0°、60°、0°。修复前匹配光源矩阵的像素为 0、85,917、0，修复后为 89,522、85,917、89,522。斜向光、轴向光和场景光三组翻译与原生 HLSL 共 45 对画面逐字节一致。外部 FX 自定义光照需分别验收。 |
+| 已修复，定向通过 | **DXFX 重渲染物理滞后、并行物理求解与渲染提交双线程化。** GPU Fence 忙推迟提交不再阻断固定步物理推进；分离渲染卡顿与物理 `budgetDebtSeconds` 丢步记账；挂起样本不阻塞待处理的 `PhysicsResetPending`；`PhysicsSamples` 按 `dynamicBoneIndices` 仅插值动态骨骼；Bullet 2.75 完全无共享刚体（含动态/运动学/静态）的独立物理岛与无软体多模型 `ModelKinematicSyncImpl` 已支持安全并行（`ModelPhysicsReadback` 因全局 `bone_scale::states` 保持串行；`MMS_PARALLEL_PHYSICS_ISLANDS=0`、`MMS_PARALLEL_MODEL_PHYSICS=0` 可切回串行）；DX12 `ExecuteCommandLists`/`Signal`/`Present` 拆至专用提交工作线程（`MMS_ASYNC_RENDER_SUBMIT=0` 可切回同步）。 | 定向验证 `output_time`、`hybrid_physics_backend`、`playback_timing_tests`、`dx12_four_view_step`（最新 `LastTest.log` 记录见下）、`physics_pose_tests`（`failures=0`）与 `physics_bake_tests --scene-physics`（`models=2 steps=10 error=0 failures=0`）。 |
 
 ### P2　插件、设备与文档
 

@@ -1,0 +1,18 @@
+# Build outputs
+/build/
+/out/
+CMakeUserPresets.json
+
+# Python bytecode cache
+__pycache__/
+*.py[co]
+
+# Common compiler / IDE transient files
+.vs/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.obj
+*.log
+*.tmp
