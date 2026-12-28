@@ -39,6 +39,16 @@ bool Commit(MMDApp&, const PlanPtr&, std::wstring& error, const std::function<bo
     if (next && !next(error)) { --nativeValue; return false; }
     return true;
 }
+class LocalPlan {};
+bool PrepareLocal(MMDApp&, const frame_rate_correction::LocalScaleOptions&,
+                  LocalPlanPtr& plan, frame_rate_correction::LocalScaleReport&,
+                  std::wstring&) {
+    plan = std::make_shared<LocalPlan>();
+    return true;
+}
+bool CommitLocal(MMDApp&, const LocalPlanPtr&, std::wstring&) {
+    return true;
+}
 }
 namespace mesh_bake_cache {
 struct TimeScalePlan {};

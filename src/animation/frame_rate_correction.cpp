@@ -158,5 +158,76 @@ void RequestSaveAs(MMDApp& app) {
     // existing PMM/EMM/VMM bundled-save behavior and normal cancellation.
     CmdSaveScene(&app);
 }
+
+class LocalPlan {
+public:
+    MMDApp* owner = nullptr;
+    native_frame_retime::LocalPlanPtr native;
+    bool consumed = false;
+};
+
+bool PrepareLocal(MMDApp& app, const LocalScaleOptions& options,
+                  LocalPlanPtr& plan, LocalScaleReport& report,
+                  std::wstring& error) {
+    error.clear();
+    if (!Available(&app)) {
+        error = Text(app, L"请先停止播放、录制或烘焙。", L"Stop playback, recording or baking first.", L"再生・録画・ベイクを停止してください。");
+        return false;
+    }
+    if (!std::isfinite(options.percent) || options.percent <= 0.0 || options.percent > 10000.0) {
+        error = Text(app, L"百分比须大于 0 且不超过 10000。", L"Percentage must be above 0 and at most 10000.", L"割合は 0 より大きく 10000 以下にしてください。");
+        return false;
+    }
+    if (options.scope == LocalScope::FrameRange &&
+        (options.rangeStart < 0 || options.rangeEnd < options.rangeStart || options.rangeEnd > frame_limits::maximum)) {
+        error = Text(app, L"帧区间无效，请检查起始帧和结束帧。", L"Invalid frame range. Check start and end frames.", L"フレーム範囲が無効です。開始と終了を確認してください。");
+        return false;
+    }
+    if (options.anchor == LocalAnchor::CustomFrame &&
+        (options.customAnchorFrame < 0 || options.customAnchorFrame > frame_limits::maximum)) {
+        error = Text(app, L"缩放中心帧无效，请输入合法的非负整数。", L"Invalid scale center frame. Enter a valid nonnegative integer.", L"拡縮中心フレームが無効です。有効な非負の整数を入力してください。");
+        return false;
+    }
+    if (!options.includeBones && !options.includeMorphs && !options.includeDisplay) {
+        error = Text(app, L"请至少选择一个目标轨道。", L"Select at least one target track.", L"対象トラックを 1 つ以上選択してください。");
+        return false;
+    }
+    try {
+        auto candidate = std::make_shared<LocalPlan>();
+        candidate->owner = &app;
+        LocalScaleReport result;
+        if (!native_frame_retime::PrepareLocal(app, options, candidate->native, result, error))
+            return false;
+        report = std::move(result);
+        plan = std::move(candidate);
+        return true;
+    } catch (const std::exception& ex) {
+        error = Text(app, L"无法准备局部缩放：", L"Cannot prepare local scaling: ", L"部分拡縮を準備できません：") +
+            mesh_diagnostic::Text(app.EnglishUI(), ex.what());
+        return false;
+    }
+}
+
+bool ApplyLocal(MMDApp& app, const LocalPlanPtr& plan, std::wstring& error) {
+    error.clear();
+    if (!Available(&app) || !plan || plan->consumed || plan->owner != &app) {
+        error = Text(app, L"工程已变化，请重新预览。", L"The project changed; preview again.", L"プロジェクトが変更されました。再度プレビューしてください。");
+        return false;
+    }
+    if (!native_frame_retime::CommitLocal(app, plan->native, error)) return false;
+    plan->consumed = true;
+    app.PhysicsResetPending() = 1;
+    app.SceneModified() = 1;
+    app.state.messageSeen = 1;
+    if (app.MainWindow() && IsWindow(app.MainWindow())) {
+        try {
+            curve_editor::CloseOwned(app.MainWindow());
+            RefreshAfterFrameApply(&app);
+            InvalidateRect(app.MainWindow(), nullptr, FALSE);
+        } catch (...) { /* The committed animation must not be reported as failed. */ }
+    }
+    return true;
+}
+
 }
 }

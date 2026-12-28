@@ -2223,16 +2223,27 @@ struct AuthoredReplacement::Impl{
                 throw std::invalid_argument("invalid morph retime target");
             const auto old=ViewChain(source,identity.morphCount,morph);
             const auto fresh=ViewChain(future,identity.morphCount,morph);
-            if(old.size()!=fresh.size())throw std::invalid_argument("morph retime chain size");
+            if(fresh.size()>old.size())throw std::invalid_argument("morph retime chain size");
             std::map<int,int> frames;unsigned slot=morph;
+            std::set<int> survivingTargets;
             for(std::size_t i=0;i<old.size();++i) {
                 auto a=*source.key(source.context,slot);
                 const auto* targetKey=future.key(future.context,slot);
                 if(!targetKey)throw std::invalid_argument("missing morph retime slot");
-                auto b=*targetKey;frames.emplace(int(a.frame),int(b.frame));
-                a.frame=b.frame=0;a.allocated=b.allocated=0;
-                if(std::memcmp(&a,&b,sizeof(a)))throw std::invalid_argument("morph retime changed payload or links");
-                slot=a.next;
+                auto b=*targetKey;
+                const unsigned nextSlot=a.next;
+                if(slot!=morph&&b.frame==0) {
+                    if(b.previous||b.next||b.allocated)throw std::invalid_argument("morph retime dropped slot not cleared");
+                    frames.emplace(int(a.frame),-1);
+                } else {
+                    if(b.frame>kMaximumFrame||!survivingTargets.insert(int(b.frame)).second)
+                        throw std::invalid_argument("morph retime target collision");
+                    frames.emplace(int(a.frame),int(b.frame));
+                    a.frame=b.frame=0;a.allocated=b.allocated=0;
+                    a.previous=b.previous=0;a.next=b.next=0;
+                    if(std::memcmp(&a,&b,sizeof(a)))throw std::invalid_argument("morph retime changed payload");
+                }
+                slot=nextSlot;
             }
             const auto authored=before.authored.find(int(morph));
             changed.push_back(morph); // Own absence too; foreign authoring must invalidate replay.
@@ -2242,22 +2253,47 @@ struct AuthoredReplacement::Impl{
             if(mirror==before.mirror.end()||observed==before.observed.end())effective=authored->second;
             else Derive(authored->second,mirror->second,old,effective);
             for(const auto& key:effective.keys)frames.emplace(key.frame,key.frame);
-            int previous=-1;
+            std::set<int> targets;
             for(const auto& pair:frames) {
-                if(pair.second<=previous||pair.second>kMaximumFrame)
+                if(pair.second<-1||pair.second>kMaximumFrame)
+                    throw std::invalid_argument("morph retime hidden author range");
+                if(pair.second>=0&&!targets.insert(pair.second).second)
                     throw std::invalid_argument("morph retime hidden author collision");
-                previous=pair.second;
             }
             const auto original=effective.keys;
-            for(auto& key:effective.keys)key.frame=frames.at(key.frame);
-            for(std::size_t i=1;i<effective.keys.size();++i) {
-                const auto oldSpan=original[i].frame-original[i-1].frame;
-                const auto newSpan=effective.keys[i].frame-effective.keys[i-1].frame;
-                if(oldSpan!=newSpan) {
-                    const auto ratio=double(oldSpan)/newSpan;
-                    effective.keys[i-1].outSlope*=ratio;effective.keys[i].inSlope*=ratio;
+            std::vector<std::pair<ac::Key,int>> reordered;
+            reordered.reserve(original.size());
+            for(std::size_t i=0;i<original.size();++i) {
+                const int targetFrame=frames.at(original[i].frame);
+                if(targetFrame<0)continue;
+                auto key=original[i];
+                key.frame=targetFrame;
+                if(i) {
+                    const int prevTarget=frames.at(original[i-1].frame);
+                    if(prevTarget>=0&&prevTarget<targetFrame) {
+                        const auto oldSpan=original[i].frame-original[i-1].frame;
+                        const auto newSpan=targetFrame-prevTarget;
+                        if(oldSpan>0&&newSpan>0&&oldSpan!=newSpan)
+                            key.inSlope*=double(oldSpan)/newSpan;
+                    }
                 }
+                if(i+1<original.size()) {
+                    const int nextTarget=frames.at(original[i+1].frame);
+                    if(nextTarget>=0&&nextTarget>targetFrame) {
+                        const auto oldSpan=original[i+1].frame-original[i].frame;
+                        const auto newSpan=nextTarget-targetFrame;
+                        if(oldSpan>0&&newSpan>0&&oldSpan!=newSpan)
+                            key.outSlope*=double(oldSpan)/newSpan;
+                    }
+                }
+                reordered.emplace_back(key,original[i].frame);
             }
+            std::sort(reordered.begin(),reordered.end(),[](const auto& lhs,const auto& rhs){
+                return lhs.first.frame<rhs.first.frame;
+            });
+            effective.keys.clear();
+            effective.keys.reserve(reordered.size());
+            for(const auto& item:reordered)effective.keys.push_back(item.first);
             std::string error;
             if(!TrackInvariants(ac::NamedTrack{StableId(int(morph),identity.morphs[morph].name),effective},error))
                 throw std::invalid_argument(error);

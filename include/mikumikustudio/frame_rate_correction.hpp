@@ -194,5 +194,101 @@ bool HandleCommand(MMDApp* app, unsigned id);
 // launchers) and outside 32910..32919, so it collides with nothing.
 constexpr unsigned kMenuCommand = 32920;
 
+// ---------------------------------------------------------------------------
+// Tab 2: Local percentage scaling (selected keys or frame range).
+// ---------------------------------------------------------------------------
+enum class LocalScope {
+    SelectedKeys,
+    FrameRange,
+};
+
+enum class LocalAnchor {
+    RangeStart,
+    FrameZero,
+    RangeEnd,
+    CustomFrame,
+};
+
+enum class AfterRangeBehavior {
+    KeepInPlace,
+    ShiftByDelta,
+};
+
+struct LocalScaleOptions {
+    double percent = 100.0;
+    LocalScope scope = LocalScope::SelectedKeys;
+    LocalAnchor anchor = LocalAnchor::RangeStart;
+    std::int32_t customAnchorFrame = 0;
+    AfterRangeBehavior afterRange = AfterRangeBehavior::KeepInPlace;
+    std::int32_t rangeStart = 0;
+    std::int32_t rangeEnd = 0;
+    bool includeBones = true;
+    bool includeMorphs = true;
+    bool includeDisplay = true;
+    bool autoRepairCurvesAndFrames = true;
+};
+
+enum class TimelineMarkerKind {
+    Unselected,          // gray diamond
+    Moved,               // red diamond
+    OverwriteConflict,   // red exclamation mark (!) replacing diamond
+    CrossedUnselected,   // gray exclamation mark (!) replacing diamond
+};
+
+struct TimelineMarker {
+    std::int32_t frame = 0;
+    TimelineMarkerKind kind = TimelineMarkerKind::Unselected;
+};
+
+struct LocalConflict {
+    std::wstring channel;
+    std::int32_t originalFrame = 0;
+    std::int32_t newFrame = 0;
+    double exactFrame = 0.0;
+    std::int32_t otherFrame = 0;
+    enum class Kind {
+        Rounded,
+        MergedSelected,
+        OverwriteUnselected,
+        CrossedUnselected,
+    };
+    Kind kind = Kind::Rounded;
+};
+
+struct LocalScaleReport {
+    double percent = 100.0;
+    std::int32_t sourceStart = 0;
+    std::int32_t sourceEnd = 0;
+    std::int32_t anchorFrame = 0;
+    std::int32_t resultStart = 0;
+    std::int32_t resultEnd = 0;
+    std::uint64_t selectedKeys = 0;
+    std::uint64_t unselectedKeys = 0;
+    std::uint64_t movedKeys = 0;
+    std::uint64_t roundedKeys = 0;
+    std::uint64_t mergedSelectedKeys = 0;
+    std::uint64_t overwrittenUnselectedKeys = 0;
+    std::uint64_t crossedUnselectedKeys = 0;
+    std::uint64_t repairedCurves = 0;
+    std::vector<TimelineMarker> beforeMarkers;
+    std::vector<TimelineMarker> afterMarkers;
+    std::vector<LocalConflict> conflicts;
+};
+
+class LocalPlan;
+using LocalPlanPtr = std::shared_ptr<LocalPlan>;
+
+// Inspects the currently selected model for a local percentage scale operation
+// without modifying the project. Reports non-integer rounding, selected-key
+// merges, unselected-key overwrites and crossings, plus read-only timeline
+// preview markers.
+bool PrepareLocal(MMDApp& app, const LocalScaleOptions& options,
+                  LocalPlanPtr& plan, LocalScaleReport& report,
+                  std::wstring& error);
+
+// Applies a prepared local percentage scale plan in memory without invoking
+// Save As. A plan cannot be applied twice.
+bool ApplyLocal(MMDApp& app, const LocalPlanPtr& plan, std::wstring& error);
+
 }  // namespace frame_rate_correction
 }  // namespace mikumikustudio

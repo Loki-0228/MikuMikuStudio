@@ -186,5 +186,15 @@ bool Prepare(MMDApp& app, const frame_rate_correction::Rates& rates, PlanPtr& pl
 bool Commit(MMDApp& app, const PlanPtr& plan, std::wstring& error,
             const std::function<bool(std::wstring&)>& beforeFinalize = {});
 
+// Local percentage scaling on the currently selected model.
+class LocalPlan;
+using LocalPlanPtr = std::shared_ptr<LocalPlan>;
+
+bool PrepareLocal(MMDApp& app, const frame_rate_correction::LocalScaleOptions& options,
+                  LocalPlanPtr& plan, frame_rate_correction::LocalScaleReport& report,
+                  std::wstring& error);
+
+bool CommitLocal(MMDApp& app, const LocalPlanPtr& plan, std::wstring& error);
+
 }  // namespace native_frame_retime
 }  // namespace mikumikustudio

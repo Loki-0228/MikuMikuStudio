@@ -210,6 +210,51 @@ void StageSwitches(const Source& source,const std::vector<int>& chains,bool enab
     }
 }
 
+void StageOutsideParentClear(const Source& source,const std::vector<int>& bones,plugins::ModelPasteSource& switches){
+    if(!source.display||!source.model.boneOrderCount)return;
+    const auto& req=source.request;
+    std::vector<int> slots;
+    for(unsigned s=0;s<source.display->SelectorCount();++s){
+        std::int32_t bone=-1;
+        if(source.display->SelectorBone(s,bone)&&bone>=0&&
+           std::find(bones.begin(),bones.end(),bone)!=bones.end())
+            slots.push_back(static_cast<int>(s));
+    }
+    if(slots.empty())return;
+    std::set<int> frames{req.first};
+    for(unsigned i=0;i<source.display->KeyCount();++i){
+        std::uint32_t frame=0;
+        if(!source.display->KeyFrame(i,frame))throw std::runtime_error("invalid display frame");
+        if(frame>unsigned(req.first)&&frame<=unsigned(req.last))frames.insert(int(frame));
+    }
+    if(req.last<frame_limits::maximum)frames.insert(req.last+1);
+    for(int frame:frames){
+        plugins::ModelDisplayPasteRecord row;row.frame=frame;row.ikTargetsResolved=true;
+        if(source.display->SampleVisibility(frame,row.visible)!=DisplayMotionStatus::Ok)throw std::runtime_error("invalid visibility");
+        for(unsigned chain=0;chain<source.display->IkCount();++chain){
+            mdl::IkClipboardState state{};
+            if(source.display->SampleIk(chain,frame,state.enabled)!=DisplayMotionStatus::Ok)throw std::runtime_error("invalid IK flag");
+            row.ik.push_back(state);
+            row.ikTargets.push_back(source.model.ikChains[chain].boneIndex);
+        }
+        bool changed=false;
+        for(unsigned s=0;s<source.model.boneOrderCount;++s){
+            DisplaySelectorSample state{};
+            if(source.display->SampleSelector(s,frame,state)!=DisplayMotionStatus::Ok)throw std::runtime_error("invalid parent track");
+            mdl::SelectorClipboardState out{};
+            out.modelIndex=state.modelIndex;
+            out.boneIndex=state.boneIndex;
+            if(frame<=req.last&&std::find(slots.begin(),slots.end(),int(s))!=slots.end()){
+                if(out.modelIndex!=-1||out.boneIndex!=-1)changed=true;
+                out.modelIndex=-1;
+                out.boneIndex=-1;
+            }
+            row.selectors.push_back(out);
+        }
+        if(changed||frame==req.last+1)switches.displays.push_back(std::move(row));
+    }
+}
+
 void SpliceAuthor(const Source& source,Output& out,const std::vector<Row>& converted){
     if(!bone_curve::HasAuthoredTrack(source.raw,out.bone))return;
     auto tracks=std::make_unique<bone_curve::Tracks>();
@@ -414,7 +459,12 @@ Result Run(MMDApp& app,const Request& req,const Progress& progress,const std::fu
         else {
             std::unique_ptr<kinematic_bake::Sampler> solver;
             const bool convert=req.mode==Mode::FkToIk||req.mode==Mode::IkToFk;
-            if(convert){
+            const bool outsideParent=req.mode==Mode::OutsideParentBake;
+            if(outsideParent){
+                if(!source.display||!source.model.boneOrderCount)
+                    throw Failure{Text(app,L"当前模型没有可烘焙的外亲关系。",L"The current model has no outside-parent relationships to bake.",L"現在のモデルには焼き込める外部親がありません。")};
+                StageOutsideParentClear(source,req.bones,switches);
+            }else if(convert){
                 auto error=kinematic_bake::Sampler::Create(app,req.mode==Mode::FkToIk?kinematic_bake::Direction::FkToIk:
                     kinematic_bake::Direction::IkToFk,req.bones,solver);
                 if(error==kinematic_bake::Error::NoChains)throw Failure{Text(app,L"所选骨骼没有关联的 IK 链。",L"No IK chains use the selected bones.",L"選択したボーンに関連する IK チェーンがありません。")};
@@ -424,10 +474,19 @@ Result Run(MMDApp& app,const Request& req,const Progress& progress,const std::fu
             for(int bone:convert?solver->Bones():req.bones){
                 Output edit{bone,source.Original(bone),nullptr,req.first,req.last};
                 result.before+=Lower(edit.rows,req.last+1)-Lower(edit.rows,req.first);
-                if(!convert){source.Tick(req.first);Reduce(source,edit);}
+                if(!convert&&!outsideParent){source.Tick(req.first);Reduce(source,edit);}
                 output.push_back(std::move(edit));
             }
-            if(convert){
+            if(outsideParent){
+                std::vector<std::vector<Row>> sampled(output.size());
+                for(int f=req.first;f<=req.last;++f){
+                    source.Tick(f);
+                    for(std::size_t b=0;b<output.size();++b){
+                        sampled[b].push_back(source.Sample(output[b].bone,f));
+                    }
+                }
+                for(std::size_t i=0;i<output.size();++i)SplicePose(source,output[i],sampled[i]);
+            }else if(convert){
                 std::vector<std::vector<Row>> sampled(output.size());
                 std::vector<BoneMotionSample> pose;
                 for(int f=req.first;f<=req.last;++f){

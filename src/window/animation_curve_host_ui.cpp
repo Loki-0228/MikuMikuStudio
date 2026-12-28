@@ -485,6 +485,8 @@ void FitNameDropDown(HWND combo){
     if(GetMonitorInfoW(MonitorFromWindow(combo,MONITOR_DEFAULTTONEAREST),&monitor))
         width=std::min(width,static_cast<int>(monitor.rcWork.right-monitor.rcWork.left)-16);
     SendMessageW(combo,CB_SETDROPPEDWIDTH,width,0);
+    // Win32 resets CB_SETITEMHEIGHT(-1) on CB_SETDROPPEDWIDTH.
+    ui::ReapplyComboCollapsedHeight(combo);
 }
 // One key of one INI beside the executable.  Only the values 1..3 are stored;
 // anything else reads back as the same-group default.

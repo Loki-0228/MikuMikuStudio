@@ -43,6 +43,8 @@ void DrawLauncher(void*, int, int, int, int, bool, bool, bool) {}
 namespace mikumikustudio::frame_rate_correction {
 bool Prepare(MMDApp&, const Rates&, PlanPtr&, Report&, std::wstring&) { return false; }
 bool Apply(MMDApp&, const PlanPtr&, std::wstring&) { return false; }
+bool PrepareLocal(MMDApp&, const LocalScaleOptions&, LocalPlanPtr&, LocalScaleReport&, std::wstring&) { return false; }
+bool ApplyLocal(MMDApp&, const LocalPlanPtr&, std::wstring&) { return false; }
 void RequestSaveAs(MMDApp&) {}
 bool Available(MMDApp*) { return false; }
 void ShowDialog(MMDApp*, bool) {}
@@ -52,11 +54,13 @@ bool HandleCommand(MMDApp*, unsigned id) { return id == kMenuCommand; }
 namespace mikumikustudio::native_frame_retime {
 bool Prepare(MMDApp&, const frame_rate_correction::Rates&, PlanPtr&, frame_rate_correction::Report&, std::wstring&) { return false; }
 bool Commit(MMDApp&, const PlanPtr&, std::wstring&, const std::function<bool(std::wstring&)>&) { return false; }
+bool PrepareLocal(MMDApp&, const frame_rate_correction::LocalScaleOptions&, LocalPlanPtr&, frame_rate_correction::LocalScaleReport&, std::wstring&) { return false; }
+bool CommitLocal(MMDApp&, const LocalPlanPtr&, std::wstring&) { return false; }
 }
 namespace mikumikustudio::bake {
 void RefreshMenu(MMDApp*) {}
 bool HandleCommand(MMDApp*, unsigned id) {
-    return id == kBakeMenuCommand || id == kBakePhysicsMenuCommand || id == kExportMenuCommand || id == kClearMeshBakeMenuCommand || id == kBakeMeshMenuCommand;
+    return id == kBakeMenuCommand || id == kBakePhysicsMenuCommand || id == kBakeOutsideParentMenuCommand || id == kExportMenuCommand || id == kClearMeshBakeMenuCommand || id == kBakeMeshMenuCommand;
 }
 void ShowDialog(MMDApp*) {}
 bool CanBake(MMDApp*) { return false; }

@@ -1873,7 +1873,7 @@ std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::PrepareRegistration(cons
 namespace {
 using RetimeMap=std::map<int,int>;
 RetimeMap ValidateRetimeMap(const std::vector<std::pair<int,int>>& frames,const State* seed,
-    const std::vector<Channel>& native) {
+    const std::vector<Channel>& native,bool allowReorder=false) {
     RetimeMap result;std::set<int> targets;
     for(const auto& frame:frames){
         if(frame.first<0||frame.first>frame_limits::maximum||frame.second< -1||frame.second>frame_limits::maximum||
@@ -1881,7 +1881,7 @@ RetimeMap ValidateRetimeMap(const std::vector<std::pair<int,int>>& frames,const 
     }
     int previous=-1;
     for(const auto& frame:result)if(frame.second>=0){
-        if(frame.second<=previous||!targets.insert(frame.second).second)throw std::invalid_argument("retime target frame");
+        if((!allowReorder&&frame.second<=previous)||!targets.insert(frame.second).second)throw std::invalid_argument("retime target frame");
         previous=frame.second;
     }
     if(!targets.count(0))throw std::invalid_argument("retime frame zero");
@@ -1977,16 +1977,21 @@ Channel RetimedChannel(const Channel& source,const RetimeMap& frames,int rootSou
         working.keys[at].value=value;
     }
     target.track.keys.clear();std::vector<int> oldFrames;
+    std::vector<std::pair<ac::Key,int>> ordered;ordered.reserve(working.keys.size());
     for(std::size_t i=0;i<working.keys.size();++i){
         const auto& original=working.keys[i];const auto moved=frames.find(original.frame);
         if(moved==frames.end()||moved->second<0)continue;
         auto key=original;key.frame=moved->second;
         if(i){const auto previous=frames.find(working.keys[i-1].frame);
-            if(previous!=frames.end()&&previous->second>=0)key.inSlope*=double(original.frame-working.keys[i-1].frame)/(key.frame-previous->second);}
+            if(previous!=frames.end()&&previous->second>=0&&previous->second<key.frame)
+                key.inSlope*=double(original.frame-working.keys[i-1].frame)/(key.frame-previous->second);}
         if(i+1<working.keys.size()){const auto next=frames.find(working.keys[i+1].frame);
-            if(next!=frames.end()&&next->second>=0)key.outSlope*=double(working.keys[i+1].frame-original.frame)/(next->second-key.frame);}
-        target.track.keys.push_back(key);oldFrames.push_back(original.frame);
+            if(next!=frames.end()&&next->second>=0&&next->second>key.frame)
+                key.outSlope*=double(working.keys[i+1].frame-original.frame)/(next->second-key.frame);}
+        ordered.emplace_back(key,original.frame);
     }
+    std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a.first.frame<b.first.frame;});
+    for(const auto& entry:ordered){target.track.keys.push_back(entry.first);oldFrames.push_back(entry.second);}
     if(target.track.keys.empty()||target.track.keys.front().frame!=0)throw std::invalid_argument("retime authored frame zero");
     for(std::size_t i=1;i<target.track.keys.size();++i){auto& a=target.track.keys[i-1];auto& b=target.track.keys[i];
         // Joined intervals may inherit opposing handles from different old
@@ -2086,7 +2091,7 @@ std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::PrepareRetimed(const Nat
     candidate->native=TargetChannels(view,impl_->kind);
     if(impl_->authored){
         State target=impl_->seed;
-        if(forward){const auto frames=ValidateRetimeMap(frameMap,&impl_->seed,candidate->native);
+        if(forward){const auto frames=ValidateRetimeMap(frameMap,&impl_->seed,candidate->native,preserveRootMetadata);
             ReconcileRetimed(target,impl_->seed,candidate->native,frames,deleteKeys,preserveRootMetadata);
             for(std::size_t c=0;c<target.channels.size()&&c<32;++c){
                 if(!(resetRootChannels&(std::uint32_t(1)<<c)))continue;
@@ -2112,7 +2117,7 @@ std::unique_ptr<TrackAuthoring::Target> TrackAuthoring::PrepareRetimed(const Nat
         if (target.nativeCameraTiming) target.nativeCameraTiming = NativeCameraOnly(target.channels, target.baseline);
         target.revision=NextAuthoringRevision();target.fingerprint=0;
         decltype(states) pending;pending.emplace(impl_->address,std::move(target));candidate->target=pending.extract(pending.begin());
-    }else if(forward)(void)ValidateRetimeMap(frameMap,nullptr,candidate->native);
+    }else if(forward)(void)ValidateRetimeMap(frameMap,nullptr,candidate->native,preserveRootMetadata);
     return std::unique_ptr<Target>(new Target(std::move(candidate)));
 }
 bool TrackAuthoring::Target::IsCurrent() const noexcept{return impl_->Current();}
@@ -2326,12 +2331,14 @@ MmsResult MeasureGlobalDeletionRetimingPreparation(const TrackAuthoring& authori
         // Both modes retain source frame zero. No replacement root insertion
         // is possible, so the same measured container bounds cover a strict
         // monotone move. Other general retiming still needs a separate bound.
-        int previous=-1, previousTarget=-1;
+        int previous=-1;
+        std::set<int> seenTargets;
         for(const auto& item:frameMap) {
             if(item.first<=previous||item.first>frame_limits::maximum||
-                (keepAllFrames ? (item.second <= previousTarget || item.second > frame_limits::maximum) :
+                (keepAllFrames ? (item.second < -1 || item.second > frame_limits::maximum ||
+                    (item.second >= 0 && !seenTargets.insert(item.second).second)) :
                     (item.second!=-1&&item.second!=item.first)))return MMS_E_ARGUMENT;
-            previous=item.first; previousTarget=item.second;
+            previous=item.first;
         }
         if(frameMap.empty()||frameMap.front()!=std::pair<int,int>{0,0})return MMS_E_ARGUMENT;
         std::size_t nativeCount=0,nativeWidth=0;

@@ -660,9 +660,10 @@ void InitMain(HWND d,Context& c) {
             Text(c,L"动作减帧（保留原曲线格式）",L"Reduce motion keys (preserve format)",L"モーション間引き（形式を保持）"),
             L"FK → IK",L"IK → FK",Text(c,L"导出标准 VMD 0002…",L"Export standard VMD 0002…",L"標準 VMD 0002 に出力…"),
             Text(c,L"导出 FBX（逐帧烘焙）…",L"Export FBX (bake every frame)…",L"FBX 出力（毎フレーム焼き込み）…"),
-            Text(c,L"导出 FBX（保留原曲线）…",L"Export FBX (preserve source curves)…",L"FBX 出力（元のカーブを保持）…")})
+            Text(c,L"导出 FBX（保留原曲线）…",L"Export FBX (preserve source curves)…",L"FBX 出力（元のカーブを保持）…"),
+            Text(c,L"烘焙外亲（转本地并解除）",L"Bake outside parent (detach to local)",L"外部親焼き込み（ローカル化・解除）")})
             SendDlgItemMessageW(d,ModeList,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(title));
-        SendDlgItemMessageW(d,ModeList,CB_SETCURSEL,0,0);
+        SendDlgItemMessageW(d,ModeList,CB_SETCURSEL,int(c.mode),0);
         Control(d,L"STATIC",Text(c,L"位移误差",L"Pos err",L"移動誤差"),0,PositionLabel,8,y+23,42,12);
         Control(d,L"EDIT",L"0.01",WS_TABSTOP|ES_AUTOHSCROLL,PositionTolerance,51,y+21,42,14);
         Control(d,L"STATIC",Text(c,L"旋转误差(°)",L"Ang (°)",L"角度(°)"),0,RotationLabel,99,y+23,50,12);
@@ -782,6 +783,7 @@ void EnableInputs(HWND d,Context& c,bool enabled) {
         case MotionMode::IkToFk:note=Text(c,L"选择链节、末端或 IK 骨。记录解算姿态并关闭对应 IK。",L"Select a link, tip or IK bone. Keys the solved pose and disables its chain.",L"リンク・先端・IK ボーンを選択。解いた姿勢を記録し IK を無効化します。");break;
         case MotionMode::FbxFile: note=Text(c,L"导出所选骨骼及祖先，逐帧保留旋转和缩放。",L"Exports selected bones and their ancestors, with rotation and scale baked per frame.",L"選択ボーンと親の回転・スケールを各フレームに出力します。");break;
         case MotionMode::FbxSourceCurves: note=Text(c,L"保留骨骼原键和插值。需要求解的通道会逐帧烘焙。",L"Preserves bone keys and interpolation. Channels that require evaluation are baked per frame.",L"元のボーンキーと補間を保持し、評価が必要なチャンネルは各フレームに焼き込みます。");break;
+        case MotionMode::OutsideParentBake: note=Text(c,L"将所选骨骼的外亲结果烘焙为本地关键帧，并在区间内解除外亲绑定。",L"Bakes outside-parent motion into local keys and detaches parent bindings in range.",L"選択ボーンの外部親結果をローカルキーに焼き込み、範囲内の外部親を解除します。");break;
         case MotionMode::LegacyFile: note=Text(c,L"所选骨骼、表情及显示／IK 另存为 VMD，起始帧对应文件第 0 帧。",L"Exports selected bones, morphs and visibility/IK. Start becomes frame 0.",L"選択ボーン・モーフと表示・IK を出力。開始を 0 フレームにします。");break;
         default:break;
         }
@@ -1134,7 +1136,7 @@ INT_PTR CALLBACK Proc(HWND d,UINT msg,WPARAM wp,LPARAM lp) {
         else {
             if(id==ModeList&&code==CBN_SELCHANGE&&HasModes(*c)){
                 const auto index=SendDlgItemMessageW(d,ModeList,CB_GETCURSEL,0,0);
-                if(index>=0&&index<=int(MotionMode::FbxSourceCurves))c->mode=MotionMode(index);
+                if(index>=0&&index<=int(MotionMode::OutsideParentBake))c->mode=MotionMode(index);
                 RefreshChannels(d,*c);Set(d,Status,L"");EnableInputs(d,*c,true);return TRUE;
             }
             if(id==Last){
@@ -1292,9 +1294,16 @@ bool CanOpenBake(MMDApp* app,BakeKind kind) {
 bool CanBakeMesh(MMDApp* app) {
     return app && !UiLocked() && alembic_export::CanExport(app);
 }
-void ShowBakeDialog(MMDApp* app,BakeKind kind) {
+bool CanBakeOutsideParent(MMDApp* app) {
+    if (!CanOpenBake(app, BakeKind::Keyframes)) return false;
+    const auto* selected = app->SelectedModel();
+    if (!selected) return false;
+    const auto& model = *mdl::Mdl(selected);
+    return model.boneOrderCount > 0;
+}
+void ShowBakeDialog(MMDApp* app,BakeKind kind,MotionMode initialMode=MotionMode::Resample) {
     if(!CanOpenBake(app,kind))return;
-    Context c;c.app=app;c.kind=kind;c.request.settings=BulletDefaults();
+    Context c;c.app=app;c.kind=kind;c.mode=initialMode;c.request.settings=BulletDefaults();
     c.request.physics=IsPhysics(c);
     if(c.request.physics) {
         const auto& timing=app->PlaybackTiming();
@@ -1363,6 +1372,8 @@ void RefreshMenu(MMDApp* app){
         CanOpenBake(app,BakeKind::Physics)?MFS_ENABLED:MFS_DISABLED,0);
     PutCommand(baking,kBakeMenuCommand,Text(c,L"烧录关键帧…",L"Bake keyframes…",L"キー焼き込み…"),
         CanBake(app)?MFS_ENABLED:MFS_DISABLED,1);
+    PutCommand(baking,kBakeOutsideParentMenuCommand,Text(c,L"烘焙外亲…",L"Bake outside parent…",L"外部親焼き込み…"),
+        CanBakeOutsideParent(app)?MFS_ENABLED:MFS_DISABLED,2);
     // Mesh baking still owns optional ABC export; don't recreate the old peer.
     DeleteMenu(baking,kExportMenuCommand,MF_BYCOMMAND);
     // Mesh baking and optional ABC export share this dialog.
@@ -1385,6 +1396,10 @@ void ClearMeshBakeDialog(MMDApp* app){
 bool HandleCommand(MMDApp* app,unsigned command){
     if(command==kBakeMenuCommand){ShowDialog(app);return true;}
     if(command==kBakePhysicsMenuCommand){ShowBakeDialog(app,BakeKind::Physics);return true;}
+    if(command==kBakeOutsideParentMenuCommand){
+        if(CanBakeOutsideParent(app))ShowBakeDialog(app,BakeKind::Keyframes,MotionMode::OutsideParentBake);
+        return true;
+    }
     if(command==kExportMenuCommand){alembic_export::ShowDialog(app);return true;}
     // The mesh bake dialog belongs to alembic_export; it is refused here with
     // the same gate the menu entry uses, so a stale menu or a shortcut can never

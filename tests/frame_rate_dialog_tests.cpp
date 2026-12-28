@@ -137,6 +137,58 @@ bool Available(MMDApp*) {
     return g_available;
 }
 
+class LocalPlan {
+public:
+    LocalScaleOptions options;
+    bool applied = false;
+};
+
+bool PrepareLocal(MMDApp&, const LocalScaleOptions& options,
+                  LocalPlanPtr& plan, LocalScaleReport& report,
+                  std::wstring& error) {
+    auto created = std::make_shared<LocalPlan>();
+    created->options = options;
+    plan = created;
+    report = LocalScaleReport{};
+    report.percent = options.percent;
+    report.sourceStart = 0;
+    report.sourceEnd = 20;
+    report.resultStart = 0;
+    report.resultEnd = static_cast<std::int32_t>(std::llround(20.0 * options.percent / 100.0));
+    report.selectedKeys = 3;
+    report.unselectedKeys = 2;
+    report.movedKeys = 2;
+    report.overwrittenUnselectedKeys = 1;
+    report.crossedUnselectedKeys = 1;
+    report.beforeMarkers = {
+        {0, TimelineMarkerKind::Unselected},
+        {10, TimelineMarkerKind::Moved},
+        {15, TimelineMarkerKind::Unselected},
+        {20, TimelineMarkerKind::Moved},
+    };
+    report.afterMarkers = {
+        {0, TimelineMarkerKind::Unselected},
+        {15, TimelineMarkerKind::OverwriteConflict},
+        {25, TimelineMarkerKind::CrossedUnselected},
+    };
+    report.conflicts = {
+        {L"Bone 0", 10, 15, 15.0, 15, LocalConflict::Kind::OverwriteUnselected},
+        {L"Bone 0", 20, 25, 25.0, 15, LocalConflict::Kind::CrossedUnselected},
+    };
+    error.clear();
+    return true;
+}
+
+bool ApplyLocal(MMDApp&, const LocalPlanPtr& plan, std::wstring& error) {
+    if (plan == nullptr) {
+        error = L"stub received no local plan";
+        return false;
+    }
+    plan->applied = true;
+    error.clear();
+    return true;
+}
+
 }  // namespace frame_rate_correction
 }  // namespace mikumikustudio
 #endif
@@ -512,16 +564,16 @@ struct Language {
 
 const Language kLanguages[3] = {
     {0, L"元のFPS", L"現在のFPS", L"連続フレームを直接切り替える", L"プレビュー", L"適用", L"レポートをコピー",
-     L"閉じる", L"フレームレート", L"フレーム 0",
+     L"閉じる", L"キーフレーム拡縮", L"フレーム 0",
      L"「名前を付けて保存」を自動で開きます", L"圧縮すると動きが失われる場合があります",
-     L"プロジェクト全体のフレームレートを拡縮"},
+     L"キーフレーム拡縮"},
     {1, L"Original FPS", L"Current FPS", L"Switch adjacent frames directly", L"Preview", L"Apply", L"Copy report",
-     L"Close", L"Project-wide frame rate scaling", L"Scales around frame 0",
+     L"Close", L"Keyframe scaling", L"Scales around frame 0",
      L"Save As opens for the project after applying", L"Compression may lose motion detail",
-     L"Project-wide frame rate scaling"},
+     L"Keyframe scaling"},
     {2, L"原帧率", L"现帧率", L"连续帧直接切换", L"预览", L"应用", L"复制报告", L"关闭",
-     L"全工程帧率缩放", L"以第 0 帧为中心缩放", L"应用后自动另存为",
-     L"压缩可能造成动作损失", L"全工程帧率缩放"},
+     L"关键帧缩放", L"以第 0 帧为中心缩放", L"应用后自动另存为",
+     L"压缩可能造成动作损失", L"关键帧缩放"},
 };
 
 HWND EditBesideLabel(HWND dialog, const wchar_t* labelText) {
@@ -553,7 +605,9 @@ HWND MultilineEdit(HWND dialog) {
 HWND StatusEdit(HWND dialog, HWND original, HWND current) {
     for (HWND edit : ChildrenOfClass(dialog, L"EDIT")) {
         if (edit == original || edit == current) continue;
-        if ((GetWindowLongPtrW(edit, GWL_STYLE) & ES_MULTILINE) != 0) continue;
+        const LONG_PTR style = GetWindowLongPtrW(edit, GWL_STYLE);
+        if ((style & ES_MULTILINE) != 0) continue;
+        if ((style & ES_READONLY) == 0) continue;
         return edit;
     }
     return nullptr;
@@ -595,28 +649,18 @@ void CheckLayout(HWND dialog, const Language& language,
             Note(line);
         }
     }
-    // The title already states the scope; only the concise bottom hint remains.
+    // Both redundant top and bottom hint lines have been removed.
     HWND top = FindContaining(dialog, language.topNeedle);
     Check(top == nullptr, "the redundant scope line has been removed");
     HWND hint = FindContaining(dialog, language.hintLossNeedle);
-    Check(hint != nullptr, "the hint explains potential motion loss from compression");
-    CheckStaticFits(hint, "the hint line is not clipped in this language");
-    Check(hint != nullptr &&
-              Text(hint).find(language.hintApplyNeedle) != std::wstring::npos,
-          "the hint line says Save As opens after applying");
-    // The hints stay short on purpose: the conversion formula is not printed
-    // anywhere in the window.
-    Check(hint != nullptr &&
-              Text(hint).find(L"new frame = original frame") == std::wstring::npos &&
-              Text(hint).find(L"新しいフレーム = 元のフレーム") == std::wstring::npos &&
-              Text(hint).find(L"新帧 = 原帧") == std::wstring::npos,
-          "the hint line does not spell out the conversion formula");
-    // Every control keeps the padding margin inside the client area.
+    Check(hint == nullptr, "the bottom hint line has been hidden");
+    // Every visible control keeps the padding margin inside the client area.
     for (HWND child : Children(dialog)) {
+        if (!IsWindowVisible(child)) continue;
         const RECT rect = InClient(dialog, child);
         Check(rect.left >= 4 && rect.top >= 4 && rect.right <= client.right - 4 &&
                   rect.bottom <= client.bottom - 4,
-              "a control sits inside the client area with the padding margin");
+              "a visible control sits inside the client area with the padding margin");
     }
     // The two rate fields are the only editable controls, and they must look
     // like boxes: a client edge, 4 px of text margin on both sides, and enough

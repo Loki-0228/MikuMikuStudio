@@ -2596,4 +2596,576 @@ bool Commit(MMDApp& app, const PlanPtr& plan, std::wstring& error,
     }
 }
 
+namespace {
+
+int LocalMarkerPriority(fc::TimelineMarkerKind kind) {
+    switch (kind) {
+        case fc::TimelineMarkerKind::OverwriteConflict: return 3;
+        case fc::TimelineMarkerKind::CrossedUnselected: return 2;
+        case fc::TimelineMarkerKind::Moved: return 1;
+        case fc::TimelineMarkerKind::Unselected:
+        default: return 0;
+    }
+}
+
+void RecordLocalMarker(std::map<std::int32_t, fc::TimelineMarkerKind>& markers,
+                       std::int32_t frame, fc::TimelineMarkerKind kind) {
+    const auto it = markers.find(frame);
+    if (it == markers.end() || LocalMarkerPriority(kind) > LocalMarkerPriority(it->second))
+        markers[frame] = kind;
+}
+
+template <typename Key>
+void CollectChainSlots(const Key* pool, std::size_t capacity, std::uint32_t root,
+                       std::vector<std::uint32_t>& outSlots) {
+    outSlots.clear();
+    if (!pool || root >= capacity) return;
+    std::uint32_t cur = root;
+    for (std::size_t steps = 0; steps < capacity; ++steps) {
+        if (cur >= capacity) break;
+        const Key& key = pool[cur];
+        if (steps == 0 && key.frame == 0 && key.next == 0 && key.allocated == 0) return;
+        outSlots.push_back(cur);
+        if (key.next == 0 || key.next == cur) break;
+        cur = key.next;
+    }
+}
+
+bool IsKeySelectedLocal(const fc::LocalScaleOptions& options, std::uint32_t frame,
+                        unsigned char allocated) {
+    if (options.scope == fc::LocalScope::SelectedKeys) return allocated != 0;
+    return frame >= static_cast<std::uint32_t>(options.rangeStart) &&
+           frame <= static_cast<std::uint32_t>(options.rangeEnd);
+}
+
+bool RepairBoneInterpolation(unsigned char interp[16], bool segmentChanged) {
+    bool changed = false;
+    for (int lane = 0; lane < 4; ++lane) {
+        unsigned char& x1 = interp[lane + 0];
+        unsigned char& y1 = interp[lane + 4];
+        unsigned char& x2 = interp[lane + 8];
+        unsigned char& y2 = interp[lane + 12];
+        if (x1 > 127) { x1 = 127; changed = true; }
+        if (y1 > 127) { y1 = 127; changed = true; }
+        if (x2 > 127) { x2 = 127; changed = true; }
+        if (y2 > 127) { y2 = 127; changed = true; }
+        if (x1 > x2) {
+            const unsigned char mid = static_cast<unsigned char>((static_cast<unsigned>(x1) + x2) / 2);
+            x1 = mid;
+            x2 = mid;
+            changed = true;
+        }
+        if (segmentChanged && (x1 == 0 && y1 == 0 && x2 == 0 && y2 == 0)) {
+            x1 = 20; y1 = 20; x2 = 107; y2 = 107;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+void BlendQuaternions(const float a[4], const float b[4], float out[4]) {
+    float bx = b[0], by = b[1], bz = b[2], bw = b[3];
+    const float dot = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
+    if (dot < 0.0f) { bx = -bx; by = -by; bz = -bz; bw = -bw; }
+    out[0] = 0.5f * (a[0] + bx);
+    out[1] = 0.5f * (a[1] + by);
+    out[2] = 0.5f * (a[2] + bz);
+    out[3] = 0.5f * (a[3] + bw);
+    const float len = std::sqrt(out[0] * out[0] + out[1] * out[1] +
+                                out[2] * out[2] + out[3] * out[3]);
+    if (len > 1e-6f && std::isfinite(len)) {
+        out[0] /= len; out[1] /= len; out[2] /= len; out[3] /= len;
+    } else {
+        out[0] = a[0]; out[1] = a[1]; out[2] = a[2]; out[3] = a[3];
+    }
+}
+
+template <typename Key>
+struct LocalEntry {
+    std::uint32_t slot = 0;
+    std::uint32_t originalFrame = 0;
+    std::uint32_t newFrame = 0;
+    double exactFrame = 0.0;
+    bool selected = false;
+    bool segmentChanged = false;
+    Key key{};
+};
+
+template <typename Key>
+struct LocalChainPatch {
+    std::uint32_t root = 0;
+    std::vector<std::uint32_t> originalSlots;
+    std::vector<Key> survivors;
+    std::vector<std::uint32_t> freedSlots;
+};
+
+}  // namespace
+
+class LocalPlan {
+public:
+    unsigned char* model = nullptr;
+    int modelSlot = -1;
+    std::size_t boneCapacity = 0;
+    std::size_t morphCapacity = 0;
+    std::size_t displayCapacity = 0;
+    std::vector<LocalChainPatch<mdl::BoneKey>> boneChains;
+    std::vector<LocalChainPatch<mdl::MorphKey>> morphChains;
+    std::vector<LocalChainPatch<mdl::DisplayKey>> displayChains;
+    bool autoRepair = true;
+    bool committed = false;
+};
+
+bool PrepareLocal(MMDApp& app, const fc::LocalScaleOptions& options,
+                  LocalPlanPtr& plan, fc::LocalScaleReport& report,
+                  std::wstring& error) {
+    error.clear();
+    unsigned char* raw = app.SelectedModel();
+    if (!raw || app.CameraMode()) {
+        error = Localized(app, L"先にモデルを選択してください。",
+                          L"Select a model first.",
+                          L"请先选择一个模型。");
+        return false;
+    }
+    const mdl::ModelRecord& model = *mdl::Mdl(raw);
+    const double scale = options.percent / 100.0;
+    if (!std::isfinite(scale) || scale <= 0.0) {
+        error = Localized(app, L"割合が有効ではありません。",
+                          L"The percentage value is invalid.",
+                          L"百分比数值无效。");
+        return false;
+    }
+
+    const std::size_t boneCap = model.boneKeys ? mdl::BoneKeyCapacity(model) : 0;
+    const std::size_t morphCap = model.morphKeys ? mdl::MorphKeyCapacity(model.morphKeys) : 0;
+    const std::size_t displayCap = model.displayKeys ? mdl::KeyPoolCapacity(model.displayKeys) : 0;
+
+    // Pass 1: find [sourceStart, sourceEnd] among all selected keys.
+    bool foundSelected = false;
+    std::int32_t sourceStart = 0;
+    std::int32_t sourceEnd = 0;
+    const auto considerSelected = [&](std::uint32_t frame) {
+        const auto f = static_cast<std::int32_t>(frame);
+        if (!foundSelected) {
+            sourceStart = sourceEnd = f;
+            foundSelected = true;
+        } else {
+            sourceStart = std::min(sourceStart, f);
+            sourceEnd = std::max(sourceEnd, f);
+        }
+    };
+
+    std::vector<std::uint32_t> slots;
+    if (options.scope == fc::LocalScope::FrameRange) {
+        sourceStart = options.rangeStart;
+        sourceEnd = options.rangeEnd;
+        foundSelected = true;
+    } else {
+        if (options.includeBones && model.boneKeys) {
+            for (std::uint32_t bone = 0; bone < model.boneCount; ++bone) {
+                CollectChainSlots(model.boneKeys, boneCap, bone, slots);
+                for (std::uint32_t slot : slots) {
+                    const auto& k = model.boneKeys[slot];
+                    if (IsKeySelectedLocal(options, k.frame, k.allocated))
+                        considerSelected(k.frame);
+                }
+            }
+        }
+        if (options.includeMorphs && model.morphKeys) {
+            for (std::uint32_t morph = 0; morph < model.morphCount; ++morph) {
+                CollectChainSlots(model.morphKeys, morphCap, morph, slots);
+                for (std::uint32_t slot : slots) {
+                    const auto& k = model.morphKeys[slot];
+                    if (IsKeySelectedLocal(options, k.frame, k.allocated))
+                        considerSelected(k.frame);
+                }
+            }
+        }
+        if (options.includeDisplay && model.displayKeys) {
+            CollectChainSlots(model.displayKeys, displayCap, 0, slots);
+            for (std::uint32_t slot : slots) {
+                const auto& k = model.displayKeys[slot];
+                if (IsKeySelectedLocal(options, k.frame, k.allocated))
+                    considerSelected(k.frame);
+            }
+        }
+    }
+
+    if (!foundSelected) {
+        error = Localized(app, L"対象の選択キーフレームがありません。",
+                          L"There are no selected keyframes to scale.",
+                          L"没有可缩放的选中关键帧。");
+        return false;
+    }
+
+    std::int32_t anchorFrame = sourceStart;
+    if (options.anchor == fc::LocalAnchor::FrameZero) anchorFrame = 0;
+    else if (options.anchor == fc::LocalAnchor::RangeEnd) anchorFrame = sourceEnd;
+    else if (options.anchor == fc::LocalAnchor::CustomFrame) anchorFrame = options.customAnchorFrame;
+
+    const double spanDelta = static_cast<double>(sourceEnd - sourceStart) * (scale - 1.0);
+    auto candidate = std::make_shared<LocalPlan>();
+    candidate->model = raw;
+    candidate->modelSlot = app.SelectedModelSlot();
+    candidate->boneCapacity = boneCap;
+    candidate->morphCapacity = morphCap;
+    candidate->displayCapacity = displayCap;
+    candidate->autoRepair = options.autoRepairCurvesAndFrames;
+
+    fc::LocalScaleReport result;
+    result.percent = options.percent;
+    result.sourceStart = sourceStart;
+    result.sourceEnd = sourceEnd;
+    result.anchorFrame = anchorFrame;
+    result.resultStart = sourceStart;
+    result.resultEnd = sourceEnd;
+    bool hasResultBounds = false;
+
+    std::map<std::int32_t, fc::TimelineMarkerKind> beforeMarkers;
+    std::map<std::int32_t, fc::TimelineMarkerKind> afterMarkers;
+
+    const auto mapEntry = [&](std::uint32_t origFrame, bool selected,
+                              double& exactFrame, std::uint32_t& newFrame) -> bool {
+        if (selected) {
+            exactFrame = static_cast<double>(anchorFrame) +
+                         (static_cast<double>(origFrame) - static_cast<double>(anchorFrame)) * scale;
+        } else if (options.afterRange == fc::AfterRangeBehavior::ShiftByDelta &&
+                   static_cast<std::int32_t>(origFrame) > sourceEnd) {
+            exactFrame = static_cast<double>(origFrame) + spanDelta;
+        } else {
+            exactFrame = static_cast<double>(origFrame);
+        }
+        if (!std::isfinite(exactFrame)) return false;
+        const long long rounded = std::llround(exactFrame);
+        if (rounded < 0 || rounded > frame_limits::maximum) {
+            error = Localized(app, L"変換後のフレーム番号が有効範囲を超えます。",
+                              L"A scaled frame exceeds the valid frame range.",
+                              L"缩放后的帧号超出有效范围。");
+            return false;
+        }
+        newFrame = static_cast<std::uint32_t>(rounded);
+        return true;
+    };
+
+    const auto processChain = [&](
+        const auto* pool, std::size_t capacity, std::uint32_t root,
+        const std::wstring& channelName,
+        auto& outPatches,
+        auto&& mergeFn, auto&& repairFn) -> bool {
+        using Key = std::remove_const_t<std::remove_pointer_t<decltype(pool)>>;
+        CollectChainSlots(pool, capacity, root, slots);
+        if (slots.empty()) return true;
+
+        std::vector<LocalEntry<Key>> entries;
+        entries.reserve(slots.size());
+        bool anySelected = false;
+        bool anyChanged = false;
+        for (std::uint32_t slot : slots) {
+            LocalEntry<Key> entry;
+            entry.slot = slot;
+            entry.key = pool[slot];
+            entry.originalFrame = entry.key.frame;
+            entry.selected = IsKeySelectedLocal(options, entry.key.frame, entry.key.allocated);
+            if (!mapEntry(entry.originalFrame, entry.selected, entry.exactFrame, entry.newFrame))
+                return false;
+            // Pin untouched frame-0 root key if unselected and at 0.
+            if (slot == root && entry.originalFrame == 0 && !entry.selected) {
+                entry.exactFrame = 0.0;
+                entry.newFrame = 0;
+            }
+            if (entry.selected) {
+                ++result.selectedKeys;
+                anySelected = true;
+                if (entry.newFrame != entry.originalFrame) {
+                    ++result.movedKeys;
+                    anyChanged = true;
+                }
+                const auto fNew = static_cast<std::int32_t>(entry.newFrame);
+                if (!hasResultBounds) {
+                    result.resultStart = result.resultEnd = fNew;
+                    hasResultBounds = true;
+                } else {
+                    result.resultStart = std::min(result.resultStart, fNew);
+                    result.resultEnd = std::max(result.resultEnd, fNew);
+                }
+                if (std::fabs(entry.exactFrame - static_cast<double>(entry.newFrame)) > 1e-12) {
+                    ++result.roundedKeys;
+                    result.conflicts.push_back({channelName, static_cast<std::int32_t>(entry.originalFrame),
+                                                static_cast<std::int32_t>(entry.newFrame), entry.exactFrame, 0,
+                                                fc::LocalConflict::Kind::Rounded});
+                }
+                const auto markerKind = (entry.newFrame != entry.originalFrame)
+                                            ? fc::TimelineMarkerKind::Moved
+                                            : fc::TimelineMarkerKind::Unselected;
+                RecordLocalMarker(beforeMarkers, static_cast<std::int32_t>(entry.originalFrame),
+                                  markerKind);
+                RecordLocalMarker(afterMarkers, static_cast<std::int32_t>(entry.newFrame),
+                                  markerKind);
+            } else {
+                ++result.unselectedKeys;
+                const bool moved = (entry.newFrame != entry.originalFrame);
+                if (moved) anyChanged = true;
+                const auto markerKind = moved ? fc::TimelineMarkerKind::Moved
+                                              : fc::TimelineMarkerKind::Unselected;
+                RecordLocalMarker(beforeMarkers, static_cast<std::int32_t>(entry.originalFrame),
+                                  markerKind);
+                RecordLocalMarker(afterMarkers, static_cast<std::int32_t>(entry.newFrame),
+                                  markerKind);
+            }
+            entries.push_back(entry);
+        }
+
+        // Detect overwrite and crossing conflicts against unselected keys.
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (!entries[i].selected) continue;
+            for (std::size_t j = 0; j < entries.size(); ++j) {
+                if (entries[j].selected) continue;
+                const auto& sel = entries[i];
+                const auto& uns = entries[j];
+                if (sel.newFrame == uns.newFrame) {
+                    ++result.overwrittenUnselectedKeys;
+                    result.conflicts.push_back({channelName, static_cast<std::int32_t>(sel.originalFrame),
+                                                static_cast<std::int32_t>(sel.newFrame), sel.exactFrame,
+                                                static_cast<std::int32_t>(uns.originalFrame),
+                                                fc::LocalConflict::Kind::OverwriteUnselected});
+                    RecordLocalMarker(afterMarkers, static_cast<std::int32_t>(sel.newFrame),
+                                      fc::TimelineMarkerKind::OverwriteConflict);
+                } else if ((sel.originalFrame < uns.originalFrame && sel.newFrame > uns.newFrame) ||
+                           (sel.originalFrame > uns.originalFrame && sel.newFrame < uns.newFrame)) {
+                    ++result.crossedUnselectedKeys;
+                    result.conflicts.push_back({channelName, static_cast<std::int32_t>(sel.originalFrame),
+                                                static_cast<std::int32_t>(sel.newFrame), sel.exactFrame,
+                                                static_cast<std::int32_t>(uns.originalFrame),
+                                                fc::LocalConflict::Kind::CrossedUnselected});
+                    RecordLocalMarker(afterMarkers, static_cast<std::int32_t>(sel.newFrame),
+                                      fc::TimelineMarkerKind::CrossedUnselected);
+                }
+            }
+        }
+
+        if (!anySelected || !anyChanged) return true;
+
+        std::stable_sort(entries.begin(), entries.end(),
+                         [](const LocalEntry<Key>& a, const LocalEntry<Key>& b) {
+                             if (a.newFrame != b.newFrame) return a.newFrame < b.newFrame;
+                             return a.originalFrame < b.originalFrame;
+                         });
+
+        LocalChainPatch<Key> patch;
+        patch.root = root;
+        patch.originalSlots = slots;
+
+        std::size_t idx = 0;
+        while (idx < entries.size()) {
+            std::size_t end = idx + 1;
+            while (end < entries.size() && entries[end].newFrame == entries[idx].newFrame) ++end;
+            Key merged = entries[idx].key;
+            merged.frame = entries[idx].newFrame;
+            if (end > idx + 1) {
+                for (std::size_t k = idx + 1; k < end; ++k) {
+                    if (entries[k].selected) {
+                        ++result.mergedSelectedKeys;
+                        result.conflicts.push_back({channelName,
+                                                    static_cast<std::int32_t>(entries[k].originalFrame),
+                                                    static_cast<std::int32_t>(entries[k].newFrame),
+                                                    entries[k].exactFrame,
+                                                    static_cast<std::int32_t>(entries[idx].originalFrame),
+                                                    fc::LocalConflict::Kind::MergedSelected});
+                        RecordLocalMarker(afterMarkers, static_cast<std::int32_t>(entries[k].newFrame),
+                                          fc::TimelineMarkerKind::OverwriteConflict);
+                    }
+                    mergeFn(merged, entries[k].key);
+                    patch.freedSlots.push_back(entries[k].slot);
+                }
+            }
+            if (options.autoRepairCurvesAndFrames) {
+                const bool segChanged = (idx > 0 && entries[idx].newFrame - entries[idx - 1].newFrame !=
+                                         (entries[idx].originalFrame > entries[idx - 1].originalFrame
+                                              ? entries[idx].originalFrame - entries[idx - 1].originalFrame
+                                              : entries[idx - 1].originalFrame - entries[idx].originalFrame));
+                if (repairFn(merged, segChanged)) ++result.repairedCurves;
+            }
+            patch.survivors.push_back(merged);
+            idx = end;
+        }
+        outPatches.push_back(std::move(patch));
+        return true;
+    };
+
+    if (options.includeBones && model.boneKeys) {
+        for (std::uint32_t bone = 0; bone < model.boneCount; ++bone) {
+            std::wstring name = L"Bone ";
+            name += std::to_wstring(bone);
+            if (model.boneTable) {
+                const auto wide = Wide(model.boneTable[bone].name);
+                if (!wide.empty()) name = wide;
+            }
+            const bool ok = processChain(
+                model.boneKeys, boneCap, bone, name, candidate->boneChains,
+                [](mdl::BoneKey& dst, const mdl::BoneKey& src) {
+                    dst.allocated = static_cast<unsigned char>(dst.allocated | src.allocated);
+                    dst.physicsDisabled = src.physicsDisabled;
+                    for (int c = 0; c < 3; ++c) dst.position[c] = 0.5f * (dst.position[c] + src.position[c]);
+                    float q[4]{};
+                    BlendQuaternions(dst.rotation, src.rotation, q);
+                    std::memcpy(dst.rotation, q, sizeof(q));
+                },
+                [](mdl::BoneKey& k, bool segChanged) {
+                    return RepairBoneInterpolation(k.interpolation, segChanged);
+                });
+            if (!ok) return false;
+        }
+    }
+
+    if (options.includeMorphs && model.morphKeys) {
+        for (std::uint32_t morph = 0; morph < model.morphCount; ++morph) {
+            std::wstring name = L"Morph ";
+            name += std::to_wstring(morph);
+            if (model.morphs) {
+                const auto wide = Wide(model.morphs[morph].name);
+                if (!wide.empty()) name = wide;
+            }
+            const bool ok = processChain(
+                model.morphKeys, morphCap, morph, name, candidate->morphChains,
+                [](mdl::MorphKey& dst, const mdl::MorphKey& src) {
+                    dst.allocated = static_cast<unsigned char>(dst.allocated | src.allocated);
+                    dst.value = 0.5f * (dst.value + src.value);
+                },
+                [](mdl::MorphKey&, bool) { return false; });
+            if (!ok) return false;
+        }
+    }
+
+    if (options.includeDisplay && model.displayKeys) {
+        const bool ok = processChain(
+            model.displayKeys, displayCap, 0,
+            Localized(app, L"表示・IK・外親", L"Display/IK/OP", L"显示·IK·外亲"),
+            candidate->displayChains,
+            [](mdl::DisplayKey& dst, const mdl::DisplayKey& src) {
+                dst.allocated = static_cast<unsigned char>(dst.allocated | src.allocated);
+                dst.visible = src.visible;
+                dst.ikStates = src.ikStates;
+                dst.selectorStates = src.selectorStates;
+            },
+            [](mdl::DisplayKey&, bool) { return false; });
+        if (!ok) return false;
+    }
+
+    for (const auto& [frame, kind] : beforeMarkers) result.beforeMarkers.push_back({frame, kind});
+    for (const auto& [frame, kind] : afterMarkers) result.afterMarkers.push_back({frame, kind});
+    if (result.selectedKeys == 0) {
+        error = Localized(app, L"対象の選択キーフレームがありません。",
+                          L"There are no selected keyframes to scale.",
+                          L"没有可缩放的选中关键帧。");
+        return false;
+    }
+    report = std::move(result);
+    plan = std::move(candidate);
+    return true;
+}
+
+bool CommitLocal(MMDApp& app, const LocalPlanPtr& plan, std::wstring& error) {
+    error.clear();
+    if (!plan || plan->committed || !plan->model || app.SelectedModel() != plan->model) {
+        error = Localized(app, L"モデルが変更されました。再度プレビューしてください。",
+                          L"The model changed; preview again.",
+                          L"模型已变化，请重新预览。");
+        return false;
+    }
+    mdl::ModelRecord& model = *mdl::Mdl(plan->model);
+
+    const auto applyGeneric = [&](auto* pool, std::size_t cap,
+                                  const auto& patches,
+                                  bool isDisplay) {
+        using Key = std::remove_pointer_t<decltype(pool)>;
+        for (const auto& patch : patches) {
+            if (!pool || patch.survivors.empty()) continue;
+            // Clear all slots previously owned by this chain first.
+            for (std::uint32_t slot : patch.originalSlots) {
+                if (slot < cap) {
+                    if constexpr (std::is_same_v<Key, mdl::DisplayKey>) {
+                        if (isDisplay) {
+                            pool[slot].frame = 0;
+                            pool[slot].previous = 0;
+                            pool[slot].next = 0;
+                            pool[slot].allocated = 0;
+                        }
+                    } else {
+                        pool[slot] = Key{};
+                    }
+                }
+            }
+            // Write surviving keys in ascending frame order reusing original slots (root first).
+            std::uint32_t prevSlot = 0;
+            for (std::size_t i = 0; i < patch.survivors.size() && i < patch.originalSlots.size(); ++i) {
+                const std::uint32_t slot = patch.originalSlots[i];
+                Key k = patch.survivors[i];
+                k.previous = (i == 0) ? 0 : prevSlot;
+                k.next = (i + 1 < patch.survivors.size() && i + 1 < patch.originalSlots.size())
+                             ? patch.originalSlots[i + 1]
+                             : 0;
+                pool[slot] = k;
+                prevSlot = slot;
+            }
+        }
+    };
+
+    applyGeneric(model.boneKeys, plan->boneCapacity, plan->boneChains, false);
+    applyGeneric(model.morphKeys, plan->morphCapacity, plan->morphChains, false);
+    // DisplayKey carries heap-owned ikStates/selectorStates payloads. Ensure
+    // every surviving pointer has a single owner and every superseded payload
+    // is freed once.
+    if (model.displayKeys) {
+        for (const auto& patch : plan->displayChains) {
+            if (patch.survivors.empty()) continue;
+            std::vector<unsigned char*> survivingIk;
+            std::vector<mdl::BoneReference*> survivingSel;
+            survivingIk.reserve(patch.survivors.size());
+            survivingSel.reserve(patch.survivors.size());
+            for (const auto& s : patch.survivors) {
+                survivingIk.push_back(s.ikStates);
+                survivingSel.push_back(s.selectorStates);
+            }
+            for (std::uint32_t slot : patch.originalSlots) {
+                if (slot >= plan->displayCapacity) continue;
+                auto& k = model.displayKeys[slot];
+                if (k.ikStates && std::find(survivingIk.begin(), survivingIk.end(), k.ikStates) == survivingIk.end())
+                    std::free(k.ikStates);
+                if (k.selectorStates && std::find(survivingSel.begin(), survivingSel.end(), k.selectorStates) == survivingSel.end())
+                    std::free(k.selectorStates);
+                k = mdl::DisplayKey{};
+            }
+            std::uint32_t prevSlot = 0;
+            for (std::size_t i = 0; i < patch.survivors.size() && i < patch.originalSlots.size(); ++i) {
+                const std::uint32_t slot = patch.originalSlots[i];
+                mdl::DisplayKey k = patch.survivors[i];
+                k.previous = (i == 0) ? 0 : prevSlot;
+                k.next = (i + 1 < patch.survivors.size() && i + 1 < patch.originalSlots.size())
+                             ? patch.originalSlots[i + 1]
+                             : 0;
+                model.displayKeys[slot] = k;
+                prevSlot = slot;
+            }
+        }
+    }
+
+    std::uint32_t maxFrame = 0;
+    if (model.boneKeys) {
+        for (std::size_t i = 0; i < plan->boneCapacity; ++i)
+            maxFrame = std::max(maxFrame, model.boneKeys[i].frame);
+    }
+    if (model.morphKeys) {
+        for (std::size_t i = 0; i < plan->morphCapacity; ++i)
+            maxFrame = std::max(maxFrame, model.morphKeys[i].frame);
+    }
+    if (model.displayKeys) {
+        for (std::size_t i = 0; i < plan->displayCapacity; ++i)
+            maxFrame = std::max(maxFrame, model.displayKeys[i].frame);
+    }
+    model.maxFrame = maxFrame;
+    model.searchCursor = 0;
+    if (app.LastRegisteredFrame() < maxFrame) app.LastRegisteredFrame() = maxFrame;
+    plan->committed = true;
+    return true;
+}
+
 }  // namespace mikumikustudio::native_frame_retime

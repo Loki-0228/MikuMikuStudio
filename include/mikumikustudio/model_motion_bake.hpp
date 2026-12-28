@@ -5,7 +5,7 @@
 
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::model_motion_bake {
-enum class Mode { Resample, Reduce, FkToIk, IkToFk, LegacyFile, FbxFile, FbxSourceCurves };
+enum class Mode { Resample, Reduce, FkToIk, IkToFk, LegacyFile, FbxFile, FbxSourceCurves, OutsideParentBake };
 constexpr bool IsFbxExport(Mode mode) {
     return mode == Mode::FbxFile || mode == Mode::FbxSourceCurves;
 }
