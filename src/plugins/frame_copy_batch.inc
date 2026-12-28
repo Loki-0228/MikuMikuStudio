@@ -1,5 +1,4 @@
 #include "frame_copy_batch.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_global_copy.hpp"
 #include "native_model_copy.hpp"
 #include "../animation/negative_copy_source.hpp"
@@ -163,4 +162,3 @@ void ForgetFrameCopyModel(const unsigned char* model) noexcept {
     }
 }
 }
-#endif

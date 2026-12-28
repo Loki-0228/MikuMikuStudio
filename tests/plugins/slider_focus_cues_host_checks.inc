@@ -1,11 +1,9 @@
 // Include after slider_paint_trace_host_checks.inc in the disposable MMS host.
 #include "../slider_paint_trace.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include <fstream>
 #include <memory>
-#if !MMD_ORIGINAL_PROFILE
 namespace slider_focus_cues_host_checks {
 namespace trace=slider_paint_trace;
 namespace prior=slider_paint_trace_host_checks;
@@ -225,4 +223,3 @@ static void Run(MMDApp* app,const std::filesystem::path& output,bool bound){
     report.flush();trace::Require(bool(report),"finish real-host focus regression report");
 }
 }
-#endif

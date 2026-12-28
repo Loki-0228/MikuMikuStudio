@@ -6,7 +6,6 @@
 #include <cmath>
 
 // Include after bone_definition_host_checks.inc for its raw static-table copy.
-#if !MMD_ORIGINAL_PROFILE
 namespace bone_kinematic_probe {
 namespace {
 constexpr int kFrames[] = {0, 5, 10, 15, 20, 25};
@@ -190,4 +189,3 @@ void Run(MMDApp* app) {
     std::puts("Private bone local preparation: loaded selectors, native-seek parity, unchanged editing and frozen lifetime passed");
 }
 }
-#endif

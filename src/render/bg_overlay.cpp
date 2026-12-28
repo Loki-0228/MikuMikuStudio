@@ -28,9 +28,7 @@
 #include "mikumikustudio/ui_message.hpp"
 #include "../media/media_diagnostic_text.hpp"
 #include <Windows.h>
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/background_identity.hpp"
-#endif
 #include <algorithm>
 #include <climits>
 #include <d3d9.h>
@@ -236,9 +234,7 @@ void AviBgOverlayRefresh(MMDApp* app) {
             D3DPOOL_DEFAULT, &tex, nullptr);
         s.AviBackgroundTexture() = tex;
         if (hr != 0) {
-#if !MMD_ORIGINAL_PROFILE
             plugins::background_identity::Mutation mediaMutation(app, false, true);
-#endif
             ReleaseAviBackgroundHandles(app);
             LegacyUiMessageBoxA(OverlayHwnd(app),                         // 0x416988
                         app->EnglishUI() != 0
@@ -259,9 +255,7 @@ void AviBgOverlayRefresh(MMDApp* app) {
             D3DPOOL_DEFAULT, &surf, nullptr);
         s.AviBackgroundSurface() = surf;
         if (hr != 0) {
-#if !MMD_ORIGINAL_PROFILE
             plugins::background_identity::Mutation mediaMutation(app, false, true);
-#endif
             ReleaseAviBackgroundHandles(app);
             LegacyUiMessageBoxA(OverlayHwnd(app),                         // 0x416A78
                         app->EnglishUI() != 0
@@ -331,9 +325,7 @@ void AviBgOverlayRefresh(MMDApp* app) {
                 : getFrame != nullptr ? AVIStreamGetFrame(getFrame, sample)
                                      : nullptr;                   // 0x416B4F
     if (bits == nullptr) {
-#if !MMD_ORIGINAL_PROFILE
         plugins::background_identity::Mutation mediaMutation(app, false, true);
-#endif
         ReleaseAviBackgroundHandles(app);
         if (!decodeError.empty()) {
             const auto message = media_diagnostic::Text(app->EnglishUI(), decodeError);

@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -16,4 +14,3 @@ MmsResult EndModelHudGesture(MMDApp&,bool& changed) noexcept;
 bool CancelModelHudGesture(MMDApp&) noexcept;
 bool HandleModelHudMessage(MMDApp&,HWND,UINT,WPARAM,LPARAM) noexcept;
 }
-#endif

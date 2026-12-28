@@ -4,7 +4,6 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/ui_translation.hpp"
-#include "mikumikustudio/build_profile.hpp"
 // ===========================================================================
 // VA 0x00419370 - SaveVmdFile  (0xE23 bytes)
 // ===========================================================================
@@ -78,52 +77,6 @@ namespace {
 const char kCameraLightName[] =  // 0x52BCB8 "カメラ・照明" (byte-exact)
     "\x83\x4a\x83\x81\x83\x89\x81\x45\x8f\xc6\x96\xbe";
 
-#if MMD_ORIGINAL_PROFILE
-struct OriginalNames {
-    std::array<char, 20> model{};
-    std::vector<std::array<char, 20>> bones, morphs;
-};
-
-bool PrepareOriginalNames(unsigned char* raw, OriginalNames& names) {
-    const auto& model = *mdl::Mdl(raw);
-    std::string bytes;
-    if (!original_file_encoding::Name(model.name, 20, model.pmxTextBuffers[0], 20, bytes)) return false;
-    std::memcpy(names.model.data(), bytes.data(), bytes.size());
-    names.bones.resize(model.boneCount);
-    names.morphs.resize(model.morphCount);
-    const auto prepare = [&](auto& destination, const auto& record, std::size_t maxBytes) {
-        if (!original_file_encoding::Name(record.name, 20, record.jpText, maxBytes, bytes)) return false;
-        std::memcpy(destination.data(), bytes.data(), bytes.size());
-        return true;
-    };
-    const auto capacity = mdl::BoneKeyCapacity(model);
-    for (std::size_t i = 0; i < capacity; ++i) {
-        if (!model.boneKeys[i].allocated) continue;
-        std::size_t index = i, hops = 0;
-        while (index >= model.boneCount && index < capacity && hops++ < capacity)
-            index = model.boneKeys[index].previous;
-        if (index >= model.boneCount) index = 0;
-        if (!model.boneCount || !prepare(names.bones[index], model.boneTable[index], 15)) return false;
-    }
-    const auto morphCapacity = mdl::MorphKeyCapacity(model.morphKeys);
-    for (std::size_t i = 0; i < morphCapacity; ++i) {
-        if (!model.morphKeys[i].allocated) continue;
-        std::size_t index = i, hops = 0;
-        while (index >= model.morphCount && index < morphCapacity && hops++ < morphCapacity)
-            index = model.morphKeys[index].previous;
-        if (index >= model.morphCount) index = 0;
-        if (!model.morphCount || !prepare(names.morphs[index], model.morphs[index], 15)) return false;
-    }
-    bool display = false;
-    for (unsigned i = 0, poolCapacity = static_cast<unsigned>(mdl::KeyPoolCapacity(model.displayKeys)); i < poolCapacity; ++i) display |= model.displayKeys[i].allocated != 0;
-    if (display) for (unsigned i = 0; i < model.ikChainCount; ++i) {
-        const auto index = model.ikChains[i].boneIndex;
-        if (index >= 0 && static_cast<unsigned>(index) < model.boneCount &&
-            !prepare(names.bones[index], model.boneTable[index], 20)) return false;
-    }
-    return true;
-}
-#endif
 
 const wchar_t* const kUnwritableDestination[] = {
     L"選択した場所に VMD を保存できません。フォルダーと書き込み権限を確認してください。",
@@ -199,22 +152,12 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
         ReportDestination(owner, kChangedDestination[language], destination.path);
         return false;
     }
-#if MMD_ORIGINAL_PROFILE
-    OriginalNames names;
-    if (!cameraMode && !PrepareOriginalNames(model, names)) {
-        original_file_encoding::Refuse(app->Hwnd(), s.EnglishUI(), L"VMD");
-        return false;
-    }
-#else
     bone_scale_io::PrefixFingerprint prefix;
-#endif
     std::uint64_t standardBytes=0;
     bool writeFailed = false;
     const auto Wr = [&](int descriptor, const void* bytes, unsigned int count) {
         if (_write(descriptor, bytes, count) != static_cast<int>(count)) writeFailed = true;
-#if !MMD_ORIGINAL_PROFILE
         else prefix.Append(bytes, count);
-#endif
     };
 
     // ---- pass 1: counts + minimum frame ---------------------------------
@@ -280,7 +223,6 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
     }
     // MMS: the selected `.x` keys ride behind the standard sections and share
     // the motion's minimum frame (accessory_motion_io.hpp).
-#if !MMD_ORIGINAL_PROFILE
     extended_names::MotionNames fullNames;
     const bool extendedNames = !cameraMode && model &&
         extended_names::PrepareMotionNames(*mdl::Mdl(model), morphCnt != 0, fullNames);
@@ -288,7 +230,6 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
     std::vector<accessory_motion_io::Track> accessoryTracks;
     if (cameraMode)
         accessoryTracks = accessory_motion_io::CaptureSelected(app, minFrame);
-#endif
 
     // ---- open ------------------------------------------------------------
     int fd = -1;
@@ -364,11 +305,7 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
     sprintf_s(buf, 0x100, "%s", "Vocaloid Motion Data 0002");
     Wr(fd, buf, 30);                                             // 0x41981E
     if (!cameraMode) {
-#if MMD_ORIGINAL_PROFILE
-        Wr(fd, names.model.data(), 20);
-#else
         Wr(fd, mdl::Mdl(model)->name, 20);                       // 0x419875
-#endif
     } else {
         strcpy_s(buf, 0x100, kCameraLightName);
         Wr(fd, buf, 20);                                         // 0x41984F
@@ -420,12 +357,8 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
                 boneIdx = keys[boneIdx].previous;
             if (boneIdx >= static_cast<unsigned int>(boneCount))
                 boneIdx = 0;
-#if MMD_ORIGINAL_PROFILE
-            Wr(fd, names.bones[boneIdx].data(), 15);
-#else
             if (extendedNames) fullNames.boneOwners.push_back(boneIdx);
             Wr(fd, bones[boneIdx].name, 15);                    // 0x419904
-#endif
             outDword = rec.frame - minFrame;
             Wr(fd, &outDword, 4);
             Wr(fd, rec.position, sizeof rec.position);
@@ -476,12 +409,8 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
                 morphIdx = mkeys[morphIdx].previous;
             if (morphIdx >= static_cast<unsigned int>(morphCount))
                 morphIdx = 0;
-#if MMD_ORIGINAL_PROFILE
-            Wr(fd, names.morphs[morphIdx].data(), 15);
-#else
             if (extendedNames) fullNames.morphOwners.push_back(morphIdx);
             Wr(fd, morphs[morphIdx].name, 15);                  // 0x419C18
-#endif
             outDword = rec.frame - minFrame;
             Wr(fd, &outDword, 4);
             Wr(fd, &rec.value, sizeof rec.value);
@@ -561,9 +490,7 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
             for (int j = 0; j < ikChainCount; ++j) {             // 0x41A0F0..
                 // was: inner `i`, shadowing the outer record-index i
                 const int boneIdx = ikChains[j].boneIndex;
-#if !MMD_ORIGINAL_PROFILE
                 if(extendedNames) fullNames.ikOwners.push_back(boneIdx>=0&&boneIdx<boneCount?std::uint32_t(boneIdx):UINT32_MAX);
-#endif
                 // Deliberate hardening: the original code writes the chain's bone
                 // name directly from bones[boneIdx] without a range check (the
                 // IK chain walk at 0x41A0F0), so a model whose chain contains
@@ -572,11 +499,7 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
                 // the record layout remains byte-identical.
                 // Defect B3-21.
                 if (boneIdx >= 0 && boneIdx < boneCount) {
-#if MMD_ORIGINAL_PROFILE
-                    Wr(fd, names.bones[boneIdx].data(), 20);
-#else
                     Wr(fd, bones[boneIdx].name, 20);
-#endif
                 } else {
                     char none[20] = {};
                     Wr(fd, none, 20);
@@ -597,7 +520,6 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
     }
 
     standardBytes=static_cast<std::uint64_t>(_telli64(fd));
-#if !MMD_ORIGINAL_PROFILE
     // MMS: camera mode appends the selected `.x` keyframes after the standard
     // end, where readers of the standard sections stop.
     if (!writeFailed && extendedNames) {
@@ -645,7 +567,6 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
         extension.prefixCrc32 = prefix.crc32();
         writeFailed = bone_scale_io::SaveVmdExtension(fd, extension) == bone_scale_io::ExtensionSave::Failed;
     }
-#endif
     if (_commit(fd) != 0) writeFailed = true;
     if (_close(fd) != 0) writeFailed = true;
     fd = -1;
@@ -684,7 +605,6 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
         return false;
     }
     temporary.clear();
-#if !MMD_ORIGINAL_PROFILE
     if (extendedNames) {
         try {
             auto compatibility = save_compatibility::InspectMotion(*mdl::Mdl(model));
@@ -699,7 +619,6 @@ static bool SaveVmdFileImpl(const wchar_t* path, const recording_output_path::Se
             runtime_log::Write("VMD saved; compatibility follow-up failed");
         }
     }
-#endif
     if (!retained.empty()) ReportDestination(owner, kPreviousRetained[language], retained, MB_ICONWARNING);
     return true;
 }

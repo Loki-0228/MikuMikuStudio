@@ -1,6 +1,5 @@
 // Exercise the ordinary frame-line implementation in both build profiles.
 // Camera interpolation has six real channels, including distance and FOV.
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
@@ -76,6 +75,6 @@ void Merge(bool successor) {
 }
 int main() {
     Merge(false); Merge(true);
-    std::printf("PASS ordinary camera frame-line payload: %u checks original=%u windows=0 devices=0\n",
-                checks, unsigned(MMD_ORIGINAL_PROFILE));
+    std::printf("PASS ordinary camera frame-line payload: %u checks windows=0 devices=0\n",
+                checks);
 }

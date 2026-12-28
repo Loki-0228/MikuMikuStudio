@@ -84,7 +84,7 @@ void SelectionReeval(MMDApp* app);  // VA 0x00430510 (ui_selection_reeval.cpp)
 
 std::optional<ui::BottomPanelControlSurface> ui::BottomPanelControlSurface::Find(MMDApp& app, HWND child) {
     const HWND main = app.MainWindow();
-    if (build_profile::original || !main || !child || app.FullscreenMode() || GetParent(child) != main ||
+    if (!main || !child || app.FullscreenMode() || GetParent(child) != main ||
         !(GetWindowLongPtrW(child, GWL_STYLE) & WS_CHILD)) return std::nullopt;
 
     const WindowDpiScope dpi(main);
@@ -130,7 +130,7 @@ LRESULT HandleCtlColor(HWND control, HDC dc) {
     // Disabled edits always use the native gray foreground. Give their client
     // area a neutral background instead of the dark panel gradient; retain the
     // native border and disabled input behavior, including combo-box fields.
-    if (!build_profile::original && app->PlaybackActive() && !IsWindowEnabled(ctrl)) {
+    if (app->PlaybackActive() && !IsWindowEnabled(ctrl)) {
         wchar_t className[32]{};
         GetClassNameW(ctrl, className, 32);
         if (_wcsicmp(className, L"Edit") == 0 || _wcsicmp(className, L"ComboBox") == 0) {
@@ -262,20 +262,14 @@ LRESULT HandleCtlColor(HWND control, HDC dc) {
 void HandleLButtonUp(MMDApp* app) {
     const bool wasRateDrag = app->PendingTimelineSelectionRow() != TimelineSelectionRow::None;
     negative_frames::EndDrag(app);
-#if !MMD_ORIGINAL_PROFILE
     const auto sidebarSerial = app->sidebarSizingSerial;
     const auto bottomSerial = app->bottomPanelSizingSerial;
-#endif
     // Uncommitted capture loss/cancel restores live sidebar geometry. A normal
     // release retires its session in CommitSidebarResize before reaching here.
     CancelSidebarResize(app);
-#if !MMD_ORIGINAL_PROFILE
     if (app->sidebarSizingSerial != sidebarSerial || app->bottomPanelSizingSerial != bottomSerial) return;
-#endif
     HandleViewportToolRelease(app);
-#if !MMD_ORIGINAL_PROFILE
     if (app->sidebarSizingSerial != sidebarSerial || app->bottomPanelSizingSerial != bottomSerial) return;
-#endif
     const bool dragActive = app->SelectionBoxDragging() != 0;
     app->SidebarResizeDragging() = 0;
     app->timelineNameResizeDragging = false;
@@ -310,9 +304,7 @@ void HandleLButtonUp(MMDApp* app) {
         SelectionReeval(app);
     }
 
-#if !MMD_ORIGINAL_PROFILE
     if (app->sidebarSizingSerial != sidebarSerial || app->bottomPanelSizingSerial != bottomSerial) return;
-#endif
     app->PendingTimelineSelectionRow() = TimelineSelectionRow::None;
     if (wasRateDrag && app->CurveDC()) SelectionReeval(app);
 }

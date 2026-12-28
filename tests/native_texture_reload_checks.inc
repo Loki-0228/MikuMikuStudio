@@ -19,7 +19,7 @@ namespace mikumikustudio {
 void CmdViewMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
 }
 
-#if !MMD_ORIGINAL_PROFILE && defined(MIKUMIKUSTUDIO_D3DX_STATIC_IMPORTS) && defined(_WIN64)
+#if defined(MIKUMIKUSTUDIO_D3DX_STATIC_IMPORTS) && defined(_WIN64)
 extern "C" {
 extern mikumikustudio::d3dx::FnCreateTexInMemEx __imp_D3DXCreateTextureFromFileInMemoryEx;
 extern mikumikustudio::d3dx::FnCreateTexFromFileExA __imp_D3DXCreateTextureFromFileExA;
@@ -27,7 +27,6 @@ extern mikumikustudio::d3dx::FnCreateTexFromFileExW __imp_D3DXCreateTextureFromF
 }
 #endif
 
-#if !MMD_ORIGINAL_PROFILE
 namespace texture_reload_checks {
 using namespace plugins;
 namespace tr = texture_reload;
@@ -1115,4 +1114,3 @@ void NativeTextureReloadChecks() {
     std::puts("RUN native 261/278/import/delete chain"); texture_reload_checks::ToonReloadImportDeleteChain();
     std::puts("RUN native texture reload ordinary startup"); texture_reload_checks::OrdinaryTextureReload();
 }
-#endif

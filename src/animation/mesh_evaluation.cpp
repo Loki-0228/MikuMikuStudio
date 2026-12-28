@@ -1,5 +1,4 @@
 #include "mikumikustudio/mesh_evaluation.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/affine_skinning_context.hpp"
 #include "mikumikustudio/bone_evaluation.hpp"
 #include "mikumikustudio/mesh_definition_snapshot.hpp"
@@ -187,4 +186,3 @@ bool MeshEvaluationFrame::VertexAt(std::uint32_t index, MeshEvaluationVertex& ou
     return true;
 }
 }
-#endif

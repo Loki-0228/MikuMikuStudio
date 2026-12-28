@@ -221,13 +221,11 @@ void QuaternionTests(){
     bone_curve::Evaluate(model.data(),10);
     Check(std::abs(std::abs(model.bones[0].rotQuat[1])-1)<1e-6 && std::abs(model.bones[0].rotQuat[3])<1e-6,"slerp takes short route through 180 degrees");
     Check(std::abs(model.bones[0].trans[0]-5)<1e-6,"slerp does not change translation");
-#if !MMD_ORIGINAL_PROFILE
     const auto snapshot = bone_curve::SamplingState::Capture(model.data());
     float position[3]{}, rotation[4]{};
     bone_scale::Matrix scale;
     Check(snapshot->Sample(0,10,position,rotation,scale) && std::abs(std::abs(rotation[1])-1)<1e-6 &&
         std::abs(rotation[3])<1e-6,"ABI sampling snapshot retains the interpolation mode");
-#endif
     bone_curve::Tracks read;Check(bone_curve::Read(model.data(),0,read)&&Encoded(read)==authored,"slerp keeps original Euler tracks");
     bone_curve::Undo(model.data(),0);Check(!bone_curve::QuaternionInterpolation(model.data(),0),"undo restores Euler mode");
     bone_curve::Redo(model.data(),0);Check(bone_curve::QuaternionInterpolation(model.data(),0),"redo restores slerp mode");
@@ -248,7 +246,6 @@ void QuaternionTests(){
     }
     app->ModelSlot(0)=nullptr;bone_curve::Forget(model.data());
 }
-#if !MMD_ORIGINAL_PROFILE
 struct PrivateBoneTarget {
     std::vector<mdl::BoneKey> keys;
     std::vector<bone_scale::Matrix> scales;
@@ -384,15 +381,10 @@ void PrivateTargetTests(const bone_curve::Tracks& initial){
         Check(bone_curve::Has(model.data(),0),"native reconciliation resumes after temporary memory refusal");
     }
 }
-#endif
-#if !MMD_ORIGINAL_PROFILE
 #include "bone_curve_main_preview_checks.inc"
-#endif
 int main(int argc,char** argv){
-#if !MMD_ORIGINAL_PROFILE
     if(argc==2 && !std::strcmp(argv[1],"--main-preview-reopen"))return main_preview::Launch();
     if(argc==3 && !std::strcmp(argv[1],"--main-preview-child"))return main_preview::Run(argv[2]);
-#endif
     QuaternionTests();
     Model model;bone_curve::Tracks tracks;
     for(int c=0;c<9;++c){ac::Key a,b;a.frame=0;b.frame=20;a.tangent=b.tangent=ac::Tangent::Free;
@@ -403,9 +395,7 @@ int main(int argc,char** argv){
     RateAndValueCoexist(tracks);
     DiagonalRateRoundTrip(tracks);
     NativeSyncTests(tracks);
-#if !MMD_ORIGINAL_PROFILE
     PrivateTargetTests(tracks);
-#endif
     const auto other=model.record->boneKeys[1];std::string error;
     Check(bone_curve::Write(model.data(),0,tracks,error),error.c_str());
     Check(std::memcmp(&other,&model.record->boneKeys[1],sizeof other)==0,"other bone untouched");
@@ -467,7 +457,6 @@ int main(int argc,char** argv){
     Check(firstInterval==sameInterval,"same interval keeps interpolation preview");
     Check(firstInterval!=secondInterval,"seeking across inserted key switches main preview interval");
     Check(preview(5)==firstInterval,"seeking back restores the interval preview");
-#if !MMD_ORIGINAL_PROFILE
     // Keep the position X and rotation Y curves above. Give scale Z a third,
     // distinct bend. All remaining axes are flat and overlap at the midline.
     auto multi=tracks;
@@ -511,7 +500,6 @@ int main(int argc,char** argv){
     Check(panelMask(3)==rotation,"switching back to rotation clears the other groups");
     Check(panelMask(bone_scale::kInterpScaleChannel)==scale,"switching back to scale restores its preview");
     Check(panelMask(0)==editablePosition,"switching back to position restores its editable preview");
-#endif
     app->CurveDC()=nullptr;SelectObject(previewDc,oldBitmap);DeleteObject(bitmap);DeleteDC(previewDc);
     app->CurrentFrame()=0;Check(bone_curve::Write(model.data(),0,tracks,error),"restore display-edit fixture");
     curve_host::OpenInterpolation(app.get(),false);

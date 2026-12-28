@@ -1,5 +1,3 @@
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/background_picture_activation.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/background_picture_policy.hpp"
@@ -308,4 +306,3 @@ bool PreparedPictureActivation::Publish() noexcept {
     return true;
 }
 }
-#endif

@@ -7,9 +7,7 @@
 #include "mikumikustudio/dynamics_world.hpp"
 #include "mikumikustudio/playback_timing.hpp"
 #include <btBulletDynamicsCommon.h>
-#if !MMD_ORIGINAL_PROFILE
 #include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
-#endif
 #include <cstdio>
 #include <array>
 #include <type_traits>
@@ -158,7 +156,6 @@ float ConstraintRun(float cfm,bool tuned) {
     world.removeConstraint(&joint); world.removeRigidBody(&body); world.removeRigidBody(&fixed);
     return y;
 }
-#if !MMD_ORIGINAL_PROFILE
 float SoftDecay(int rate,bool simple) {
     btSoftBodyRigidBodyCollisionConfiguration config;
     btCollisionDispatcher dispatcher(&config); btDbvtBroadphase broadphase; TunedConstraintSolver solver;
@@ -177,7 +174,6 @@ float SoftDecay(int rate,bool simple) {
     const float speed=soft.m_nodes[0].m_v.x();
     world.removeSoftBody(&soft); return speed;
 }
-#endif
 
 physics_dialog_layout::ScrollState scroll;
 INT_PTR CALLBACK DialogProc(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
@@ -214,7 +210,6 @@ void SliderReadouts(HWND window,ui::Editor& editor) {
         notify(TB_THUMBPOSITION);
         notify(TB_ENDTRACK);
         Check(!number.counts.TextWrites()&&!thumb.counts.positions,"release does not echo an unchanged physics sample");
-#if !MMD_ORIGINAL_PROFILE
         RECT bounds{};
         Check(GetWindowRect(window,&bounds)!=0,"locate the physics dialog in screen coordinates");
         const auto wheel=[&](HWND recipient, bool outside=false) {
@@ -352,7 +347,6 @@ void SliderReadouts(HWND window,ui::Editor& editor) {
         wheel(slider);
         Check(!scroll.posPx,"the slider stops forwarding when the dialog scrollbar disappears");
         scroll.maxPosPx=0;
-#endif
         if (id==ui::Rate || id==ui::Iterations) {
             for (int step=1;step<=12;++step) {
                 SendMessageW(slider,WM_KEYDOWN,VK_RIGHT,1);
@@ -378,10 +372,8 @@ void Controls() {
     data.insert(data.end(),std::begin(font),std::end(font));
     ui::Editor editor;
     HWND host{};
-#if !MMD_ORIGINAL_PROFILE
     host=CreateWindowW(L"STATIC",L"",WS_POPUP,0,0,100,100,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     Check(host!=nullptr,"create a hidden owner for sibling settings windows");
-#endif
     HWND window=CreateDialogIndirectParamW(GetModuleHandleW(nullptr),reinterpret_cast<DLGTEMPLATE*>(data.data()),host,DialogProc,reinterpret_cast<LPARAM>(&editor));
     Check(window!=nullptr,"create isolated native settings dialog");
     for(int id:{ui::Rate,ui::Erp,ui::Cfm,ui::Iterations}) {
@@ -424,10 +416,8 @@ int main() {
         const float y=ConstraintRun(cfm,true);
         Check(y<=last+.001f,"increasing CFM softens the joint without reversing stiffness"); last=y;
     }
-#if !MMD_ORIGINAL_PROFILE
     const float reference=SoftDecay(60,true);
     for(int rate:{120,240,480})Check(std::abs(SoftDecay(rate,true)-reference)<.0001f,"soft-body velocity decay matches the 60 Hz reference");
     Check(SoftDecay(240,false)<reference*.5f,"uncompensated control shows the old frame-rate-dependent damping");
-#endif
     std::printf("physics_tuning_tests: %d checks passed\n",checks);
 }

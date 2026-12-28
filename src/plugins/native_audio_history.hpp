@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio {class MMDApp;}
 namespace mikumikustudio::plugins {
@@ -26,4 +24,3 @@ bool RefreshBoundAudioUi(MMDApp&) noexcept;
 MmsResult ApplyAudioStartFrame(MMDApp&, std::int32_t targetFrame, bool& changed) noexcept;
 bool TryCommitAudioStartFrame(MMDApp*, std::int32_t targetFrame) noexcept;
 }
-#endif

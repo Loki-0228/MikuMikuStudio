@@ -268,7 +268,6 @@ void SettingsLocationChecks(const fs::path& executable,const std::wstring& mode)
         SetEnvironmentVariableW(L"MMS_ANTIALIAS_CONFIG",nullptr);
         auto probe=std::make_unique<MMDApp>();::new(static_cast<void*>(&probe->state)) MMDAppState{};
         wcscpy_s(probe->state.exeDir, folder.c_str());
-        constexpr bool fullProfile = !build_profile::original;
         Check(!probe->AdaptiveShadowResolution(),
             "application shadow defaults match the build profile before UI setup");
         antialias::ReloadUserSettings(probe.get());
@@ -290,11 +289,11 @@ void SettingsLocationChecks(const fs::path& executable,const std::wstring& mode)
             Check(viewport_corner_settings::Current()==viewport_tool_layout::Corner::TopLeft,
                 "viewport corner imports local INI once");
             LoadShadowResolutionPreference(probe.get());
-            Check(probe->AdaptiveShadowResolution() == fullProfile,
+            Check(probe->AdaptiveShadowResolution(),
                 "legacy numeric precision leaves adaptive precision at its migrated value");
             { std::ofstream out(folder/L"data"/L"adaptive_shadow.ini"); out << "0\n"; }
             LoadShadowResolutionPreference(probe.get());
-            Check(probe->AdaptiveShadowResolution() == fullProfile,
+            Check(probe->AdaptiveShadowResolution(),
                 "central shadow settings take precedence over later legacy changes");
             { std::ofstream out(folder/L"data"/L"antialias.ini"); out << "[Antialias]\nAlgorithm=0\nEnabled=1\nOutlineMode=0\n"; }
             antialias::ReloadUserSettings(probe.get());

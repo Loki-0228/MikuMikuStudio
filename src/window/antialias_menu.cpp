@@ -2,7 +2,6 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include <algorithm>
 
 namespace mikumikustudio::antialias {
@@ -81,7 +80,7 @@ void Detach() {
 }
 }
 void RefreshMenu(MMDApp* app) {
-    if(build_profile::original || !app || !app->MainWindow())return;
+    if(!app || !app->MainWindow())return;
     const HMENU menu=app->FullscreenMode()?app->state.savedMenu:GetMenu(app->MainWindow());
     HMENU found=nullptr;int index=-1;
     if(Locate(menu,found,index)) {
@@ -109,7 +108,6 @@ LRESULT CALLBACK MenuFilter(int code,WPARAM wp,LPARAM lp) {
     return CallNextHookEx(hook,code,wp,lp);
 }
 bool HandleMessage(MMDApp* app,UINT message,WPARAM wp,LPARAM lp) {
-    if(build_profile::original)return false;
     if(message==WM_ENTERMENULOOP) {
         Detach();owner=app;Initialize(app);RefreshMenu(app);
         if(Locate(GetMenu(app->MainWindow()),parent,position)) {

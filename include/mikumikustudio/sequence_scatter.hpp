@@ -39,7 +39,6 @@ struct Plan {
     bone_scale::Snapshot scales;
     std::size_t copies = 0, keys = 0, conflicts = 0, compressed = 0;
 };
-#if !MMD_ORIGINAL_PROFILE
 bool Capture(unsigned char*, Source&, std::string& error);
 bool Prepare(const Source&, const Settings&, Plan&, std::string& error);
 bool Apply(MMDApp&, const Source&, const Plan&, std::string& error);
@@ -47,10 +46,5 @@ bool Apply(MMDApp&, const Source&, const Plan&, std::string& error);
 bool Restore(unsigned char*, const void* snapshot) noexcept;
 void RefreshMenu(MMDApp*);
 bool HandleCommand(MMDApp*, unsigned command);
-#else
-inline bool Restore(unsigned char*, const void*) noexcept { return false; }
-inline void RefreshMenu(MMDApp*) {}
-inline bool HandleCommand(MMDApp*, unsigned) { return false; }
-#endif
 }
 }

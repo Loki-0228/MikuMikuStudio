@@ -628,7 +628,6 @@ std::uint64_t MeasureLegacyObjectEffects(const LegacyObjectEffects& captured) no
 }
 
 void Initialize(MMDApp* app){host=app;}
-#if !MMD_ORIGINAL_PROFILE
 void MeasureResources(const void* object, plugins::resource_budget::Collector& out) {
     mesh_bake_cache::MeasureResources(object, out);
     const auto generation = generations.find(object);
@@ -663,7 +662,6 @@ void MeasureResources(const void* object, plugins::resource_budget::Collector& o
         }
     }
 }
-#endif
 void ClearScene(){mesh_bake_cache::Clear();proxies.clear();generations.clear();restoreBakedEffects=false;bakedPlaybackBlocked=false;}
 void Shutdown(){ClearScene();host=nullptr;}
 void Forget(const void* object){mesh_bake_cache::Forget(object);proxies.erase(object);generations.erase(object);}

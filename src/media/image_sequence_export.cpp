@@ -33,10 +33,8 @@ namespace {
 struct Session {
     Options options;
     std::uint64_t submitted = 0;
-#if !MMD_ORIGINAL_PROFILE
     bool checkedAsync = false;
     std::unique_ptr<detail::ImageWriter> writer;
-#endif
 };
 struct StillSession { bool alpha; std::optional<StillFileIdentity> overwrite; bool frameReady = false; };
 std::unordered_map<MMDApp*, Session> sessions;
@@ -65,7 +63,6 @@ std::wstring Collision(MMDApp* app, const std::wstring& path) {
         L"This file already exists. Choose another folder or prefix:\n",
         L"同名のファイルがあります。出力フォルダーまたは接頭辞を変更してください：\n")) + path;
 }
-#if !MMD_ORIGINAL_PROFILE
 bool CheckWrite(MMDApp* app, const Options& options, detail::ImageWriter::Failure failure,
                 std::wstring& error) {
     if (!failure.number) return true;
@@ -74,7 +71,6 @@ bool CheckWrite(MMDApp* app, const Options& options, detail::ImageWriter::Failur
         ? Collision(app, path) : FileError(app, path.c_str(), failure.code);
     return false;
 }
-#endif
 }
 
 int FormatFromPath(const wchar_t* path) {
@@ -355,7 +351,6 @@ bool Active(MMDApp* app) { return sessions.find(app) != sessions.end(); }
 void Abort(MMDApp* app) { sessions.erase(app); EndStill(app); }
 
 bool SupportsAsyncWrite(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     const auto it = sessions.find(app);
     if (it == sessions.end()) return false;
     auto& s = it->second;
@@ -371,13 +366,11 @@ bool SupportsAsyncWrite(MMDApp* app) {
         // Allocation or thread creation failed before the first submission.
         // Destroying the local writer joins even a partially started pool.
     }
-#endif
     return false;
 }
 
 bool QueueFrame(MMDApp* app, const void* topDownBgra, std::size_t pitch, std::size_t bytes, std::wstring& error) {
     error.clear();
-#if !MMD_ORIGINAL_PROFILE
     const auto it = sessions.find(app);
     if (it == sessions.end()) return false;
     auto& s = it->second;
@@ -391,7 +384,6 @@ bool QueueFrame(MMDApp* app, const void* topDownBgra, std::size_t pitch, std::si
         return true;
     }
     error = FileError(app, FramePath(s.options, s.submitted + 1).c_str(), E_INVALIDARG);
-#endif
     return false;
 }
 
@@ -400,13 +392,11 @@ bool WriteFrame(MMDApp* app, IDirect3DSurface9* surface, std::wstring& error) {
     const auto it = sessions.find(app);
     if (it == sessions.end()) return false;
     auto& s = it->second;
-#if !MMD_ORIGINAL_PROFILE
     // A renderer fallback may switch to synchronous capture mid-sequence.
     if (s.writer) {
         if (!CheckWrite(app, s.options, s.writer->Close(true), error)) return false;
         s.writer.reset();
     }
-#endif
     const auto path = FramePath(s.options, s.submitted + 1);
     wchar_t temporary[MAX_PATH]{};
     if (!GetTempFileNameW(s.options.directory.c_str(), L"MMS", 0, temporary)) {
@@ -438,12 +428,10 @@ bool Finish(MMDApp* app, bool reachedRequestedEnd, std::wstring& error) {
     const auto it = sessions.find(app);
     if (it == sessions.end()) return false;
     auto& s = it->second;
-#if !MMD_ORIGINAL_PROFILE
     if (s.writer) {
         const auto failure = s.writer->Close(reachedRequestedEnd);
         if (reachedRequestedEnd) CheckWrite(app, s.options, failure, error);
     }
-#endif
     const bool complete = reachedRequestedEnd && error.empty() && s.submitted == FrameCount(s.options);
     if (reachedRequestedEnd && !complete && error.empty())
         error = Text(app, L"图片序列未完成：实际输出数量与指定范围不一致。已输出的图片予以保留。",

@@ -1,5 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -8,7 +7,6 @@
 #endif
 #include <Windows.h>
 #include "mikumikustudio/ui_translation.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <string>
 #include <vector>
 namespace mikumikustudio {
@@ -58,15 +56,6 @@ int MessageW(HWND, LPCWSTR, LPCWSTR, UINT);
 void DisposePrivate(unsigned char*) noexcept;
 }
 }
-#else
-#include "mikumikustudio/mmd_app.hpp"
-#include "mikumikustudio/ui_message.hpp"
-namespace mikumikustudio::model_import {
-inline bool Preparing() noexcept { return false; }
-inline int MessageA(HWND h, LPCSTR t, LPCSTR c, UINT f) { return MessageBoxA(h,t,c,f); }
-inline int MessageW(HWND h, LPCWSTR t, LPCWSTR c, UINT f) { return ShowUiMessageBox(g_Block,h,t,c,f); }
-}
-#endif
 
 namespace mikumikustudio::model_import {
 inline const wchar_t* OpenFileTitle(unsigned char language) noexcept {

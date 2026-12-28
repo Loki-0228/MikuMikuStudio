@@ -51,9 +51,7 @@
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/bone_edit_axes.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_axis.hpp"
-#endif
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/status_title_checked_gdi.hpp"
@@ -121,7 +119,6 @@ char g_scaleReadoutText[64] = {};
 // same axis reads exactly f: the same rule the edit applies, read back.
 // ===========================================================================
 bool BoneScaleReadoutAt(MMDApp* app, int boneIdx, float out[3]) {
-    if (MMD_ORIGINAL_PROFILE) return false;
     out[0] = out[1] = out[2] = 1.0f;
     if (app == nullptr || app->state.optflag[0] != 0)
         return false;                       // camera/light panel: not a bone
@@ -215,11 +212,7 @@ bool BoneScaleReadoutAt(MMDApp* app, int boneIdx, float out[3]) {
 bool SelectedBoneScaleReadout(MMDApp* app, float out[3]) {
     const auto* model = app && app->SelectedModelSlot() < kModelSlotCount ? app->SelectedModel() : nullptr;
     const auto* record = mdl::Mdl(model);
-#if !MMD_ORIGINAL_PROFILE
     return BoneScaleReadoutAt(app, record ? plugins::BoneReadoutIndex(*record) : -1, out);
-#else
-    return BoneScaleReadoutAt(app, record ? record->selectedBone : -1, out);
-#endif
 }
 
 bool SetSelectedBoneScaleAxis(MMDApp* app, int axis, float value) {
@@ -260,7 +253,6 @@ bool BoneScaleReadoutText(MMDApp* app, char* out, std::size_t cap) {
     if (out == nullptr || cap == 0)
         return false;
     out[0] = '\0';
-    if (MMD_ORIGINAL_PROFILE) return false;
     if (app == nullptr || app->state.optflag[0] != 0)
         return false;                       // hidden on the camera panel
     // The status bar replaces its content with "Playing" while playing
@@ -306,7 +298,6 @@ void BoneScaleReadoutTick(MMDApp* app) {
 // never while it has the keyboard focus, so a value being typed is not
 // overwritten under the caret.
 void SyncBoneScaleEdits(MMDApp* app) {
-    if (MMD_ORIGINAL_PROFILE) return;
     BoneScaleReadoutTick(app);
     if (app == nullptr || app->state.optflag[0] != 0)
         return;                             // camera panel: edits hidden
@@ -346,9 +337,7 @@ void SyncBoneScaleEdits(MMDApp* app) {
 // MMS addition: the X / Y / Z buttons beside the 缩放 edits reset that one
 // axis of the selected bone's scale back to 1.00, as one undoable bone edit.
 void ResetSelectedBoneScaleAxis(MMDApp* app, int axis) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryResetBoundPoseAxis(app, plugins::NativePoseAxisKind::Scale, axis)) return;
-#endif
     if (!bone_scale::Enabled(app) || axis < 0 || axis > 2)
         return;
     float values[3] = {1.0f, 1.0f, 1.0f};
@@ -603,7 +592,6 @@ static void PaintStatusText(MMDApp* app, HDC hdc, const ViewportPanelLayout& pan
     const auto paint = [&](int size, int x, int y, auto draw) {
         if (checked && !*checkedOk) return 0;
         if (savingText && y < hideBottom) return 0;
-        if (MMD_ORIGINAL_PROFILE) return draw(size, x, y);
         const bool bottom = y >= hideBottom;
         const float scale = bottom ? panels.bottomScale : panels.topScale;
         const int column = x - xBase;
@@ -810,7 +798,7 @@ bool PaintStatusTextChecked(StatusTitleGdiOwner& owner, OffscreenSurfaceHandle h
             bounds.right <= 0 || bounds.bottom <= 0 || view.width < bounds.right || view.height < bounds.bottom)
             return false;
         const auto panels = FramePanelLayout(app);
-        if (!MMD_ORIGINAL_PROFILE) xBase = panels.overlay.left;
+        xBase = panels.overlay.left;
         bool ok = true;
         PaintStatusText(app, reinterpret_cast<HDC>(view.dc), panels, xBase,
             panels.topBand.top + 25, panels.bottomBand.bottom - 32, &session, &ok);
@@ -823,9 +811,6 @@ bool PaintStatusTextChecked(StatusTitleGdiOwner& owner, OffscreenSurfaceHandle h
 // the existing title clip are reported. It must not publish a plugin slot.
 bool CaptureStatusTitleDifference(OffscreenGdiRuntimeCore<16>& runtime,
     OffscreenRuntimeHandle handle, MMDApp* app, RECT& changed) noexcept {
-#if MMD_ORIGINAL_PROFILE
-    (void)runtime; (void)handle; (void)app; (void)changed; return false;
-#else
     if (!app || app != g_Block) return false;
     const wchar_t* status = background_save::StatusText(app);
     if (status && *status) return false;
@@ -915,7 +900,6 @@ bool CaptureStatusTitleDifference(OffscreenGdiRuntimeCore<16>& runtime,
     });
     if (ok) changed=candidate;
     return ok;
-#endif
 }
 
 void HandlePaletteChanged2(HDC hdc) {
@@ -934,9 +918,9 @@ void HandlePaletteChanged2(HDC hdc) {
         xBase = app->SidebarWidth() + 9;
     }
     const auto panels = FramePanelLayout(app);
-    if (!MMD_ORIGINAL_PROFILE && IsRectEmpty(&panels.overlay)) return;
-    if (!MMD_ORIGINAL_PROFILE) xBase = panels.overlay.left;
-    const LONG right = MMD_ORIGINAL_PROFILE ? rc.right : panels.overlay.right;   // ebp
+    if (IsRectEmpty(&panels.overlay)) return;
+    xBase = panels.overlay.left;
+    const LONG right = panels.overlay.right;   // ebp
     const LONG blitX = rc.right;   // v26 (BitBlt x base)
 
     // Existing text positions remain logical single-row coordinates. The
@@ -953,7 +937,7 @@ void HandlePaletteChanged2(HDC hdc) {
     HDC compat = CreateCompatibleDC(nullptr);                    // 0x42C1EF
     SelectObject(compat,
                  reinterpret_cast<HGDIOBJ>(app->state.bmpRes119));  // this+0x2F4 (756)
-    StretchBlt(hdc, MMD_ORIGINAL_PROFILE ? blitX - 58 : panels.TopX(58),
+    StretchBlt(hdc, panels.TopX(58),
            panels.TopY(-24), ViewportPanelLayout::Pixels(49 * panels.topScale),
            ViewportPanelLayout::Pixels(24 * panels.topScale), compat, 0, 0, 49, 24,
            0xCC0020u);                                           // 0x42C226 (SRCCOPY)

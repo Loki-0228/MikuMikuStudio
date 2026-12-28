@@ -215,11 +215,11 @@ inline void PmxShape(ModelBytes<Source>& wire, ModelShape& shape) {
     wire.Skip(1); // fourth magic byte follows "PMX"
     const auto version = wire.template Read<float>();
     const auto length = wire.template Read<unsigned char>();
-    if ((version != 2.f && (MMD_ORIGINAL_PROFILE || version != 2.1f)) || length < 8)
+    if ((version != 2.f && (version != 2.1f)) || length < 8)
         throw std::runtime_error("Unsupported PMX model metadata");
     const auto format = wire.template Read<std::array<unsigned char, 8>>();
     wire.Skip(length - format.size());
-    if (format[0] > (MMD_ORIGINAL_PROFILE ? 0 : 1) || (!MMD_ORIGINAL_PROFILE && format[1] > 4))
+    if (format[0] > 1 || (format[1] > 4))
         throw std::runtime_error("Unsupported PMX encoding or UV count");
     const bool utf8 = format[0] == 1;
     for (unsigned i = 2; i < 8; ++i)

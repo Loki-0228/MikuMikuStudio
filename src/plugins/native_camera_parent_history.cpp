@@ -1,5 +1,4 @@
 #include "native_camera_parent_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_camera_follow_ui.hpp"
 #include "native_object_commands.hpp"
@@ -1012,4 +1011,3 @@ bool TrySelectBoundCameraParentBone(MMDApp* app, HWND combo) noexcept {
     return true;
 }
 }
-#endif

@@ -1,7 +1,6 @@
 #include "mikumikustudio/mesh_scene_evaluation.hpp"
 #include "mikumikustudio/bone_transform_context.hpp"
 
-#if !MMD_ORIGINAL_PROFILE
 namespace mesh_material_scene_probe {
 using namespace mikumikustudio::plugins;
 namespace {
@@ -250,4 +249,3 @@ void Run(MMDApp* app) {
     std::puts("Frozen mesh material scene: native material morph parity and independent lifetime passed");
 }
 }
-#endif

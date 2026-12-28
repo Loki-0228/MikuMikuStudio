@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/import_texture_cache.hpp"
 #include <array>
@@ -24,4 +22,3 @@ public:
 };
 bool TryEditBoundModelToon(MMDApp*, void* ownerWindow) noexcept;
 }
-#endif

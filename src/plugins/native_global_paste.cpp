@@ -1,5 +1,4 @@
 #include "native_global_paste.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_global_registration.hpp"
 #include "scene_resource_budget.hpp"
 #include "mikumikustudio/frame_limits.hpp"
@@ -140,6 +139,5 @@ MmsResult PlanGlobalKeyPasteSigned(MMDApp& app,const GlobalPasteSource& source,s
     return PlanGlobalKeyPasteImpl(app,source,out,true);
 }
 }
-#endif
 
 #include "native_global_copy.inc"

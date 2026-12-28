@@ -8,14 +8,12 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/accessory_import.hpp"
 #include "mikumikustudio/ui_message.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/import_texture_cache.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/mesh_bake_cache.hpp"
 #include "mikumikustudio/mesh_import.hpp"
 #include "../io/mesh_diagnostic_text.hpp"
 #include "../plugins/native_object_commands.hpp"
-#endif
 #include "mikumikustudio/native_mesh.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
 // ===========================================================================
@@ -644,7 +642,6 @@ bool LoadOneTexture(D3DRenderer* sub, void* accessory, const wchar_t* meshPath,
     return LoadTextureShared(wrapperBytes, destination) != 0;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 accessory_import::Result PopulateObj(mdl::AccessoryRecord& record, const wchar_t* path,
                                     IDirect3DDevice9* device, import_texture_cache::Preparation& textures) {
     using accessory_import::Result;
@@ -670,7 +667,6 @@ accessory_import::Result PopulateObj(mdl::AccessoryRecord& record, const wchar_t
     }
     return Result::Ready;
 }
-#endif
 
 // ---- "Cannot find xfile!!" (x64 sub_7FF7CB4FC560 not-found paths) -------
 // 0x7FF7CB551448: JP caption "アクセサリ読込"; 0x7FF7CB552858: JP text
@@ -708,7 +704,6 @@ void ShowCannotFindXfile(MMDApp* app) {
 // Declared before LoadAccessoryObject, defined below it (with the VA note).
 bool NormalizeAccessoryMeshFvf(void*& mesh, IDirect3DDevice9* device);
 
-#if !MMD_ORIGINAL_PROFILE
 HRESULT mesh_import::LoadAccessoryAnchor(std::uint32_t materialCount, IDirect3DDevice9* device,
                                          void** materials, void** mesh) {
     if (!materialCount || materialCount > 65536 || !device || !mesh) return E_INVALIDARG;
@@ -783,7 +778,6 @@ bool accessory_import::RestoreAnimatedMaterials(MMDApp& app, mdl::AccessoryRecor
     if (record.materialCount == count && record.mesh) return true;
     return app.Renderer() && SUCCEEDED(SetAnimatedMaterials(record, app.Renderer()->device, count));
 }
-#endif
 
 // VA 0x004C4700 - moved out of the anonymous namespace so the PMM loaders
 // (0x459221 / 0x4541D9) and the shutdown chain (0x462F9C / 0x46324D) bind to
@@ -844,9 +838,7 @@ static bool LoadObjectWithMaterialCount(MMDApp* app, void* accessory, const wcha
 
     // The original opens the resolved file before the .vac split; a failed
     // open is the third "Cannot find xfile!!" path (x64 sub_7FF7CB4FC71F).
-#if !MMD_ORIGINAL_PROFILE
     if (!mesh_import::IsSupported(resolved) && !mesh_import::IsObj(resolved))
-#endif
     {
         FILE* probe = nullptr;
         if (_wfopen_s(&probe, resolved, L"r") != 0 || probe == nullptr) {
@@ -868,13 +860,6 @@ static bool LoadObjectWithMaterialCount(MMDApp* app, void* accessory, const wcha
         fgets(line, sizeof(line), vac);
         if (char* lf = strchr(line, '\n'))
             *lf = '\0';
-#if MMD_ORIGINAL_PROFILE
-        if (!original_import::Legacy(line, sizeof line, 255)) {
-            fclose(vac);
-            original_import::Refuse(app->Hwnd(), app->EnglishUI());
-            return false;
-        }
-#endif
         if (!ResolveVacMeshPath(line, record.directory, meshPath, std::size(meshPath), paths)) {
             fclose(vac);
             return false;
@@ -900,7 +885,6 @@ static bool LoadObjectWithMaterialCount(MMDApp* app, void* accessory, const wcha
         fclose(vac);
     }
 
-#if !MMD_ORIGINAL_PROFILE
     if (mesh_import::IsSupported(resolved))
         return sub && SUCCEEDED(SetAnimatedMaterials(record, sub->device, animatedMaterialCount));
     if (mesh_import::IsObj(meshPath)) {
@@ -918,7 +902,6 @@ static bool LoadObjectWithMaterialCount(MMDApp* app, void* accessory, const wcha
             return false;
         }
     }
-#endif
 
     auto& api = d3dx::Get();
     if (!api.Load())
@@ -957,14 +940,6 @@ static bool LoadObjectWithMaterialCount(MMDApp* app, void* accessory, const wcha
             char* texture = source.textureFileName;
             if (texture == nullptr || texture[0] == '\0')
                 continue;
-#if MMD_ORIGINAL_PROFILE
-            std::string encoded;
-            if (!original_file_encoding::Name(texture, strlen(texture), nullptr, 2047, encoded)) {
-                materialBuffer.Reset();
-                original_import::Refuse(app->Hwnd(), app->EnglishUI());
-                return false;
-            }
-#endif
             auto* types = mdl::Accessory(accessory)->textureTypes;
             if (char* star = strchr(texture, '*')) {
                 *star = '\0';
@@ -1058,7 +1033,6 @@ void DeleteAccessory(mdl::AccessoryRecord* accessory,  // was Sub40A6F0
         ::operator delete(accessory);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 using MmePreparationSwitch = BOOL (WINAPI*)(BOOL);
 
@@ -1113,13 +1087,11 @@ struct AnimatedAccessorySource {
     }
 };
 }
-#endif
 
 static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
     MMDApp* app = g_Block;
     if (app == nullptr || path == nullptr)
         return;
-#if !MMD_ORIGINAL_PROFILE
     const bool importMesh = mesh_import::IsSupported(path);
     const bool importObj = mesh_import::IsObj(path);
     const auto bridge = LegacyMmeHackModule();
@@ -1127,9 +1099,6 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
     if ((importMesh || importObj) &&
         (app->PlaybackActive() || app->RecordingWindow() || app->SceneMutationInProgress())) return;
     if ((!importMesh || canPrepare) && plugins::TryImportBoundAccessory(app, path)) return;
-#else
-    (void)fromEditor;
-#endif
     int slot = 0;
     while (slot < 255 && app->AccessorySlot(slot) != nullptr)
         ++slot;
@@ -1151,7 +1120,6 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
         return;
     }
 
-#if !MMD_ORIGINAL_PROFILE
     if (fromEditor && canPrepare) {
         std::string diagnostic;
         const auto result = plugins::ImportAccessoryWithHistory(app, path, &diagnostic);
@@ -1199,7 +1167,6 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
             return;
         }
     }
-#endif
     void* accessory = ::operator new(sizeof(mdl::AccessoryRecord),
                                      std::nothrow);
     if (accessory == nullptr)
@@ -1207,17 +1174,12 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
     std::memset(accessory, 0, sizeof(mdl::AccessoryRecord));
     Sub04B0Init(accessory);
     app->AccessorySlot(slot) = static_cast<mdl::AccessoryRecord*>(accessory);
-#if !MMD_ORIGINAL_PROFILE
     const bool loaded = importMesh ? accessory_import::LoadObjectWithMaterialCount(app, accessory, path,
         accessory_import::MissingFileNotice::Show, animated.materialCount) : LoadAccessoryObject(app, accessory, path);
-#else
-    const bool loaded = LoadAccessoryObject(app, accessory, path);
-#endif
     if (!loaded) {
         DisposeAccessory(accessory);
         ::operator delete(accessory);
         app->AccessorySlot(slot) = nullptr;
-#if !MMD_ORIGINAL_PROFILE
         if (importObj) {
             const wchar_t* details[] = {L"OBJ メッシュを読み込めません。",
                 L"Could not read the OBJ mesh.", L"无法读取 OBJ 网格。"};
@@ -1226,7 +1188,6 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
             ShowUiMessageBox(app, app->MainWindow(), details[language], titles[language], MB_OK | MB_ICONERROR);
             return;
         }
-#endif
         const bool english = app->state.englishUI != 0;
         LegacyUiMessageBoxA(static_cast<HWND>(app->Hwnd()),
             english
@@ -1237,7 +1198,6 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
         return;
     }
 
-#if !MMD_ORIGINAL_PROFILE
     if (importMesh && !(animated.fbx
         ? mesh_bake_cache::InstallLive(*app, slot, animated.lastFrame, std::move(animated.fbx), meshError)
         : mesh_bake_cache::Install(*app, animated.archive, meshError))) {
@@ -1248,7 +1208,6 @@ static void LoadAccessoryFileImpl(const wchar_t* path, bool fromEditor) {
         return;
     }
     if (importMesh) app->state.lastRegisteredFrame = std::max(app->state.lastRegisteredFrame, static_cast<std::uint32_t>(animated.lastFrame));
-#endif
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     plugins::RefreshSceneBindCounts(*app);
     app->SceneModified() = 1;
@@ -1302,7 +1261,6 @@ void LoadAccessoryFile(const wchar_t* path) { LoadAccessoryFileImpl(path, false)
 
 void accessory_import::LoadFromEditor(const wchar_t* path) { LoadAccessoryFileImpl(path, true); }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace accessory_import {
 namespace {
 thread_local const testing::MeshApi* privateMeshApi = nullptr;
@@ -1608,7 +1566,6 @@ Result Prepare(MMDApp& app, const wchar_t* path, import_texture_cache::Preparati
     catch (...) { return Result::InvalidMesh; }
 }
 }
-#endif
 
 // was Sub413CB0, VA 0x00413CB0 - register the accessory's current state at
 // one frame into its 10000-record key list (visible/shadow/parent fields +
@@ -1853,10 +1810,8 @@ void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder,
     void* effect = sub->effect;
     if (device == nullptr || effect == nullptr || !d3dx::Get().Load())
         return;
-#if !MMD_ORIGINAL_PROFILE
     // Reset between render paths; enable shared layers for each shadow receiver.
     shadow_filter::ConfigureDetailReceiver(app, effect, false);
-#endif
     const float* light = reinterpret_cast<const float*>(&app->SceneLight());
     // 0x4C593B..0x4C594F: the effect accessory renderer does not feed the
     // raw ambient/emissive sum to EgColor.  Its RGB channels are attenuated
@@ -1875,9 +1830,7 @@ void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder,
             continue;
         app->ActiveRenderObject() = accessory;
         if (mdl::Accessory(accessory)->shadowEnabled == 0) {
-#if !MMD_ORIGINAL_PROFILE
             shadow_filter::ConfigureDetailReceiver(app, effect, false);
-#endif
             app->ActiveRenderPass() =
                 AccessoryRenderPass::FixedFunction;
             RenderAccessoryFixedOne(app, accessory, false);
@@ -1888,10 +1841,8 @@ void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder,
             mdl::Accessory(accessory)->order,
             static_cast<void*>(sub->hdrTexture));
         app->ActiveRenderPass() = AccessoryRenderPass::Effect;
-#if !MMD_ORIGINAL_PROFILE
         // local*world*coverage is already in the same coverage space as models.
         shadow_filter::ConfigureDetailReceiver(app, effect, true);
-#endif
         device->SetTexture(0, shadow_filter::VisibleTexture(app));
         device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
         Matrix world;

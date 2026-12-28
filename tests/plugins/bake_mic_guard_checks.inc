@@ -230,15 +230,12 @@ inline void Run(MMDApp* app) {
         },error)&&callbacks==2&&outputs==1,
             "actual preroll and output sampling both survive queued detached close and input");
         Alive(*app,mic);scene.Check();
-#if !MMD_ORIGINAL_PROFILE
         MSG replay{};
         Require(app->deferredSceneFloatingClose==mic &&
             !PeekMessageW(&replay,mic,kSceneCloseReplayMessage,kSceneCloseReplayMessage,PM_NOREMOVE),
             "the bake retains the detached close request without dispatching its replay");
-#endif
     }
     Require(!bake::UiLocked()&&IsWindowEnabled(mic),"bake completion restores the real detached window input state");
-#if !MMD_ORIGINAL_PROFILE
     updates::SafePoint(app);
     DispatchPosted(mic,WM_CLOSE); // A further close coalesces while the replay is queued.
     Alive(*app,mic);
@@ -249,9 +246,6 @@ inline void Run(MMDApp* app) {
     Require(!PeekMessageW(&duplicate,mic,kSceneCloseReplayMessage,kSceneCloseReplayMessage,PM_NOREMOVE),
         "locked and unlocked close requests share a single detached replay");
     DispatchMessageW(&replay);
-#else
-    DispatchPosted(mic,WM_CLOSE);
-#endif
     Require(!app->FloatingWindow()&&!IsWindow(mic)&&IsWindow(app->MainWindow()),
         "detached close after the bake unlock destroys only Mic and restores the main host");
     for(int id=536;id<=557;++id)

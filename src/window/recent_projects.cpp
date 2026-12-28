@@ -3,7 +3,6 @@
 #include "mikumikustudio/recent_projects.hpp"
 #include "settings_json.hpp"
 #include "mikumikustudio/local_data_path.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_message.hpp"
@@ -174,7 +173,6 @@ void Attach(MMDApp* app) {
 }
 }
 void Record(MMDApp* app,const wchar_t* path) {
-#if !MMD_ORIGINAL_PROFILE
     if(!app || !path || !*path || !pmm_paths::IsProject(path))return;
     wchar_t full[32768]{};DWORD size=GetFullPathNameW(path,32768,full,nullptr);if(!size || size>=32768)return;
     if(ExplicitStore()) {
@@ -185,7 +183,6 @@ void Record(MMDApp* app,const wchar_t* path) {
     } else {
         RecordCentral(full);
     }
-#endif
 }
 LRESULT CALLBACK MenuFilter(int code,WPARAM wp,LPARAM lp) {
     if(code==MSGF_MENU && owner && openPosition>=0) {
@@ -205,7 +202,6 @@ LRESULT CALLBACK MenuFilter(int code,WPARAM wp,LPARAM lp) {
     return CallNextHookEx(hook,code,wp,lp);
 }
 bool HandleMessage(MMDApp* app,UINT msg,WPARAM wp,LPARAM lp) {
-#if !MMD_ORIGINAL_PROFILE
     if(msg==WM_ENTERMENULOOP) {
         owner=app;openSelected=recentSelected=filePopupOpen=false;
         hook=SetWindowsHookExW(WH_MSGFILTER,MenuFilter,nullptr,GetCurrentThreadId());
@@ -245,7 +241,6 @@ bool HandleMessage(MMDApp* app,UINT msg,WPARAM wp,LPARAM lp) {
             (void)LoadSceneFile(path.c_str());return true;
         }
     }
-#endif
     return false;
 }
 }

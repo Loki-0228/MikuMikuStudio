@@ -1,5 +1,4 @@
 #include "native_global_paste.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -191,4 +190,3 @@ MmsResult PlanGravityKeyPastePart(MMDApp& app,const GlobalPasteSource& source,Gl
     });
 }
 }
-#endif

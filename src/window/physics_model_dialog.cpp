@@ -101,15 +101,11 @@
 #include "../plugins/history_runtime.hpp"
 #include "../plugins/native_model_physics.hpp"
 #include "../plugins/native_pose_scope.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../physics/mesh_hull_source.hpp"
-#endif
 
 namespace mikumikustudio {
 
-#if !MMD_ORIGINAL_PROFILE
 void FinishPhysicsDraftInteraction(MMDApp*) noexcept;
-#endif
 
 // Forward declarations (twins of the block in command_view_menu.cpp - the
 // helpers are defined in this file).
@@ -257,7 +253,6 @@ namespace {
 using Rigid = mdl::RigidRecord;
 using Joint = mdl::JointRecord;
 
-#if !MMD_ORIGINAL_PROFILE
 struct PhysicsDialogDraft {
     MMDApp& app;
     plugins::NativeModelPhysicsPlan plan;
@@ -393,9 +388,7 @@ float PhysicsNumericValue(HWND edit) {
         throw std::invalid_argument("physics numeric input");
     return static_cast<float>(value);
 }
-#endif
 void SetPhysicsTextA(HWND edit, const char* text) {
-#if !MMD_ORIGINAL_PROFILE
     if (auto draft = DraftFor(g_Block, GetParent(edit))) {
         const std::string bytes(text);
         const std::wstring expected(bytes.begin(), bytes.end());
@@ -403,7 +396,6 @@ void SetPhysicsTextA(HWND edit, const char* text) {
             throw std::runtime_error("physics numeric field display");
         RememberPhysicsText(edit); return;
     }
-#endif
     SetWindowTextA(edit, text);
 }
 
@@ -516,23 +508,19 @@ void TransformPoint(float out[3], const float point[3], const float m[16]) {
 
 // ---- edit-box float commits (subclass proc 0x41EC50 / collect paths) ------
 void ReadEditFloat(HWND hWnd, float& field) {
-#if !MMD_ORIGINAL_PROFILE
     if (!PhysicsTextChanged(hWnd)) return;
     if (DraftFor(g_Block, GetParent(hWnd))) { field = PhysicsNumericValue(hWnd); return; }
-#endif
     char text[256];
     GetWindowTextA(hWnd, text, 256);
     field = static_cast<float>(atof(text));
 }
 void ReadEditFloatClamped(HWND hWnd, float& field) {
-#if !MMD_ORIGINAL_PROFILE
     if (!PhysicsTextChanged(hWnd)) return;
     if (DraftFor(g_Block, GetParent(hWnd))) {
         field = PhysicsNumericValue(hWnd);
         if (field < .1f) { field = .1f; SetPhysicsTextA(hWnd, "0.1"); }
         return;
     }
-#endif
     char text[256];
     GetWindowTextA(hWnd, text, 256);
     if (atof(text) < 0.1) {
@@ -542,10 +530,8 @@ void ReadEditFloatClamped(HWND hWnd, float& field) {
     field = static_cast<float>(atof(text));
 }
 void ReadEditDegrees(HWND hWnd, float& field) {
-#if !MMD_ORIGINAL_PROFILE
     if (!PhysicsTextChanged(hWnd)) return;
     if (DraftFor(g_Block, GetParent(hWnd))) { field = PhysicsNumericValue(hWnd) / 180.0f * kPiF; return; }
-#endif
     char text[256];
     GetWindowTextA(hWnd, text, 256);
     field = static_cast<float>(atof(text)) / 180.0f * kPiF;
@@ -580,27 +566,19 @@ std::wstring PhysicsNameWide(const Record& record) {
 template <typename Record>
 void AddPhysicsName(HWND combo, const Record& record) {
     const std::wstring wide = PhysicsNameWide(record);
-#if !MMD_ORIGINAL_PROFILE
     const auto draft = DraftFor(g_Block, GetParent(combo));
-#endif
     const auto result = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide.c_str()));
-#if !MMD_ORIGINAL_PROFILE
     if (draft && (result < 0 || !draft->Current())) throw std::runtime_error("physics name list display");
-#else
-    (void)result;
-#endif
 }
 
 template <typename Record>
 void SetPhysicsNameEdit(HWND edit, const Record& record) {
     const std::wstring wide = PhysicsNameWide(record);
-#if !MMD_ORIGINAL_PROFILE
     if (auto draft = DraftFor(g_Block, GetParent(edit))) {
         if (!SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(wide.c_str())) || !draft->Current() || PhysicsControlText(edit) != wide)
             throw std::runtime_error("physics name field display");
         return;
     }
-#endif
     SetWindowTextW(edit, wide.c_str());
 }
 
@@ -635,7 +613,6 @@ bool CollectPhysicsName(HWND edit, Record& record) {
     // Opening, changing pages and OK must not rewrite the PMX mirror or lose
     // the full Unicode source name, including names longer than 256 units.
     if (requested == previous) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (auto s = DraftFor(g_Block, GetParent(edit))) {
         // Only a real rename replaces the complete private UTF-16 allocation.
         // An unchanged PMX name keeps its terminator and any raw tail intact.
@@ -659,7 +636,6 @@ bool CollectPhysicsName(HWND edit, Record& record) {
         }
         SetPhysicsNameEdit(edit, record); return true;
     }
-#endif
     std::string encoded;
     if (!PhysicsNameNarrow(requested.c_str(), sizeof(record.name), encoded)) {
         SetWindowTextW(edit, previous.c_str());
@@ -750,9 +726,7 @@ static LRESULT PhysicsEditSubclassProcImpl(HWND hWnd, UINT msg, WPARAM wParam, L
                                lParam);
     // dirty write: invalidates the cached time like every WM_COMMAND of
     // the dialog (original app+663064 = state.timeNowHigh)
-#if !MMD_ORIGINAL_PROFILE
     if (!DraftFor(app, GetParent(hWnd)))
-#endif
         app->state.timeNowHigh = 1;
     HWND hDlg = app->state.frameCopyDialog;
     Rigid* bodies = EditBodies();
@@ -812,29 +786,21 @@ static LRESULT PhysicsEditSubclassProcImpl(HWND hWnd, UINT msg, WPARAM wParam, L
 
     // edits 765 / 764 (y-axis angular limits) validate against +-90 here too
     if (hWnd == GetDlgItem(hDlg, kAngUpperYEdit)) {
-#if !MMD_ORIGINAL_PROFILE
         if (!PhysicsTextChanged(hWnd)) return 0;
-#endif
         char text[256];
         GetWindowTextA(hWnd, text, 256);
         float value = static_cast<float>(atof(text));
-#if !MMD_ORIGINAL_PROFILE
         if (DraftFor(app, hDlg)) value = PhysicsNumericValue(hWnd);
-#endif
         value = CheckYAngleLimit(hDlg, hWnd, value);
         jt.limits[7] = value / 180.0f * kPiShort;
         return 0;
     }
     if (hWnd == GetDlgItem(hDlg, kAngLowerYEdit)) {
-#if !MMD_ORIGINAL_PROFILE
         if (!PhysicsTextChanged(hWnd)) return 0;
-#endif
         char text[256];
         GetWindowTextA(hWnd, text, 256);
         float value = static_cast<float>(atof(text));
-#if !MMD_ORIGINAL_PROFILE
         if (DraftFor(app, hDlg)) value = PhysicsNumericValue(hWnd);
-#endif
         value = CheckYAngleLimit(hDlg, hWnd, value);
         jt.limits[10] = value / 180.0f * kPiShort;
         return 0;
@@ -854,25 +820,19 @@ static LRESULT PhysicsEditSubclassProcImpl(HWND hWnd, UINT msg, WPARAM wParam, L
 void InitPhysicsModelDialog(HWND hDlg) {  // was Sub45F670, VA 0x0045F670
     MMDApp* app = g_Block;
     mdl::ModelRecord* model = mdl::Mdl(app->SelectedModel());
-#if !MMD_ORIGINAL_PROFILE
     const auto draft = DraftFor(app, hDlg);
     if (draft) model = draft->previewModel.get();
-#endif
 
     EnableWindow(GetDlgItem(app->state.hwnd, panel::kPlayButton), FALSE);
 
-#if !MMD_ORIGINAL_PROFILE
     if (!draft)
-#endif
         app->state.rigidScratchArray = std::calloc(kMaxEditRecords, sizeof(Rigid));
     Rigid* bodies = EditBodies();
     for (int i = 0; i < kMaxEditRecords; ++i) {
         SetBodyComboIndex(bodies[i], -1);
         bodies[i].body = nullptr;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (!draft)
-#endif
         app->state.jointScratchArray = std::calloc(kMaxEditRecords, sizeof(Joint));
     Joint* joints = EditJoints();
     for (int i = 0; i < kMaxEditRecords; ++i) {
@@ -885,38 +845,26 @@ void InitPhysicsModelDialog(HWND hDlg) {  // was Sub45F670, VA 0x0045F670
         ShowWindow(GetDlgItem(hDlg, id), SW_HIDE);
     CheckRadioButton(hDlg, kBodyPageRadio, kJointPageRadio, kBodyPageRadio);
     s_jointPageVisible = 0;
-#if !MMD_ORIGINAL_PROFILE
     if (draft) app->state.physicsEditorJointPage = 0;
-#endif
 
     SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_RESETCONTENT,
                  0, 0);
     for (std::uint32_t i = 0; i < model->rigidCount; ++i) {
-#if !MMD_ORIGINAL_PROFILE
         if (draft && !draft->Current()) throw std::runtime_error("closed physics initialization");
-#endif
         Rigid& dst = bodies[i];
-#if !MMD_ORIGINAL_PROFILE
         const auto& source = draft ? draft->source.rigids[i] : model->rigidTable[i];
-#else
-        const auto& source = model->rigidTable[i];
-#endif
         std::memcpy(&dst, &source, sizeof(Rigid));
         // model flags -> editor mode byte (0 bone-follow / 1 physical /
         // 2 physical + bone alignment)
-#if !MMD_ORIGINAL_PROFILE
         if (!draft) {
-#endif
         if (source.staticFlag != 0)
             dst.mode = 0;
         else if (source.kinematicFlag != 0)
             dst.mode = 2;
         else
             dst.mode = 1;
-#if !MMD_ORIGINAL_PROFILE
         }
         if (draft) dst.body = nullptr;
-#endif
         // PMD no-collapse mask -> positive collision mask for editing
         dst.noCollapse = static_cast<std::uint16_t>(~dst.noCollapse);
         AddPhysicsName(GetDlgItem(hDlg, kBodyListCombo), dst);
@@ -927,16 +875,9 @@ void InitPhysicsModelDialog(HWND hDlg) {  // was Sub45F670, VA 0x0045F670
     int firstJoint = -1;
     int jointComboIndex = 0;
     for (std::uint32_t i = 0; i < model->jointCount; ++i) {
-#if !MMD_ORIGINAL_PROFILE
         if (draft && !draft->Current()) throw std::runtime_error("closed physics initialization");
-#endif
-#if !MMD_ORIGINAL_PROFILE
         const auto& source = draft ? draft->source.joints[i] : model->jointTable[i];
         if (source.constraint < 0) continue;
-#else
-        const auto& source = model->jointTable[i];
-        if (source.constraint < 0) continue;
-#endif
         if (firstJoint < 0) firstJoint = static_cast<int>(i);
         Joint& dst = joints[i];
         std::memcpy(&dst, &source, sizeof(Joint));
@@ -959,16 +900,12 @@ void InitPhysicsModelDialog(HWND hDlg) {  // was Sub45F670, VA 0x0045F670
                  reinterpret_cast<LPARAM>(noBone));
     mdl::BoneRecord* bones = model->boneTable;
     for (std::uint32_t b = 0; b < model->boneCount; ++b) {
-#if !MMD_ORIGINAL_PROFILE
         if (draft && !draft->Current()) throw std::runtime_error("closed physics initialization");
-#endif
         // Names follow the shared rule (only the English UI takes nameEn):
         // `englishUI != 0` made the Chinese UI list English bone names here
         // while the main panel's morph combos showed the model's own names.
         const std::wstring wideName =
-#if !MMD_ORIGINAL_PROFILE
             draft ? draft->boneLabels[b] :
-#endif
             text_encoding::BoneLabel(bones[b], UiUsesEnglishNames(app->state.englishUI));
         SendMessageW(GetDlgItem(hDlg, kBoneCombo), CB_ADDSTRING, 0,
                      reinterpret_cast<LPARAM>(wideName.c_str()));
@@ -990,9 +927,7 @@ void InitPhysicsModelDialog(HWND hDlg) {  // was Sub45F670, VA 0x0045F670
                  reinterpret_cast<LPARAM>(group16.c_str()));
 
     // neutralize every bone's edit transform before the first refresh
-#if !MMD_ORIGINAL_PROFILE
     if (!draft)
-#endif
     for (std::uint32_t b = 0; b < model->boneCount; ++b) {
         bones[b].trans[0] = bones[b].trans[1] = bones[b].trans[2] = 0.0f;
         bones[b].rotQuat[0] = bones[b].rotQuat[1] = bones[b].rotQuat[2] = 0.0f;
@@ -1000,35 +935,23 @@ void InitPhysicsModelDialog(HWND hDlg) {  // was Sub45F670, VA 0x0045F670
     }
 
     if (model->rigidCount != 0) {
-#if !MMD_ORIGINAL_PROFILE
         if (draft) app->state.selectedRigidIndex = 0;
-#endif
         ApplyBodyRecordToEdits(hDlg, 0);
-#if !MMD_ORIGINAL_PROFILE
         if (draft && !draft->Current()) throw std::runtime_error("closed physics initialization");
-#endif
         app->state.selectedRigidIndex = 0;
     } else {
         ApplyBodyRecordToEdits(hDlg, -1);
-#if !MMD_ORIGINAL_PROFILE
         if (draft && !draft->Current()) throw std::runtime_error("closed physics initialization");
-#endif
         app->state.selectedRigidIndex = -1;
     }
     if (firstJoint >= 0) {
-#if !MMD_ORIGINAL_PROFILE
         if (draft) app->state.selectedJointIndex = firstJoint;
-#endif
         ApplyJointRecordToEdits(hDlg, firstJoint);
-#if !MMD_ORIGINAL_PROFILE
         if (draft && !draft->Current()) throw std::runtime_error("closed physics initialization");
-#endif
         app->state.selectedJointIndex = firstJoint;
     } else {
         ApplyJointRecordToEdits(hDlg, -1);
-#if !MMD_ORIGINAL_PROFILE
         if (draft && !draft->Current()) throw std::runtime_error("closed physics initialization");
-#endif
         app->state.selectedJointIndex = -1;
     }
 }
@@ -1044,9 +967,7 @@ void InitPhysicsModelDialog(HWND hDlg) {  // was Sub45F670, VA 0x0045F670
 // Defect B2-06.
 // ---------------------------------------------------------------------------
 void ReleasePhysicsEditScratch(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (auto draft = DraftFor(app)) { ClosePhysicsDraft(draft); return; }
-#endif
     if (app->state.rigidScratchArray != nullptr) {
         std::free(app->state.rigidScratchArray);
         app->state.rigidScratchArray = nullptr;
@@ -1087,9 +1008,7 @@ void CollectBodyEdits(MMDApp* app) {  // was Sub41FF30, VA 0x0041FF30
     ReadEditFloat(GetDlgItem(hDlg, kRestitutionEdit), rb.restitution);
     ReadEditFloat(GetDlgItem(hDlg, kFrictionEdit), rb.friction);
 
-#if !MMD_ORIGINAL_PROFILE
     if (!PhysicsTextChanged(GetDlgItem(hDlg, kGroupTextEdit))) return;
-#endif
     GetWindowTextA(GetDlgItem(hDlg, kGroupTextEdit), text, 100);
     std::uint16_t mask = 0;
     char* cursor = text;
@@ -1182,36 +1101,24 @@ void CollectJointEdits(MMDApp* app) {  // was Sub4204F0, VA 0x004204F0
 
     ReadEditDegrees(GetDlgItem(hDlg, kAngUpperXEdit), jt.limits[6]);
     {   // 765: angular y - validated
-#if !MMD_ORIGINAL_PROFILE
         if (PhysicsTextChanged(GetDlgItem(hDlg, kAngUpperYEdit))) {
-#endif
         GetWindowTextA(GetDlgItem(hDlg, kAngUpperYEdit), text, 10);
         float value = static_cast<float>(atof(text));
-#if !MMD_ORIGINAL_PROFILE
         if (DraftFor(app, hDlg)) value = PhysicsNumericValue(GetDlgItem(hDlg, kAngUpperYEdit));
-#endif
         value = CheckYAngleLimit(hDlg, GetDlgItem(hDlg, kAngUpperYEdit), value);
         jt.limits[7] = value / 180.0f * kPiShort;
-#if !MMD_ORIGINAL_PROFILE
         }
-#endif
     }
     ReadEditDegrees(GetDlgItem(hDlg, kAngUpperZEdit), jt.limits[8]);
     ReadEditDegrees(GetDlgItem(hDlg, kAngLowerXEdit), jt.limits[9]);
     {   // 764: angular y - validated
-#if !MMD_ORIGINAL_PROFILE
         if (PhysicsTextChanged(GetDlgItem(hDlg, kAngLowerYEdit))) {
-#endif
         GetWindowTextA(GetDlgItem(hDlg, kAngLowerYEdit), text, 10);
         float value = static_cast<float>(atof(text));
-#if !MMD_ORIGINAL_PROFILE
         if (DraftFor(app, hDlg)) value = PhysicsNumericValue(GetDlgItem(hDlg, kAngLowerYEdit));
-#endif
         value = CheckYAngleLimit(hDlg, GetDlgItem(hDlg, kAngLowerYEdit), value);
         jt.limits[10] = value / 180.0f * kPiShort;
-#if !MMD_ORIGINAL_PROFILE
         }
-#endif
     }
     ReadEditDegrees(GetDlgItem(hDlg, kAngLowerZEdit), jt.limits[11]);
 
@@ -1245,13 +1152,9 @@ void AddJoint(HWND hDlg) {  // was Sub43CA50, VA 0x0043CA50
     }
 
     int slot = 0;
-#if !MMD_ORIGINAL_PROFILE
     const auto draft = DraftFor(app, hDlg);
-#endif
     while (slot < kMaxEditRecords && (joints[slot].constraint >= 0
-#if !MMD_ORIGINAL_PROFILE
         || (draft && static_cast<std::size_t>(slot) < draft->source.joints.size() && draft->source.joints[slot].constraint < 0)
-#endif
         ))
         ++slot;
     if (slot == kMaxEditRecords) return;
@@ -1303,7 +1206,6 @@ void UpdateShapeControls(HWND hDlg, int shape, int idx) {  // was Sub421CE0, VA 
     Rigid* bodies = EditBodies();
     char text[256];
 
-#if !MMD_ORIGINAL_PROFILE
     if (DraftFor(app, hDlg) && LiveBodySlot(idx)) {
         // The collector preserves an unchanged field by comparing its last
         // host fill. Seed the hidden dimensions too: a sphere never showed
@@ -1313,7 +1215,6 @@ void UpdateShapeControls(HWND hDlg, int shape, int idx) {  // was Sub421CE0, VA 
             SetPhysicsTextA(GetDlgItem(hDlg, kSizeXEdit + axis), text);
         }
     }
-#endif
 
     if (shape == 0) {          // sphere: radius only
         CheckRadioButton(hDlg, kShapeSphereRadio, kShapeCapsuleRadio,
@@ -1373,9 +1274,7 @@ void UpdateShapeControls(HWND hDlg, int shape, int idx) {  // was Sub421CE0, VA 
 // control range (685..734 body, 735..799 joint) and hides the other.
 // ---------------------------------------------------------------------------
 void FlipPhysicsDialogPage(HWND hDlg, int bodyPage) {  // was Sub421C20, VA 0x00421C20
-#if !MMD_ORIGINAL_PROFILE
     if (auto draft = DraftFor(g_Block, hDlg)) draft->app.state.physicsEditorJointPage = bodyPage ? 0 : 1;
-#endif
     if (bodyPage != 0) {
         for (int id = kJointPageFirst; id <= kJointPageLast; ++id)
             ShowWindow(GetDlgItem(hDlg, id), SW_HIDE);
@@ -1399,15 +1298,11 @@ void FlipPhysicsDialogPage(HWND hDlg, int bodyPage) {  // was Sub421C20, VA 0x00
 void PickPivotBone(HWND hDlg) {  // was Sub420DC0, VA 0x00420DC0
     MMDApp* app = g_Block;
     mdl::ModelRecord* model = mdl::Mdl(app->SelectedModel());
-#if !MMD_ORIGINAL_PROFILE
     const auto draft = DraftFor(app, hDlg);
     if (draft) model = draft->previewModel.get();
-#endif
     const int sel = static_cast<int>(
         SendMessageA(GetDlgItem(hDlg, kPivotBoneCombo), CB_GETCURSEL, 0, 0));
-#if !MMD_ORIGINAL_PROFILE
     if (draft && !draft->Current()) return;
-#endif
     if (!LiveJointSlot(app->state.selectedJointIndex) || !model || !model->boneTable ||
         sel < 0 || static_cast<std::uint32_t>(sel) >= model->boneCount) return;
     Joint& jt = EditJoints()[app->state.selectedJointIndex];
@@ -1733,9 +1628,7 @@ void CommitPhysicsEdits(HWND hDlg) {  // was Sub4220F0, VA 0x004220F0
 
         ++bodyIndex;
     }
-#if !MMD_ORIGINAL_PROFILE
     mesh_hull_source::PrecomputeModel(model);
-#endif
 
     // ---- compacted joint table --------------------------------------------
     int liveJoints = 0;
@@ -1853,24 +1746,20 @@ void CommitPhysicsEdits(HWND hDlg) {  // was Sub4220F0, VA 0x004220F0
 // ---------------------------------------------------------------------------
 static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {  // was Sub465020, VA 0x00465020
     MMDApp* app = g_Block;
-#if !MMD_ORIGINAL_PROFILE
     const auto controlled = DraftFor(app, hDlg);
     const auto continued = [&]() noexcept { return !controlled || controlled->Current(); };
-#endif
     if (msg == WM_INITDIALOG) {
         LocalizeChineseDialog(app, hDlg);
         if (app->state.floatingWindow != 0)
             SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOSIZE | SWP_NOMOVE);  // x64 0x7FF7CB4AE84E: or rdx,-1, flags 3
         HWND nameEdit = GetDlgItem(hDlg, kBodyNameEdit);
-#if !MMD_ORIGINAL_PROFILE
         if (DraftFor(app, hDlg)) {
             if (!nameEdit || !IsWindowUnicode(nameEdit) || !GetDlgItem(hDlg, IDOK) || !GetDlgItem(hDlg, IDCANCEL))
                 throw std::runtime_error("physics dialog controls");
             SendMessageW(nameEdit, EM_SETLIMITTEXT, 0, 0);
             SendDlgItemMessageW(hDlg, kJointNameEdit, EM_SETLIMITTEXT, 0, 0);
         }
-#endif
         app->FrameCopyEditProc() = reinterpret_cast<WNDPROC>(
             GetWindowLongPtrW(nameEdit, GWLP_WNDPROC));
         SetWindowLongPtrW(nameEdit, GWLP_WNDPROC,
@@ -1890,9 +1779,7 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
         return 0;
 
     // dirty write: the dialog deliberately invalidates the cached time
-#if !MMD_ORIGINAL_PROFILE
     if (!DraftFor(app, hDlg))
-#endif
         app->state.timeNowHigh = 1;
 
     const HWND hCtrl = reinterpret_cast<HWND>(lParam);
@@ -1910,16 +1797,12 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
     switch (LOWORD(wParam)) {
     case 0x2AD:  // add body
         CollectBodyEdits(app);
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         AddRigidBody(hDlg);
         return 0;
     case 0x2DF:  // add joint
         CollectJointEdits(app);
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         AddJoint(hDlg);
         return 0;
     case 0x2C2: {  // delete body (also deletes its joints)
@@ -1927,9 +1810,7 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
             SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_GETCURSEL, 0, 0));
         const int deleted = BodySlotForCombo(sel);
         if (deleted < 0) return 0;
-#if !MMD_ORIGINAL_PROFILE
         if (controlled && static_cast<std::size_t>(deleted) < controlled->originalBodies.size()) controlled->originalBodies[deleted] = false;
-#endif
         // A later new body may reuse this slot. A previously copied joint
         // must not acquire the replacement body by an old numeric endpoint.
         if (s_jointCopyScratch.rigidA == deleted) s_jointCopyScratch.rigidA = -1;
@@ -1937,9 +1818,7 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
         SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_DELETESTRING, sel, 0);
         SendMessageA(GetDlgItem(hDlg, kBodyACombo), CB_DELETESTRING, sel, 0);
         SendMessageA(GetDlgItem(hDlg, kBodyBCombo), CB_DELETESTRING, sel, 0);
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         for (int i = 0; i < kMaxEditRecords; ++i) {
             if (joints[i].constraint >= 0 &&
                 (joints[i].rigidA == deleted || joints[i].rigidB == deleted)) {
@@ -1955,9 +1834,7 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
         for (int n = 0; n < kMaxEditRecords; ++n)
             if (BodyComboIndex(bodies[n]) > sel)
                 SetBodyComboIndex(bodies[n], BodyComboIndex(bodies[n]) - 1);
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         app->state.selectedRigidIndex = BodySlotForCombo(0);
         SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_SETCURSEL, 0, 0);
         ApplyBodyRecordToEdits(hDlg, app->state.selectedRigidIndex);
@@ -1972,9 +1849,7 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
         const int deleted = JointSlotForCombo(sel);
         if (deleted < 0) return 0;
         SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_DELETESTRING, sel, 0);
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         joints[deleted].constraint = -1;
         for (int i = 0; i < kMaxEditRecords; ++i)
             if (joints[i].constraint > sel)
@@ -1986,9 +1861,7 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
     }
     case 0x2D4:  // copy body
         CollectBodyEdits(app);
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         std::memcpy(&s_bodyCopyScratch, &bodies[app->state.selectedRigidIndex],
                     sizeof(Rigid));
         return 0;
@@ -2013,9 +1886,7 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
     }
     case 0x2E2:  // copy joint
         CollectJointEdits(app);
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         std::memcpy(&s_jointCopyScratch, &joints[app->state.selectedJointIndex],
                     sizeof(Joint));
         return 0;
@@ -2095,18 +1966,14 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
             // the newly committed physics records before returning to main.
             CollectBodyEdits(app);
             CollectJointEdits(app);
-#if !MMD_ORIGINAL_PROFILE
             if (!continued()) return 1;
-#endif
             if (!ValidatePhysicsEdits(hDlg)) return 1;
-#if !MMD_ORIGINAL_PROFILE
             if (controlled) {
                 if (controlled->composing) return 1;
                 const auto result = ConfirmPhysicsDraft(hDlg, controlled);
                 if (result) runtime_log::Write("PLUGIN_ABI physics model confirmation refused: %d", result);
                 return 1;
             }
-#endif
             CommitPhysicsEdits(hDlg);
             SeekSelectedModelToCurrentFrame(app);   // 0x4220C0 = x64 sub_7FF7CB4B3D00
             app->PhysicsResetPending() = 1;
@@ -2128,9 +1995,7 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
             return 1;
         }
         if (LOWORD(wParam) == 2) {
-#if !MMD_ORIGINAL_PROFILE
             if (auto draft = DraftFor(app, hDlg)) { ClosePhysicsDraft(draft); return 1; }
-#endif
             // Cancel: seek, close (the editor arrays are simply dropped)
             SeekSelectedModelToCurrentFrame(app);   // 0x4220C0 corresponds to x64 sub_7FF7CB4B3D00
             ReleasePhysicsEditScratch(app);
@@ -2146,14 +2011,10 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
     if (hCtrl == GetDlgItem(hDlg, kBodyListCombo)) {
         // body list selection
         CollectBodyEdits(app);
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         const int sel = static_cast<int>(
             SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_GETCURSEL, 0, 0));
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         app->state.selectedRigidIndex = BodySlotForCombo(sel);
         ApplyBodyRecordToEdits(hDlg, app->state.selectedRigidIndex);
         return 0;
@@ -2161,14 +2022,10 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
     if (hCtrl == GetDlgItem(hDlg, kJointListCombo)) {
         // joint list selection
         CollectJointEdits(app);
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         const int sel = static_cast<int>(
             SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_GETCURSEL, 0, 0));
-#if !MMD_ORIGINAL_PROFILE
         if (!continued()) return 1;
-#endif
         app->state.selectedJointIndex = JointSlotForCombo(sel);
         ApplyJointRecordToEdits(hDlg, app->state.selectedJointIndex);
         return 0;
@@ -2213,7 +2070,6 @@ static INT_PTR PhysicsModelDlgProcImpl(HWND hDlg, UINT msg, WPARAM wParam, LPARA
     return 0;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 void ClosePhysicsDraft(const std::shared_ptr<PhysicsDialogDraft>& draft) noexcept {
     if (!draft) return;
@@ -2410,10 +2266,8 @@ bool TryEditBoundModelPhysics(MMDApp* app, void* ownerWindow) noexcept {
     return true;
 }
 }
-#endif
 
 LRESULT CALLBACK PhysicsEditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-#if !MMD_ORIGINAL_PROFILE
     auto s = physicsDraft;
     if (s && s->window == GetParent(hWnd)) {
         PhysicsDialogCall call(s);
@@ -2436,12 +2290,10 @@ LRESULT CALLBACK PhysicsEditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
             RequestPhysicsDraftPreview(s->app);
         return answer;
     }
-#endif
     return PhysicsEditSubclassProcImpl(hWnd, msg, wParam, lParam);
 }
 
 INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
-#if !MMD_ORIGINAL_PROFILE
     auto s = physicsDraft;
     if (s && s->window && s->window != hDlg) s.reset();
     if (s) {
@@ -2477,7 +2329,6 @@ INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM 
             RequestPhysicsDraftPreview(s->app);
         return answer;
     }
-#endif
     return PhysicsModelDlgProcImpl(hDlg, msg, wParam, lParam);
 }
 

@@ -4,7 +4,7 @@
 // Required FILE-SCOPE includes: d3d9.h, mikumikustudio/d3d12_native.hpp,
 // mikumikustudio/frame_presentation.hpp, mikumikustudio/deformed_mesh_capture.hpp.
 // The target must receive the same MMD_ENABLE_DX12 value as its linked core.
-#if !MMD_ORIGINAL_PROFILE && defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
+#if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
 namespace d3d12_frame_fallback {
 constexpr char fallbackStatus[]="disabled";
 
@@ -152,7 +152,7 @@ public:
 #endif
 
 void D3D9TransparentSortFrameChecks(MMDApp& app) {
-#if !MMD_ORIGINAL_PROFILE && defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
+#if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
     using namespace d3d12_frame_fallback;
     Check(Owned(app.MainWindow()) && app.Renderer() && app.Renderer()->device,
           "fallback integration requires the real hidden production host and D3D9 device");

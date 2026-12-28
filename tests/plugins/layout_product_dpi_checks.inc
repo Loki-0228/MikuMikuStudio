@@ -5,7 +5,6 @@
 #include <iterator>
 #include <thread>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace layout_product_dpi_checks {
 namespace base=layout_slider_repaint_checks;
 namespace trace=slider_paint_trace;
@@ -503,4 +502,3 @@ inline void Run(MMDApp& app,const std::filesystem::path& output,bool regression=
     if(status!="observed")throw std::runtime_error(status);
 }
 }
-#endif

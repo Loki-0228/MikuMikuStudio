@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <mms/scene.h>
 #include "negative_authoring.hpp"
 #include <array>
@@ -67,4 +65,3 @@ bool HasSelectedCopyRows(MMDApp&) noexcept;
 // not parent-bone values or compatibility fallbacks used by paste admission.
 bool CopySourceCurrent(const MMDApp&,const CopySource&) noexcept;
 }
-#endif

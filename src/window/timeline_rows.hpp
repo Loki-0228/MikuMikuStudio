@@ -250,9 +250,7 @@ inline bool ModelRangeCurrent(MMDApp& app, int first, int end, int top, int bott
         mdl::Mdl(app.SelectedModel()) != hits.model) return false;
     const auto& model = *hits.model;
     if (model.boneListPos != hits.scroll || hits.pools != detail::ModelPools(model)) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (!ModelLayoutCurrent(app)) return false;
-#endif
     const auto bones = mdl::BoneKeyCapacity(model);
     const auto morphs = mdl::MorphKeyCapacity(model);
     const auto displays = mdl::KeyPoolCapacity(model.displayKeys);

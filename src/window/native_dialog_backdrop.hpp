@@ -1,6 +1,5 @@
 #pragma once
 // Shared scaling and backdrop for native dialogs inside the application.
-#include "mikumikustudio/build_profile.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -11,7 +10,6 @@
 #include <commctrl.h>
 #include <cstdint>
 
-#if !MMD_ORIGINAL_PROFILE
 #include <new>
 #include <algorithm>
 #include <utility>
@@ -351,15 +349,3 @@ inline void Attach(HWND window, int interfacePercent = 100, int minimumPercent =
 }
 } // namespace mikumikustudio::native_dialog_backdrop
 
-#else
-
-namespace mikumikustudio::native_dialog_backdrop {
-// Original profile: the untouched template paints every dialog itself and the
-// private buffer is not part of that build.
-inline void Attach(HWND, int = 100, int = 100) noexcept {}
-inline int ConfirmYesNo(HWND owner, const wchar_t* text, const wchar_t* title) noexcept {
-    return MessageBoxW(owner, text, title, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
-}
-} // namespace mikumikustudio::native_dialog_backdrop
-
-#endif

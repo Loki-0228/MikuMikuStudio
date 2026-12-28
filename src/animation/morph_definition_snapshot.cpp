@@ -1,5 +1,4 @@
 #include "mikumikustudio/morph_definition_snapshot.hpp"
-#if !MMD_ORIGINAL_PROFILE
 
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/pmx21_morph.hpp"
@@ -725,4 +724,3 @@ bool MorphDefinitionSnapshot::BaseMaterialAt(
 }
 
 }  // namespace mikumikustudio
-#endif

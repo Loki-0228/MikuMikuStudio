@@ -1,5 +1,4 @@
 #include "scene_resource_budget.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/affine_collision_shape.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -217,4 +216,3 @@ void Accessory(const mdl::AccessoryRecord& a, const mdl::AccessoryKey* keys, Col
     KeyRegistry(keys, out); native_mesh::MeasureResources(&a, out); mmv4mms::MeasureResources(&a, out);
 }
 }
-#endif

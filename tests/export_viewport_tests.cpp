@@ -13,18 +13,15 @@
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/mf_h264_recorder.hpp"
 #include "mikumikustudio/native_media.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/recording_output_path.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "export_save_workflow_checks.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
-#endif
 #include <MinHook.h>
 #include "plugins/coordinator_fixture.hpp"
 #include <Windows.h>
@@ -1161,7 +1158,6 @@ void CameraModeExports(MMDApp* app) {
 // external timeout (e.g. 180 s). This mode needs Windows 10+, D3D9 and the system
 // software H264 encoder/decoder; missing prerequisites FAIL, never skip.
 // All BMP/MP4 evidence goes into a new child-owned subdirectory and is retained.
-#if !MMD_ORIGINAL_PROFILE
 // Observation only: the production factory and every CreateDevice retry keep
 // their original arguments, output slots, return values and LastError. These
 // hooks are installed only by MainExportEntry, never by the older probe modes.
@@ -2613,7 +2609,6 @@ int MainExportEntry(int argc,wchar_t** argv) {
  std::printf("MAIN-EXPORT SUMMARY failures=%d\n",failures);
  return failures?1:0;
 }
-#endif
 // PROBE_RESTORE_GEOMETRY selects an opt-in, reproducible accessory geometry
 // probe for the ordinary export fixture. MAIN-EXPORT returns before this code.
 // "legacy" leaves the loaded fixture and its keys untouched, "fitted" only
@@ -3181,11 +3176,7 @@ int wmain(int argc,wchar_t**argv){
                std::wstring(argv[1])==L"--main-export-desktop-bootstrap" ||
                std::wstring(argv[1])==L"--main-export-hidden-desktop")) {
    std::printf("MAIN-EXPORT entered wmain state-bytes=%zu\n",sizeof(MMDAppState));
-#if !MMD_ORIGINAL_PROFILE
    return MainExportEntry(argc,argv);
-#else
-   Need(false,"MAIN-EXPORT requires the full profile with the real H264 encoder");
-#endif
  }
  Need(argc>=5,"args: dpi large export-width export-height [effect...]");
  // Reject the unsupported original-profile coordinator combination before the
@@ -3194,7 +3185,7 @@ int wmain(int argc,wchar_t**argv){
  // an exact PROBE_RESTORE_FIRST_FRAME=="1".
  const bool restoreFirstFrame=RestoreFirstFrameRequested();
  if(restoreFirstFrame)
-  Need(!(mikumikustudio::build_profile::original&&coordinator_fixture::Enabled()),
+  Need(true,
       "first-frame probe rejects MMS_TEST_COORDINATOR on the original profile without the ABI coordinator");
  LoadDpiTestApis();Need(testDpiForWindow&&testThreadDpiContext&&testSetThreadDpiContext&&testWindowDpiContext&&testDpiContextsEqual,
      "Windows 10+ DPI APIs are available for the viewport probes");

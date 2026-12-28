@@ -1,5 +1,4 @@
 #include "native_camera_follow.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_camera_follow_sample.hpp"
 #include "native_camera_follow_ui.hpp"
 #include "native_viewport_reset_camera.hpp"
@@ -304,4 +303,3 @@ bool TrySetBoundCameraFollow(MMDApp* app,bool enabled) noexcept{
     return true;
 }
 }
-#endif

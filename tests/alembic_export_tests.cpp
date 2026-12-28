@@ -31,12 +31,10 @@
 #include "mikumikustudio/physics_scene.hpp"
 #include "btBulletDynamicsCommon.h"
 #include "BulletSoftBody/btSoftBodyHelpers.h"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "../src/app/playback_physics_samples.hpp"
 #include <stdexcept>
-#endif
 #include "../src/plugins/physics_solver_registry.hpp"
 #include "../src/plugins/native_object_commands.hpp"
 #include "../src/window/baking_menu_commands.hpp"
@@ -414,7 +412,6 @@ void CheckPlaybackStopFrames(MMDApp& app) {
     stop(122.999999,122);
     app.state.playbackReturnsToStartFrame=previous;
 }
-#if !MMD_ORIGINAL_PROFILE
 void OfflineLinkSampling(MMDApp& app,const std::filesystem::path& out) {
     const auto path=out/L"sampling-linked.pmx";
     Fixture(path,false,{FixtureRigid::None,0,true});
@@ -865,7 +862,6 @@ void LiveSoftSampling(MMDApp& app) {
     pmx21::SyncSoftBodies(model,true);
     std::puts("PASS recorded cloth half frames, repeated output and Bullet endpoint isolation");
 }
-#endif
 float CompareLiveSoftBake(MMDApp& app,const wchar_t* path,int rate){
     if(path)LoadModelFile(&app,path,false);
     Check(app.ModelSlot(0)&&pmx21::HasSoftBodies(app.ModelSlot(0)),"comparison model has PMX soft bodies");
@@ -1338,7 +1334,6 @@ int wmain(int argc,wchar_t** argv){
         Check(!GetModuleHandleW(L"MmsAlembicIO.dll"), "plugin discovery leaves Alembic unloaded");
     }
     Frame(*app);
-#if !MMD_ORIGINAL_PROFILE
     if(mode==L"sampling" || mode==L"soft-sampling" || packagedSampling){
         if(mode==L"soft-sampling" || mode==L"package-soft-sampling") {
             OfflineSoftSampling(*app,out);
@@ -1359,7 +1354,6 @@ int wmain(int argc,wchar_t** argv){
         ShutdownCleanup(app);g_Block=nullptr;delete app;UnhookWindowsHookEx(hide);UnhookWindowsHookEx(dialogs);
         return 0;
     }
-#endif
     if(mode==L"cross-contact"||mode==L"cross-pinned"||mode==L"mixed-soft"||mode==L"preview-bones"){
         const std::wstring backend=argc>3?argv[3]:L"bullet275";
         if(backend==L"ppf")Check(hasSoftSolver(),"enable PPF-Bone through the host");

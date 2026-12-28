@@ -88,7 +88,6 @@ std::string Bytes(const fs::path& path) {
     std::ifstream stream(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(stream), {}};
 }
-#if !MMD_ORIGINAL_PROFILE
 plugins::PluginProject expectedPluginProject;
 std::string manualPluginBytes;
 void CheckPluginData(const fs::path& path) {
@@ -130,12 +129,6 @@ void CheckRestoredPluginData(MMDApp* app) {
     CheckPluginData(copy);
     CheckManualPluginData();
 }
-#else
-void CheckPluginData(const fs::path&) {}
-void SeedPluginData(MMDApp*, const fs::path&) {}
-void CheckManualPluginData() {}
-void CheckRestoredPluginData(MMDApp*) {}
-#endif
 thread_local bool inSimulatedCallback = false;
 decltype(&plugins::InCallback) originalInCallback = nullptr;
 bool CallbackProbe() { return inSimulatedCallback || originalInCallback(); }
@@ -155,7 +148,6 @@ void CheckCrashRecovery() {
     CheckManualPluginData();
     Check(fs::path(as::Current().directory) == crashDirectory || as::Backups(as::Current().directory).empty(),
           "crash backup ignores the periodic autosave folder override");
-#if !MMD_ORIGINAL_PROFILE
     // Restore the actual pair and serialize it again to prove adoption.
     Check(LoadSceneFile(backups[0].c_str()) && g_Block->CurrentFrame() == 222 && g_Block->CameraDistance() == -77,
           "crash recovery restores the last safe frame and camera");
@@ -163,7 +155,6 @@ void CheckCrashRecovery() {
           mdl::Mdl(g_Block->ModelSlot(0))->boneTable[0].trans[0] == 3.5f,
           "crash recovery restores both the keyframe and unregistered pose");
     CheckRestoredPluginData(g_Block);
-#endif
 }
 
 int WINAPI MessageW(HWND owner, LPCWSTR text, LPCWSTR title, UINT flags) {
@@ -273,8 +264,7 @@ pmm_extension::Document Extension(const fs::path& path, bool manual = false) {
     int fd = -1;
     Check(!_wsopen_s(&fd, path.c_str(), _O_BINARY | _O_RDONLY, _SH_DENYWR, 0), "read snapshot");
     pmm_extension::Document document; std::uint64_t size;
-    const auto expected = manual && MMD_ORIGINAL_PROFILE ? pmm_extension::ReadResult::Absent :
-        pmm_extension::ReadResult::Loaded;
+    const auto expected = pmm_extension::ReadResult::Loaded;
     Check(pmm_extension::Read(fd, document, size) == expected,
         "backup has a valid extension; manual save follows the selected profile format");
     _close(fd); return document;
@@ -740,7 +730,6 @@ int wmain(int argc, wchar_t** argv) {
     SettingsCodecChecks();
     // Restoring defaults in the directory checks still writes autosave.ini.
     if (!defaultCrash) BackupDirectoryChecks(app, config);
-#if !MMD_ORIGINAL_PROFILE
     // The original-compatibility profile keeps the original antialias surface;
     // central settings are a full-build behavior.
     std::wstring aaError;
@@ -754,7 +743,6 @@ int wmain(int argc, wchar_t** argv) {
         settings_json::UInt(settings_json::Object(aaBody), "algorithm", unsigned(antialias::Algorithm::Count)) ==
             unsigned(antialias::Algorithm::MmdOriginal),
         "actual antialias selection persists in central settings without recreating separate INI");
-#endif
     as::Settings value; value.enabled = true; value.directory = (root / L"自动备份").wstring(); value.maxBackups = 2;
     if (!defaultCrash) Configure(app, value);
     else Check(!fs::exists(config) && as::Current().directory == (fs::path(app->ExeDir()) / L"data" / L"backups").wstring(),

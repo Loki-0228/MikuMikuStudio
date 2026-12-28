@@ -4,7 +4,6 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "mikumikustudio/mmd_app.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "../src/window/ui_controls.inc"
 #include <array>
@@ -94,7 +93,7 @@ struct Fields {
         Check(field != nullptr, "create real EDIT through production panel factory");
         const auto style = GetWindowLongPtrA(field, GWL_STYLE);
         bool target = false; for (int expected : targets) target |= id == expected;
-        const auto expectedAlignment = target && !build_profile::original ? 0 : spec.style & (ES_CENTER | ES_RIGHT);
+        const auto expectedAlignment = target ? 0 : spec.style & (ES_CENTER | ES_RIGHT);
         Check((style & (ES_CENTER | ES_RIGHT)) == expectedAlignment, "production alignment follows independent target-ID and profile expectations");
         original = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(field, GWLP_WNDPROC));
         host.app->OriginalEditProc() = original;
@@ -208,7 +207,7 @@ void UnfocusedChecks(Fields& fields, bool target) {
             else SendMessageA(window, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>("999"));
         };
         perform(fields.field); perform(fields.native);
-        if (target && !build_profile::original) Prefix(fields.field, std::string(longNumber) + (operation ? "999" : ""), operation != 0);
+        if (target) Prefix(fields.field, std::string(longNumber) + (operation ? "999" : ""), operation != 0);
         else Check(Same(Read(fields.field), Read(fields.native)), "non-target and original-profile unfocused updates retain native display behavior");
         fields.Stable();
     }
@@ -217,7 +216,7 @@ void UnfocusedChecks(Fields& fields, bool target) {
         Focus(fields.host.owner); Check(GetFocus() != window, "real blur moves focus off the numeric EDIT"); return Read(window);
     };
     const auto actual = blur(fields.field), expected = blur(fields.native);
-    if (target && !build_profile::original) Prefix(fields.field, longNumber, false);
+    if (target) Prefix(fields.field, longNumber, false);
     else Check(Same(actual, expected), "excluded and original-profile real blur keep native selection and scroll behavior");
     fields.Stable();
 }
@@ -281,22 +280,15 @@ void ReentryChecks() {
                 // The outer text update has already returned with the stale app.
                 g_Block = host.app.get();
             }
-            if (action == 6 && build_profile::original) {
-                Check(!reentry.fired && reentry.subsequent == 0,
-                    "original profile never issues the new prefix selection message");
-            } else {
-                const bool allowedPrefix = action == 4 && !build_profile::original;
+            {
+                const bool allowedPrefix = action == 4;
                 Check(reentry.fired && reentry.subsequent == (allowedPrefix ? 2u : 0u),
                     "invalidated or focused target receives no stale prefix messages; unrelated focus permits prefix");
             }
             if (action == 0) Check(!IsWindow(fields.field), "destroyed target remains destroyed after original proc returns");
-            else if (action == 4 && !build_profile::original) {
+            else if (action == 4) {
                 Check(GetFocus() == host.alternate, "unrelated owned focus remains intact");
                 Prefix(fields.field, longNumber, false);
-            }
-            else if (action == 6 && build_profile::original) {
-                Check(GetFocus() == host.owner && Read(fields.field).text == longNumber,
-                    "original profile leaves focus and text intact without invoking new presentation callbacks");
             }
             else {
                 const auto view = Read(fields.field);
@@ -333,6 +325,6 @@ int main() {
     }
     ReentryChecks();
     std::printf("PASS transform edit prefix checks=%u profile=%s (font/width simulation only)\n", checks,
-        build_profile::original ? "original" : "enhanced");
+        "enhanced");
     return 0;
 }

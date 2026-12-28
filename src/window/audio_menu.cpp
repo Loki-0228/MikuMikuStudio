@@ -1,5 +1,4 @@
 #include "mikumikustudio/audio_menu.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "../plugins/native_audio_history.hpp"
@@ -33,4 +32,3 @@ bool HandleCommand(MMDApp* app, unsigned command) noexcept {
     return true;
 }
 }
-#endif

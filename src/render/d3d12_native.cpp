@@ -2817,13 +2817,7 @@ struct Native {
                 draw.alpha = mat.diffuse[3] < 1 || m.displayState || m.postLoadFlag2 ||
                     (pmx && m.pmxAdditionalUvCount && (mat.flags & 0x20)) ||
                     maps.diffuseAlpha || (maps.sphereMode && maps.sphereAlpha);
-#if !MMD_ORIGINAL_PROFILE
                 auto* toon=ResolveModelToonTexture(app,app->Renderer(),m,mat);
-#else
-                IDirect3DTexture9* toon=app->ToonTexture(0);
-                if(mat.toonPath[0])toon=FindTexture(app,mat.toonPath);
-                else if(mat.toonReference<10)toon=app->ToonTexture(mat.toonReference+1);
-#endif
                 draw.diffuseTexture = Descriptor(maps.diffuse, f, draw.textureSlot);
                 draw.sphereTexture = Descriptor(maps.sphere,f,draw.textureSlot+1);
                 draw.toonTexture = Descriptor(toon,f,draw.textureSlot+2);

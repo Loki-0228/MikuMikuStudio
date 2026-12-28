@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 
 namespace mikumikustudio { class MMDApp; }
@@ -61,4 +59,3 @@ std::uint64_t BoundNativePoseGeneration(MMDApp*) noexcept;
 // idle. Unregistered dialogs and active/reentrant previews retain the old gate.
 bool NativeModelOutlineDialogBlocks(const MMDApp&) noexcept;
 }
-#endif

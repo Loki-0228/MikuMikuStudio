@@ -4,7 +4,6 @@
 namespace mikumikustudio {
 class MMDApp;
 namespace curve_host {
-#if !MMD_ORIGINAL_PROFILE
 // Owned by the editor session. The combo, mode button and checkbox are
 // views of these choices, not dependencies of a numeric parameter request.
 struct InterpolationSettings {
@@ -25,6 +24,5 @@ void ResetInterpolationChannel(MMDApp&);
 // registration and automatic interpolation for native bone operations.
 bool LinkAdjacent(MMDApp&) noexcept;
 void SetLinkAdjacent(MMDApp&, bool);
-#endif
 }
 }

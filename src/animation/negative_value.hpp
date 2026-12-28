@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve.hpp"
 #include "negative_value_source.hpp"
 #include <mms/plugin.h>
@@ -18,4 +16,3 @@ MmsResult PlanValue(MMDApp&, const ValueSource&, const animation_curve::Track&,
                     std::shared_ptr<plugins::HistoryChange>&) noexcept;
 }
 }
-#endif

@@ -7,7 +7,6 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/trackbar_wheel.hpp"
 
 #include <algorithm>
@@ -206,12 +205,10 @@ inline bool HandleDialogScroll(HWND window, UINT message, WPARAM wParam, LPARAM 
         return true;
     }
     if (message == WM_MOUSEWHEEL) {
-#if !MMD_ORIGINAL_PROFILE
         // Both a focused child and the dialog can receive a wheel after the
         // pointer leaves. Keep the native scrollbar inside the scroll target.
         if (GetCapture() == window || ui::HasTrackbarCapture(window) || !ui::WheelTargetsPanel(window, lParam))
             return true;
-#endif
         const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
         const int step = (delta / WHEEL_DELTA) * scroll.linePx * 2;
         if (step != 0) ApplyScrollPos(window, scroll, scroll.posPx - step);

@@ -34,7 +34,6 @@
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../model/texture_reload_preparation.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include <algorithm>
@@ -42,7 +41,6 @@
 #include <limits>
 #include <new>
 #include <string>
-#endif
 
 #include "mikumikustudio/d3d9_resource_pool.hpp"
 
@@ -176,7 +174,6 @@ bool InitToonTextures(MMDApp* app) {
     return true;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace texture_reload {
 namespace {
 bool FatalToonLoad(HRESULT r) noexcept {
@@ -281,6 +278,5 @@ MmsResult PrepareSharedToon(MMDApp& app, PreparedSharedToon& out) noexcept {
     catch (...) { return MMS_E_FAILED; }
 }
 }
-#endif
 
 }  // namespace mikumikustudio

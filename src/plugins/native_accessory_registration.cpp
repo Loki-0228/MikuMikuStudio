@@ -1,5 +1,4 @@
 #include "native_accessory_registration.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_global_registration.hpp"
 #include "native_global_paste.hpp"
 #include "scene_object_history.hpp"
@@ -550,4 +549,3 @@ MmsResult PlanAccessoryRegistration(MMDApp& app, unsigned slot, const AccessoryR
     });
 }
 }
-#endif

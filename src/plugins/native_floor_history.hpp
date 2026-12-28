@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <mms/plugin.h>
 #include <memory>
 namespace mikumikustudio { class MMDApp; }
@@ -15,4 +13,3 @@ MmsResult ApplyBoundFloor(MMDApp&, bool enabled, bool& changed) noexcept;
 bool TryToggleBoundFloor(MMDApp*) noexcept;
 void RefreshBoundFloorReadout(MMDApp&) noexcept;
 }
-#endif

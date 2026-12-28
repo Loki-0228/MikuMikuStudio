@@ -18,7 +18,6 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/extended_names.hpp"
-#include "mikumikustudio/build_profile.hpp"
 
 namespace mikumikustudio {
 void MouseInteractionBegin(MMDApp*);
@@ -263,7 +262,6 @@ __declspec(noinline) int Run(const std::filesystem::path& directory) {
     Check(SaveSceneCopy(app, pmm.c_str()), "save original PMM with animated tracks");
     const auto originalBytes = Bytes(pmm);
     std::vector<std::filesystem::path> sources{pmm};
-#if !MMD_ORIGINAL_PROFILE
     const auto legacy = directory / L"legacy.pmm";
     pmm_extension::Document document; std::uint64_t standardSize = 0;
     int fd = _wopen(pmm.c_str(), _O_RDONLY | _O_BINARY);
@@ -272,7 +270,6 @@ __declspec(noinline) int Run(const std::filesystem::path& directory) {
     _close(fd);
     { std::ofstream file(legacy, std::ios::binary); file.write(originalBytes.data(), standardSize); }
     sources.push_back(legacy);
-#endif
     struct Case { const char* name; std::vector<std::wstring> bones, morphs; unsigned groups = 1; bool prompt = true; };
     const Case cases[] = {
         {"unchanged", sourceBones, sourceMorphs, 1, false},
@@ -302,11 +299,9 @@ __declspec(noinline) int Run(const std::filesystem::path& directory) {
         Verify(*mdl::Mdl(app->ModelSlot(0)), bones, morphs);
         Check(app->ModelSlot(1) != nullptr, "unaffected second model is loaded");
         Verify(*mdl::Mdl(app->ModelSlot(1)), bones, morphs);
-#if !MMD_ORIGINAL_PROFILE
         if (source != legacy)
             Check(text_encoding::BoneName(mdl::Mdl(app->ModelSlot(1))->boneTable[1], true) == L"Saved English name",
                   "unaffected model still restores its own Unicode dictionary");
-#endif
         const auto roundtrip = directory / (source.stem().wstring() + L"-" +
             std::wstring(test.name, test.name + std::strlen(test.name)) + L".pmm");
         Check(SaveSceneCopy(app, roundtrip.c_str()), "save adapted PMM");

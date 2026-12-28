@@ -66,11 +66,7 @@ void TimelineDrawTicks(int frameOffset, int width) {
     const auto layout = MainPanelLayout(app, client.bottom);
     const int xMax = layout.DesignPixels(width) - 10;
     const double pitch = layout.FramePitch();
-#if MMD_ORIGINAL_PROFILE
-    constexpr double startFrame = 0;
-#else
     const double startFrame = app->AudioStartFrame();
-#endif
     const double firstColumn = pitch * (double(frameOffset) - startFrame) -
                                (layout.FrameOrigin() + 1);
     const double samplesPerColumn = (30.0 / app->PlaybackTiming().playbackFps) * (13.0 / pitch);

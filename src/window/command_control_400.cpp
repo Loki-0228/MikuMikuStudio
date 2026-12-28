@@ -17,9 +17,7 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/update_coordinator.hpp"
-#endif
 // ===========================================================================
 // CommandDispatch family: control notifications 400..449 (0x47E8A0)
 // ===========================================================================
@@ -399,9 +397,7 @@ bool ConfirmMissingTracks(MMDApp* app, void* hwnd,
 void Reset(const MMDApp* app) { frameClipboardSources.erase(app); }
 
 void ForgetModel(const unsigned char* model) {
-#if !MMD_ORIGINAL_PROFILE
     plugins::ForgetFrameCopyModel(model);
-#endif
     for (auto it = frameClipboardSources.begin(); it != frameClipboardSources.end();) {
         if (it->second.model == model) it = frameClipboardSources.erase(it);
         else ++it;
@@ -1306,9 +1302,7 @@ static const wchar_t kTitleOpenFileJp[] =
 // def_47E903, a no-op for this id (control 0x190 != 0x1B4).
 // ------------------------------------------------------------------
 static void Cmd400_Undo(MMDApp* app, HWND hwnd) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryBoundHistoryCommand(app, false)) return;
-#endif
     if (app->state.optflag[0] != 0) {
         return;  // was: break (switch exit)
     }
@@ -1333,9 +1327,7 @@ static void Cmd400_Undo(MMDApp* app, HWND hwnd) {
     SelectionReeval(app);
     SetFocus(hwnd);
     app->PhysicsResetPending() = 1;
-#if !MMD_ORIGINAL_PROFILE
     plugins::RefreshTimelineHistoryButtons(*app);
-#endif
 }
 // ------------------------------------------------------------------
 // 401 (0x004828DF): redo button 0x191 - mirror of 400 with
@@ -1345,9 +1337,7 @@ static void Cmd400_Undo(MMDApp* app, HWND hwnd) {
 // app+0xA0CC4) - the stub only takes this + pos).
 // ------------------------------------------------------------------
 static void Cmd400_Redo(MMDApp* app, HWND hwnd) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryBoundHistoryCommand(app, true)) return;
-#endif
     if (app->state.optflag[0] != 0) {
         return;  // was: break (switch exit)
     }
@@ -1374,9 +1364,7 @@ static void Cmd400_Redo(MMDApp* app, HWND hwnd) {
     SelectionReeval(app);
     SetFocus(hwnd);
     app->PhysicsResetPending() = 1;
-#if !MMD_ORIGINAL_PROFILE
     plugins::RefreshTimelineHistoryButtons(*app);
-#endif
 }
 // ------------------------------------------------------------------
 // 408 (0x00487446): play-range edits.  When byte 0x330 != 0: clear it,
@@ -1442,11 +1430,9 @@ static void Cmd400_PlayRangeEdits(MMDApp* app, HWND hwnd) {
         IsWindowEnabled(GetDlgItem(hwnd, panel::kRedoButton)) ? 1 : 0;
     app->PlaybackActive() = 1;
     UpdateBoneFrames(app);  // 0x433A40
-#if !MMD_ORIGINAL_PROFILE
     // Warm up the physics pose and external solver world before starting audio,
     // so first-frame world creation cannot stall playback behind the soundtrack.
     PreparePlaybackPhysics(app, 0);
-#endif
     if (app->WaveEnabled() != 0) {
         if (app->AudioSeekReady() != 0) {
             app->AudioSeekReady() = 0;
@@ -1461,13 +1447,11 @@ static void Cmd400_PlayRangeEdits(MMDApp* app, HWND hwnd) {
                 app->PlaybackStartSeconds() / playback_timing::Speed(app->PlaybackTiming()));
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     if (updates::IsActive(app)) {
         const std::uint64_t now = updates::CurrentTickMilliseconds();
         app->TimeNowLow() = static_cast<std::uint32_t>(now);
         app->TimeNowHigh() = static_cast<std::uint32_t>(now >> 32);
     }
-#endif
     app->PlaybackClockAnchorLow() = app->TimeNowLow();
     app->PlaybackClockAnchorHigh() = app->TimeNowHigh();
 }
@@ -1803,9 +1787,7 @@ static void DiscardGlobalFrameCopy(MMDApp* app) noexcept {
 
 static bool Cmd400_FrameCopy(MMDApp* app, HWND hwnd, std::uint32_t& minFrame, std::int32_t& copyError) {
     minFrame = 0xFFFFFFFFu;  // ebx, preserved for the complete production receipt.
-#if !MMD_ORIGINAL_PROFILE
     copyError = MMS_E_FAILED;
-#endif
     if (app->state.optflag[0] == 0) {
         // ---- model mode (loc_483E7C..) ----
         struct CopyGuard {
@@ -1819,11 +1801,9 @@ static bool Cmd400_FrameCopy(MMDApp* app, HWND hwnd, std::uint32_t& minFrame, st
             }
         } guard{app, hwnd, app->ClipboardCounts().displays};
         try {
-#if !MMD_ORIGINAL_PROFILE
         if (app->SelectedModelSlot() >= kModelSlotCount || !app->SelectedModel()) {
             copyError = MMS_E_NOT_READY; return false;
         }
-#endif
         frame_clipboard::Reset(app);
         // free the previous camera records' sub-buffers (loc_483E7C)
         if (app->DisplayClipboard() != nullptr &&
@@ -2087,9 +2067,7 @@ static bool Cmd400_FrameCopy(MMDApp* app, HWND hwnd, std::uint32_t& minFrame, st
         frameClipboardSources[app] = std::move(copied);
         guard.complete = true;
         } catch (const std::bad_alloc&) {
-#if !MMD_ORIGINAL_PROFILE
             copyError = MMS_E_MEMORY;
-#endif
             return false;
         } catch (const std::exception&) {
             // The guard leaves no partial or stale model clipboard to paste.
@@ -2106,9 +2084,7 @@ static bool Cmd400_FrameCopy(MMDApp* app, HWND hwnd, std::uint32_t& minFrame, st
                 DiscardGlobalFrameCopy(app);
             }
         } guard{app, hwnd};
-#if !MMD_ORIGINAL_PROFILE
         if (!plugins::BeginGlobalCopy(*app)) { copyError = app->GlobalClipboardCopy().error; return false; }
-#endif
         auto& clipboardCounts = app->ClipboardCounts();
         clipboardCounts.cameras = 0;
         clipboardCounts.lights = 0;
@@ -2148,9 +2124,7 @@ static bool Cmd400_FrameCopy(MMDApp* app, HWND hwnd, std::uint32_t& minFrame, st
         if (cameraCount == 0 && lightCount == 0 && shadowCount == 0 &&
             gravityCount == 0 && accessoryCount == 0) {
             // loc_483657..48369C
-#if !MMD_ORIGINAL_PROFILE
             plugins::CompleteEmptyGlobalCopy(*app);
-#endif
             return true; // Clear the old buffers, then allow negative-only copy.
         }
         // buffers 0x360..0x370 (0x48/0x1C/0x0C/0x1C/0x34 strides)
@@ -2160,11 +2134,9 @@ static bool Cmd400_FrameCopy(MMDApp* app, HWND hwnd, std::uint32_t& minFrame, st
             !ReplaceClipboardBuffer(app->ShadowClipboard(), shadowCount) ||
             !ReplaceClipboardBuffer(app->GravityClipboard(), gravityCount) ||
             !ReplaceClipboardBuffer(app->AccessoryClipboard(), accessoryCount)) {
-#if !MMD_ORIGINAL_PROFILE
             app->GlobalClipboardCopy().error = MMS_E_MEMORY;
             app->GlobalClipboardCopy().preparing = false;
             copyError = MMS_E_MEMORY;
-#endif
             return false;
         }
         // copy loop 1: 0x374 marked -> 0x360 records (0x48 stride)
@@ -2277,10 +2249,8 @@ static bool Cmd400_FrameCopy(MMDApp* app, HWND hwnd, std::uint32_t& minFrame, st
             }
         }
         // Preserve the exact origin now; a later selection cannot reconstruct it.
-#if !MMD_ORIGINAL_PROFILE
         copyError = plugins::CaptureGlobalCopySnapshot(*app, minFrame);
         if (copyError != MMS_OK) return false;
-#endif
         guard.complete = true;
     }
     return true;
@@ -2375,11 +2345,9 @@ bool PrepareFramePaste(MMDApp* app) {
     return PrepareFramePaste(app, nullptr, nullptr);
 }
 static void Cmd400_FramePaste(MMDApp* app, HWND hwnd) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryPasteBoundKeys(app, hwnd, false, nullptr)) {
         return;
     }
-#endif
     std::vector<std::string> missingBones, missingMorphs;
     if(!PrepareFramePaste(app, &missingBones, &missingMorphs)){
         const wchar_t* messages[]={L"メモリ、フレーム範囲または名前の重複により貼り付けできません。元のキーは保持されています。",L"Paste cannot proceed because of storage, frame range or ambiguous names. Existing keys were preserved.",L"存储空间、帧号范围或名称冲突导致无法粘贴，原关键帧已保留。"};
@@ -2642,9 +2610,7 @@ static void Cmd400_FramePaste(MMDApp* app, HWND hwnd) {
 // mode branch at all).
 // ------------------------------------------------------------------
 static void Cmd400_FrameReversePaste(MMDApp* app, HWND hwnd) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryPasteBoundKeys(app, hwnd, true)) return;
-#endif
     if (app->state.optflag[0] != 0) {
         return;  // was: break (switch exit)
     }
@@ -2756,13 +2722,9 @@ static int CurveButtonChannel(MMDApp* app, HWND hwnd, bool copy = false) {
     if (!combo) return CB_ERR;
     const bool camera = app->CameraMode() != 0;
     const int all = camera ? bone_scale::kInterpCameraAll : bone_scale::kInterpBoneAll;
-#if !MMD_ORIGINAL_PROFILE
     const auto* editor = curve_host::Settings(*app);
     if (editor && !editor->Valid(camera)) return CB_ERR;
     const LRESULT channel = editor ? editor->channel : SendMessageW(combo, CB_GETCURSEL, 0, 0);
-#else
-    const LRESULT channel = SendMessageW(combo, CB_GETCURSEL, 0, 0);
-#endif
     if (channel < 0 || channel > all || GetDlgItem(hwnd, panel::kInterpCurveCombo) != combo ||
         camera != (app->CameraMode() != 0)) return CB_ERR;
     if (camera) {
@@ -2771,11 +2733,9 @@ static int CurveButtonChannel(MMDApp* app, HWND hwnd, bool copy = false) {
         auto* model = app->SelectedModelSlot() < kModelSlotCount ? ActiveModel(app) : nullptr;
         if (!model || !mdl::BoneKeys(model)) return CB_ERR;
     }
-#if !MMD_ORIGINAL_PROFILE
     // The direct pool writers cannot commit a signed preset. Copy has a
     // separate read-only path below.
     if (!copy && negative_frames::HasSelectedInterpolationKey(*app, camera ? nullptr : app->SelectedModel())) return CB_ERR;
-#endif
     return static_cast<int>(channel);
 }
 
@@ -2794,7 +2754,6 @@ static int CurveButtonChannel(MMDApp* app, HWND hwnd, bool copy = false) {
 static void Cmd400_CurveCopyFromFrame(MMDApp* app, HWND hwnd) {
     const int sel = CurveButtonChannel(app, hwnd, true);
     if (sel == CB_ERR) return;
-#if !MMD_ORIGINAL_PROFILE
     negative_frames::RateKey first{};
     const bool camera = app->CameraMode() != 0;
     if (!negative_frames::VisitSelectedRates(*app, camera ? nullptr : app->SelectedModel(), &first,
@@ -2815,7 +2774,6 @@ static void Cmd400_CurveCopyFromFrame(MMDApp* app, HWND hwnd) {
         SetFocus(hwnd);
         return;
     }
-#endif
     if (app->state.optflag[0] != 0) {
         const std::int32_t idx = FirstSelectedFrame374(app);
         if (idx < 0) {
@@ -2844,7 +2802,7 @@ static void Cmd400_CurveCopyFromFrame(MMDApp* app, HWND hwnd) {
                 ReadBoneCurveChannel(app, keys[idx],
                                      static_cast<std::size_t>(sel), i);
             }
-        } else if (!MMD_ORIGINAL_PROFILE && sel == bone_scale::kInterpScaleChannel) {
+        } else if (sel == bone_scale::kInterpScaleChannel) {
             // The scale channel: its curve into every preset row.
             for (std::int32_t i = 0; i < 6; ++i) {
                 ReadScaleCurveChannel(app, model, idx, static_cast<std::size_t>(i));
@@ -2855,8 +2813,7 @@ static void Cmd400_CurveCopyFromFrame(MMDApp* app, HWND hwnd) {
             for (std::int32_t i = 0; i < 4; ++i) {
                 ReadBoneCurveChannel(app, keys[idx], i, i);
             }
-            if (!MMD_ORIGINAL_PROFILE)
-                ReadScaleCurveChannel(app, model, idx, bone_scale::kInterpScaleChannel);
+            ReadScaleCurveChannel(app, model, idx, bone_scale::kInterpScaleChannel);
         }
         SetFocus(hwnd);
     }
@@ -2869,9 +2826,7 @@ static void Cmd400_CurveCopyFromFrame(MMDApp* app, HWND hwnd) {
 // the model+0x26E0 table; ends SelectionReeval + SetFocus.
 // ------------------------------------------------------------------
 static void Cmd400_CurvePasteToFrames(MMDApp* app, HWND hwnd) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryApplyBoundInterpolation(app, hwnd, false)) return;
-#endif
     const int sel = CurveButtonChannel(app, hwnd);
     if (sel == CB_ERR) return;
     app->SceneModified() = 1;
@@ -2908,14 +2863,13 @@ static void Cmd400_CurvePasteToFrames(MMDApp* app, HWND hwnd) {
             if (sel < bone_scale::kInterpScaleChannel) {
                 WriteBoneCurveChannel(app, key,
                                       static_cast<std::size_t>(sel), sel);
-            } else if (!MMD_ORIGINAL_PROFILE && sel == bone_scale::kInterpScaleChannel) {
+            } else if (sel == bone_scale::kInterpScaleChannel) {
                 WriteScaleCurveChannel(app, model, i, bone_scale::kInterpScaleChannel);
             } else {
                 for (std::int32_t channel = 0; channel < 4; ++channel) {
                     WriteBoneCurveChannel(app, key, channel, channel);
                 }
-                if (!MMD_ORIGINAL_PROFILE)
-                    WriteScaleCurveChannel(app, model, i, bone_scale::kInterpScaleChannel);
+                WriteScaleCurveChannel(app, model, i, bone_scale::kInterpScaleChannel);
             }
         }
         SelectionReeval(app);
@@ -2929,9 +2883,7 @@ static void Cmd400_CurvePasteToFrames(MMDApp* app, HWND hwnd) {
 // +0x18; 0x2F8!=0 uses app+0x374 with +0x28/+0x2E/+0x34/+0x3A).
 // ------------------------------------------------------------------
 static void Cmd400_CurveResetRows(MMDApp* app, HWND hwnd) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryApplyBoundInterpolation(app, hwnd, true)) return;
-#endif
     const int sel = CurveButtonChannel(app, hwnd);
     if (sel == CB_ERR) return;
     app->SceneModified() = 1;
@@ -2967,13 +2919,13 @@ static void Cmd400_CurveResetRows(MMDApp* app, HWND hwnd) {
             }
             if (sel < bone_scale::kInterpScaleChannel) {
                 ResetBoneCurveChannel(key, static_cast<std::size_t>(sel));
-            } else if (!MMD_ORIGINAL_PROFILE && sel == bone_scale::kInterpScaleChannel) {
+            } else if (sel == bone_scale::kInterpScaleChannel) {
                 ResetScaleCurveChannel(model, i);
             } else {
                 for (std::int32_t channel = 0; channel < 4; ++channel) {
                     ResetBoneCurveChannel(key, channel);
                 }
-                if (!MMD_ORIGINAL_PROFILE) ResetScaleCurveChannel(model, i);
+                ResetScaleCurveChannel(model, i);
             }
         }
         SelectionReeval(app);
@@ -2992,9 +2944,7 @@ static void Cmd400_CurveResetRows(MMDApp* app, HWND hwnd) {
 // ------------------------------------------------------------------
 static void Cmd400_LoadModel(MMDApp* app, HWND hwnd) {
     bool controlled = false;
-#if !MMD_ORIGINAL_PROFILE
     controlled = plugins::BoundNativePoseHistory(app) != nullptr;
-#endif
     if (!controlled) {
         SetCurrentDirectoryW(app->ExeDir());
         app->state.enterKeyState = 1;
@@ -3091,9 +3041,7 @@ static void Cmd400_LoadModel(MMDApp* app, HWND hwnd) {
 // blob +0x10/+0x0C); ApplyModelComboSelection.
 // ------------------------------------------------------------------
 static void Cmd400_DeleteModel(MMDApp* app, HWND hwnd) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryDeleteModelWithHistory(app, hwnd)) return;
-#endif
     if (app->FrameRangeDialog() != nullptr) {
         return;  // was: break (switch exit)
     }
@@ -3141,7 +3089,6 @@ static void Cmd400_DeleteModel(MMDApp* app, HWND hwnd) {
     const std::int32_t oldSel = record.comboSelIndex;
     const std::int32_t oldIdx = record.comboSelIndex2;
     if (model != nullptr) {
-#if !MMD_ORIGINAL_PROFILE
         // Negative camera and model selector keys store the parent slot.
         // Detach them before another model can reuse that slot.
         const auto detached = plugins::Boundary([&]() -> MmsResult {
@@ -3160,7 +3107,6 @@ static void Cmd400_DeleteModel(MMDApp* app, HWND hwnd) {
         }
         // The legacy side clipboard does not contain BIND generations.
         negative_frames::ClearClipboard(app);
-#endif
         plugins::PluginNotifyObjectRemoved(app, model);
         DeleteModel(model, 1);  // model dispose (thiscall)
     }
@@ -3339,15 +3285,11 @@ void FinishSelectNavDialog(MMDApp* app, HWND hDlg) {
 void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
                    std::uint16_t notify) {
     bool sharedUndo=false;
-#if !MMD_ORIGINAL_PROFILE
     if ((id == 400 || id == 401) && plugins::TryOrdinaryLegacySceneHistory(app, id == 401)) return;
     if (id == 423 && plugins::TryDeleteTimelineKeys(app)) return;
     sharedUndo=(id==400 || id==401) && (plugins::BoundNativePoseHistory(app) || plugins::NativeHistory(app));
-#endif
     if(id!=420 && !sharedUndo && negative_frames::Command(app,id,true)) {
-#if !MMD_ORIGINAL_PROFILE
         if (id == 400 || id == 401) plugins::RefreshTimelineHistoryButtons(*app);
-#endif
         return;
     }
     curve_host::LegacyRegistrationBatch registrationBatch(app);
@@ -3525,9 +3467,7 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
     // 0x9E16C = max(0x9E16C, model+0x31B0); PanelPaint.  Dirty 0xA0B0D.
     // ------------------------------------------------------------------
     case 438: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryRegisterBoundDisplay(app)) break;
-#endif
         unsigned char* model = ActiveModel(app);
         if (!model) break;
         if (app->CurrentFrame() >= 0 && !BeginModelFramePasteUndo(model, app->CurrentFrame(), 0, false, true)) break;
@@ -3627,9 +3567,7 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
     // RefreshRequest(-1).
     // ------------------------------------------------------------------
     case 446: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundCameraPerspective(app)) break;
-#endif
         if (app->CameraPerspective() != 0) {
             app->CameraPerspective() = 0;
             d3dx::D3DXMATRIXF mat{};
@@ -3685,7 +3623,6 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
         const bool global = app->CameraMode() != 0;
         std::uint32_t nativeFirst = 0;
         std::int32_t copyError = 0;
-#if !MMD_ORIGINAL_PROFILE
         const auto mode = global ? frame_clipboard::CopyMode::Global : frame_clipboard::CopyMode::Model;
         plugins::FrameCopyTicket ticket;
         const bool begun = plugins::BeginFrameCopy(*app, mode, ticket);
@@ -3718,37 +3655,17 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
             updateUi(false, false, false);
         };
         if (!begun) { retire(MMS_E_NOT_READY); break; }
-#endif
         if (!Cmd400_FrameCopy(app, hwnd, nativeFirst, copyError)) {
-#if !MMD_ORIGINAL_PROFILE
             if (plugins::FailFrameCopy(*app, ticket, copyError)) retire(copyError);
-#else
-            negative_frames::ClearClipboard(app);
-            DisableFramePaste(hwnd);
-#endif
             break;
         }
-#if !MMD_ORIGINAL_PROFILE
         if (!plugins::FrameCopyPreparing(*app, ticket)) break;
-#endif
         const auto result = negative_frames::CopySelected(app, false);
         if (result == negative_frames::CopyResult::Memory || result == negative_frames::CopyResult::Failed) {
-#if !MMD_ORIGINAL_PROFILE
             const auto error = result == negative_frames::CopyResult::Memory ? MMS_E_MEMORY : MMS_E_FAILED;
             if (plugins::FailFrameCopy(*app, ticket, error)) retire(error);
-#else
-            // Native preparation succeeded, but the other half did not. Retire
-            // the active mode's entire batch without touching its peer mode.
-            if (global) {
-                DiscardGlobalFrameCopy(app);
-            } else {
-                DiscardModelFrameCopy(app, app->ClipboardCounts().displays);
-            }
-            DisableFramePaste(hwnd);
-#endif
             break;
         }
-#if !MMD_ORIGINAL_PROFILE
         const auto captured = plugins::CaptureFrameCopyBatch(*app, ticket, nativeFirst);
         if (captured != MMS_OK) {
             // Capture retires only its own attempt. Do not clear a replacement
@@ -3758,7 +3675,6 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
                 app->SceneGeneration() == ticket.sceneGeneration) retire(captured);
             break;
         }
-#endif
         // No source is borrowed across these synchronous UI callbacks.
         const auto counts = app->ClipboardCounts();
         const bool nativeMenu = global ?
@@ -3766,13 +3682,7 @@ void CmdControl400(MMDApp* app, HWND hwnd, std::uint16_t id,
             counts.bones || counts.morphs || counts.displays;
         const bool paste = result == negative_frames::CopyResult::Copied || nativeMenu;
         const bool reverse = !global && counts.bones != 0;
-#if !MMD_ORIGINAL_PROFILE
         updateUi(paste, reverse, nativeMenu);
-#else
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), paste);
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), reverse);
-        EnableMenuItem(GetMenu(hwnd), 0xFA, nativeMenu ? FALSE : TRUE);
-#endif
         break;
     }
 

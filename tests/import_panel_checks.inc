@@ -27,21 +27,16 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/native_object_commands.hpp"
-#endif
 
-#if !MMD_ORIGINAL_PROFILE
 namespace mikumikustudio {
 // MMS addition declared in src/window/localize_ui.cpp. There is no shared
 // header for it, so every caller (command handlers and tests) declares it.
 std::wstring UiControlCaption(int id, unsigned char language);
 }
-#endif
 
 namespace import_panel_checks {
 
-#if !MMD_ORIGINAL_PROFILE
 using namespace mikumikustudio;
 
 // Control ids whose enabled state the panel switch owns: the whole
@@ -120,7 +115,7 @@ bool ModePanelMatches(MMDApp* app, const char* where) {
     const HWND main = app->MainWindow();
     const ViewportEditMode mode = app->EditMode();
     const bool selectMode = mode == ViewportEditMode::Bone ||
-                            (!MMD_ORIGINAL_PROFILE && mode == ViewportEditMode::BoneBox);
+                            (mode == ViewportEditMode::BoneBox);
     const auto checked = [&](int id) { return IsDlgButtonChecked(main, id) == BST_CHECKED; };
     bool ok = checked(panel::kBoneSelectRadio) == selectMode;
     ok = ok && checked(panel::kBoxSelectRadio) == (mode == ViewportEditMode::Scale);
@@ -360,6 +355,5 @@ void Run(MMDApp* app, const wchar_t* modelPath) {
 
     Check(!IsWindowVisible(main), "import panel probe stays hidden");
 }
-#endif
 
 }  // namespace import_panel_checks

@@ -184,7 +184,7 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
     if (delayed) Check(legacy_mme_detail::builtinBridge.load() != nullptr,
                        "use the combined facade for delayed notification testing");
     Check(!IsWindowVisible(app->MainWindow()), "the real host stays hidden");
-    std::printf("MME_SAVE_PAIR profile=%s\n", MMD_ORIGINAL_PROFILE ? "mmd932" : "full");
+    std::printf("MME_SAVE_PAIR profile=%s\n", "full");
     app->EnglishUI() = kUiEnglish;
     LocalizeUI(app);
     const auto projects = root / L"Projects";
@@ -203,7 +203,7 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
     const auto recent = root / L"recents.txt";
     const auto members = [](const fs::path& path) {
         std::vector<fs::path> result{path, pmm_paths::Effect(path)};
-        if (!MMD_ORIGINAL_PROFILE) result.push_back(Sidecar(path));
+        result.push_back(Sidecar(path));
         return result;
     };
     const auto absent = [&](const fs::path& path) {
@@ -223,7 +223,7 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
         OpenAndRender(app, source, model, 31);
         if (changedBackup) OpenAndRender(app, good, model, 51);
         if (guardOnly || delayed) {
-            Check(!fs::exists(targetEmm) && fs::exists(Sidecar(target)) == !MMD_ORIGINAL_PROFILE,
+            Check(!fs::exists(targetEmm) && fs::exists(Sidecar(target)),
                   "no live MME assignments were written against the older backup");
             Check(LoadSceneFile(target.c_str()) && app->ModelSlot(0) && !app->ModelSlot(1) &&
                   fs::path(mdl::Mdl(app->ModelSlot(0))->path) == model && app->CameraKeys()[0].fov == 61,
@@ -236,8 +236,8 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
             return;
         }
         OpenAndRender(app, target, model, 61, root / L"reopened.ppm");
-        Check(fs::is_regular_file(targetEmm) && fs::exists(Sidecar(target)) == !MMD_ORIGINAL_PROFILE,
-              "the reopened PMM has the expected EMM and profile-specific members");
+        Check(fs::is_regular_file(targetEmm) && fs::exists(Sidecar(target)),
+              "the reopened PMM has the expected EMM and sidecar");
         std::puts("MME_SAVE_PAIR outcome=pair");
         return;
     }
@@ -286,7 +286,7 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
     } else {
         const auto generation = app->SceneGeneration();
         const bool hasRecent = fs::exists(recent);
-        Check(hasRecent == !MMD_ORIGINAL_PROFILE, "the recents check observes this profile's real isolated store");
+        Check(hasRecent, "the recents check observes this build's real isolated store");
         const auto recentBytes = hasRecent ? Read(recent) : std::string{};
         const auto live = [&](int fov, bool hasSecond = false, bool hasThird = false) {
             Check(app->SceneGeneration() == generation && fs::path(app->EnvFileName()) == source &&
@@ -369,7 +369,7 @@ void Run(MMDApp* app, const fs::path& root, std::wstring_view phase, std::wstrin
                     L"PMM backed up. EMM not updated because the scene changed." : L"Backup saved";
                 Check(completion == expectedStatus, "the backup reports the expected completion status");
                 Check(fs::is_regular_file(target) && !emmAtCompletion &&
-                      fs::exists(Sidecar(target)) == !MMD_ORIGINAL_PROFILE,
+                      fs::exists(Sidecar(target)),
                       "completion writes the captured PMM with no current EMM");
                 std::puts(guardOnly ? "MME_SAVE_PAIR completion=pmm-only" : "MME_SAVE_PAIR completion=queued");
             } else {

@@ -9,12 +9,10 @@
 #include "pmx_input.hpp"
 #include "mikumikustudio/texture_prepare_cache.hpp"
 #include "mikumikustudio/texture_lookup.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "pmx_vertex_parallel.hpp"
 #include "mikumikustudio/parallel_prepare_policy.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "../physics/mesh_hull_source.hpp"
-#endif
 // ===========================================================================
 // VA 0x004B77E0 - LoadPMX  (original: sub_4B77E0, 32KB)
 // ===========================================================================
@@ -343,7 +341,6 @@ bool AbortPmxLoad(fileio::SequentialFileReader& reader, unsigned char* m) {
     return false;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // All four record tables are zero-filled immediately after allocation, before
 // the first text read. A failed allocation leaves the previous table pointer
 // unchanged; never traverse that old table using a newly read count. PMM can
@@ -383,7 +380,6 @@ struct PmxTextRollback {
         if (model.jointTable == joints) model.jointCount = counts[3];
     }
 };
-#endif
 
 // Porting-era trace under MIKUMIKUSTUDIO_PMX_TRACE_DIR (CMake option
 // MIKUMIKUSTUDIO_DIAG, default OFF); the OFF stub keeps the call sites
@@ -416,9 +412,7 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
     PmxReader reader(fh, callbacks);
     (void)paths;
     mdl::ModelRecord& model = *mdl::Mdl(m);
-#if !MMD_ORIGINAL_PROFILE
     PmxTextRollback textRollback(model);
-#endif
     const bool enData = model.physicsFlags != 0;
     HWND hwnd = static_cast<HWND>(model.hwnd);
     char signatureEnd{};
@@ -441,12 +435,9 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
     reader.Read(&signatureEnd, 1);                            // 0x4B7806
     float version = 0.0f;
     reader.Read(&version, 4);
-    if (version != 2.0f && (MMD_ORIGINAL_PROFILE || version != 2.1f)) {
-        const auto* message = MMD_ORIGINAL_PROFILE
-            ? UiText3(englishUI, L"PMX 2.0 のファイルのみ読み込めます。",
-                      L"PMX files version is different from 2.0.", L"仅支持 PMX 2.0 格式。")
-            : UiText3(englishUI, L"対応する PMX バージョンは 2.0 と 2.1 です。",
-                      L"Supported PMX versions: 2.0 and 2.1.", L"支持的 PMX 版本为 2.0 和 2.1。");
+    if (version != 2.0f && version != 2.1f) {
+        const auto* message = UiText3(englishUI, L"対応する PMX バージョンは 2.0 と 2.1 です。",
+                                      L"Supported PMX versions: 2.0 and 2.1.", L"支持的 PMX 版本为 2.0 和 2.1。");
         model_import::MessageW(hwnd, message, model_import::OpenFileTitle(englishUI), MB_OK);
         reader.Close();
         return false;
@@ -468,25 +459,20 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
         if (reader.Read(extra, headerSize - 8) != headerSize - 8)
             return AbortPmxLoad(reader, m);
     }
-    if (model.pmxTextEncoding > 1 || (MMD_ORIGINAL_PROFILE && model.pmxTextEncoding != 0)) {
-        const auto* message = MMD_ORIGINAL_PROFILE
-            ? UiText3(englishUI, L"UTF-16 でエンコードされた PMX のみ読み込めます。",
-                      L"Only UTF-16 encoded PMX files are supported.", L"仅支持 UTF-16 编码的 PMX 文件。")
-            : UiText3(englishUI, L"PMX の文字コードが無効です。UTF-16 または UTF-8 が必要です。",
-                      L"Invalid PMX text encoding. Expected UTF-16 or UTF-8.",
-                      L"PMX 文本编码无效。请使用 UTF-16 或 UTF-8。");
+    if (model.pmxTextEncoding > 1) {
+        const auto* message = UiText3(englishUI, L"PMX の文字コードが無効です。UTF-16 または UTF-8 が必要です。",
+                                      L"Invalid PMX text encoding. Expected UTF-16 or UTF-8.",
+                                      L"PMX 文本编码无效。请使用 UTF-16 或 UTF-8。");
         model_import::MessageW(hwnd, message, model_import::OpenFileTitle(englishUI), MB_OK);
         reader.Close();
         return false;
     }
     textCtx.utf8 = model.pmxTextEncoding == 1;
-#if !MMD_ORIGINAL_PROFILE
     const auto validIndex = [](unsigned size) { return size == 1 || size == 2 || size == 4; };
     if (model.pmxAdditionalUvCount > 4 || !validIndex(model.pmxVertexIndexSize) ||
         !validIndex(model.pmxTextureIndexSize) || !validIndex(model.pmxMaterialIndexSize) ||
         !validIndex(model.pmxBoneIndexSize) || !validIndex(model.pmxMorphIndexSize) ||
         !validIndex(model.pmxRigidIndexSize)) return AbortPmxLoad(reader, m);
-#endif
 
     // ---- model / comment text buffers --------------------------------------
     constexpr mdl::PmxTextBufferSlot kTextSlots[] = {
@@ -550,10 +536,8 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
     }
     if (showInfo) {                                         // 0x4B7A56
         int commentIdx = enData ? 1 : 0;
-#if !MMD_ORIGINAL_PROFILE
         if (!hasComment[commentIdx] && hasComment[1 - commentIdx])
             commentIdx = 1 - commentIdx;
-#endif
         const int r = model_import::MessageW(
             hwnd,
             mdl::PmxTextBuffer(
@@ -575,7 +559,7 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
     auto geometryCache = model_geometry_cache::Session::BeginPmx(fh,
         {model_geometry_cache::Format::pmx, model.vertexCount, model.pmxAdditionalUvCount,
          model.pmxBoneIndexSize, model.pmxVertexIndexSize}, reader,
-        nullptr, MMD_ORIGINAL_PROFILE != 0 || callbacks != nullptr);
+        nullptr, callbacks != nullptr);
     model_geometry_cache::HitCopy<mdl::PmxVertex> cachedGeometry(geometryCache, model.vertexCount);
     bool geometryHit = cachedGeometry.Ready();
     if (geometryHit && !reader.SeekAbsolute(geometryCache.IndexEnd())) {
@@ -624,7 +608,7 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
         }
         mdl::ResourceAs<IDirect3DVertexBuffer9>(mdl::Mdl(m)->vertexBuffer) = vb;
         IDirect3DVertexBuffer9* vb2 = nullptr;
-        if (FAILED(dev->CreateVertexBuffer(16 * vertCount, MMD_ORIGINAL_PROFILE ? D3DUSAGE_WRITEONLY : 0, 66,
+        if (FAILED(dev->CreateVertexBuffer(16 * vertCount, 0, 66,
                                            SceneResourcePool(dev), &vb2, nullptr))
             || vb2 == nullptr) {
             model_import::BufferFailure(hwnd, englishUI, L"D3DXCreateVertexBuffer");
@@ -651,7 +635,6 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
         };
 
         bool verticesPrepared = geometryHit;
-#if !MMD_ORIGINAL_PROFILE
         wchar_t parallelDisabled[8]{};
         const bool disableParallel = GetEnvironmentVariableW(
             L"MMS_PARALLEL_PREPARE_DISABLE", parallelDisabled, 8) == 1
@@ -672,7 +655,6 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
             // unavailable is returned only before any input/destination change.
             verticesPrepared = result == pmx_prepare::Result::complete;
         }
-#endif
         for (std::int32_t i = 0; !verticesPrepared && i < vertCount; ++i) {
             mdl::PmxVertex& rec = verts[i];
             reader.Read(&rec, 0x20);                          // pos+normal+uv
@@ -706,9 +688,7 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
                 reader.Read(rec.weight, 4);
                 break;
             case mdl::PmxWeightType::bdef4:
-#if !MMD_ORIGINAL_PROFILE
             case mdl::PmxWeightType::qdef:
-#endif
                 for (int b = 0; b < 4; ++b)
                     rec.bone[b] = readIdx(boneIdxSize);
                 reader.Read(rec.weight, 0x10);
@@ -912,11 +892,6 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
                 return false;
             }
         }
-#if MMD_ORIGINAL_PROFILE
-        if (texPaths[t] && !original_import::Text(texPaths[t])) {
-            textureReferencesFit = false;
-        }
-#endif
     }
     static const char* kToonNames[10] = {
         "toon01.bmp", "toon02.bmp", "toon03.bmp", "toon04.bmp", "toon05.bmp",
@@ -925,7 +900,6 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
         strcpy_s(model.pmdToonFileNames[i],
                  sizeof(model.pmdToonFileNames[i]), kToonNames[i]);
 
-#if !MMD_ORIGINAL_PROFILE
     std::vector<std::wstring> texturePreparationPaths;
     if (sub && !parallel_prepare_policy::Disabled()) {
         // Preserve the exact concatenated path used by material loading. Live
@@ -941,7 +915,6 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
     texture_prepare_cache::Batch texturePreparation(
         textureD3dx.Load() ? textureD3dx.fromFileExW : nullptr,
         DevOf(sub),texturePreparationPaths);
-#endif
 
     // ---- materials -------------------------------------------------------------
     text_encoding::MaterialNames materialNames;
@@ -1405,7 +1378,6 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
             reader.Read(&morph.offsetCount, 4);
             const std::int32_t cnt = morph.offsetCount;
             const std::uint8_t type = morph.type;
-#if !MMD_ORIGINAL_PROFILE
             const unsigned entryBytes[] = {unsigned(morphIdxSize)+4, unsigned(vertIdxSize)+12,
                 unsigned(boneIdxSize)+28, unsigned(vertIdxSize)+16, unsigned(vertIdxSize)+16,
                 unsigned(vertIdxSize)+16, unsigned(vertIdxSize)+16, unsigned(vertIdxSize)+16,
@@ -1413,7 +1385,6 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
             if (type > 10 || (version == 2.0f && type > 8) || cnt < 0 ||
                 std::int64_t(cnt)*entryBytes[type] > textCtx.Remaining(reader))
                 return AbortPmxLoad(reader, m);
-#endif
             TracePmxOffset(reader, "morph-header", i,
                            (static_cast<int>(type) << 24) |
                                (cnt & 0x00FFFFFF));
@@ -1423,9 +1394,7 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
             }
             switch (type) {
             case 0:                                         // group
-#if !MMD_ORIGINAL_PROFILE
             case 9:                                         // flip
-#endif
             {
                 morph.groupCount = cnt;
                 morph.groupEntries = static_cast<mdl::PmxGroupMorphEntry*>(
@@ -1542,7 +1511,6 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
                 morph.offsetCount = 0;
                 break;
             }
-#if !MMD_ORIGINAL_PROFILE
             case 10: {
                 if (cnt < 0 || std::int64_t(cnt) * (model.pmxRigidIndexSize + 25) > textCtx.Remaining(reader))
                     return AbortPmxLoad(reader, m);
@@ -1557,7 +1525,6 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
                 }
                 break;
             }
-#endif
             default:
                 return AbortPmxLoad(reader, m);
             }
@@ -1628,14 +1595,12 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
                     rec.offset[1] = vertex.uv[1];
                     rec.offset[2] = vertex.uvMorphBaseZW[0];
                     rec.offset[3] = vertex.uvMorphBaseZW[1];
-#if !MMD_ORIGINAL_PROFILE
                     // Each additional-UV family restores its own float4.
                     // Using the base UV here overwrites the loaded additional
                     // UV even when every morph weight is zero.
                     if (fam > 0 && fam <= model.pmxAdditionalUvCount)
                         for (int component = 0; component < 4; ++component)
                             rec.offset[component] = vertex.additionalUvByComponent[component][fam - 1];
-#endif
                 }
                 ++w;
             }
@@ -2021,10 +1986,8 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
                     return AbortPmxLoad(reader, m);
                 std::uint8_t jointType = 0;
                 reader.Read(&jointType, 1);                    // ignored by v9.32
-#if !MMD_ORIGINAL_PROFILE
                 if (jointType > 5 || (version == 2.0f && jointType != 0))
                     return AbortPmxLoad(reader, m);
-#endif
                 jt.rigidA = readRigidIdx();
                 jt.rigidB = readRigidIdx();
                 reader.Read(jt.position, sizeof(jt.position));
@@ -2035,13 +1998,11 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
                 reader.Read(&jt.limits[9], 3 * sizeof(float));
                 reader.Read(&jt.limits[6], 3 * sizeof(float));
                 reader.Read(jt.springs, sizeof(jt.springs));
-#if !MMD_ORIGINAL_PROFILE
                 if (jointType != 0) {
                     if (physScene && physScene->world && MissingJointBodies(model, jt) == 0)
                         jt.constraint = pmx21::CreateJoint(*physScene, model, jt, jointType);
                     continue;
                 }
-#endif
                 // Deliberate hardening: the original code stores the joint's rigid
                 // indices at 0x1400B159E/0x1400B15C2 and fetches the rigid bodies
                 // with them at 0x1400B191A/0x1400B192E without checking either
@@ -2115,13 +2076,11 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
             }
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     // Mesh hulls are built and cached lazily in mesh_hull_source::Build when a
     // physics solver actually requests them, avoiding a vertex*rigid scan on every PMX load.
     mesh_hull_source::InvalidateModel(&model);
     if (version == 2.1f && !pmx21::ReadSoftBodies(m, reader, textCtx.fileLength, textCtx.utf8))
         return AbortPmxLoad(reader, m);
-#endif
     reader.Close();
 
     // ---- animation pools -------------------------------------------------------
@@ -2189,9 +2148,7 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
             model_import::MessageW(hwnd, warning.c_str(), PmxJointWarningTitle(englishUI),
                         MB_OK | MB_ICONWARNING);
     }
-#if !MMD_ORIGINAL_PROFILE
     textRollback.committed = true;
-#endif
     geometryCache.Commit();
     return true;
 } catch (const IncompletePmxField&) {

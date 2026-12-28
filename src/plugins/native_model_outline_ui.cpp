@@ -1,5 +1,4 @@
 #include "native_model_outline_ui.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_model_outline.hpp"
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
@@ -331,4 +330,3 @@ bool HandleBoundModelOutlineDialog(MMDApp& app,HWND dialog,UINT msg,WPARAM wp,LP
     if(!s->cycle){const auto finished=Finish(*s);if(finished)Refused(finished);}return true;
 }
 }
-#endif

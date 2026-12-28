@@ -48,9 +48,7 @@ struct Fixture {
     }
     ~Fixture() {
         negative_frames::Reset(app.get());
-#if !MMD_ORIGINAL_PROFILE
         bone_scale::Forget(Raw()); bone_curve::Forget(Raw()); morph_curve::Forget(Raw());
-#endif
         app->ModelSlot(0) = nullptr; g_Block = previous;
     }
     std::array<float,8> Pose() const {

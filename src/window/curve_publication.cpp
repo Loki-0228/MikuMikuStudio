@@ -8,7 +8,6 @@
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/model.hpp"
 #include "curve_publication.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/panel_controls.hpp"
@@ -23,7 +22,6 @@
 #include <cstring>
 #include <limits>
 #include <optional>
-#endif
 
 namespace mikumikustudio {
 void CurvePanelRepaint(MMDApp*);
@@ -63,9 +61,7 @@ Identity Identify(MMDApp& app) {
 
 struct State {
     Mapping plot;
-#if !MMD_ORIGINAL_PROFILE
     negative_frames::ValueSource incoming;
-#endif
     Identity id;
     HDC painted = nullptr;
     std::uint64_t settings = 0;
@@ -91,7 +87,6 @@ struct State {
     bool Editable() const noexcept { return ready && painted && !plot.step; }
 };
 thread_local State state;
-#if !MMD_ORIGINAL_PROFILE
 struct CurveGesture {
     Identity owner;
     Mapping preview;
@@ -330,13 +325,10 @@ public:
         return value_->Commit();
     }
 };
-#endif
 }
 
 Publication::Publication(MMDApp& app, HDC surface) : app_(app), serial_(++state.serial), surface_(surface) {
-#if !MMD_ORIGINAL_PROFILE
     settings_ = SettingsRevision(app);
-#endif
     state.drawing = true;
     selection_.swap(state.scratch);
     selection_.clear();
@@ -349,19 +341,15 @@ Publication::~Publication() {
     if (serial_ != state.serial) return;
     const auto id = Identify(app_);
     const bool oldEditable = state.Editable();
-#if !MMD_ORIGINAL_PROFILE
     if (settings_ != SettingsRevision(app_)) ready_ = false;
     plot.linked = !plot.valueMode && Linked(app_);
-#endif
     if (!plot.preview) plot.selectedCount = static_cast<std::uint32_t>(selection_.size());
     state.lastReadFrame = int(app_.CurrentFrame());
     const bool ready = ready_ && !unsupportedSelection && id.pool && plot.camera == bool(app_.CameraMode()) &&
         (plot.camera || (id.model && plot.ownerSlot == app_.SelectedModelSlot()));
     const bool changed = ready != state.ready || unsupportedSelection != state.unsupportedSelection ||
         settings_ != state.settings || !(id == state.id) || !plot.SamePlot(state.plot) ||
-#if !MMD_ORIGINAL_PROFILE
         !(state.incoming == incoming) ||
-#endif
         (ready && (selection_ != state.selection ||
             state.startValue != startValue || state.endValue != endValue ||
             state.outWeight != outWeight || state.inWeight != inWeight ||
@@ -369,9 +357,7 @@ Publication::~Publication() {
     if (changed) {
         plot.revision = state.NextRevision();
         state.plot = plot;
-#if !MMD_ORIGINAL_PROFILE
         state.incoming = std::move(incoming);
-#endif
         state.id = id;
         state.ready = ready;
         state.unsupportedSelection = unsupportedSelection;
@@ -390,11 +376,9 @@ Publication::~Publication() {
     // Re-reading unchanged parameters leaves an existing view usable.
     if (surface_) state.painted = surface_ == app_.CurveDC() ? surface_ : nullptr;
     state.drawing = false;
-#if !MMD_ORIGINAL_PROFILE
     if (surface_ && !changed && rate && rate->preview.preview && rate->owner.app == &app_ &&
         rate->source == state.plot.revision && app_.CurveDC()) PaintPreview(app_, *rate);
     if (surface_ && !changed && overlay) overlay->Replay();
-#endif
     if (changed || oldEditable != state.Editable())
         plugins::CurveMappingChanged(&app_, oldEditable != state.Editable());
 }
@@ -403,33 +387,25 @@ bool OffersInput(MMDApp* app) noexcept {
     // Catalog eligibility does not depend on a transient capture. A refresh
     // between DOWN and UP must not disable an unchanged curve indefinitely.
     return app && state.Editable() && state.painted == app->CurveDC() &&
-#if !MMD_ORIGINAL_PROFILE
         state.settings == SettingsRevision(*app) &&
-#endif
         state.id.app == app && state.id.window == app->MainWindow() &&
         state.id.generation == app->SceneGeneration();
 }
 
 const Mapping* CurrentSelection(MMDApp* app) noexcept {
     if (!app || !state.ready || state.drawing || state.id.app != app ||
-#if !MMD_ORIGINAL_PROFILE
         state.settings != SettingsRevision(*app) ||
-#endif
         app->SceneMutationInProgress() || app->sceneRecoveryPending ||
         app->SelectionBoxDragging() ||
         FrameEditorViewportRebuilding(app) || state.plot.camera != bool(app->CameraMode()) ||
         state.OutsideInterval(app->CurrentFrame()) || !(state.id == Identify(*app))) return nullptr;
     const auto& p = state.plot;
-#if !MMD_ORIGINAL_PROFILE
     if (p.preview && !curve_host::ValueDragActive(*app)) return nullptr;
-#endif
     if (!p.camera && (p.ownerSlot != app->SelectedModelSlot() ||
         (p.valueMode && p.boneIndex != unsigned(mdl::Mdl(app->SelectedModel())->selectedBone)))) return nullptr;
     if (app->PendingTimelineSelectionRow() != TimelineSelectionRow::None) {
-#if !MMD_ORIGINAL_PROFILE
         if (rate && rate->preview.preview && GetCapture() == app->MainWindow() && StillCurrent(*app, *rate))
             return &rate->preview;
-#endif
         return nullptr;
     }
     return &p;
@@ -441,7 +417,6 @@ const Mapping* Current(MMDApp* app) noexcept {
     return p && (p->valueMode || app->state.interpCurveUniformFound) ? p : nullptr;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void LinkChanged(MMDApp& app) noexcept {
     if (editorStamp.id.app == &app) editorStamp.revision = 0;
     if (state.id.app != &app || !state.ready || state.plot.valueMode) return;
@@ -714,24 +689,19 @@ bool ReleaseRateDraft(MMDApp& app, POINT point) {
     if (app.CurveDC() && !app.SceneMutationInProgress()) CurvePanelRepaint(&app);
     return true;
 }
-#endif
 
 void RefreshInterval(MMDApp* app) {
     if (!app || state.id.app != app || state.drawing ||
         !app->CurveDC() || app->SelectionBoxDragging() || app->PlaybackActive() ||
         app->SceneMutationInProgress() || FrameEditorViewportRebuilding(app)) return;
     if (state.plot.preview) {
-#if !MMD_ORIGINAL_PROFILE
         if (!curve_host::ValueDragActive(*app)) CurvePanelRepaint(app);
-#endif
         return;
     }
     // An explicit read can advance the interval ahead of the last paint.
     // Restore a new or dirty bitmap, including an empty rate selection.
     if (state.painted != app->CurveDC()
-#if !MMD_ORIGINAL_PROFILE
         || state.settings != SettingsRevision(*app)
-#endif
     ) {
         CurvePanelRepaint(app);
         return;
@@ -748,11 +718,9 @@ void RefreshInterval(MMDApp* app) {
 }
 
 void Forget(MMDApp* app) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     if (editorStamp.id.app == app) editorStamp = {};
     if (overlay) overlay->Detach(app);
     if (app) CancelRateDraft(*app);
-#endif
     if (state.id.app != app && !state.drawing) return;
     const auto serial = state.serial, clock = state.clock;
     state = {};

@@ -1,5 +1,4 @@
 #include "native_floor_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
@@ -215,4 +214,3 @@ bool TryToggleBoundFloor(MMDApp* app) noexcept {
     return true;
 }
 }
-#endif

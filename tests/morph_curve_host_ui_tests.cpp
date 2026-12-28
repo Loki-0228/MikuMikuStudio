@@ -776,7 +776,6 @@ void LauncherWheel() {
     app->Hwnd() = parent; app->state.optflag[5] = 1;
     WheelNotifications observed;
     SetWindowSubclass(parent, ObserveMorphWheel, 1, reinterpret_cast<DWORD_PTR>(&observed));
-#if !MMD_ORIGINAL_PROFILE
     using namespace mikumikustudio::panel;
     constexpr int selectors[]{kInterpCurveCombo,kRegisterScopeCombo,kMainComboModel,kIkChainCombo,
                               kMainComboNormal,kBoneRegisterCombo,kAccessoryCombo,kMainComboGround,kAttachBoneCombo};
@@ -791,13 +790,10 @@ void LauncherWheel() {
         return combo;
     };
     for (const auto id : selectors) makeSelector(id);
-#endif
     CreateLaneControls(parent); ch::CreateControls(app.get(), parent);
-#if !MMD_ORIGINAL_PROFILE
     const auto& rebuilt = kLanes[3];
     DestroyWindow(Control(parent, rebuilt.combo));
     MakeControl(parent, L"COMBOBOX", CBS_DROPDOWNLIST, rebuilt.combo, rebuilt.comboX, rebuilt.comboY, 92, 500);
-#endif
     for (int lane = 0; lane < 4; ++lane) {
         HWND combo = Control(parent, kLanes[lane].combo);
         HWND button = Control(parent, ch::kMorphCurveLane[lane]);
@@ -813,7 +809,6 @@ void LauncherWheel() {
         LPARAM point = MAKELPARAM(static_cast<short>(rect.left + 10), static_cast<short>(rect.top + 10));
         auto wheel = [&](HWND target, int delta) { SendMessageW(target, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(delta)), point); };
         const HWND focus = GetFocus();
-#if !MMD_ORIGINAL_PROFILE
         const auto slider = MakeControl(parent, TRACKBAR_CLASSW, WS_VISIBLE | TBS_HORZ, kLanes[lane].combo + 1,
                                         50 + lane * 100, 80, 90, 22);
         RECT selector{};
@@ -910,7 +905,6 @@ void LauncherWheel() {
                 }
             }
         }
-#endif
         wheel(button, -WHEEL_DELTA);
         Check(SendMessageW(combo, CB_GETCURSEL, 0, 0) == 2, "launcher wheel down selects the next expression");
         wheel(button, -WHEEL_DELTA);
@@ -932,12 +926,10 @@ void LauncherWheel() {
             SendMessageW(button, WM_MOUSEWHEEL, MAKEWPARAM(modifier, WORD(-WHEEL_DELTA)), point);
         Check(SendMessageW(combo, CB_GETCURSEL, 0, 0) == 0, "modified wheel input cannot recurse through the combo and parent");
         Check(observed.changes[lane] == 3, "boundaries and disabled controls emit no selection changes");
-#if !MMD_ORIGINAL_PROFILE
         SendMessageW(combo, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-WHEEL_DELTA)),
                      MAKELPARAM(selector.left + 10, selector.top + 10));
         Check(SendMessageW(combo, CB_GETCURSEL, 0, 0) == 1 && observed.changes[lane] == 4,
               "direct selector wheel switches once after capture ends");
-#endif
         Check(GetFocus() == focus, "wheel switching does not steal keyboard focus");
         for (int other = lane + 1; other < 4; ++other)
             Check(SendMessageW(Control(parent, kLanes[other].combo), CB_GETCURSEL, 0, 0) == 1,

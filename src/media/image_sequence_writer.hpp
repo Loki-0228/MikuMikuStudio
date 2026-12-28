@@ -28,7 +28,6 @@ inline void StraightAlpha(void* data, UINT width, UINT height, std::size_t pitch
     }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // Single recording-thread producer. Workers own only copied pixels, immutable
 // output settings, and their own COM apartment. They never retain a GPU mapping.
 class ImageWriter {
@@ -223,6 +222,5 @@ private:
     bool closing_ = false, cancelled_ = false;
     Failure failure_;
 };
-#endif
 
 } // namespace mikumikustudio::image_sequence::detail

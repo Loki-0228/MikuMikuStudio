@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
 #include <array>
@@ -79,4 +77,3 @@ MmsResult PlanSignedGestureKeyMove(MMDApp&,SharedHistory&,int offset,
 MmsResult PlanSignedKeyDeletion(MMDApp&,SharedHistory&,bool automaticInterpolation,
     bool selectedAtCurrentFrame,std::shared_ptr<HistoryChange>&) noexcept;
 }
-#endif

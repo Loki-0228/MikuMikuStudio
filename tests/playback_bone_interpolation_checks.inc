@@ -145,11 +145,9 @@ void CheckBonePlaybackInterpolation() {
                     // The injected body reaches the bone snapshot on the first
                     // fixed tick. The On-to-Off interval begins at frame 1.
                     if (transition && frame < .5) continue;
-#if !MMD_ORIGINAL_PROFILE
                     if (transition && frame >= 1 && frame < 2)
                         Check(app->PlaybackPhysicsClock().VisualBridgeSamples(60, false).Contains(1),
                               "the transition uses a capture from the current physics run");
-#endif
                     double blend = std::clamp(frame - (transition ? 1.0 : 0.0), 0.0, 1.0);
                     if (eased && frame > 1 && frame < 2) {
                         // Independent inverse of x(u)=3u^2-2u^3, y(u)=u^3.

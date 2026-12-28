@@ -1,5 +1,4 @@
 #include "mikumikustudio/wave_audio_asset.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/native_media.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -403,4 +402,3 @@ void Refreshed(const WaveAudioContext* context)noexcept{const auto at=ActiveFile
 void Forget(WaveAudioContext* context)noexcept{ActiveFiles().erase(context);}
 bool Stopped(const WaveAudioContext& context)noexcept{return !context.feedThread||WaveStopState(const_cast<WaveAudioContext*>(&context))==2;}
 }
-#endif

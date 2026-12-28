@@ -8,7 +8,6 @@
 #include "cache_manager_dialog.hpp"
 #include "mikumikustudio/plugin_menu.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/nvidia_antialias_menu.hpp"
@@ -20,14 +19,12 @@
 #endif
 #include "mikumikustudio/picture_menu.hpp"
 #include "../plugins/native_picture_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_audio_history.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "bottom_panel_control_paint.hpp"
 #include <algorithm>
 #include <cmath>
-#endif
 #include "mikumikustudio/menu_initial_paint.hpp"
 // ===========================================================================
 // VA 0x004C3A10 - MainWndProc  (original: sub_4C3A10, 0x8A6 bytes)
@@ -92,9 +89,7 @@
 #include "curve_publication.hpp"
 #include "viewport_corner_menu.hpp"
 #include "../plugins/native_viewport_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "viewport_pick_input.hpp"
-#endif
 
 namespace mikumikustudio {
 
@@ -138,7 +133,6 @@ void LatchPressPosition(MMDApp& s, LPARAM lParam) {
     }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // Ctrl-drag on the audio strip takes precedence at the edge it shares
 // with the clickable frame ruler. Zero is outside the strip's design range.
 int AudioStripPress(MMDApp& app, HWND window, LPARAM pos) noexcept {
@@ -150,7 +144,6 @@ int AudioStripPress(MMDApp& app, HWND window, LPARAM pos) noexcept {
     const int y = layout.DesignPixels(static_cast<short>(HIWORD(pos)));
     return x >= 6 && x <= layout.DesignPixels(app.SidebarWidth()) - 3 && y >= 95 && y <= 146 ? x : 0;
 }
-#endif
 
 // A PMM load that already replaced the native scene can fail its recovery
 // reset; the half-loaded scene then stays quarantined (see
@@ -217,11 +210,9 @@ static const char kMsgQuitModifiedJp[] =                 // x64 0x7FF7CB552798
 static const char kCaptionQuitJp[] = "\x8F\x49\x97\xB9";  // x64 0x7FF7CB5526F8 "終了"
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-#if !MMD_ORIGINAL_PROFILE
     // Subsequent menu messages use one subclass route, including cancellation
     // inside the native handler. Do not also dispatch them from this procedure.
     if (msg == WM_CREATE) menu_initial_paint::Attach(hwnd);
-#endif
     if (startup_scene::constructing) {
         if (msg == WM_DROPFILES) {
             DragFinish(reinterpret_cast<HDROP>(wParam));
@@ -236,11 +227,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     updates::MessageScope dispatchScope(hwnd, msg, wParam);
     MMDApp* app = g_Block;
     auto& s = *app;
-#if !MMD_ORIGINAL_PROFILE && defined(_M_X64)
+#if defined(_M_X64)
     LRESULT memoryResult = 0;
     if (legacy_memory::HandleMessage(s, hwnd, msg, wParam, lParam, memoryResult)) return memoryResult;
 #endif
-#if !MMD_ORIGINAL_PROFILE
     const bool replayClose = msg == kSceneCloseReplayMessage;
     const bool closeRequest = replayClose || msg == WM_CLOSE || (msg == WM_SYSCOMMAND && (wParam & 0xfff0) == SC_CLOSE);
     if (msg == WM_NCDESTROY) {
@@ -268,11 +258,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         MMDApp& app; bool active;
         ~CloseGuard() { if (active) { app.sceneMainCloseProcessing = false; RetryDeferredSceneCloses(app); } }
     } closeGuard{s, closeRequest};
-#endif
     const bool finishingRecording = recording_state::Stopping(app);
     const bool startingRecording = recording_state::Guard::Active(app, recording_state::Operation::Start);
     const bool drainingRecording = recording_state::Guard::Active(s.Recorder(), recording_state::Operation::GraphTeardown);
-#if !MMD_ORIGINAL_PROFILE
     if (msg == WM_NCHITTEST && s.shellActive) {
         LRESULT shellHit = 0;
         if (plugins::HandleShellNcHitTest(app, hwnd, lParam, shellHit)) return shellHit;
@@ -303,7 +291,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (msg == WM_LBUTTONUP && interpolation_ui::ReleaseRateDraft(s, point)) return 0;
         }
     }
-#endif
     // A quarantined scene must not take an edit or start a gesture.  This runs
     // before HandleBoundViewportMessage can latch a viewport/HUD gesture and
     // write the mouse modifiers it carries, and before the mouse-modifier
@@ -314,7 +301,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (msg == WM_DROPFILES) DragFinish(reinterpret_cast<HDROP>(wParam));
         return 0;
     }
-#if !MMD_ORIGINAL_PROFILE
     // Windows can also address the focused parent directly. Do not turn
     // a wheel over a parameter into an unrelated viewport adjustment.
     if (msg == WM_MOUSEWHEEL && ui::BlockMainWheel(s, hwnd, lParam)) return 0;
@@ -333,7 +319,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 #endif
     if (!finishingRecording && !drainingRecording && !startingRecording &&
         pickInput.Route(s, hwnd, msg, wParam, lParam)) return 0;
-#endif
     // EnableWindow prevents new user input; queued commands and accelerators
     // still need to be rejected while a bake's message loop is pumping.
     if ((finishingRecording || drainingRecording || startingRecording) &&
@@ -387,14 +372,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     if (antialias::HandleMessage(app, msg, wParam, lParam)) return 0;
     if (nvidia_antialias_menu::HandleMessage(app, msg, wParam, lParam)) return 0;
     if (HandleBottomPanelResize(app, msg, wParam, lParam)) return msg == WM_SETCURSOR ? TRUE : 0;
-#if !MMD_ORIGINAL_PROFILE
     if (msg == WM_SETCURSOR && model_duplicate::IsViewportModelPickPending() &&
         reinterpret_cast<HWND>(wParam) == hwnd && LOWORD(lParam) == HTCLIENT) {
         SetCursor(LoadCursorA(nullptr, IDC_CROSS));
         return TRUE;
     }
-#endif
-#if !MMD_ORIGINAL_PROFILE
     // Fresh presses are offered only after native modal and resize gates.
     // A handled UI action must not reach ObserveMessage's scene-input latch.
     const int audioPress = msg == WM_LBUTTONDOWN ? AudioStripPress(s, hwnd, lParam) : 0;
@@ -415,7 +397,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (!audioPress && curve_host::HandleCurvePress(s, msg, wParam, lParam)) return 0;
         if (!audioPress && pickInput.BeginLeft(s, hwnd, wParam, lParam)) return 0;
     }
-#endif
     if (msg == WM_INITMENU) { plugin_menu::Refresh(app); plugins::Refresh(app); nvidia_antialias_menu::RefreshMenu(app); }
     // Opening a nested submenu (2nd/3rd/deeper level) or the system menu must
     // not re-run top-level menu refresh or restore the displayed Help popup.
@@ -452,20 +433,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         // Keep the Help menu's current dock-corner label and UI language fresh.
         viewport_corner_menu::EnsureItem(app);
         system_settings_ui::EnsureItem(app);
-#if !MMD_ORIGINAL_PROFILE
         audio_menu::EnsureItem(app);
         picture_menu::EnsureItem(app);
         // An unbound native picture removal has no history refresh queue.
         // Retry its pending menu state at the next safe menu opening too.
         plugins::RefreshBoundPictureUi(*app);
         cache_manager_ui::RefreshMenu(app);
-#endif
     }
     if (topLevelPopup) {
         autosave::RefreshMenu(app);
         system_settings_ui::PrepareHelpPopup(app, popupMenu);
     }
-    if ((msg == WM_ENTERMENULOOP || msg == WM_EXITMENULOOP) && !build_profile::original) {
+    if ((msg == WM_ENTERMENULOOP || msg == WM_EXITMENULOOP)) {
         updates::ObserveMessage(app, msg, wParam, lParam);
     }
     if (msg == WM_NCPAINT || msg == WM_NCACTIVATE || msg == WM_SETTEXT || msg == WM_EXITMENULOOP) {
@@ -478,8 +457,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         autosave::PaintMenuWarning(app, reinterpret_cast<HDC>(wParam));
         return result;
     }
-    if (build_profile::original) s.MessageSeen() = 1;
-    else if (msg != WM_ENTERMENULOOP && msg != WM_EXITMENULOOP) updates::ObserveMessage(app, msg, wParam, lParam);
+    if (msg != WM_ENTERMENULOOP && msg != WM_EXITMENULOOP) updates::ObserveMessage(app, msg, wParam, lParam);
     if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
         msg == WM_LBUTTONDBLCLK || msg == WM_MOUSEMOVE) {
         // Mouse messages carry the modifiers for this gesture; frame-loop
@@ -494,11 +472,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                             wParam);  // 0x47E8A0
             return 0;
         }
-    #if !MMD_ORIGINAL_PROFILE
     switch (msg) {
-#else
-    switch (msg) {
-#endif
         case WM_SYSKEYDOWN:
             if (wParam == VK_RETURN && (lParam & (LPARAM(1) << 29)) != 0) {
                 if ((lParam & (LPARAM(1) << 30)) == 0 && s.FrameStepPlayback() == 0) {
@@ -522,19 +496,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 return 0;
             }
             if (wParam == VK_ESCAPE && (s.SidebarResizeDragging()
-#if !MMD_ORIGINAL_PROFILE
                 || s.sidebarSizing.preparing || s.timelineNameResizeDragging
-#endif
                 )) {
-#if !MMD_ORIGINAL_PROFILE
                 const auto serial = s.sidebarSizingSerial;
                 const auto bottomSerial = s.bottomPanelSizingSerial;
-#endif
                 HandleLButtonUp(app);
-#if !MMD_ORIGINAL_PROFILE
                 if ((s.sidebarSizingSerial != serial || s.bottomPanelSizingSerial != bottomSerial) &&
                     (s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing)) return 0;
-#endif
                 if (GetCapture() == hwnd) ReleaseCapture();
                 return 0;
             }
@@ -547,7 +515,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_CANCELMODE: {
-#if !MMD_ORIGINAL_PROFILE
             if (s.audioTimelineDrag.active) {
                 s.AudioStartFrame() = s.audioTimelineDrag.originFrame;
                 s.audioTimelineDrag = {};
@@ -555,17 +522,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 RECT area = TimelineRulerDamage(app); area.bottom += 5;
                 InvalidateRect(hwnd, &area, FALSE);
             }
-#endif
             if (negative_frames::BoundDragActive(app)) negative_frames::CancelDrag(app);
-#if !MMD_ORIGINAL_PROFILE
             const auto serial = s.sidebarSizingSerial;
             const auto bottomSerial = s.bottomPanelSizingSerial;
-#endif
             HandleLButtonUp(app);
-#if !MMD_ORIGINAL_PROFILE
             if ((s.sidebarSizingSerial != serial || s.bottomPanelSizingSerial != bottomSerial) &&
                 (s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing)) return 0;
-#endif
             if (GetCapture() == hwnd)
                 ReleaseCapture();
             return 0;
@@ -573,9 +535,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_CREATE:
             if (!CreateUIControls(app, hwnd))                     // 0x466D20
                 runtime_log::ExitOnWindowInitFailure();
-#if !MMD_ORIGINAL_PROFILE
             curve_host::RouteCurvePressThroughMain(s);
-#endif
             return 0;
 
         case WM_DESTROY: {
@@ -656,7 +616,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_SIZE: {
             const auto previousReady = s.WindowLayoutReady();
             s.WindowLayoutReady() = 0;                            // 672812
-#if !MMD_ORIGINAL_PROFILE
             if (!ui::LayoutBatch::IsCollecting()) {
                 const WindowDpiScope dpi(hwnd);
                 ui::LayoutBatch batch;
@@ -667,9 +626,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 ui::RepaintLayout(hwnd, batch.Changes(), damage);
                 return 0;
             }
-#endif
             HandleWindowSize(app);                                // 0x443300
-            s.WindowLayoutReady() = MMD_ORIGINAL_PROFILE ? 1 : previousReady;
+            s.WindowLayoutReady() = previousReady;
             return 0;
         }
 
@@ -736,7 +694,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 
-#if !MMD_ORIGINAL_PROFILE
     if (press && model_duplicate::IsViewportModelPickPending()) {
         if (s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 ||
             s.bottomPanelSizing.preparing) return 0;
@@ -747,7 +704,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         model_duplicate::CancelViewportModelPick();
     }
-#endif
     switch (msg) {
     case WM_TIMER:
         if (wParam == 100) {
@@ -785,7 +741,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     case WM_MOUSEMOVE:
-#if !MMD_ORIGINAL_PROFILE
         if (s.audioTimelineDrag.active) {
             RECT client{};
             GetClientRect(hwnd, &client);
@@ -802,7 +757,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             return 0;
         }
-#endif
         HandleMouseMove(static_cast<std::uint32_t>(lParam),
                         HIWORD(lParam));                          // 0x444CC0
         return 0;
@@ -818,19 +772,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 return 0;
         }
         return DefWindowProcW(hwnd, msg, wParam, lParam);
-#if !MMD_ORIGINAL_PROFILE
     case WM_CONTEXTMENU:
         if (model_duplicate::HandleContextMenu(app, reinterpret_cast<void*>(wParam),
                                                static_cast<std::intptr_t>(lParam)))
             return 0;
         return DefWindowProcW(hwnd, msg, wParam, lParam);
-#endif
     case WM_LBUTTONDOWN: {
-#if !MMD_ORIGINAL_PROFILE
         if (s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing) return 0;
         const auto serial = s.sidebarSizingSerial;
         const auto bottomSerial = s.bottomPanelSizingSerial;
-#endif
         // HandleLButtonDown (0x446A70) judges the click on the *stored* mouse
         // position (state.mouseX/mouseY), which HandleMouseMove only writes
         // after its three auto-hide gates (0x444CC6) have let the move
@@ -844,38 +794,29 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         // LatchPressPosition for why a pending cursor warp keeps the pointer's
         // position instead).
         LatchPressPosition(s, lParam);
-#if !MMD_ORIGINAL_PROFILE
         if (audioPress) {
             s.audioTimelineDrag = {true, audioPress, s.AudioStartFrame()};
             SetCapture(hwnd);
             return 0;
         }
-#endif
         SetCapture(static_cast<HWND>(s.Hwnd()));
-#if !MMD_ORIGINAL_PROFILE
         if (s.sidebarSizingSerial != serial || s.bottomPanelSizingSerial != bottomSerial ||
             s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing) return 0;
-#endif
         // Commit the previously focused value before changing the selected morph.
         SetFocus(hwnd);
-#if !MMD_ORIGINAL_PROFILE
         if (s.sidebarSizingSerial != serial || s.bottomPanelSizingSerial != bottomSerial ||
             s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing) return 0;
-#endif
         if (BeginInterpolationControlDrag(app, {s.MouseX(), s.MouseY()})) return 0;
         if (s.FloatingWindow() == nullptr && !s.externalBonePick.active() && HandleViewportToolPress(app)) return 0;
         HandleLButtonDown(app);                                   // 0x446A70
-#if !MMD_ORIGINAL_PROFILE
         // A divider press owns the click, including failed/cancelled takeover.
         if (s.sidebarSizingSerial != serial || s.bottomPanelSizingSerial != bottomSerial ||
             s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing) return 0;
-#endif
         if (s.FloatingWindow() == nullptr)
             HandleViewportBonePress(app, (wParam & MK_SHIFT) != 0);
         return 0;
     }
     case WM_LBUTTONUP: {
-#if !MMD_ORIGINAL_PROFILE
         if (interpolation_ui::ReleaseRateDraft(s,
                 {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))})) return 0;
         if (s.audioTimelineDrag.active) {
@@ -889,8 +830,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             return 0;
         }
-#endif
-#if !MMD_ORIGINAL_PROFILE
         const auto serial = s.sidebarSizingSerial;
         const auto bottomSerial = s.bottomPanelSizingSerial;
         const auto superseded = [&] {
@@ -900,7 +839,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 ReleaseCapture();
             return true;
         };
-#endif
         if (s.BoneBoxSelectionActive() != 0 || s.boneSelectionDrag.model != nullptr)
             LatchPressPosition(s, lParam);
         // A release can carry a newer position than the last coalesced move.
@@ -908,27 +846,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (s.SelectionBoxDragging() != 0 || s.SidebarResizeDragging() != 0 ||
             s.PendingTimelineSelectionRow() != TimelineSelectionRow::None)
             HandleMouseMove(static_cast<std::uint32_t>(lParam), HIWORD(lParam));
-#if !MMD_ORIGINAL_PROFILE
         if (superseded()) return 0;
-#endif
         CommitSidebarResize(app);
-#if !MMD_ORIGINAL_PROFILE
         if (superseded()) return 0;
-#endif
         HandleLButtonUp(app);                                     // 0x44A9A0
-#if !MMD_ORIGINAL_PROFILE
         if ((s.sidebarSizingSerial != serial || s.bottomPanelSizingSerial != bottomSerial) &&
             (s.sidebarSizing.active || s.sidebarSizing.preparing || s.bottomPanelSizing.dragging >= 0 || s.bottomPanelSizing.preparing)) return 0;
-#endif
         if (GetCapture() == hwnd)
             ReleaseCapture();
         return 0;
     }
     case WM_CAPTURECHANGED:
-#if !MMD_ORIGINAL_PROFILE
         // Reacquisition can occur during a nested dispatch of the old loss.
         if (GetCapture() == hwnd) return 0;
-#endif
         if (negative_frames::BoundDragActive(app)) negative_frames::CancelDrag(app);
         // A child control, dialog or another window can take capture without
         // sending mouse-up here. Do not leave a timeline drag intercepting

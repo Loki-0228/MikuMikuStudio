@@ -65,17 +65,13 @@ void TransparentStillFailures(MMDApp* app) {
         MH_CreateHook(hooks[4], &FailStillBeginScene, reinterpret_cast<void**>(&originalStillBeginScene)) == MH_OK,
         "install bounded still-export failure observation");
     for (auto* hook : hooks) Check(MH_EnableHook(hook) == MH_OK, "enable still-export failure observation");
-#if !MMD_ORIGINAL_PROFILE
     plugins::StorageStore storage;
     plugins::SharedHistory history(storage);
     plugins::NativePoseTestBinding binding(*app, history);
-#endif
     const int requestedWidth = app->RenderWidth(), requestedHeight = app->RenderHeight();
-#if !MMD_ORIGINAL_PROFILE
     const auto previousSettings = app->antialiasing;
     std::wstring error;
     Check(antialias::Select(app, antialias::Algorithm::MmdOriginal, error), "use native AA for deterministic still failures");
-#endif
     for (unsigned scenario = 0; scenario < 7; ++scenario) {
         auto* renderer = app->Renderer();
         const int screenWidth = renderer->screenWidth, screenHeight = renderer->screenHeight;
@@ -92,10 +88,8 @@ void TransparentStillFailures(MMDApp* app) {
         const auto dirty = app->SceneModified();
         const auto playback = app->PlaybackActive(), frameStep = app->FrameStepPlayback();
         const auto pending = app->state.recordPlaybackStartPending;
-#if !MMD_ORIGINAL_PROFILE
         std::uint64_t revision = 0;
         Check(history.Revision(revision) == MMS_OK, "read history before failed still output");
-#endif
         stillPath = output / (L"failed-still-" + std::to_wstring(scenario) + L".png");
         stillPickers = 0; stillFailureCalls = 0; stillStopPlaybackCalls = 0;
         const auto oldWarnings = warnings;
@@ -154,20 +148,16 @@ void TransparentStillFailures(MMDApp* app) {
             app->LightDirection()[0] == .25f && app->LightDirection()[1] == -.75f && app->LightDirection()[2] == .375f &&
             app->LightColor()[0] == .17f && app->LightColor()[1] == .37f && app->LightColor()[2] == .57f &&
             app->SceneModified() == dirty, "still failures preserve the playhead and unregistered camera and light edits");
-#if !MMD_ORIGINAL_PROFILE
         std::uint64_t after = 0;
         Check(history.Revision(after) == MMS_OK && after == revision && !history.UndoCount() && !history.RedoCount(),
             "still failures leave the common history revision and records unchanged");
-#endif
         std::printf("PASS still-failure scenario=%u errors=%u injection_calls=%u\n", scenario,
             warnings - oldWarnings, stillFailureCalls);
     }
     app->RenderWidth() = requestedWidth; app->RenderHeight() = requestedHeight;
     RunStillRecovery(app, app->EnglishUI(), L"begin-scene");
-#if !MMD_ORIGINAL_PROFILE
     Check(antialias::Select(app, previousSettings.algorithm, error), "restore AA after still failure checks");
     if (app->antialiasing.enabled != previousSettings.enabled)
         Check(antialias::Toggle(app, error), "restore AA enable state after still failure checks");
-#endif
     for (auto* hook : hooks) { MH_DisableHook(hook); MH_RemoveHook(hook); }
 }

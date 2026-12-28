@@ -1,4 +1,4 @@
-#if MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if MMD_ENABLE_DX12
 void CheckViewAlpha(Host& host) {
     Check(!host.app->ModelSlot(0), "camera alpha fixture owns an empty model slot");
     const LayerProbe::FixtureEdit<TransparentSortPrecision> precision(

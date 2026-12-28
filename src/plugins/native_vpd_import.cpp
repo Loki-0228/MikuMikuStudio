@@ -1,5 +1,4 @@
 #include "native_vpd_import.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_pose_scope.hpp"
 #include "native_history_commands.hpp"
 #include "mikumikustudio/autosave.hpp"
@@ -194,4 +193,3 @@ bool TryPickBoundVpd(MMDApp* app) noexcept {
     });return true;
 }
 }
-#endif

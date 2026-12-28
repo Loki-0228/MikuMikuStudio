@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <array>
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
@@ -45,4 +43,3 @@ MmsResult PlanLightRegistration(MMDApp&, int frame,
 MmsResult PlanShadowRegistration(MMDApp&, int frame, float distance,
     std::shared_ptr<HistoryChange>& out) noexcept;
 }
-#endif

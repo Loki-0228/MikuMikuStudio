@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/frame_clipboard.hpp"
 #include <mms/plugin.h>
 #include <cstdint>
@@ -50,4 +48,3 @@ frame_clipboard::CopyBatchStatus ReadFrameCopyBatch(const MMDApp&, frame_clipboa
 bool FrameCopyBatchCurrent(const MMDApp&, const FrameCopyBatch&) noexcept;
 void ForgetFrameCopyModel(const unsigned char*) noexcept;
 }
-#endif

@@ -1,7 +1,6 @@
 #include "native_bone_evaluation.hpp"
 #include "native_bone_registration.hpp"
 #include "mikumikustudio/bone_key_sampling.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../animation/negative_history.hpp"
 #include "../model/keyframe_common.hpp"
 #include "mikumikustudio/bone_curve.hpp"
@@ -386,4 +385,3 @@ MmsResult PrepareBoneEvaluation(MMDApp& app, unsigned slot, const std::vector<un
     });
 }
 }
-#endif

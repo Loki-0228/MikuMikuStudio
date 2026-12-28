@@ -1,5 +1,4 @@
 #include "mikumikustudio/bone_scene_evaluation.hpp"
-#if !MMD_ORIGINAL_PROFILE
 
 #include "mikumikustudio/app_layout.hpp"
 #include "mikumikustudio/bone_definition_snapshot.hpp"
@@ -1290,4 +1289,3 @@ std::unique_ptr<BoneSceneFrame> BoneSceneSource::EvaluateImpl(
 }
 
 }  // namespace mikumikustudio
-#endif

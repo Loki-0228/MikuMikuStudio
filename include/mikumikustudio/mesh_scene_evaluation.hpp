@@ -1,6 +1,5 @@
 #pragma once
 #include "mikumikustudio/bone_scene_evaluation.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/mesh_evaluation.hpp"
 #include "mikumikustudio/mesh_scene_references.hpp"
 
@@ -93,4 +92,3 @@ public:
         const std::vector<BoneScenePhysicsSeed>* physics = nullptr) const;
 };
 }
-#endif

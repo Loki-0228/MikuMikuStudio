@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <cstdint>
 #include <memory>
 
@@ -45,4 +43,3 @@ public:
     DisplayMotionStatus SampleSelector(int index, double frame, DisplaySelectorSample& out) const noexcept;
 };
 }
-#endif

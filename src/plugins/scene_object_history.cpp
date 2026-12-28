@@ -303,7 +303,6 @@ std::shared_ptr<RetainedSceneObject> RetainSceneObject(MMDApp& app, uint32_t kin
     auto result = std::shared_ptr<RetainedSceneObject>(new RetainedSceneObject(std::make_unique<RetainedSceneObject::Impl>(app, kind, slot, object)));
     retainedObjects[key] = result; return result;
 }
-#if !MMD_ORIGINAL_PROFILE
 MmsResult MeasureGlobalDeletionParentPreparation(MMDApp& app,unsigned slot,std::uint64_t& bytes)noexcept{
     if(slot>=kModelSlotCount)return MMS_E_ARGUMENT;
     auto* object=app.ModelSlot(slot);if(!object)return MMS_E_ARGUMENT;
@@ -355,7 +354,6 @@ std::uint64_t ModelDeletionOwnerPreparationBytes(MMDApp& app,unsigned slot)noexc
     std::uint64_t bytes=0;
     return MeasureGlobalDeletionParentPreparation(app,slot,bytes)==MMS_OK?bytes:UINT64_MAX;
 }
-#endif
 std::shared_ptr<HistoryChange> RetainedSceneObject::CaptureRemoval(uint64_t resourceBytes) {
     return CaptureRemovalBatch({shared_from_this()}, resourceBytes);
 }

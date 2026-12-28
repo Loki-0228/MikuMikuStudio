@@ -34,7 +34,7 @@ void BufferedProjectCases(const fs::path& ordinary, const fs::path& v1,
     Check(mdl::KeyPoolEnsure(app->CameraKeys(), kBufferedCameraCount), "reserve owned native camera storage for a real multi-window body");
     for (unsigned i = 0; i < kBufferedCameraCount; ++i) app->CameraKeys()[i] = BufferedCamera(i);
     const std::vector<unsigned char> unknown(pmm_io::kReadBufferBytes + 731, 0x67);
-    const unsigned versions = MMD_ORIGINAL_PROFILE ? 1u : 2u;
+    const unsigned versions = 2u;
     for (unsigned version = 0; version < versions; ++version) {
         const auto savedPath = directory / (version ? L"large-0003.pmm" : L"large-0002.pmm");
         app->CurrentFrame() = version ? frame_limits::legacyMaximum + 1 : 12;
@@ -51,12 +51,6 @@ void BufferedProjectCases(const fs::path& ordinary, const fs::path& v1,
         const auto standard = directory / (version ? L"large-0003-std.pmm" : L"large-0002-std.pmm");
         WriteBufferedBytes(standard, {saved.begin(), saved.begin() + static_cast<std::size_t>(boundary)});
         std::vector<fs::path> sources{standard};
-#if MMD_ORIGINAL_PROFILE
-        // SaveSceneCopy may append its own backup-name metadata even in this
-        // profile. The real original parser must still ignore those bytes.
-        sources.push_back(savedPath);
-#endif
-#if !MMD_ORIGINAL_PROFILE
         const auto extended = directory / (version ? L"large-0003-mms.pmm" : L"large-0002-mms.pmm");
         WriteBufferedBytes(extended, {saved.begin(), saved.begin() + static_cast<std::size_t>(boundary)});
         pmm_extension::Set(document, kBufferedUnknown, unknown);
@@ -69,7 +63,6 @@ void BufferedProjectCases(const fs::path& ordinary, const fs::path& v1,
         const auto invalid = directory / (version ? L"large-0003-bad.pmm" : L"large-0002-bad.pmm");
         auto bad = Bytes(extended); bad[bad.size() - 8] ^= 1; WriteBufferedBytes(invalid, bad);
         sources.insert(sources.end(), {extended, rejected, invalid});
-#endif
         for (const auto& source : sources) {
             const auto before = Bytes(source); std::uint64_t directCalls = 0;
             for (bool buffered : {false, true}) {
@@ -92,7 +85,6 @@ void BufferedProjectCases(const fs::path& ordinary, const fs::path& v1,
                         static_cast<unsigned long long>(bodyRequests), static_cast<unsigned long long>(bodyCalls));
                 Check(bodyBytes == boundary - 30 && bodyRequests > kBufferedCameraCount,
                     "the standard body delivers its exact consumed bytes through the real native parser");
-#if !MMD_ORIGINAL_PROFILE
                 const bool valid = source == extended;
                 const auto* actual = pmm_extension::Find(app->PmmProjectSettings().document, kBufferedUnknown);
                 Check(extensionCalls == 1 && (valid ? actual && actual->value == unknown : actual == nullptr),
@@ -110,9 +102,6 @@ void BufferedProjectCases(const fs::path& ordinary, const fs::path& v1,
                     Check(retained && retained->value == unknown && copyBoundary == boundary,
                         "the unknown record and actual standard-body extent survive genuine save without rereading the source");
                 }
-#else
-                Check(!extensionCalls, "the original-compatible parser never applies an extension");
-#endif
                 if (!buffered) directCalls = bodyCalls;
                 else Check(bodyCalls > 0 && bodyCalls < directCalls && total.buffered > preflightReads.buffered,
                     "the same complete native payload uses fewer actual CRT reads through the real buffered path");
@@ -122,13 +111,11 @@ void BufferedProjectCases(const fs::path& ordinary, const fs::path& v1,
                     static_cast<unsigned long long>(bodyBytes), static_cast<unsigned long long>(bodyRewinds));
             }
         }
-#if !MMD_ORIGINAL_PROFILE
         pmm_io::bufferedReads = true; Arm(extended, Fault::None, false); expectedBoundary = boundary; refuseSync = true;
         const bool loaded = LoadSceneFile(extended.c_str()); Finish(loaded, true); MatchBufferedCameras();
         Check(bodyRewinds == 1 && !extensionCalls && app->PmmProjectSettings().document.records.empty(),
             "a valid-fd sync failure refuses the real extension handoff, closes once and retains the parsed standard scene");
         refuseSync = false;
-#endif
     }
     std::puts("STAGE genuine V1/V2 preflight refusal while a dirty model-bearing scene remains active");
     const auto model = directory / L"preflight-model.pmd";

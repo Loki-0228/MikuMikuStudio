@@ -1,6 +1,5 @@
 #pragma once
 #include "native_model_paste.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/extended_names.hpp"
 #include "mikumikustudio/bone_scale_io.hpp"
 #include <string>
@@ -22,4 +21,3 @@ MmsResult ResolveModelVmdTargets(MMDApp&,unsigned slot,ModelVmdSource&) noexcept
 MmsResult PlanModelVmdImport(MMDApp&,unsigned slot,const ModelVmdSource&,
     std::shared_ptr<HistoryChange>&,ModelPasteReport* = nullptr) noexcept;
 }
-#endif

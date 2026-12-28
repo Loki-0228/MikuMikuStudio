@@ -1,5 +1,4 @@
 #include "mikumikustudio/bone_motion_snapshot.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/bone_key_sampling.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
@@ -240,4 +239,3 @@ BoneMotionStatus BoneMotionSnapshot::PrepareKinematicChannelsAt(int bone,
         selectionFrame, windowed ? &window : nullptr, out);
 }
 }
-#endif

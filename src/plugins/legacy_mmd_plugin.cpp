@@ -31,7 +31,6 @@
 #include "legacy_factory.hpp"
 #include "legacy_native_client.hpp"
 #include "legacy_ui_coord_forward.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "legacy_scene_session.hpp"
 #include "legacy_effect_worker_scene.hpp"
 #include "timeline_selection_signal.hpp"
@@ -40,16 +39,13 @@
 #include "legacy_main_data_binding.hpp"
 #include "native_pose_scope.hpp"
 #include "native_history_commands.hpp"
-#endif
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/shortcut_settings.hpp"
-#endif
 #include "../window/interpolation_curve_handles.hpp"
 #include <mms/dx9_material.h>
 #include "mikumikustudio/globals.hpp"
@@ -241,7 +237,6 @@ struct Session {
     EffectHookOwner effectHooks;
     DeviceClient deviceClient;
     plugins::LegacyRewriteOwner rewriteOwner;
-#if !MMD_ORIGINAL_PROFILE
     plugins::LegacyMmdVersion layoutVersion = plugins::LegacyMmdVersion::V932;
     std::vector<std::shared_ptr<plugins::LegacyMainDataBinding>> sceneBindings;
     bool readMainData = false;
@@ -253,7 +248,6 @@ struct Session {
     EffectWorkerScenes::Package workerPackage;
     LegacyEventScene eventScene;
     std::shared_ptr<void> abandonedSceneStorage;
-#endif
     void* object = nullptr;
     std::vector<void*> objects;
     void** objectArray = nullptr;
@@ -272,10 +266,8 @@ struct Session {
     // A plugin can keep the first getter result for its entire lifetime.
     // A later successful read cannot repair a null pointer it already cached.
     void CheckStartupScene() const {
-#if !MMD_ORIGINAL_PROFILE
         if (missingMainData)
             throw std::runtime_error("legacy scene unavailable to startup getter");
-#endif
     }
 };
 
@@ -385,7 +377,6 @@ struct Host {
     bool findingPlugin = false;
     bool effectWakePending = false;
     HWND closingWindow = nullptr;
-#if !MMD_ORIGINAL_PROFILE
     static constexpr size_t LayoutIndex(plugins::LegacyMmdVersion v) noexcept {
         return v == plugins::LegacyMmdVersion::V926 ? 1u : 0u;
     }
@@ -463,24 +454,17 @@ struct Host {
         for (size_t i = 0; i < 2; ++i)
             if (scenes[i]) workerScenes[i]->PublishHostChanges(*app, *scenes[i]);
     }
-#endif
 };
 thread_local Host* host;
 thread_local unsigned effectBodyDepth = 0;
 void FlushSceneEffects(Host&) noexcept;
-#if !MMD_ORIGINAL_PROFILE
 void ReleaseCameraDrag(Host&) noexcept;
-#endif
 void MakeIdle(Host& current) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     if (current.cameraDrag && (current.cancelCamera || !current.AnyCameraDragCurrent()))
         ReleaseCameraDrag(current);
-#endif
     FlushSceneEffects(current);
-#if !MMD_ORIGINAL_PROFILE
     if (!current.stopRequested && current.AnyScene())
         current.PublishAllHostChanges();
-#endif
     current.busy = false;
     if (current.effectWakePending) {
         current.effectWakePending = false;
@@ -497,7 +481,6 @@ void Log(const std::string& message) noexcept {
 }
 
 void FlushSceneEffects(Host& current) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     if (current.uiDepth || current.sceneEffects == plugins::HistoryEffects::None) return;
     const auto effects = current.sceneEffects; const auto physics = current.scenePhysics;
     current.sceneEffects = plugins::HistoryEffects::None; current.scenePhysics = false;
@@ -515,11 +498,7 @@ void FlushSceneEffects(Host& current) noexcept {
         updates::RequestViewport(current.app, false);
     }
     current.publishingSceneEffects = false;
-#else
-    (void)current;
-#endif
 }
-#if !MMD_ORIGINAL_PROFILE
 // The loader can reject a lookup before consuming the caller's whole string.
 // Keep diagnostic reads bounded, printable and on one line.
 const char* ExportNameForLog(LPCSTR name, char (&buffer)[132]) noexcept {
@@ -642,9 +621,7 @@ void __cdecl PrepareEffectWorkerScene(void* token) noexcept {
     if (!scene || !current->WorkerScenesFor(version)->Publish(*current->app, *scene))
         Log("Effect worker scene unavailable during hook installation");
 }
-#endif
 void BindSceneModules(Host& current, Session& package, const plugins::Manifest& manifest) {
-#if !MMD_ORIGINAL_PROFILE
     const auto version = package.layoutVersion;
     const auto activeScene = current.SceneFor(version);
     if (!activeScene) return;
@@ -678,21 +655,15 @@ void BindSceneModules(Host& current, Session& package, const plugins::Manifest& 
     package.workerScenes = workers;
     if (package.provider && !package.effectHooks.SetCallbackBoundary(BeginEffectScene, EndEffectScene, PrepareEffectWorkerScene))
         throw std::runtime_error("cannot bind legacy Effect scene callback boundary");
-#else
-    (void)current; (void)package; (void)manifest;
-#endif
 }
 class SceneCall {
     Host& current_;
-#if !MMD_ORIGINAL_PROFILE
     std::shared_ptr<plugins::LegacySceneSession> session_;
     std::shared_ptr<EffectWorkerScenes> workers_;
-#endif
     bool ready_ = true, entered_ = false, ended_ = false;
 public:
     explicit SceneCall(Host& current, bool explicitCommit = false,
                        std::optional<plugins::LegacyMmdVersion> layoutOverride = std::nullopt) noexcept : current_(current) {
-#if !MMD_ORIGINAL_PROFILE
         const auto version = layoutOverride.value_or(current.ActiveLayoutVersion());
         session_ = current.ExistingSceneFor(version);
         workers_ = current.WorkerScenesFor(version);
@@ -703,9 +674,6 @@ public:
             // scene cannot be read, such as during project replacement.
             ready_ = entered_ || !session_->UsesHistory();
         }
-#else
-        (void)explicitCommit; (void)layoutOverride;
-#endif
     }
     ~SceneCall() { if (!ended_) Finish(false); }
     SceneCall(const SceneCall&) = delete;
@@ -714,7 +682,6 @@ public:
     bool Finish(bool accept = true, bool handled = true, bool publishWorkerDraft = false) noexcept {
         if (ended_) return false;
         ended_ = true;
-#if !MMD_ORIGINAL_PROFILE
         if (entered_ && session_) {
             const auto outcome = session_->End(accept && !current_.stopRequested &&
                 (!current_.active || !current_.active->retiring), handled);
@@ -739,11 +706,9 @@ public:
             // The plugin's message callback and subsequent reads still work.
             return outcome.result == MMS_OK || (accept && !session_->UsesHistory());
         }
-#endif
         return ready_;
     }
 };
-#if !MMD_ORIGINAL_PROFILE
 struct EffectSceneDispatch {
     Host& current;
     Session* previous;
@@ -816,12 +781,10 @@ bool __cdecl EndEffectScene(void* cookie, bool accept) noexcept {
     std::unique_ptr<EffectBoundaryFrame> frame(static_cast<EffectBoundaryFrame*>(cookie));
     return frame && frame->Finish(accept);
 }
-#endif
 bool ExplicitSceneCommand(UINT message, WPARAM parameter) noexcept {
     return message == WM_COMMAND && HIWORD(parameter) <= 1 && LOWORD(parameter) >= WM_APP && LOWORD(parameter) < 0xc000;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // Balance the callbacks that received the press. No application input or
 // capture is synthesized. A mode switch must not strand a hidden cursor.
 void ReleaseCameraDrag(Host& current) noexcept {
@@ -850,16 +813,13 @@ void ReleaseCameraDrag(Host& current) noexcept {
     current.active = previous;
     current.releasingCamera = false;
 }
-#endif
 
 void RemoveObserverHooks(Host& current) noexcept;
 
 void Retire(Host& current, std::unique_ptr<Session>& package) noexcept {
     if (!package) return;
-#if !MMD_ORIGINAL_PROFILE
     package->eventScene.Revoke();
     if (const auto s = current.ExistingSceneFor(package->layoutVersion)) s->Cancel();
-#endif
     RevokeMessageOwner(*package);
     current.fileRoutes.Withdraw(package.get());
     const bool hooksDrained = package->effectHooks.RetireNow();
@@ -871,9 +831,7 @@ void Retire(Host& current, std::unique_ptr<Session>& package) noexcept {
         package->retirePending = true;
         return;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (package->pressedObjects) ReleaseCameraDrag(current);
-#endif
     current.active = package.get();
     SceneCall teardown(current);
     const bool processOwned = package->object && !package->objectArray && !package->destroy;
@@ -886,11 +844,9 @@ void Retire(Host& current, std::unique_ptr<Session>& package) noexcept {
                 catch (...) { stopFailed = true; }
             }
         if (stopFailed) throw std::runtime_error("legacy stop callback failed");
-#if !MMD_ORIGINAL_PROFILE
         // A cooperative stop can join its listener. If it did not, destroying
         // the object or unmapping code under that thread would invalidate both.
         liveListener = package->eventScene.HasReaders();
-#endif
         if (liveListener) {
             runtime_log::Write("LEGACY_MMD retired with live background reader (%s)", package->id.c_str());
             runtime_log::Trace("LEGACY_MMD retired with live background reader (%s)", package->id.c_str());
@@ -910,13 +866,11 @@ void Retire(Host& current, std::unique_ptr<Session>& package) noexcept {
     const bool retain = teardownFailed || processOwned || liveListener;
     if (retain) {
         package->code.Pin();
-#if !MMD_ORIGINAL_PROFILE
         // Reader TLS keeps its own detached graph. Once hooks have drained
         // a resident DLL must not pin the host's entire snapshot cache.
         package->workerScenes.reset();
         if (const auto s = current.ExistingSceneFor(package->layoutVersion); s && (teardownFailed || package->readMainData))
             package->abandonedSceneStorage = s->RetainStorage();
-#endif
     }
     teardown.Finish(false);
     if (HMENU menu = GetMenu(current.window); menu && package->menuIds.Any()) {
@@ -937,9 +891,7 @@ void Retire(Host& current, std::unique_ptr<Session>& package) noexcept {
 }
 
 bool CanDispatchUi(const Host* current) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     if (current && current->releasingCamera) return false;
-#endif
     return current && (!current->busy || current->uiDepth || current->effectSceneDepth) &&
         !current->stopRequested && !current->app->sceneRecoveryPending;
 }
@@ -979,16 +931,12 @@ void DispatchObserved(const CWPSTRUCT& original) {
         const UiDispatchScope dispatch(*current);
         for (auto& package : current->packages) {
             if (!package || !package->started || package->retiring || !HasUiCallbacks(*package)) continue;
-#if !MMD_ORIGINAL_PROFILE
             // A synchronous close from the observer must wait until it returns.
             const ScopedSceneCloseDeferral deferClose(*current->app);
-#endif
             auto message = original;
             current->active = package.get();
             SceneCall scene(*current,
-#if !MMD_ORIGINAL_PROFILE
                 current->ExistingSceneFor(package->layoutVersion) && current->ExistingSceneFor(package->layoutVersion)->UsesHistory() &&
-#endif
                 ExplicitSceneCommand(original.message, original.wParam));
             if (!scene.Ready()) { current->active = nullptr; continue; }
             bool failed = false;
@@ -1015,9 +963,7 @@ WindowResult DispatchWindow(HWND window, UINT message, WPARAM wp, LPARAM lp) noe
     auto* current = host;
     if (!CanDispatchUi(current) || !current->hook) return {};
     const legacy_dispatch_audit::Scope timing(&legacy_dispatch_audit::Sample::windows, !current->uiDepth);
-#if !MMD_ORIGINAL_PROFILE
     const ScopedSceneCloseDeferral deferClose(*current->app);
-#endif
     const UiDispatchScope dispatch(*current);
     WindowResult result{};
     for (auto& package : current->packages) {
@@ -1026,11 +972,7 @@ WindowResult DispatchWindow(HWND window, UINT message, WPARAM wp, LPARAM lp) noe
         const bool ownedCommand = message == WM_COMMAND &&
             package->menuIds.ObservesCommand(LOWORD(wp), HIWORD(wp), lp != 0, window == current->window);
         SceneCall scene(*current, ownedCommand ||
-#if !MMD_ORIGINAL_PROFILE
             (current->ExistingSceneFor(package->layoutVersion) && current->ExistingSceneFor(package->layoutVersion)->UsesHistory() && ExplicitSceneCommand(message, wp))
-#else
-            ExplicitSceneCommand(message, wp)
-#endif
         );
         if (!scene.Ready()) { current->active = nullptr; continue; }
         bool failed = false;
@@ -1054,7 +996,6 @@ WindowResult DispatchWindow(HWND window, UINT message, WPARAM wp, LPARAM lp) noe
 }
 
 LRESULT CALLBACK ObserveMainWindow(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
-#if !MMD_ORIGINAL_PROFILE
     if (host && host->cameraDrag && host->window == window &&
         (message == WM_KILLFOCUS || message == WM_CANCELMODE || message == WM_ENTERMENULOOP ||
          message == WM_NCDESTROY || message == WM_CLOSE || message == WM_COMMAND ||
@@ -1074,7 +1015,6 @@ LRESULT CALLBACK ObserveMainWindow(HWND window, UINT message, WPARAM wp, LPARAM 
             for (auto& package : host->packages)
                 if (package) package->cameraKeysDown.reset();
     }
-#endif
     if (message == EffectRetireMessage()) {
         if (auto* current = host) {
             if (current->busy) current->effectWakePending = true;
@@ -1091,16 +1031,13 @@ LRESULT CALLBACK ObserveMainWindow(HWND window, UINT message, WPARAM wp, LPARAM 
     }
     // CWP observation belongs to the actual thread hook. In particular,
     // DispatchMessage of a posted message must not synthesize a CWP callback.
-#if !MMD_ORIGINAL_PROFILE
     const bool pointerClaimed = host && host->window == window && plugins::UiPointerActive(host->app);
     const bool nativeTerminal = message == WM_LBUTTONUP || message == WM_CANCELMODE ||
         message == WM_KILLFOCUS || (message == WM_CAPTURECHANGED && GetCapture() != window) ||
         (message == WM_KEYDOWN && wp == VK_ESCAPE) || (message == WM_ACTIVATEAPP && !wp);
     const bool curveClaimed = nativeTerminal && host && host->window == window &&
         (curve_host::ValueDragActive(*host->app) || host->app->PendingTimelineSelectionRow() != TimelineSelectionRow::None);
-#endif
     const auto result = DispatchWindow(window, message, wp, lp);
-#if !MMD_ORIGINAL_PROFILE
     // A legacy consumer can veto the terminal message before MainWndProc.
     // Cancel an existing host gesture without offering a second press or
     // committing a release the consumer suppressed.
@@ -1109,20 +1046,17 @@ LRESULT CALLBACK ObserveMainWindow(HWND window, UINT message, WPARAM wp, LPARAM 
         plugins::HandleUiPointer(host->app, window, message, wp, lp, false);
     if (result.first && curveClaimed && host && host->window == window)
         curve_host::CancelNativeCurveDrag(*host->app);
-#endif
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(window, ObserveMainWindow, id);
         if (host && host->window == window) host->windowSubclass = false;
         publicWindow.store(nullptr);
     }
     const auto value = result.first ? result.second : DefSubclassProc(window, message, wp, lp);
-#if !MMD_ORIGINAL_PROFILE
     // Native open/new/navigation executes in the underlying window procedure,
     // after DispatchWindow has returned. It can also stop/destroy this host.
     if (auto* current = host; current && current->window == window && current->windowSubclass &&
         !current->busy && !current->stopRequested && current->AnyScene())
         current->PublishAllHostChanges();
-#endif
     return value;
 }
 
@@ -1138,9 +1072,7 @@ void DispatchQueuedMessage(unsigned slot, int code, MSG& message) noexcept {
     auto* current = host;
     if (!CanDispatchUi(current)) return;
     const legacy_dispatch_audit::Scope timing(&legacy_dispatch_audit::Sample::queued, !current->uiDepth);
-#if !MMD_ORIGINAL_PROFILE
     const ScopedSceneCloseDeferral deferClose(*current->app);
-#endif
     const UiDispatchScope dispatch(*current);
     for (auto& package : current->packages) {
         if (!package || !package->started || package->retiring || !HasUiCallbacks(*package)) continue;
@@ -1177,7 +1109,6 @@ LRESULT CALLBACK RetrieveMessage(int code, WPARAM removal, LPARAM data) {
     return CallNextHookEx(nullptr, code, removal, data);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // A thread mouse hook describes one action for the whole MMD window.
 // All observers see the same live projection and make one atomic adjustment.
 template<class Invoke>
@@ -1212,11 +1143,9 @@ bool DispatchCameraMouse(Host& current, int code, WPARAM message, const MOUSEHOO
         POINT point = mouse.pt;
         eligible = mouse.wHitTestCode == HTCLIENT && !GetCapture() && ScreenToClient(window, &point) &&
             PtInRect(&app->ViewportRect(), point) && !HitTestViewportTool(app, point.x, point.y);
-#if !MMD_ORIGINAL_PROFILE
         if (eligible && !app->CameraMode() && !app->PlaybackActive() &&
             shortcut_settings::MatchesSurfacePick(VK_LBUTTON, (GetKeyState(VK_SHIFT) & 0x8000) ? MK_SHIFT : 0))
             eligible = false;
-#endif
     }
     const auto action = press ? Action::Press : message == WM_MOUSEMOVE ? Action::Move : Action::Release;
     current.lastMouse = mouse;
@@ -1277,26 +1206,20 @@ bool DispatchCameraMouse(Host& current, int code, WPARAM message, const MOUSEHOO
     }
     return true;
 }
-#endif
 
 template<class Invoke>
 void DispatchInput(Invoke invoke, int code, WPARAM key, LPARAM flags, MOUSEHOOKSTRUCT* mouse = nullptr) noexcept {
     auto* current = host;
     if (!CanDispatchUi(current)) return;
     const legacy_dispatch_audit::Scope timing(&legacy_dispatch_audit::Sample::input, !current->uiDepth);
-#if !MMD_ORIGINAL_PROFILE
     const ScopedSceneCloseDeferral deferClose(*current->app);
-#endif
     const UiDispatchScope dispatch(*current);
-#if !MMD_ORIGINAL_PROFILE
     if (mouse && DispatchCameraMouse(*current, code, key, *mouse, invoke)) return;
-#endif
     for (auto& package : current->packages) {
         if (!package || !package->started || package->retiring || !HasUiCallbacks(*package)) continue;
         current->active = package.get();
         SceneCall scene(*current);
         if (!scene.Ready()) { current->active = nullptr; continue; }
-#if !MMD_ORIGINAL_PROFILE
         if (!mouse && package->readMainData && current->ExistingSceneFor(package->layoutVersion)) {
             // A shortcut or edit-control keystroke can be released after the
             // modifier or focus has changed. Only continue an admitted press.
@@ -1311,7 +1234,6 @@ void DispatchInput(Invoke invoke, int code, WPARAM key, LPARAM flags, MOUSEHOOKS
             const bool allowed = current->ExistingSceneFor(package->layoutVersion)->PrepareKeyboardInput(eligible);
             if (action) down[key] = allowed && !release;
         }
-#endif
         bool failed = false;
         try {
             for (const auto object : package->objects) {
@@ -1331,7 +1253,6 @@ LRESULT CALLBACK ObserveMouse(int code, WPARAM message, LPARAM data) {
         auto& mouse = *reinterpret_cast<MOUSEHOOKSTRUCT*>(data);
         MOUSEHOOKSTRUCT legacyMouse = mouse;
         bool useLegacyCopy = false;
-#if !MMD_ORIGINAL_PROFILE
         if (auto* current = host; current && current->app && mouse.hwnd == current->window &&
             (current->app->shellActive || current->app->hiddenWorkspaceRegions != 0 ||
              ui_scale::Percent() != 100 || current->app->SidebarWidth() != 242)) {
@@ -1368,7 +1289,6 @@ LRESULT CALLBACK ObserveMouse(int code, WPARAM message, LPARAM data) {
                 }
             }
         }
-#endif
         auto& targetMouse = useLegacyCopy ? legacyMouse : mouse;
         DispatchInput([&](void* object) {
             const auto before = targetMouse;
@@ -1433,17 +1353,13 @@ HRESULT CompileEffectFile(EffectFileArguments& arguments, EffectFileBody body, v
     };
     if (std::none_of(current->packages.begin(), current->packages.end(), eligible)) return body(arguments, context);
     const auto incomingError = GetLastError();
-#if !MMD_ORIGINAL_PROFILE
     // A legacy provider can first install a method from a worker. Prepare its
     // initial CPU snapshot at the UI compile boundary as well as installation.
     if (current->AnyScene()) current->PublishAllWorkers(false);
-#endif
     DWORD compilerError = incomingError;
     HRESULT result = E_FAIL;
     {
-#if !MMD_ORIGINAL_PROFILE
         const ScopedSceneCloseDeferral deferClose(*current->app);
-#endif
         const UiDispatchScope dispatch(*current);
         using Pre = void(__cdecl*)(void*, IDirect3DDevice9*&, LPCWSTR&, const _D3DXMACRO*&,
             ID3DXInclude*&, LPCSTR&, DWORD&, ID3DXEffectPool*&, ID3DXEffect**&, ID3DXBuffer**&);
@@ -1494,10 +1410,8 @@ HRESULT CompileEffectFile(EffectFileArguments& arguments, EffectFileBody body, v
         }
         compilerError = GetLastError();
         dispatchCallbacks(true);
-#if !MMD_ORIGINAL_PROFILE
         if (!current->stopRequested && current->uiDepth == 1 && current->AnyScene() && current->AnyWorkerHasReaders())
             current->PublishAllWorkers(true);
-#endif
         // Scope destruction follows the compiler and all post callbacks, so
         // pointers supplied by a stopped/retired plugin cannot dangle mid-call.
     }
@@ -1508,9 +1422,7 @@ HRESULT CompileEffectFile(EffectFileArguments& arguments, EffectFileBody body, v
 void Start(MMDApp* app) noexcept {
     if (host || !app || !app->MainWindow() || !app->Renderer() || !app->Renderer()->device) return;
     if (GetWindowThreadProcessId(app->MainWindow(), nullptr) != GetCurrentThreadId()) return;
-#if !MMD_ORIGINAL_PROFILE
     const ScopedSceneCloseDeferral deferClose(*app);
-#endif
     struct Errors {
         MMDApp* app;
         HWND window;
@@ -1569,7 +1481,6 @@ void Start(MMDApp* app) noexcept {
         auto current = std::make_unique<Host>();
         current->app = app;
         current->window = app->MainWindow();
-#if !MMD_ORIGINAL_PROFILE
         current->sceneHistory = plugins::BoundNativePoseHistory(app);
         const auto scope = current->sceneHistory ? plugins::LegacySceneSession::Scope::Migration :
             plugins::LegacySceneSession::Scope::Ordinary;
@@ -1603,11 +1514,9 @@ void Start(MMDApp* app) noexcept {
         if (has926) (void)current->SceneFor(plugins::LegacyMmdVersion::V926);
         if (has926 && has932) Log("MMD x64 dual layouts 9.26 + 9.32");
         else Log(has926 ? "MMD x64 layout 9.26" : "MMD x64 layout 9.32");
-#endif
         current->packages.reserve(packages.size());
         host = current.release();
         publicWindow.store(host->window);
-#if !MMD_ORIGINAL_PROFILE
         if (!host->mmeDirectory.empty()) plugins::legacyExportFailureObserver = LogMmeExportFailure;
         plugins::SetLegacyDynamicModuleObserver([](HMODULE module) noexcept -> std::shared_ptr<plugins::LegacyMainDataBinding> {
             auto* currentHost = host;
@@ -1621,11 +1530,9 @@ void Start(MMDApp* app) noexcept {
                 return {};
             }
         });
-#endif
         host->windowSubclass = SetWindowSubclass(host->window, ObserveMainWindow,
             reinterpret_cast<UINT_PTR>(&ObserveMainWindow), 0) != FALSE;
         if (!host->windowSubclass) throw std::runtime_error("legacy MMDPlugin main-window observer failed");
-#if !MMD_ORIGINAL_PROFILE
         if (mmeModule) {
             if (const HMODULE facade = GetModuleHandleW(L"MMDFacade.dll")) {
                 if (plugins::AttachFacadeNativeClient(facade) != MMS_OK)
@@ -1640,7 +1547,6 @@ void Start(MMDApp* app) noexcept {
                 Log(std::string("loaded MME scene binding skipped: ") + e.what());
             }
         }
-#endif
         if (mmeModule && !IsResident(mmeModule) && GetProcAddress(mmeModule, "version")) {
             const auto& mmeStatus = plugins::LegacyMmeStatus();
             if (!mmeStatus.packageEntry.empty()) {
@@ -1649,9 +1555,7 @@ void Start(MMDApp* app) noexcept {
                     if (plugins::HasUsableLegacyFactory(mmeExports)) {
                         auto& package = host->packages.emplace_back(std::make_unique<Session>());
                         package->id = mmeStatus.id.empty() ? "org.mikumikustudio.legacy.mme" : mmeStatus.id;
-#if !MMD_ORIGINAL_PROFILE
                         package->layoutVersion = host->mmeLayoutVersion;
-#endif
                         package->abi = 0;
                         package->profile = "mmd_plugin_auto";
                         package->messageWindow = host->window;
@@ -1727,9 +1631,7 @@ void Start(MMDApp* app) noexcept {
         for (const auto* manifest : packages) {
             auto& package = host->packages.emplace_back(std::make_unique<Session>());
             package->id = manifest->id;
-#if !MMD_ORIGINAL_PROFILE
             package->layoutVersion = manifest->legacyMmdVersion;
-#endif
             package->abi = manifest->major;
             package->profile = manifest->legacyProfile;
             package->messageWindow = host->window;
@@ -1747,13 +1649,10 @@ void Start(MMDApp* app) noexcept {
                 if (!image.facade.empty()) {
                     for (const auto& module : package->code.modules)
                         if (plugins::Lower(module->path.filename().native()) == L"mmdfacade.dll") package->provider = module->handle;
-#if !MMD_ORIGINAL_PROFILE
                     if (package->provider && plugins::AttachFacadeNativeClient(package->provider) != MMS_OK)
                         throw std::runtime_error("cannot attach Facade native services");
-#endif
-                    const bool bindHandles = MMD_ORIGINAL_PROFILE != 0;
                     package->moduleImports.BindSources(image, package->code);
-                    package->moduleImports.Bind(PrivateModules(*package, image.manifest), bindHandles);
+                    package->moduleImports.Bind(PrivateModules(*package, image.manifest), false);
                 }
                 RegisterMessageOwner(*package, image.manifest, entryPaths);
                 const auto module = package->code.entry;
@@ -1937,9 +1836,7 @@ void device_dispatch::Dispatch(IDirect3DDevice9* device, Invocation& invocation)
         else invocation.body(invocation.frame);
         return;
     }
-#if !MMD_ORIGINAL_PROFILE
     const ScopedSceneCloseDeferral deferClose(*current->app);
-#endif
     const UiDispatchScope dispatch(*current);
     DeviceCallbacks(*current, 1, [&](void* object) {
         invocation.pre(invocation.frame, object);
@@ -2068,9 +1965,7 @@ void Stop() noexcept {
     auto* current = host;
     if (!current) return;
     current->stopRequested = true;
-#if !MMD_ORIGINAL_PROFILE
     current->CancelAllScenes();
-#endif
     if (current->busy) return;
     current->busy = true;
     for (auto it = current->packages.rbegin(); it != current->packages.rend(); ++it) Retire(*current, *it);
@@ -2082,13 +1977,11 @@ void Stop() noexcept {
     if (current->windowSubclass) RemoveWindowSubclass(current->window, ObserveMainWindow,
         reinterpret_cast<UINT_PTR>(&ObserveMainWindow));
     const HWND closingWindow = current->closingWindow;
-#if !MMD_ORIGINAL_PROFILE
     plugins::legacyExportFailureObserver = nullptr;
     plugins::SetLegacyDynamicModuleObserver(nullptr);
     current->mmeBinding.reset();
     if (LegacyMmeModule()) plugins::RestoreLegacyMmeHandleRoutes();
     current->RetireAllScenes();
-#endif
     FlushSceneEffects(*current);
     host = nullptr;
     publicWindow.store(nullptr);
@@ -2116,9 +2009,7 @@ HWND CurrentWindow() noexcept {
 void* FindPlugin(const char* title) noexcept {
     auto* current = host;
     if (!current || current->stopRequested || current->findingPlugin || !title) return nullptr;
-#if !MMD_ORIGINAL_PROFILE
     const ScopedSceneCloseDeferral deferClose(*current->app);
-#endif
     // The borrowed object may only be obtained on its host thread. Keep foreign
     // title callbacks inside the same deferred-stop boundary as other callbacks.
     const bool wasBusy = current->busy;
@@ -2277,7 +2168,6 @@ void* RequestRewriteFunction(const void* caller, const char* module, const char*
 }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 bool mikumikustudio::plugins::TrackingTimelineSnapshots(const MMDApp* app) noexcept {
     const auto* current = legacy_mmd_plugin::host;
     return current && current->app == app && !current->stopRequested && current->AnyWorkerTracking();
@@ -2294,7 +2184,6 @@ void mikumikustudio::plugins::InvalidateTimelineSnapshot(MMDApp* app, const Time
     }
     for (auto& w : current->workerScenes) w->InvalidateTimeline();
 }
-#endif
 
 extern "C" __declspec(dllexport) HWND __cdecl MMSLegacyMmdGetWindow() {
     return mikumikustudio::legacy_mmd_plugin::CurrentWindow();

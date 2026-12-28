@@ -1,7 +1,6 @@
 #include "mikumikustudio/shadow_filter.hpp"
 #include "mikumikustudio/shadow_depth_filter.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/viewport_render_scale.hpp"
 #include "mikumikustudio/d3d_wrapper.hpp"
 #include "mikumikustudio/d3dx_effect.hpp"
@@ -68,7 +67,6 @@ std::unordered_map<D3DRenderer*, std::unordered_map<unsigned char*,DetailState>>
 bool modelShadowsEnabled=true;
 
 bool Enabled(MMDApp* app) {
-    if constexpr (build_profile::original) return false;
     return false;
 }
 

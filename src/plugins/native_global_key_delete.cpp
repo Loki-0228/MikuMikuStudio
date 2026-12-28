@@ -2,7 +2,6 @@
 #include "native_signed_key_delete.hpp"
 #include "native_key_move_source_impl.hpp"
 #include "native_accessory_parent_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
@@ -1305,4 +1304,3 @@ MmsResult PlanGlobalKeyDeletion(MMDApp& app,std::shared_ptr<HistoryChange>& out,
     if(!result)out=std::move(change);return result;
 }
 }
-#endif

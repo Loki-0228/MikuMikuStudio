@@ -19,7 +19,7 @@ description: 在 MikuMikuStudio（MMS-ABI）中按问题查找产品需求、架
 | 问题与检索词 | 先查 | 核对实现或验收 |
 | --- | --- | --- |
 | 整体架构、帧率、管线审查、P1/P2、离线半帧 | [问题与复现](development/pipeline-and-platforms.md#一优先修复的问题) · [一帧如何提交](development/pipeline-and-platforms.md#一帧的求值和提交) | [帧驱动](../src/app/frame_driver.cpp) · [帧基准](development/benchmarks.md) · [测量范围](guides/performance.md) |
-| 平台边界、Windows 零退化、包大小、工具链、Win7、AMD、精简版 | [独立编译矩阵](development/pipeline-and-platforms.md#三独立编译与发行矩阵) · [合入条件](development/pipeline-and-platforms.md#windows-合入与打包条件) | [预设](../CMakePresets.json) · [Win7 构建](development/win7-build.md) · [部署与未完成项](reference/win7-deployment.md#未完成) · [最小档](reference/minimal-build.md) |
+| 平台边界、Windows 零退化、包大小、工具链、Win7、AMD | [独立编译矩阵](development/pipeline-and-platforms.md#三独立编译与发行矩阵) · [合入条件](development/pipeline-and-platforms.md#windows-合入与打包条件) | [预设](../CMakePresets.json) · [Win7 构建](development/win7-build.md) · [部署与未完成项](reference/win7-deployment.md#未完成) |
 | Vulkan、Linux 无界面、GPU 计算、离屏、Android、Metal | [后端划分](development/vulkan-reuse.md#构建边界) · [无界面作业](development/vulkan-reuse.md#无界面作业怎样运行) · [Apple 后端](development/vulkan-reuse.md#apple-平台怎样选择) | [Linux 已有命令](development/linux-build.md) · [Makefile](../linux/Makefile) · [同画质对测](development/vulkan-reuse.md#性能与质量验收) |
 | 编程语言、Lua、Python、脚本桥、自动化 | [拟定提供者接口](development/script-providers.md#提供者接口) · [编辑示例](development/script-providers.md#一次编辑怎样落到工程) | [注册范围](development/script-providers.md#当前可复用的接口) · [事务](../sdk/mms/edit.md) · [运行时验收](development/script-providers.md#验收条件) |
 | 界面翻译、语言包、词典、模型名称、IME | [小屏语言包](development/ui-language-packs.md#接口与生命周期) · [切换时保留状态](development/ui-language-packs.md#切换语言时保留编辑状态) | [现有本地化规范](abi/localization.md) · [localization.h](../sdk/mms/include/mms/localization.h) · [名称偏好](../include/mikumikustudio/ui_language.hpp) |
@@ -35,9 +35,9 @@ description: 在 MikuMikuStudio（MMS-ABI）中按问题查找产品需求、架
 ## 容易混淆的边界
 
 - 管线审查的 P1、P2 标记该专题内的缺陷等级。安排工作时按需求 ID 查 ABI 执行优先级和当前阻塞条件。
-- Windows 保留 Win32、DirectX 和原版插件。按目标独立编译、打包，既有 Windows 档不得因跨平台改造增加体积或降低性能。`mmd932` 是精简功能档。完整档的 Facade 按 `plugins/legacy932/` 与 `plugins/legacy926/` 为旧 `MMDPlugin` 模块分别提供隔离的 9.32 / 9.26 布局视图与版本/哈希转发（支持同进程并行，旧 MME 仍为每进程单套）。
+- Windows 保留 Win32、DirectX 和原版插件。按目标独立编译、打包，既有 Windows 档不得因跨平台改造增加体积或降低性能。Facade 按 `plugins/legacy932/` 与 `plugins/legacy926/` 为旧 `MMDPlugin` 模块分别提供隔离的 9.32 / 9.26 布局视图与版本/哈希转发（支持同进程并行，旧 MME 仍为每进程单套）。
 - 宿主只使用一份 C ABI 1.0。修改宿主 ABI 要同步结构、断言、所有受影响的插件和契约验证。历史次版本、MMV 接口快照、拟议服务名不能直接用于查询当前宿主。正式发布前将 ABI 变更直接合入 `1.0` 属于个人开发习惯，不应写成架构特色；正式发布后再按版本演进更新。
-- Linux 已有无窗口 CPU、Vulkan 蒙皮、离屏 EXR 和 Qt 编辑器子集。软件驱动验证不代表真机性能。macOS arm64 核心、插件及 Metal 离屏有构建入口，尚待 Apple SDK 和真机验证。小屏 HTML 是交互原型，Qt 的内置三语和独立语言包分开验收。现代 Windows x64 完整档默认支持手势，Win7 和精简档关闭。
+- Linux 已有无窗口 CPU、Vulkan 蒙皮、离屏 EXR 和 Qt 编辑器子集。软件驱动验证不代表真机性能。macOS arm64 核心、插件及 Metal 离屏有构建入口，尚待 Apple SDK 和真机验证。小屏 HTML 是交互原型，Qt 的内置三语和独立语言包分开验收。现代 Windows x64 完整档默认支持手势，Win7 关闭。
 - 物理世界的 `stepSoftWorld`、独立刚体仿真、蒙皮后 GPU 变形分别核对。能录制 DX12 命令也不能推断已支持完整替换渲染器。
 - **后台自渲染与可视化验收**：原生 DX12 帧捕获需显式设 `MMS_DX12_GPU_TIMING=1` 与 `MMS_DX12_GPU_CAPTURE=<目录>`；追加 `MMS_DX12_GPU_CAPTURE_DISPLAY=1` 才额外输出含 HUD 的 `.display.bmp` 与 `.display.json`（按 `sceneInDisplay` 与 DX9 对齐），**逐帧回读写盘不得用作性能数据**。隔离桌面验证原版 MME 静止图导出需设 `MMS_TEST_CLASSIC_DX9_EXPORT=1`；Linux 无显示会话离屏出图用 `mms_render --image`。
 

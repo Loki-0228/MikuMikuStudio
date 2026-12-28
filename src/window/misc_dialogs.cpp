@@ -128,7 +128,6 @@ bool operator!=(const Curve& left, const Curve& right) {
            left.x2 != right.x2 || left.y2 != right.y2;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 bool DrawMorphPreview(MMDApp& app) {
     if (app.SelectedModelSlot() >= kModelSlotCount) return false;
     const auto* model = app.SelectedModel();
@@ -160,7 +159,6 @@ bool DrawMorphPreview(MMDApp& app) {
     DeleteObject(pen);
     return drawn;
 }
-#endif
 
 // Curve-gate byte: camera records mark timeline-selected keys at +72
 // (CameraKey::selected), bone keys mark allocated records at +56.
@@ -239,7 +237,6 @@ void ScanCurveTrack(MMDApp& app, interpolation_ui::Publication& publication, con
         }
         result.found = true;
     };
-#if !MMD_ORIGINAL_PROFILE
     auto accept = [&](const negative_frames::RateKey& key) {
         // The frame's sign distinguishes a negative bone identity from a
         // nonnegative pool slot. Preserve all 32 bits of both components.
@@ -256,7 +253,6 @@ void ScanCurveTrack(MMDApp& app, interpolation_ui::Publication& publication, con
         result = {};
         return;
     }
-#endif
     for (std::size_t i = 0; i < capacity; ++i) {
         const Key& key = keys[i];
         if (!CurveKeyActive(key)) continue;
@@ -289,7 +285,6 @@ RateSelection ResolveRate(MMDApp& app, interpolation_ui::Publication& publicatio
 
 }  // namespace
 
-#if !MMD_ORIGINAL_PROFILE
 void interpolation_ui::PublishSelection(MMDApp& app) {
     Publication publication(app, nullptr);
     const auto* settings = curve_host::Settings(app);
@@ -298,7 +293,6 @@ void interpolation_ui::PublishSelection(MMDApp& app) {
     publication.plot.channel = unsigned(settings->channel);
     if (!curve_host::PublishValueInterpolation(app, publication)) ResolveRate(app, publication);
 }
-#endif
 
 // The native 128 x 128 plot and its three preset buttons consume the same
 // selection as a parameter editor. Only this presenter updates the legacy
@@ -306,9 +300,7 @@ void interpolation_ui::PublishSelection(MMDApp& app) {
 void CurvePanelRepaint(MMDApp* app) {
     const HWND window = app->MainWindow();
     if (!app->CurveDC()) {
-#if !MMD_ORIGINAL_PROFILE
         interpolation_ui::PublishSelection(*app);
-#endif
         return;
     }
     EnsureInterpChannelCombo(app);
@@ -316,10 +308,8 @@ void CurvePanelRepaint(MMDApp* app) {
     HDC dc = app->CurveDC();
     const bool camera = app->CameraMode() != 0;
     int channel = -1;
-#if !MMD_ORIGINAL_PROFILE
     if (const auto* settings = curve_host::Settings(*app)) channel = settings->Valid(camera) ? settings->channel : -1;
     else
-#endif
         channel = int(SendDlgItemMessageW(window, panel::kInterpCurveCombo, CB_GETCURSEL, 0, 0));
     interpolation_ui::Publication publication(*app, dc);
     app->state.interpCurveUniformFound = 0;
@@ -330,10 +320,8 @@ void CurvePanelRepaint(MMDApp* app) {
     publication.plot.channel = unsigned(channel);
     RateSelection rates;
     bool rate = valid;
-#if !MMD_ORIGINAL_PROFILE
     if (valid && (curve_host::PublishValueInterpolation(*app, publication) ||
                   (!camera && DrawMorphPreview(*app)))) rate = false;
-#endif
     if (rate) {
         rates = ResolveRate(*app, publication);
         if (publication.unsupportedSelection && !rates.found)
@@ -421,7 +409,7 @@ bool ApplyBoneFrameScaleAdd(MMDApp* app, HWND dialog) {
         value = static_cast<float>(parsed);
         return !*end && std::isfinite(value);
     };
-    const int pairs = MMD_ORIGINAL_PROFILE ? 6 : 9;
+    const int pairs = 9;
     for (int pair = 0; pair < pairs; ++pair) {
         for (int column = 0; column < 2; ++column) {
             const int id = panel::kBoneMulPosXScaleEdit + 2 * pair + column;
@@ -730,9 +718,7 @@ void InitGravityDialog(HWND hDlg) {  // was Sub423160, VA 0x00423160
 // =========================================================================//
 void ApplyPhysicsOnOff(int on) {  // was Sub4403C0, VA 0x004403C0
     MMDApp* app = g_Block;
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryApplyBoundPhysicsKeyToggle(app, on != 0)) return;
-#endif
     unsigned char* modelBytes = app->ModelSlot(app->state.slotIdx);
     if (modelBytes == nullptr)
         return;

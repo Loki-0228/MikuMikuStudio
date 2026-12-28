@@ -1,8 +1,6 @@
 // Include after the light paint/surface diagnostics in the disposable full host.
 #include "../../src/window/light_slider_paint_buffer.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include <fstream>
-#if !MMD_ORIGINAL_PROFILE
 namespace light_slider_buffer_checks {
 namespace trace=slider_paint_trace;
 namespace prior=slider_paint_trace_host_checks;
@@ -282,4 +280,3 @@ static void Run(MMDApp* app,const std::filesystem::path& outputDirectory,bool bo
     }catch(const std::exception& error){report<<"FAILED_OR_INCOMPLETE reason="<<error.what()<<" elapsed_ms="<<GetTickCount64()-session.started<<'\n';report.flush();throw;}
 }
 } // namespace light_slider_buffer_checks
-#endif

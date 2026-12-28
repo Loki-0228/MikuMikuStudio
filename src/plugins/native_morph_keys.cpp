@@ -4,7 +4,6 @@
 #include "native_key_move_source.hpp"
 #include "native_model_multiply.hpp"
 #include "native_key_selection.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_bone_registration.hpp"
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
@@ -1665,4 +1664,3 @@ MmsResult PlanMorphRangeScale(MMDApp& app, unsigned slot, const BoneRangeScaleOp
     });
 }
 }
-#endif

@@ -162,7 +162,6 @@ void DropCpuBody(Entry& entry) {
 }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void MeasureResources(const unsigned char* model, plugins::resource_budget::Collector& out) {
     const auto found = entries.find(const_cast<unsigned char*>(model));
     if (found != entries.end()) {
@@ -174,7 +173,6 @@ void MeasureResources(const unsigned char* model, plugins::resource_budget::Coll
     const auto loaded = loadedModels.find(const_cast<unsigned char*>(model));
     if (loaded != loadedModels.end()) out.Add(&*loaded, 1, sizeof(*loaded) + 4 * sizeof(void*));
 }
-#endif
 void Forget(unsigned char* model) noexcept {
     const auto found = entries.find(model);
     if (found != entries.end()) {

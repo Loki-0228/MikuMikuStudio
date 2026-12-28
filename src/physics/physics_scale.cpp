@@ -145,10 +145,8 @@ void Shape(Rigid &r, const btMatrix3x3 &stretch, btDiscreteDynamicsWorld &world)
     }
     r.body->updateInertiaTensor();
     Refresh(world, *r.body);
-#if !MMD_ORIGINAL_PROFILE
     if (auto *dw = dynamic_cast<DynamicsWorld *>(&world))
         dw->BumpTopology();
-#endif
 }
 State &Create(unsigned char *model) {
     auto &m = *mdl::Mdl(model);
@@ -247,11 +245,9 @@ void Joints(unsigned char *model, State &s) {
         else
             rec.radiusBound = entry.joint->getFrameOffsetA().getOrigin().length() +
                               entry.joint->getFrameOffsetB().getOrigin().length() + extent.length();
-#if !MMD_ORIGINAL_PROFILE
         if (m.scenePtr && m.scenePtr->world)
             if (auto *dw = dynamic_cast<DynamicsWorld *>(m.scenePtr->world))
                 dw->BumpTopology();
-#endif
     }
 }
 } // namespace
@@ -383,7 +379,6 @@ void FinishReadback(unsigned char *model) {
 bool HasScaledState(const unsigned char *model) noexcept {
     return states.find(model) != states.end();
 }
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 void MeasureState(const State& s, plugins::resource_budget::Collector& out,bool nativeShapes=true) {
     out.Add(&s, 1, sizeof(States::value_type) + 4 * sizeof(void*));
@@ -521,7 +516,6 @@ ResourceState::Exchange::Exchange(std::unique_ptr<Impl> value):impl_(std::move(v
 ResourceState::Exchange::~Exchange()=default;
 bool ResourceState::Exchange::IsCurrent()const noexcept{return impl_->Current();}
 void ResourceState::Exchange::Publish()noexcept{impl_->Publish();}
-#endif
 void Forget(unsigned char *model) {
     const auto it = states.find(model);
     if (it == states.end())
@@ -552,11 +546,9 @@ void Forget(unsigned char *model) {
         if (i < m.jointCount)
             m.jointTable[i].radiusBound = j.radius;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (m.scenePtr && m.scenePtr->world)
         if (auto *dw = dynamic_cast<DynamicsWorld *>(m.scenePtr->world))
             dw->BumpTopology();
-#endif
     states.erase(it);
 }
 const btCollisionShape *BaseShape(const btRigidBody *body) {

@@ -12,7 +12,7 @@
 
 namespace mikumikustudio::model_indices {
 
-#if defined(_WIN64) && MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if defined(_WIN64) && MMD_ENABLE_DX12
 namespace {
 struct Block {
     std::size_t bytes;
@@ -38,7 +38,7 @@ constexpr std::size_t minimumBytes = 128 * 1024;
 #endif
 
 void* Allocate(std::size_t bytes) {
-#if defined(_WIN64) && MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if defined(_WIN64) && MMD_ENABLE_DX12
     if (bytes >= minimumBytes) {
         if (auto* data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)) {
             try {
@@ -60,7 +60,7 @@ void* Allocate(std::size_t bytes) {
 }
 
 bool ReleaseWatched(void* data) noexcept {
-#if defined(_WIN64) && MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if defined(_WIN64) && MMD_ENABLE_DX12
     if (!data) return false;
     auto& registry = Storage();
     {
@@ -76,7 +76,7 @@ bool ReleaseWatched(void* data) noexcept {
 }
 
 std::uint64_t Observe(const void* data, std::size_t bytes) {
-#if defined(_WIN64) && MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if defined(_WIN64) && MMD_ENABLE_DX12
     auto& registry = Storage();
     std::lock_guard guard(registry.lock);
     if (!registry.blocks) return 0;

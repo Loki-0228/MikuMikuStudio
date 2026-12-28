@@ -1,5 +1,4 @@
 #include "native_physics_mode.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
@@ -331,4 +330,3 @@ bool TrySetBoundPhysicsMode(MMDApp* app, int mode) noexcept {
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI physics playback mode refused: %d", result); return true;
 }
 }
-#endif

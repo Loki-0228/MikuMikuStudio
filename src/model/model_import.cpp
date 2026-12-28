@@ -1,6 +1,5 @@
 #include "mikumikustudio/model_import.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/import_texture_cache.hpp"
 #include "../plugins/legacy_file_callbacks.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -94,4 +93,3 @@ Result Prepare(MMDApp& app, const wchar_t* path, bool showInfo, PhysicsScene& de
       catch (...) { return Result::InvalidModel; }
 }
 }
-#endif

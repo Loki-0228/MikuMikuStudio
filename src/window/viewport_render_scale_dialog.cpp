@@ -5,7 +5,6 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/ui_translation.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include <CommCtrl.h>
 #include <algorithm>
 #include <chrono>
@@ -125,9 +124,7 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
         SetDlgItemTextW(dialog, IDCANCEL, Text(app, L"关闭", L"Close", L"閉じる"));
         SendDlgItemMessageW(dialog, Slider, TBM_SETRANGE, TRUE, MAKELPARAM(25, 100));
         SendDlgItemMessageW(dialog, Slider, TBM_SETPAGESIZE, 0, 5);
-#if !MMD_ORIGINAL_PROFILE
         ui::GuardTrackbarWheel(GetDlgItem(dialog, Slider));
-#endif
         SendDlgItemMessageW(dialog, Percent, EM_SETLIMITTEXT, 120, 0);
         WritePercent(dialog, app->viewportRender.percent);
         CheckDlgButton(dialog, Automatic, app->viewportRender.automatic ? BST_CHECKED : BST_UNCHECKED);
@@ -171,7 +168,7 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
     return FALSE;
 }
 void RefreshMenu(MMDApp* app) {
-    if (build_profile::original || !app || !IsWindow(app->MainWindow())) return;
+    if (!app || !IsWindow(app->MainWindow())) return;
     const HMENU bar = GetMenu(app->MainWindow());
     const std::wstring caption = std::wstring(Title(app)) + L"…";
     for (int i = 0; i < GetMenuItemCount(bar); ++i) {
@@ -189,7 +186,7 @@ void RefreshMenu(MMDApp* app) {
     }
 }
 bool HandleCommand(MMDApp* app, unsigned command) {
-    if (build_profile::original || command != kCommand) return false;
+    if (command != kCommand) return false;
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_BAR_CLASSES};
     InitCommonControlsEx(&controls);
     PreviewSession session{app};

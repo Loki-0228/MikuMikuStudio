@@ -6,7 +6,6 @@
 #include <Windows.h>
 #include <commctrl.h>
 #include <MinHook.h>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/effect_display.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -151,16 +150,12 @@ struct Fixture {
         clock = 1000;
         Check(SendMessageW(owner, WM_INITMENUPOPUP, reinterpret_cast<WPARAM>(menu), 0) == 0x1234 &&
             inits == beforeInits + 1, "menu INIT passes through once with exact result");
-        if (build_profile::original) {
-            Check(!detail::Inspect(owner).attached && arms == beforeArms, "original profile creates no helper timer or state");
-        } else {
-            Check(detail::Inspect(owner).openings == 1 && detail::Inspect(owner, menu).ready &&
-                arms == beforeArms + 1, "production attachment starts one opening and one native timer");
-        }
+        Check(detail::Inspect(owner).openings == 1 && detail::Inspect(owner, menu).ready &&
+            arms == beforeArms + 1, "production attachment starts one opening and one native timer");
         clock = 1016;
         SendMessageW(owner, WM_TIMER, detail::kTimer, 0);
         SendMessageW(owner, WM_TIMER, detail::kTimer, 0);
-        Check(paints == beforePaints + (build_profile::original ? 0u : 1u),
+        Check(paints == beforePaints + 1u,
             "production-installed subclass performs one first paint, repeated tick does not duplicate it");
         const auto beforeCommands = commands;
         Check(SendMessageW(owner, WM_COMMAND, 18001, 0) == 0x5678 && commands == beforeCommands + 1,
@@ -193,11 +188,11 @@ Fixture* Fixture::active = nullptr;
 void MainEntryChecks() {
     Fixture f;
     const auto main = f.Root(true);
-    Check(f.creates == 1 && f.attachedAtCreate == !build_profile::original &&
-        detail::Inspect(main).attached == !build_profile::original,
-        "real production WM_CREATE attaches before controls initialization only in enhanced profile");
-    Check(f.installs == (build_profile::original ? 0u : 1u) &&
-        detail::AttachmentCount() == (build_profile::original ? 0u : 1u), "main entry installs exactly one native subclass");
+    Check(f.creates == 1 && f.attachedAtCreate &&
+        detail::Inspect(main).attached,
+        "real production WM_CREATE attaches before controls initialization");
+    Check(f.installs == 1u &&
+        detail::AttachmentCount() == 1u, "main entry installs exactly one native subclass");
     // Never call Attach(main) here: doing so would conceal missing integration.
     f.Route(main);
     f.DestroyRoot(main);
@@ -213,14 +208,14 @@ void EffectEntryChecks() {
     Check(f.descendantCount >= 3, "fixture contains child grandchild and real listview descendants");
     Check(detail::AttachmentCount() == 0, "plain editor creation does not implicitly attach helper");
     InstallEffectListDisplay(editor, f.app.get());
-    const std::size_t expected = build_profile::original ? 0 : f.descendantCount + 1;
-    Check(detail::Inspect(editor).attached == !build_profile::original &&
+    const std::size_t expected = f.descendantCount + 1;
+    Check(detail::Inspect(editor).attached &&
         detail::AttachmentCount() == expected && f.installs == expected,
         "production display installation attaches editor and each existing descendant once");
     std::array<std::uint64_t, 32> epochs{};
     for (std::size_t i = 0; i < f.descendantCount; ++i) {
         const auto state = detail::Inspect(f.descendants[i]);
-        Check(state.attached == !build_profile::original, "every actual descendant receives expected profile attachment");
+        Check(state.attached, "every actual descendant receives expected attachment");
         epochs[i] = state.ownerEpoch;
     }
     const auto editorEpoch = detail::Inspect(editor).ownerEpoch;
@@ -235,14 +230,14 @@ void EffectEntryChecks() {
     const auto late = f.Child(container, L"STATIC");
     Check(!detail::Inspect(late).attached, "late child starts native until production installation is requested again");
     InstallEffectListDisplay(editor, f.app.get());
-    Check(detail::Inspect(late).attached == !build_profile::original &&
-        f.installs == expected + (build_profile::original ? 0u : 1u), "repeat display installation discovers only the new descendant");
+    Check(detail::Inspect(late).attached &&
+        f.installs == expected + 1u, "repeat display installation discovers only the new descendant");
     Check(DestroyWindow(container) != FALSE, "destroy an actual child subtree");
     for (auto window : {container, grandchild, late})
         Check(!IsWindow(window) && !detail::Inspect(window).attached, "subtree NCDESTROY cleans descendants without manual detach");
-    Check(detail::Inspect(editor).attached == !build_profile::original &&
-        detail::Inspect(list).attached == !build_profile::original &&
-        detail::AttachmentCount() == (build_profile::original ? 0 : expected - 2),
+    Check(detail::Inspect(editor).attached &&
+        detail::Inspect(list).attached &&
+        detail::AttachmentCount() == (expected - 2),
         "subtree destruction preserves sibling and editor state only");
     f.Display(editor, list, editor);
     f.DestroyRoot(editor);
@@ -263,6 +258,6 @@ int main() {
     MainEntryChecks(); EffectEntryChecks();
     Check(UnregisterClassW(kClass, cls.hInstance) != FALSE, "all owned integration windows destroyed");
     std::printf("PASS menu initial paint integration checks=%u profile=%s; popup visuals not tested\n", checks,
-        build_profile::original ? "original" : "enhanced");
+        "enhanced");
     return 0;
 }

@@ -1,7 +1,6 @@
 #include "mikumikustudio/morph_definition_snapshot.hpp"
 #include <stdexcept>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace morph_definition_probe {
 namespace {
 struct MorphExpected {
@@ -206,4 +205,3 @@ void Run(MMDApp* app) {
     std::puts("Frozen morph definitions: native payloads, restore tables, concurrent reads and independent lifetime passed");
 }
 }
-#endif

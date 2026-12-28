@@ -30,7 +30,6 @@
 | --- | --- |
 | [PMM 扩展](reference/pmm-extensions.md) · [块容器](reference/pmm-0003-container.md) | 标准数据、尾部记录、自动扩容、Unicode 名称及版本选择 |
 | [VPD 缩放扩展](reference/vpd-scale.md) | 姿态文件的骨骼缩放记录 |
-| [最小构建档](reference/minimal-build.md) | 保留功能、保存限制、构建方法和互导验证边界 |
 | [Win7 部署](reference/win7-deployment.md) | 运行库、静态审计与真机验收范围 |
 
 ## 开发与验证

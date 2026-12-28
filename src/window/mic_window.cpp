@@ -15,14 +15,11 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <shellapi.h>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/viewport_resize_preview.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "bottom_panel_control_paint.hpp"
 #include "viewport_pick_input.hpp"
-#endif
 
 #include <cstdint>
 #include <cstdlib>
@@ -145,7 +142,6 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
     }
     updates::ObserveMessage(app, msg, wParam, lParam);
     auto& s = *app;
-#if !MMD_ORIGINAL_PROFILE
     const bool replayClose = msg == kSceneCloseReplayMessage;
     const bool closeRequest = replayClose || msg == WM_CLOSE || (msg == WM_SYSCOMMAND && (wParam & 0xfff0) == SC_CLOSE);
     if (msg == WM_NCDESTROY) {
@@ -168,7 +164,6 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         MMDApp& app; bool active;
         ~CloseGuard() { if (active) { app.sceneFloatingCloseProcessing = false; RetryDeferredSceneCloses(app); } }
     } closeGuard{s, closeRequest};
-#endif
     // Startup can pump messages while a graph still owns borrowed resources.
     // Queued detached-panel commands must obey the same busy scope as main.
     if ((recording_state::Guard::Active(app, recording_state::Operation::Start) ||
@@ -188,7 +183,6 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
     // system keys, Escape and the recovery reset's own callbacks keep their
     // normal path.
     if (SceneRecoveryBlocksMicInput(s, msg, wParam, lParam)) return 0;
-#if !MMD_ORIGINAL_PROFILE
     // Disabling the detached window does not discard already queued messages.
     // A bake pumps those messages while it borrows private scene state; closing
     // here would destroy the HWND subsequently restored by that scene snapshot.
@@ -206,7 +200,6 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
     if (pickInput.Route(s, hwnd, msg, wParam, lParam)) return 0;
     if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) &&
         pickInput.BeginLeft(s, hwnd, wParam, lParam)) return 0;
-#endif
     if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
         msg == WM_LBUTTONDBLCLK || msg == WM_MOUSEMOVE) {
         s.ShiftModifierState() = (wParam & MK_SHIFT) != 0 ? 3 : 0;
@@ -215,18 +208,15 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
     switch (msg) {
     case WM_SETCURSOR:
         if (reinterpret_cast<HWND>(wParam) == hwnd && LOWORD(lParam) == HTCLIENT) {
-#if !MMD_ORIGINAL_PROFILE
             if (model_duplicate::IsViewportModelPickPending()) {
                 SetCursor(LoadCursorA(nullptr, IDC_CROSS));
                 return TRUE;
             }
-#endif
             SetCursor(LoadCursorA(nullptr, s.ViewportToolHovered() ? IDC_SIZEALL : IDC_ARROW));
             return TRUE;
         }
         return DefWindowProcA(hwnd, msg, wParam, lParam);
     case WM_MOUSEMOVE:                                             // 0x466A36
-        if (build_profile::original) s.MessageSeen() = 1;          // 0x466BDB
         FilterSeparateWindowMouseMove(app, LOWORD(lParam), HIWORD(lParam));  // 0x466BF6
         return 0;
     case WM_CLOSE: {                                               // 0x466B8A
@@ -234,11 +224,9 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         return 0;
     }
     case WM_COMMAND:                                               // 0x466B91
-#if !MMD_ORIGINAL_PROFILE
         if (LOWORD(wParam) == panel::kFollowCameraCheckbox &&
             plugins::TrySetBoundCameraFollow(app,
                 IsDlgButtonChecked(hwnd, panel::kFollowCameraCheckbox) == BST_CHECKED)) return 0;
-#endif
         DispatchSeparateWindowCommand(app, LOWORD(wParam));  // 0x466B9E
         return 0;
     case WM_PAINT: {                                               // 0x466AB7
@@ -252,11 +240,9 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         GetClientRect(hwnd, &rc);
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
-        if (!build_profile::original) {
-            const bool retained = viewport_resize_preview::Paint(app, hwnd, hdc);
-            const RECT frame = retained ? viewport_resize_preview::Target(app) : FramePresentationRect(app);
-            ExcludeClipRect(hdc, frame.left, frame.top, frame.right, frame.bottom);
-        }
+        const bool retained = viewport_resize_preview::Paint(app, hwnd, hdc);
+        const RECT frame = retained ? viewport_resize_preview::Target(app) : FramePresentationRect(app);
+        ExcludeClipRect(hdc, frame.left, frame.top, frame.right, frame.bottom);
         // Black out the four regions the detached panels no longer cover
         // (the auto-hide margins saved at app+0xA0D40..0xA0D4C).
         const RECT& viewport = s.ViewportRect();
@@ -269,7 +255,7 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
                rc.right, rc.bottom, 0, 0, 0, 0x42);
         HandlePaletteChanged2(hdc);                                // 0x466B60
         EndPaint(hwnd, &ps);
-        if (!build_profile::original) updates::Exposed(app, hwnd, ps.rcPaint);
+        updates::Exposed(app, hwnd, ps.rcPaint);
         return 0;
     }
     case WM_MOVE:                                                  // 0x466A96
@@ -290,14 +276,12 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         return MA_ACTIVATE;
     case WM_LBUTTONDOWN:                                           // 0x466C4E
     case WM_LBUTTONDBLCLK:
-#if !MMD_ORIGINAL_PROFILE
         if (model_duplicate::IsViewportModelPickPending()) {
             const int x = static_cast<std::int16_t>(LOWORD(lParam));
             const int y = static_cast<std::int16_t>(HIWORD(lParam));
             model_duplicate::HandleViewportModelPickClick(app, hwnd, x, y);
             return 0;
         }
-#endif
         s.MouseX() = static_cast<std::int16_t>(LOWORD(lParam));
         s.MouseY() = static_cast<std::int16_t>(HIWORD(lParam));
         SetCapture(s.FloatingWindow());
@@ -310,11 +294,9 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam,
         s.MouseY() = static_cast<std::int16_t>(HIWORD(lParam));
         HandleViewportRightDoubleClick(app);
         return 0;
-#if !MMD_ORIGINAL_PROFILE
     case WM_RBUTTONUP:
         if (GetCapture() == hwnd) ReleaseCapture();
         return DefWindowProcA(hwnd, msg, wParam, lParam);
-#endif
     case WM_CAPTURECHANGED:
         HandleViewportToolRelease(app);
         return 0;

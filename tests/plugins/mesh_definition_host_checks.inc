@@ -10,7 +10,6 @@
 
 // Include after bone_evaluation_host_checks.inc. Its proof observes native
 // pose, keys, authoring, playback and shared history; this adds mesh indices.
-#if !MMD_ORIGINAL_PROFILE
 namespace mesh_definition_probe {
 using namespace mikumikustudio::plugins;
 namespace {
@@ -244,4 +243,3 @@ void Run(MMDApp* app) {
     catch(...) {Check(false,"mesh definition host completed without nonstandard exception");}
 }
 }
-#endif

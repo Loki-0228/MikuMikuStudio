@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/bone_layout.hpp"
 #include <array>
 #include <cstdint>
@@ -73,4 +71,3 @@ public:
     bool SelectorBone(std::uint32_t index, std::int32_t& out) const noexcept;
 };
 }
-#endif

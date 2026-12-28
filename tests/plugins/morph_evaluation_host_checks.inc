@@ -5,7 +5,6 @@
 
 // Include after morph_definition_host_checks.inc: its source-byte and direct
 // native-definition oracle helpers are shared, never another evaluated frame.
-#if !MMD_ORIGINAL_PROFILE
 namespace morph_evaluation_probe {
 namespace {
 struct Expected {
@@ -190,4 +189,3 @@ void Run(MMDApp* app) {
     std::puts("Frozen morph evaluation host: registered motion, hand-calculated output, read-only workers and independent lifetime passed");
 }
 }
-#endif

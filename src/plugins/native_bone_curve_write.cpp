@@ -1,5 +1,4 @@
 #include "native_bone_curve_write.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_bone_evaluation.hpp"
 #include "scene_object_history.hpp"
 #include "../animation/native_curve_sample.hpp"
@@ -676,4 +675,3 @@ MmsResult PlanBoneCurveWrite(MMDApp& app,unsigned slot,const std::vector<BoneCur
     });
 }
 }
-#endif

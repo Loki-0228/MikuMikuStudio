@@ -4,11 +4,9 @@
 #include "mikumikustudio/model_order_projection.hpp"
 #include <limits>
 namespace mikumikustudio { void RefreshModelSelectorNames(MMDApp*); }
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/plugin_scene.hpp"
 #include "../src/plugins/native_model_order.hpp"
 #include "../src/plugins/edit_store.hpp"
-#endif
 
 namespace model_order_dialog_checks {
 constexpr std::array<int, 3> kSlots{2, 9, 254};
@@ -255,9 +253,7 @@ struct Fixture {
                app->CameraParentModel() == kSlots[2] && accessory.parentModel == kSlots[0],
                "parent selectors retain their actual bound model identities after row movement");
         bool canUndo=true,canRedo=true;
-#if !MMD_ORIGINAL_PROFILE
         if(auto* journal=plugins::BoundNativePoseHistory(app)) {canUndo=journal->UndoCount()!=0;canRedo=journal->RedoCount()!=0;}
-#endif
         Expect((IsWindowEnabled(GetDlgItem(app->MainWindow(), panel::kUndoButton))!=FALSE)==canUndo &&
                (IsWindowEnabled(GetDlgItem(app->MainWindow(), panel::kRedoButton))!=FALSE)==canRedo,
                "order-only UI refresh preserves existing undo and redo availability");
@@ -324,7 +320,6 @@ void DamagedUnboundChecks(Fixture& f) {
     }
     f.Reset();
 }
-#if !MMD_ORIGINAL_PROFILE
 void ExerciseMappedSelectors(Fixture& f,const std::array<int,3>& rows,plugins::SharedHistory& history) {
     const auto ranks=Ranks(f);const auto undo=history.UndoCount(),redo=history.RedoCount();
     const auto select = [&](int id, int row) {
@@ -518,7 +513,6 @@ void BoundChecks(Fixture& f,const wchar_t* source) {
     Check(history.Reset()==MMS_OK,"retire interleaved imported-model resources after all original objects are restored");history.Collect();
     f.Reset();
 }
-#endif
 void Run(MMDApp* app, const wchar_t* modelPath) {
     Fixture f(app, modelPath);
     failures = 0;
@@ -565,10 +559,8 @@ void Run(MMDApp* app, const wchar_t* modelPath) {
         f.Verify("unbound-invalid-scratch",{0,1,2},{0,1,2});
         Expect(!app->SceneModified(),"unbound signed-boundary rejection leaves source and dirty state intact");
     }
-#if !MMD_ORIGINAL_PROFILE
     BoundChecks(f,modelPath);
     DamagedBoundChecks(f);
-#endif
     std::printf("MODEL-ORDER actual modal checks: %d failure(s)\n", failures);
     Check(failures == 0, "real 288/289 names, object identities, independent orders and cancellation");
     std::puts("PASS real model-order dialogs: names match resolved objects, independent calculation order, selection and parents preserved");

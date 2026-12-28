@@ -1,6 +1,5 @@
 #include "mikumikustudio/default_scene_preset.hpp"
 #include "mikumikustudio/autosave.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -29,19 +28,12 @@ bool HasNonZeroFrame(const Key* pool) {
 } // namespace
 
 std::filesystem::path PresetPath() {
-#if MMD_ORIGINAL_PROFILE
-    return {};
-#else
     const auto settings = system_settings::Path();
     if (settings.empty()) return {};
     return settings.parent_path() / L"default_scene.pmm";
-#endif
 }
 
 bool HasPreset() {
-#if MMD_ORIGINAL_PROFILE
-    return false;
-#else
     const auto path = PresetPath();
     if (path.empty()) return false;
     std::error_code ec;
@@ -49,14 +41,9 @@ bool HasPreset() {
     if (ec || !std::filesystem::is_regular_file(status)) return false;
     const auto size = std::filesystem::file_size(path, ec);
     return !ec && size > 0;
-#endif
 }
 
 BlankCheck ValidateBlankScene(const MMDApp* app) {
-#if MMD_ORIGINAL_PROFILE
-    (void)app;
-    return BlankCheck::Unavailable;
-#else
     if (!app) return BlankCheck::Unavailable;
     for (int i = 0; i < 100; ++i) {
         if (app->ModelSlot(i) != nullptr) return BlankCheck::HasModels;
@@ -74,15 +61,9 @@ BlankCheck ValidateBlankScene(const MMDApp* app) {
     const auto* wave = mutableApp->WavePath();
     if (wave && wave[0] != L'\0') return BlankCheck::HasMedia;
     return BlankCheck::Ok;
-#endif
 }
 
 SaveResult SaveCurrentAsPreset(MMDApp* app, BlankCheck* reason) {
-#if MMD_ORIGINAL_PROFILE
-    (void)app;
-    if (reason) *reason = BlankCheck::Unavailable;
-    return SaveResult::NotBlank;
-#else
     const BlankCheck check = ValidateBlankScene(app);
     if (reason) *reason = check;
     if (check != BlankCheck::Ok) return SaveResult::NotBlank;
@@ -103,13 +84,9 @@ SaveResult SaveCurrentAsPreset(MMDApp* app, BlankCheck* reason) {
     }
     runtime_log::Write("default_scene_preset: saved default blank scene preset to %ls", path.c_str());
     return SaveResult::Ok;
-#endif
 }
 
 bool ClearPreset() {
-#if MMD_ORIGINAL_PROFILE
-    return false;
-#else
     const auto path = PresetPath();
     if (path.empty()) return false;
     std::error_code ec;
@@ -117,14 +94,9 @@ bool ClearPreset() {
     std::filesystem::remove(path, ec);
     if (!ec) runtime_log::Write("default_scene_preset: cleared preset %ls", path.c_str());
     return !ec;
-#endif
 }
 
 bool ApplyPresetOnNewOrStartup(MMDApp* app) {
-#if MMD_ORIGINAL_PROFILE
-    (void)app;
-    return false;
-#else
     if (!app || !HasPreset()) return false;
     static thread_local bool applying = false;
     if (applying) return false;
@@ -148,7 +120,6 @@ bool ApplyPresetOnNewOrStartup(MMDApp* app) {
     if (HWND main = app->MainWindow()) SetWindowTextW(main, L"MikuMikuDance");
     runtime_log::Write("default_scene_preset: applied preset %ls", path.c_str());
     return true;
-#endif
 }
 
 } // namespace mikumikustudio::default_scene_preset

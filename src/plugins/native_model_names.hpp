@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <string>
 #include <vector>
@@ -28,4 +26,3 @@ bool TryEditBoundModelNames(MMDApp*, void* ownerWindow) noexcept;
 // A UI-thread refresh hint only; unrelated to object or document identity.
 std::uint64_t NativeModelNamesUiRevision() noexcept;
 }
-#endif

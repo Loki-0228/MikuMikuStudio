@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -18,4 +16,3 @@ MmsResult PlanPhysicsKeyToggle(MMDApp&, unsigned modelSlot, bool disabled,
 // unbound and compatibility-profile callers retain the original native route.
 bool TryApplyBoundPhysicsKeyToggle(MMDApp*, bool disabled) noexcept;
 }
-#endif

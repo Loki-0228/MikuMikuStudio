@@ -18,7 +18,6 @@
 // arguments (this+656852/53/54, flag 0) into a local Lbl() wrapper.
 // Every call site keeps its exact string/size/coordinate arguments.
 // =========================================================================//
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -38,9 +37,7 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/plugin_runtime.hpp"
-#endif
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/ui_language.hpp"
 
@@ -140,7 +137,6 @@ void PanelTitle(MMDApp* app, HDC hdc, const char* english, const char* japanese,
     const int mappedLeft = BottomPanelX(app, left);
     const int mappedRight = BottomPanelX(app, right);
     const bool en = app->EnglishUI() != 0;
-#if !MMD_ORIGINAL_PROFILE
     if (app->EnglishUI() == kUiChinese) {
         if (const wchar_t* title = ChineseUiText(english)) {
             // Header text belongs inside the panel border. Ordinary translated
@@ -164,7 +160,6 @@ void PanelTitle(MMDApp* app, HDC hdc, const char* english, const char* japanese,
             }
         }
     }
-#endif
     Lbl(app, en ? english : japanese, hdc, 12, en ? englishX : japaneseX, top + ui_scale::Pixels(2));
 }
 
@@ -188,7 +183,7 @@ void HandleWindowPaint(MMDApp* app) {
     if (app->FullscreenMode() != 0) {
         BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
-        if (!build_profile::original) updates::Exposed(app, hwnd, ps.rcPaint);
+        updates::Exposed(app, hwnd, ps.rcPaint);
         return;
     }
     const bool mutatingScene = app->SceneMutationInProgress();
@@ -201,9 +196,9 @@ void HandleWindowPaint(MMDApp* app) {
     // A modal dialog disables the owner, so no FrameDriver follows this paint
     // to repair GDI blackouts over those pixels.
     const bool retained = viewport_resize_preview::Paint(app, hwnd, paint);
-    const RECT frame = !build_profile::original && !app->FloatingWindow()
+    const RECT frame = !app->FloatingWindow()
         ? (retained ? viewport_resize_preview::Target(app) : FramePresentationRect(app)) : RECT{};
-    if (!build_profile::original &&
+    if (
         (IsRectEmpty(&ps.rcPaint) || FrameRectWithin(ps.rcPaint, frame))) {
         EndPaint(hwnd, &ps);
         updates::Exposed(app, hwnd, ps.rcPaint);
@@ -215,7 +210,7 @@ void HandleWindowPaint(MMDApp* app) {
     // A retained resize preview can cover a different rectangle from the
     // live presentation used by updates::Exposed.
     const RECT presentation = retained && !app->FloatingWindow() ? FramePresentationRect(app) : frame;
-    const bool exposeViewport = !build_profile::original &&
+    const bool exposeViewport = 
         (!paint || IsRectEmpty(&presentation) || RectVisible(paint, &presentation));
     if (!IsRectEmpty(&frame)) {
         ExcludeClipRect(paint, frame.left, frame.top, frame.right, frame.bottom);
@@ -278,12 +273,7 @@ void HandleWindowPaint(MMDApp* app) {
     MoveToEx(hdc, side - S(4), layout.RulerTop(), nullptr);
     LineTo(hdc, side - S(4), layout.GridTop());
 
-    if (!build_profile::original) {
-        SidebarTitle(app, hdc, en ? "frame manipulation" : kJpLblFrameManip, side / 2, S(51), S(12));
-    } else {
-        Lbl(app, en ? "frame manipulation" : kJpLblFrameManip, hdc, 12,
-            side / 2 - (en ? 50 : 35), 51);
-    }
+    SidebarTitle(app, hdc, en ? "frame manipulation" : kJpLblFrameManip, side / 2, S(51), S(12));
     if (en) {
         Lbl(app, "-", hdc, S(12), side / 2 + S(55), layout.FooterY(198));
     } else {
@@ -299,9 +289,9 @@ void HandleWindowPaint(MMDApp* app) {
     HistoryPanelTitle(app, hdc, side / 2, layout);
     }
 
-    const bool pauseViewportFill = !build_profile::original &&
+    const bool pauseViewportFill = 
         (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app));
-    if (!pauseViewportFill && !build_profile::original && !app->FloatingWindow() && IsRectEmpty(&frame)) {
+    if (!pauseViewportFill && !app->FloatingWindow() && IsRectEmpty(&frame)) {
         // The timeline owns the full area left of its divider even when the
         // scene rectangle has been cleared. Paint only the unused space.
         const RECT unused{leftInset, 0, rc.right, layout.bottomTop};
@@ -329,8 +319,8 @@ void HandleWindowPaint(MMDApp* app) {
 
     if (!hideBottom) {
     PanelTitle(app, hdc, "Interpolation curve", kJpLblInterpCurve,
-        3, MMD_ORIGINAL_PROFILE ? 215 : 145, bottomHeader,
-        MMD_ORIGINAL_PROFILE ? 60 : 19, MMD_ORIGINAL_PROFILE ? 70 : 29);
+        3, 145, bottomHeader,
+        19, 29);
     if (en) {
         BottomLabel(app, "auto", hdc, 12, 160, rc.bottom - 104);
     } else {
@@ -339,7 +329,7 @@ void HandleWindowPaint(MMDApp* app) {
 
 
 
-    if (!build_profile::original && layout.heightBudget > 0) {
+    if (layout.heightBudget > 0) {
         const HBRUSH divider = CreateSolidBrush(app->ThemeColor(UiThemeColor::WindowBorder));
         if (divider) {
             const RECT timelineGrip{S(3), layout.RulerTop() - 2, side - S(3), layout.RulerTop()};
@@ -417,7 +407,7 @@ void HandleWindowPaint(MMDApp* app) {
                 499 - panelShift, 679 - panelShift, bottomHeader,
                 548 - panelShift, 563 - panelShift);
             const auto spans = BottomPanelSpans(app);
-            if (!build_profile::original && BottomPanelFitsRow(BottomPanelSpan(spans, 4), kLightTwoColumnWidth)) {
+            if (BottomPanelFitsRow(BottomPanelSpan(spans, 4), kLightTwoColumnWidth)) {
                 const char* english[] = {"R", "G", "B", "X", "Y", "Z"};
                 const char* japanese[] = {kJpLblAka, kJpLblMidori, kJpLblAo, kJpLblX, kJpLblY, kJpLblZ};
                 const int percent = BottomPanelFontPercent(app);
@@ -493,7 +483,6 @@ void HandleWindowPaint(MMDApp* app) {
             PanelTitle(app, hdc, "self_shadow manipulation", kJpLblSelfShadow,
                 682 - panelShift, 859 - panelShift, bottomHeader,
                 708 - panelShift, 733 - panelShift);
-#if !MMD_ORIGINAL_PROFILE
             // The independent detail layer retires the old dynamic precision
             // checkbox; the shared slider is now labelled as shadow precision.
             if (en) {
@@ -506,18 +495,6 @@ void HandleWindowPaint(MMDApp* app) {
                 BottomLabel(app, kJpLblKirei, hdc, 12, 690 - panelShift, rc.bottom - 53);
                 BottomLabel(app, kJpLblEnpou, hdc, 12, 830 - panelShift, rc.bottom - 53);
             }
-#else
-            if (en) {
-                BottomLabel(app, "shadow range", hdc, 12, 690 - panelShift, rc.bottom - 87);
-                BottomLabel(app, "detail", hdc, 12, 690 - panelShift, rc.bottom - 54);
-                BottomLabel(app, "far", hdc, 12,
-                    (app->EnglishUI() == kUiChinese ? 830 : 840) - panelShift, rc.bottom - 54);
-            } else {
-                BottomLabel(app, kJpLblShadowRange, hdc, 12, 690 - panelShift, rc.bottom - 92);
-                BottomLabel(app, kJpLblKirei, hdc, 12, 690 - panelShift, rc.bottom - 53);
-                BottomLabel(app, kJpLblEnpou, hdc, 12, 830 - panelShift, rc.bottom - 53);
-            }
-#endif
         } else {
             if (en) {
                 BottomLabel(app, "s", hdc, 12, 688 - panelShift, rc.bottom - 130);
@@ -625,7 +602,6 @@ void HandleWindowPaint(MMDApp* app) {
                    std::min(50, layout.DesignPixels(availableRuler)));
     const int panelHeight = layout.DesignPixels(layout.timelineBottom - layout.GridTop());
     timelineBitmap(app->PanelDC(), layout.GridTop(), designSide - 25, panelHeight);
-#if !MMD_ORIGINAL_PROFILE
     // Hit boxes use rounded edges, while the panel bitmap uses a rounded
     // extent. Restore any uncovered fringe before replay so removing a layer
     // cannot reveal its previous pixels in the buffer's copy of the window.
@@ -666,13 +642,10 @@ void HandleWindowPaint(MMDApp* app) {
         paintSlot(hits.ruler, 2);
         paintSlot(hits.tracks, 3);
     }
-#endif
     }
     if (!hideBottom) {
     const RECT curve = BottomCurveRect(app, rc.bottom);
-#if !MMD_ORIGINAL_PROFILE
     if (mutatingScene || !plugins::PaintWorkspaceCanvas(app, hdc, ps.rcPaint, curve))
-#endif
     {
         if (curve.right - curve.left == 128 && curve.bottom - curve.top == 128)
             BitBlt(hdc, curve.left, curve.top, 128, 128, app->CurveDC(), 0, 0, SRCCOPY);
@@ -681,10 +654,8 @@ void HandleWindowPaint(MMDApp* app) {
                 app->CurveDC(), 0, 0, 128, 128, SRCCOPY);
     }
     }
-#if !MMD_ORIGINAL_PROFILE
     // Replay after the native bitmaps, including the direct-DC fallback.
     if (!mutatingScene) plugins::PaintUiLayers(app, hdc, ps.rcPaint);
-#endif
     };
     paintChrome(buffer.DrawingDC());
     // Allocation/copy-in failures draw directly from the start. If the final
@@ -697,13 +668,6 @@ void HandleWindowPaint(MMDApp* app) {
     // models are half-replaced; keep the static chrome painted above, but do
     // not drive frames or read SelectedModel() until the mutation completes.
     if (mutatingScene) return;
-    // Modal dialogs disable their owner. Repainting that disabled owner must
-    // not reenter MMV or present frames behind save/driver notifications.
-    // Keep the normal enabled-window refresh for scene-load control painting.
-    if (build_profile::original) {
-        app->state.messageSeen = 1;
-        if (app->WindowLayoutReady() != 0 && IsWindowEnabled(hwnd)) FrameDriver(app);
-    }
     // FrameDriver can pump messages, and a device event delivered inside that
     // pump can quarantine the scene. The scrollbar refresh below reads the
     // selected model, so it must not run against the half-loaded scene.

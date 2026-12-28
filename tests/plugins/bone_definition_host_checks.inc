@@ -1,7 +1,6 @@
 #include "mikumikustudio/bone_definition_snapshot.hpp"
 #include <tuple>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace bone_definition_host_checks {
 namespace {
 struct Expected {
@@ -189,4 +188,3 @@ void Run(MMDApp* app) {
     std::puts("Frozen bone definitions: real loader fields, nested links, read-only capture and independent lifetime passed");
 }
 }
-#endif

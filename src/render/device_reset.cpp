@@ -7,10 +7,7 @@
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/transparent_sort_cache.hpp"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/transparent_peeling.hpp"
-#endif
 // ===========================================================================
 // VA 0x00440DB0 - PostDeviceReset (app method, thiscall this = Block)
 //
@@ -96,9 +93,7 @@ bool PostDeviceReset(MMDApp* app) {
 
     // A vtable entry is the function address, not a pointer to that address.
     // Use the shared, architecture-independent COM dispatch helpers.
-#if !MMD_ORIGINAL_PROFILE
     ClearTransparentPeelingCache();
-#endif
     if (r->effect != nullptr)
         d3dx::FxOnLostDevice(r->effect);
 

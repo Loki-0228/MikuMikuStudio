@@ -4,7 +4,6 @@
 #include "mikumikustudio/legacy_undo_cursor.hpp"
 #include "native_key_move_source.hpp"
 #include "native_key_selection.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_bone_evaluation.hpp"
 #include "native_center_offset.hpp"
 #include "native_model_multiply.hpp"
@@ -2406,4 +2405,3 @@ bool TryRegisterBoundBones(MMDApp* app) noexcept {
     return true;
 }
 }
-#endif

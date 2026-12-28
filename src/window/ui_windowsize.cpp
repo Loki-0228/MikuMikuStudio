@@ -1,5 +1,4 @@
 #include "mikumikustudio/update_coordinator.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
@@ -137,7 +136,7 @@ void HandleWindowSize(MMDApp* app) {
     if (!app->bottomPanelSizing.relayout) updates::RequestViewport(app, true);
     ui_metrics::Add(ui_metrics::Layout);
     auto& s = *app;
-    const bool deferPaint = s.bottomPanelSizing.relayout || (!MMD_ORIGINAL_PROFILE && ui::LayoutBatch::IsCollecting());
+    const bool deferPaint = s.bottomPanelSizing.relayout || (ui::LayoutBatch::IsCollecting());
     const auto MoveCtrl = [deferPaint](HWND parent, int id, int x, int y, int w, int h) {
         ui::MoveLayoutControl(parent, id, x, y, w, h, deferPaint);
     };
@@ -195,7 +194,7 @@ void HandleWindowSize(MMDApp* app) {
             cr1.right);                                        // 0x4433CF
         // An unchanged client can encode the exact sidebar width in a float
         // just below its pixel boundary. Keep the drag result in that case.
-        if (!build_profile::original && cr1.right > 0 &&
+        if (cr1.right > 0 &&
             s.SidebarRatio() == static_cast<float>(static_cast<double>(sidebar) / cr1.right))
             newSidebar = sidebar;
         const int minimum = MainPanelLayout(app, cr1.bottom).Pixels(250);
@@ -279,9 +278,7 @@ void HandleWindowSize(MMDApp* app) {
     MoveCtrl(hwnd, 562, 688 - bandXBase, bottom - 135, 54, 22);
     MoveCtrl(hwnd, 563, 745 - bandXBase, bottom - 135, 54, 22);
     MoveCtrl(hwnd, 564, 802 - bandXBase, bottom - 135, 54, 22);
-#if !MMD_ORIGINAL_PROFILE
     MoveCtrl(hwnd, panel::kAdaptiveShadowCheckbox, 688 - bandXBase, bottom - 112, 84, 18);
-#endif
     MoveCtrl(hwnd, 560, 683 - bandXBase, bottom - 75, 176, 20);
     MoveCtrl(hwnd, 561, 815 - bandXBase, bottom - 92, 35, 14);
     MoveCtrl(hwnd, 565, 745 - bandXBase, bottom - 36, 54, 30);
@@ -382,24 +379,15 @@ void HandleWindowSize(MMDApp* app) {
     MoveCtrl(hwnd, 409, 888 - bandXBase2, bottom - 36, 50, 14);
     MoveCtrl(hwnd, 410, 952 - bandXBase2, bottom - 36, 50, 14);
     MoveCtrl(hwnd, 411, 952 - bandXBase2, bottom - 58, 13, 13);
-#if MMD_ORIGINAL_PROFILE
-    MoveCtrl(hwnd, panel::kCameraRefModelCheckbox, 890 - bandXBase2, bottom - 99, 56, 14);
-    MoveCtrl(hwnd, panel::kCameraRefBoneCheckbox, 950 - bandXBase2, bottom - 99, 50, 14);
-#else
     const int referenceLeft = 887 - bandXBase2;
     constexpr int referenceStep = 54;
     MoveCtrl(hwnd, panel::kCameraRefModelCheckbox, referenceLeft, bottom - 99, referenceStep, 14);
     MoveCtrl(hwnd, panel::kCameraRefBoneCheckbox, referenceLeft + referenceStep, bottom - 99, referenceStep, 14);
     MoveCtrl(hwnd, panel::kPanOrbitCheckbox, referenceLeft + 2 * referenceStep, bottom - 99, 46, 14);
-#endif
     MoveCtrl(hwnd, 413, 952 - bandXBase2, bottom - 19, 13, 13);
     MoveCtrl(hwnd, 414, 888 - bandXBase2, bottom - 19, 13, 13);
-#if !MMD_ORIGINAL_PROFILE
     // Keep enough title space in every language, including a live switch to Chinese.
     MoveCtrl(hwnd, 534, 1017 - bandXBase2, bottom - 61, 22, 55);
-#else
-    MoveCtrl(hwnd, 534, 1017 - bandXBase2, bottom - 63, 22, 57);
-#endif
     MoveCtrl(hwnd, 535, 1002 - bandXBase2, bottom - 141, 35, 37);
 
     ResizeBottomPanelControls(app);
@@ -432,7 +420,7 @@ void RelayoutSidebarControls(MMDApp* app) {
     if (app->FullscreenMode() != 0) return;
     const HWND hwnd = static_cast<HWND>(app->Hwnd());
     const int side = app->SidebarWidth();
-    const bool deferPaint = app->SidebarResizeDragging() != 0 || (!MMD_ORIGINAL_PROFILE && ui::LayoutBatch::IsCollecting());
+    const bool deferPaint = app->SidebarResizeDragging() != 0 || (ui::LayoutBatch::IsCollecting());
     RECT client{};
     GetClientRect(hwnd, &client);
 
@@ -456,7 +444,6 @@ void ApplySidebarGeometry(MMDApp& app, int width, float ratio) {
     const auto token = app.sidebarSizing.layoutToken;
     const auto active = app.sidebarSizing.active;
     auto current = [&] {
-        if (build_profile::original) return true;
         const bool side = (app.sidebarSizingSerial == epoch && app.sidebarSizing.layoutToken == token &&
             app.sidebarSizing.active == active) || (!app.sidebarSizing.active && !app.sidebarSizing.preparing);
         const bool bottom = app.bottomPanelSizingSerial == bottomEpoch ||
@@ -472,7 +459,7 @@ void ApplySidebarGeometry(MMDApp& app, int width, float ratio) {
         bool active, completed = false;
         unsigned char previous;
         ~ReadyScope() {
-            if (build_profile::original || completed) return;
+            if (completed) return;
             const bool newerSide = (app.sidebarSizingSerial != side ||
                 app.sidebarSizing.layoutToken != token || app.sidebarSizing.active != active) &&
                 (app.sidebarSizing.active || app.sidebarSizing.preparing);
@@ -486,14 +473,6 @@ void ApplySidebarGeometry(MMDApp& app, int width, float ratio) {
     app.WindowLayoutReady() = 0;
     app.SidebarWidth() = width;
     app.SidebarRatio() = ratio;
-    // The compatibility profile keeps its original immediate moves and paints.
-    if (build_profile::original) {
-        plugins::Layout(&app);
-        RelayoutSidebarControls(&app);
-        PanelPaint(&app);
-        app.WindowLayoutReady() = 1;
-        return;
-    }
     // Plugin mounts use the same current sidebar/client geometry as the scene.
     // Their own layout applies before the viewport consumes its reserved height.
     ui::LayoutBatch batch;
@@ -526,49 +505,37 @@ void CommitSidebarResize(MMDApp* app) {
     const auto epoch = app->sidebarSizingSerial;
     const auto bottomEpoch = app->bottomPanelSizingSerial;
     UpdateSidebarResize(app);
-#if !MMD_ORIGINAL_PROFILE
     if (app->sidebarSizingSerial != epoch || app->sidebarSizing.epoch != start.epoch ||
         app->sidebarSizing.layoutToken != start.layoutToken || !app->sidebarSizing.active) return;
     if (app->bottomPanelSizingSerial != bottomEpoch &&
         (app->bottomPanelSizing.dragging >= 0 || app->bottomPanelSizing.preparing)) return;
-#endif
     // ReleaseCapture synchronously sends WM_CAPTURECHANGED. Retire the gesture
     // first so that its cleanup cannot restore the committed starting geometry.
     app->sidebarSizing = {};
     app->SidebarResizeDragging() = 0;
     app->WindowLayoutReady() = 1;
-#if !MMD_ORIGINAL_PROFILE
     plugins::EndLayoutInteraction(app,start.layoutToken);
-#endif
 }
 void CancelSidebarResize(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (app && app->sidebarSizing.preparing) {
         app->sidebarSizing.preparing = false;
         ++app->sidebarSizingSerial; // Invalidate the Begin continuation; it owns the local token.
         return;
     }
-#endif
     if (!app || !app->sidebarSizing.active) return;
     const auto start = app->sidebarSizing;
     app->sidebarSizing = {};
     // Retain the batching flag until the restored controls have been repainted.
     app->SidebarResizeDragging() = 1;
     ApplySidebarGeometry(*app, start.startWidth, start.startRatio);
-#if !MMD_ORIGINAL_PROFILE
     if (!app->sidebarSizing.active && !app->sidebarSizing.preparing && !app->sidebarSizing.layoutToken) {
-#endif
     app->SidebarResizeDragging() = 0;
-#if !MMD_ORIGINAL_PROFILE
     // The retired sidebar owns this flag, but a new bottom gesture owns the
     // global readiness state. A failed nested attempt owns neither.
     if (app->bottomPanelSizing.dragging < 0 && !app->bottomPanelSizing.preparing)
-#endif
     app->WindowLayoutReady() = 1;
-#if !MMD_ORIGINAL_PROFILE
     }
     plugins::EndLayoutInteraction(app,start.layoutToken);
-#endif
 }
 
 }  // namespace mikumikustudio

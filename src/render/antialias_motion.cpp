@@ -1,7 +1,6 @@
 #define NOMINMAX
 #include "mikumikustudio/antialias_motion.hpp"
 #include "mikumikustudio/antialias.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/graphics_runtime.hpp"
@@ -21,7 +20,6 @@
 #include <vector>
 
 namespace mikumikustudio::antialias::motion {
-#if !MMD_ORIGINAL_PROFILE
 using Microsoft::WRL::ComPtr;
 namespace {
 using Float4 = std::array<float,4>;
@@ -491,12 +489,8 @@ struct State final:deformed_mesh_capture::DrawObserver {
 };
 std::map<MMDApp*,std::unique_ptr<State>> states;
 }
-#endif
 bool Begin(MMDApp* app,IDirect3DDevice9* device,IDirect3DSurface9* sceneTarget,
            const D3DVIEWPORT9& viewport,const D3DMATRIX& projection,float jitterX,float jitterY) {
-#if MMD_ORIGINAL_PROFILE
-    return false;
-#else
     if(!app||!device||!sceneTarget)return false;
     // Mesh export reconstructs world positions using its unjittered camera.
     // Do not inject viewport sampling jitter into those exported coordinates.
@@ -516,12 +510,8 @@ bool Begin(MMDApp* app,IDirect3DDevice9* device,IDirect3DSurface9* sceneTarget,
         std::string error;if(!deformed_mesh_capture::Observe(*app,&s,error))throw std::runtime_error(error);
         s.collecting=true;s.pending=true;return true;
     } catch(const std::exception& e){s.Fail(e.what());s.previous.clear();return false;}
-#endif
 }
 IDirect3DTexture9* Resolve(MMDApp* app,IDirect3DDevice9* device) {
-#if MMD_ORIGINAL_PROFILE
-    return nullptr;
-#else
     const auto found=states.find(app);if(found==states.end())return nullptr;auto& s=*found->second;
     s.collecting=false;
     if(s.failed)return nullptr;
@@ -540,40 +530,25 @@ IDirect3DTexture9* Resolve(MMDApp* app,IDirect3DDevice9* device) {
         }catch(const std::exception& e){s.Fail(e.what());return nullptr;}
     } else if(!s.cleared||s.current.empty())return nullptr;
     return s.texture.Get();
-#endif
 }
 void Commit(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     const auto found=states.find(app);if(found==states.end())return;auto& s=*found->second;
     if(s.pending&&!s.failed){s.previous=std::move(s.current);s.pending=false;s.collecting=false;}
-#endif
 }
 void Cancel(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     const auto found=states.find(app);if(found==states.end())return;auto& s=*found->second;
     if(s.pending){s.previous.clear();s.current.clear();s.pending=false;s.collecting=false;}
-#endif
 }
 void Release(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     states.erase(app);
-#endif
 }
 Stats GetStats(MMDApp* app) {
-#if MMD_ORIGINAL_PROFILE
-    return {};
-#else
     const auto found=states.find(app);if(found==states.end())return {};
     const auto& s=*found->second;return {s.draws,s.validDraws,s.maxMotionPixels,s.vertexCache.captures,s.vertexCache.hits,
         s.vertexCache.gpuCaptures,s.vertexCache.cpuReadbacks,s.coverageReplays,s.opaqueCoverageSkips};
-#endif
 }
 IDirect3DTexture9* GetTexture(MMDApp* app) {
-#if MMD_ORIGINAL_PROFILE
-    return nullptr;
-#else
     const auto found=states.find(app);
     return found==states.end()||found->second->failed?nullptr:found->second->texture.Get();
-#endif
 }
 }

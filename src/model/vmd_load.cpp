@@ -63,10 +63,7 @@
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_vmd_import.hpp"
-#endif
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/accessory_motion_io.hpp"
 #include "mikumikustudio/bone_scale.hpp"
@@ -180,10 +177,8 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     if (app == nullptr || (!fileName && !wideFileName)) return 0;
     const VmdImportTarget target(*app);
     if (!target.Current(*app)) return 0;
-#if !MMD_ORIGINAL_PROFILE
     int controlledResult=0;
     if (plugins::TryImportBoundVmd(app,fileName,wideFileName,controlledResult,committed)) return controlledResult;
-#endif
     curve_host::LegacyRegistrationBatch registrationBatch(app);
     auto& s = *app;
     unsigned char* const model = app->SelectedModel();
@@ -228,14 +223,6 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
         _close(fileHandle);
         return 0;
     }
-#if MMD_ORIGINAL_PROFILE
-    if (!input.OriginalNamesFit()) {
-        _close(fileHandle);
-        original_import::Refuse(hwnd, language);
-        if (hwnd) app->state.enterKeyState = 3;
-        return 0;
-    }
-#endif
     if (s.state.optflag[0] == 0 && model == nullptr) {
         _close(fileHandle);
         return 0;
@@ -278,7 +265,6 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     // Prepare optional tail data before importing any standard keys. A broken
     // or unknown tail remains ignorable, while allocation/I/O exceptions here
     // still leave the model and global tracks untouched.
-#if !MMD_ORIGINAL_PROFILE
     std::vector<accessory_motion_io::Track> accessoryTracks;
     std::vector<std::uint8_t> morphBlock,boneCurveBlock;
     bone_scale_io::VmdExtension scaleExtension;
@@ -331,7 +317,6 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
         _close(fileHandle);
         return 0;
     }
-#endif
 
     if (s.state.optflag[0] != 0) {
         auto reserve=[](auto*& keys,std::uint64_t count){
@@ -463,12 +448,8 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
         // MMS: `.x` accessory keys behind the standard end code
         // (accessory_motion_io.hpp).  Anything else there is ignored, as the
         // original reader ignores it.
-#if MMD_ORIGINAL_PROFILE
-        const bool accessoriesApplied = false;
-#else
         const bool accessoriesApplied = !accessoryTracks.empty() &&
             accessory_motion_io::Apply(app, accessoryTracks) > 0;
-#endif
         committed |= accessoriesApplied;
         _close(fileHandle);
         PanelPaint(app);
@@ -483,16 +464,7 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     }
 
     // ==== model motion =====================================================
-#if MMD_ORIGINAL_PROFILE
-    std::string modelName;
-    const auto& namedModel = *mdl::Mdl(model);
-    const bool sameModelName = std::string(namedModel.name, strnlen_s(namedModel.name, 20)) == text ||
-        (original_file_encoding::Name(namedModel.name, 20, namedModel.pmxTextBuffers[0], 20, modelName) &&
-         modelName == text);
-    if (!sameModelName) {
-#else
     if (hasFullNames ? fullNames.model != text_encoding::ModelName(*mdl::Mdl(model),false) : std::strcmp(text, mdl::Mdl(model)->name) != 0) {
-#endif
         if (std::memcmp(text, kCameraLightName, 13) == 0) {
             MotionMessageBox(app, language,
                 L"このモーションはカメラ・照明用です。カメラ編集モードで読み込んでください。",
@@ -545,12 +517,6 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     std::vector<PreparedMorph> morphs;
     std::vector<int> boneCursors, morphCursors;
     std::vector<unsigned char> ikEntries;
-#if MMD_ORIGINAL_PROFILE
-    // Complete standard names can differ from the PMX loader's NUL-reserving
-    // legacy mirrors. Prepare the translation before changing undo or keys;
-    // the registrar itself deliberately keeps its original raw-name contract.
-    std::vector<std::array<char, 40>> ikNameAliases;
-#endif
     bool allocationsReady = true;
     {
         // Keep an extra terminator beyond the fixed-width entry array.
@@ -586,11 +552,7 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
             vmd_read::PrepareRecords(bones.size(), [&](std::size_t i) noexcept {
                 const auto* bytes = input.Data(boneStart + i * 111);
                 auto& key = bones[i];
-#if !MMD_ORIGINAL_PROFILE
                 key.target = hasFullNames ? boneTargets[fullNames.boneOwners[i]] : target(boneNames, bytes);
-#else
-                key.target = target(boneNames, bytes);
-#endif
                 if (key.target < 0) return true;
                 std::memcpy(key.data, bytes + 15, 4);
                 std::memcpy(key.data + 4, bytes + 31, 16);
@@ -606,29 +568,12 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
             vmd_read::PrepareRecords(morphs.size(), [&](std::size_t i) noexcept {
                 const auto* bytes = input.Data(morphStart + i * 23);
                 auto& key = morphs[i];
-#if !MMD_ORIGINAL_PROFILE
                 key.target = hasFullNames ? morphTargets[fullNames.morphOwners[i]] : target(morphNames, bytes);
-#else
-                key.target = target(morphNames, bytes);
-#endif
                 key.frame = kfa::Rd32(bytes + 15);
                 key.value = kfa::RdF32(bytes + 19);
                 if (!_finite(key.value)) key.value = 0.f;
                 return true;
             });
-#if MMD_ORIGINAL_PROFILE
-            for (unsigned i = 0; i < record.ikChainCount; ++i) {
-                const int index = record.ikChains[i].boneIndex;
-                if (index < 0 || static_cast<unsigned>(index) >= record.boneCount) continue;
-                const auto& bone = record.boneTable[index];
-                std::string canonical;
-                if (!original_file_encoding::Name(bone.name, 20, bone.jpText, 20, canonical)) continue;
-                std::array<char, 40> alias{};
-                std::memcpy(alias.data(), canonical.data(), canonical.size());
-                std::memcpy(alias.data() + 20, bone.name, 20);
-                if (std::memcmp(alias.data(), alias.data() + 20, 20) != 0) ikNameAliases.push_back(alias);
-            }
-#endif
         }
         catch (const std::exception&) { allocationsReady = false; }
     }
@@ -644,9 +589,7 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     if (allocationsReady) {
         const bool saveMorphs = std::any_of(morphs.begin(), morphs.end(), [](const auto& key) { return key.target >= 0; });
         bool saveAuthoredMorphs = false;
-#if !MMD_ORIGINAL_PROFILE
         saveAuthoredMorphs = saveMorphs && !morphBlock.empty();
-#endif
         // Type 7 also restores maxFrame. Include display changes from the same
         // import so undo cannot leave imported IK keys beyond that restored end.
         allocationsReady = kfa::BeginVmdImportUndo(model, frameOffset, boneKeyCount,
@@ -684,9 +627,7 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
     // runs afterwards and writes the curves a v2 tail carries (a v1 tail or no
     // tail leaves the default).  The scope touches nothing else: the standard
     // VMD body, the morph block and the bone-scale container are unchanged.
-#if !MMD_ORIGINAL_PROFILE
     bone_scale::DefaultCurveScope defaultScaleCurve;
-#endif
     // Keep publication in file order: duplicate frames, undo records and
     // pool allocation must behave exactly as they do for a serial import.
     std::size_t boneKeyCap = mdl::BoneKeyCapacity(record);
@@ -722,20 +663,11 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
             unsigned char* entries = n > 0 ? ikEntries.data() : nullptr;
             for (int e = 0; e < n; ++e) {
                 input.Read(entries + 21 * e, 20);
-#if MMD_ORIGINAL_PROFILE
-                for (const auto& alias : ikNameAliases) {
-                    if (std::strncmp(reinterpret_cast<const char*>(entries + 21 * e), alias.data(), 20) == 0) {
-                        std::memcpy(entries + 21 * e, alias.data() + 20, 20);
-                        break;
-                    }
-                }
-#endif
                 input.Read(&flag, 1);
                 entries[21 * e + 20] = static_cast<unsigned char>(flag != 0);
             }
             if (entries) entries[21 * n] = 0;
             *reinterpret_cast<int*>(rec + 16) = 0;
-#if !MMD_ORIGINAL_PROFILE
             struct RestoreIkTargets { const std::vector<int>* previous=extended_names::importedIkTargets;
                 ~RestoreIkTargets(){extended_names::importedIkTargets=previous;} } restoreIkTargets;
             if(hasFullNames){
@@ -743,7 +675,6 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
                 for(unsigned e=0;e<static_cast<unsigned>(n);++e){const auto owner=fullNames.ikOwners[ikIdentityCursor++];ikTargets.push_back(owner==UINT32_MAX?-1:boneTargets[owner]);}
                 extended_names::importedIkTargets=&ikTargets;
             }
-#endif
             if (ikOk) {
                 if (!RegisterDisplayKeyFromRecord(model, *reinterpret_cast<int*>(rec), rec[4],
                                n, entries, 0, nullptr,
@@ -758,7 +689,6 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
 
     // The prepared extensions apply only after the standard keys they refer
     // to exist. These model-facing APIs retain their own allocation policy.
-#if !MMD_ORIGINAL_PROFILE
     extended_names::MotionScope unicodeScope(false, hasFullNames ? &boneTargets : nullptr, hasFullNames ? &morphTargets : nullptr);
     if (!morphBlock.empty())
         morph_curve::ApplyVmd(model, morphBlock.data(), morphBlock.size(),
@@ -770,16 +700,13 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
         std::string error;
         boneCurvesSkipped = !bone_curve::ApplyVmd(model,boneCurveBlock.data(),boneCurveBlock.size(),frameOffset,error);
     }
-#endif
 
     _close(fileHandle);
     PanelPaint(app);                                    // 0x414610
     SelectionReeval(app);                               // 0x430510
     const auto result = target.Current(s) ? SeekModelFrame(model, s.state.currentFrame, s.PlaybackPhysicsMode()) : 0;
-#if !MMD_ORIGINAL_PROFILE
     if (boneCurvesSkipped && target.Current(s))
         MotionMessageBox(app,language,L"自由カーブは空のボーントラックに読み込んでください。標準キーのみ読み込みました。",L"Free curves require empty bone tracks. Only the standard keys were imported.",L"自由曲线需要导入空的骨骼轨道，本次只读取了标准关键帧。",MB_OK|MB_ICONWARNING);
-#endif
     return result;
 }
 

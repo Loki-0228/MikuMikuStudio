@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "BulletCollision/BroadphaseCollision/btAxisSweep3.h"
 #include <mms/plugin.h>
 #include <cstddef>
@@ -153,4 +151,3 @@ public:
 };
 }
 }
-#endif

@@ -1,9 +1,7 @@
 #pragma once
 #include "curve_coordinates.hpp"
 #include "interpolation_settings.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../animation/negative_value_source.hpp"
-#endif
 #include <vector>
 
 namespace mikumikustudio {
@@ -24,9 +22,7 @@ class Publication {
     bool ready_ = false;
 public:
     Mapping plot;
-#if !MMD_ORIGINAL_PROFILE
     negative_frames::ValueSource incoming;
-#endif
     bool unsupportedSelection = false;
     bool firstInterval = false, lastInterval = false;
     double startValue = 0, endValue = 0;
@@ -43,7 +39,6 @@ public:
 };
 
 const Mapping* Current(MMDApp*) noexcept;
-#if !MMD_ORIGINAL_PROFILE
 void PublishSelection(MMDApp&);
 void LinkChanged(MMDApp&) noexcept;
 const Mapping* CurrentSelection(MMDApp*) noexcept;
@@ -59,7 +54,6 @@ bool BeginRateDraft(MMDApp&, unsigned handle, POINT press, RECT plot);
 bool MoveRateDraft(MMDApp&, POINT);
 bool ReleaseRateDraft(MMDApp&, POINT);
 void CancelRateDraft(MMDApp&) noexcept;
-#endif
 bool OffersInput(MMDApp*) noexcept;
 void RefreshInterval(MMDApp*);
 void Forget(MMDApp*) noexcept;

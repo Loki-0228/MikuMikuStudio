@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 
 namespace mikumikustudio { class MMDApp; }
@@ -14,4 +12,3 @@ MmsResult PlanPhysicsMode(MMDApp&, int mode, std::shared_ptr<HistoryChange>&) no
 bool TrySetBoundPhysicsMode(MMDApp*, int mode) noexcept;
 void RefreshBoundPhysicsModeReadout(MMDApp&) noexcept;
 }
-#endif

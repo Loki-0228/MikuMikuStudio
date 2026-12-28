@@ -1,4 +1,3 @@
-#include "mikumikustudio/build_profile.hpp"
 // ===========================================================================
 // VA 0x0040D940 / 0x0044D610 - model/camera panel refresh helpers
 // ===========================================================================
@@ -24,10 +23,8 @@
 #include "mikumikustudio/model_order_projection.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "../plugins/timeline_selection_signal.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_model_outline_ui.hpp"
-#endif
 
 namespace mikumikustudio {
 
@@ -172,11 +169,9 @@ void PostModelReload2(MMDApp* app) {  // 0x40D940
     curve_host::ShowControls(app, app->state.optflag[0] != 0 && app->state.optflag[3] != 0);
     const bool cameraMode =
         app->state.optflag[0] != 0;
-#if !MMD_ORIGINAL_PROFILE
     EnableWindow(MainControl(app, panel::kPanOrbitCheckbox), TRUE);
     ShowWindow(MainControl(app, panel::kAdaptiveShadowCheckbox),
         cameraMode && app->state.optflag[6] != 0 ? SW_SHOWNORMAL : SW_HIDE);
-#endif
 
     const struct {
         int first;
@@ -237,9 +232,7 @@ void PostModelReload2(MMDApp* app) {  // 0x40D940
         viewportWindow = static_cast<HWND>(app->Hwnd());
 
     if (cameraMode) {
-#if !MMD_ORIGINAL_PROFILE
         if (!plugins::RefreshTimelineHistoryButtons(*app))
-#endif
         {
             EnableWindow(MainControl(app, 400), FALSE);
             EnableWindow(MainControl(app, 401), FALSE);
@@ -260,9 +253,7 @@ void PostModelReload2(MMDApp* app) {  // 0x40D940
     auto* model = app->SelectedModel();
     // undoDirty/redoDirty（x64 model+0x3558/+0x3559，0x7FF7CB447074/86）：
     // 撤消/重做按钮的开门标志。
-#if !MMD_ORIGINAL_PROFILE
     if (!plugins::RefreshTimelineHistoryButtons(*app))
-#endif
     {
         EnableWindow(MainControl(app, 400), mdl::Mdl(model)->undoDirty != 0);
         EnableWindow(MainControl(app, 401), mdl::Mdl(model)->redoDirty != 0);
@@ -297,14 +288,7 @@ static void EnterModelModePanel(MMDApp* app, bool importingModel,
         ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), focusOld);
     }
     app->state.optflag[0] = 0;
-#if !MMD_ORIGINAL_PROFILE
     curve_host::EnterInterpolationMode(*app);
-#else
-    HWND combo = MainControl(app, 433);
-    SendMessageA(combo, CB_DELETESTRING, 5, 0);
-    SendMessageA(combo, CB_DELETESTRING, 4, 0);
-    SendMessageA(combo, CB_SETCURSEL, 3, 0);
-#endif
 
     if (importingModel && app->state.coordinateSystem == 2)
         app->state.coordinateSystem = 0;
@@ -374,25 +358,7 @@ void RebuildCameraModePanel(MMDApp* app) {  // was Sub44D780, 0x44D780
     // Item four is the model-mode "all" entry; the three camera entries are
     // appended in its place.
     app->state.optflag[0] = 1;
-#if !MMD_ORIGINAL_PROFILE
     curve_host::EnterInterpolationMode(*app);
-#else
-    HWND combo = MainControl(app, 433);
-    SendMessageA(combo, CB_DELETESTRING, 4, 0);
-    if (app->EnglishUI() != 0) {
-        AddUiComboText(app, combo, "distance");
-        AddUiComboText(app, combo, "view angle");
-        AddUiComboText(app, combo, "all");
-    } else {
-        SendMessageW(combo, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(L"\x8ddd\x96e2"));
-        SendMessageW(combo, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(L"\x8996\x91ce\x89d2"));
-        SendMessageW(combo, CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(L"\x3059\x3079\x3066"));
-    }
-
-#endif
     SelectionReeval(app);
     ReloadModels(app);
     RefreshLightPanel(app);
@@ -591,9 +557,7 @@ void ApplyModelComboSelection(MMDApp* app) {  // was Sub44D940, 0x44D940
         unsigned char* model = app->SelectedModel();
         HWND optionWindow = app->state.edgeThicknessDialog;
         bool controlledOutline=false;
-#if !MMD_ORIGINAL_PROFILE
         controlledOutline=plugins::RefreshBoundModelOutline(*app);
-#endif
         if (!controlledOutline && optionWindow != nullptr && model != nullptr) {
             char text[256]{};
             sprintf_s(text, "%3.2f", mikumikustudio::mdl::Mdl(model)->edgeScale);
@@ -612,9 +576,7 @@ void ApplyModelComboSelection(MMDApp* app) {  // was Sub44D940, 0x44D940
     RefreshModelModeCommands(app);
     // A model selection must not replace the shared journal's availability
     // with the unrelated per-model legacy undo ring flags.
-#if !MMD_ORIGINAL_PROFILE
     if (!plugins::RefreshTimelineHistoryButtons(*app))
-#endif
     if (app->state.optflag[0] != 0) {
         EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), FALSE);
         EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);

@@ -1354,11 +1354,7 @@ void Lifecycle(){
     previousSession=graphAttemptSession;
     Check(graphFailures==1&&!app->RecordingWindow()&&Same(Read(*app),beforeFailure),"graph-start failure invokes actual finish and restores captured fields");
     Write(*app,Seed(3,0,true));app->RestoreRecordingEditorView();Check(Same(Read(*app),Seed(3,0,true)),"failed start leaves no reusable snapshot");
-#if MMD_ORIGINAL_PROFILE
-    constexpr UINT closeMessage=WM_CLOSE;
-#else
     constexpr UINT closeMessage=kSceneCloseReplayMessage;
-#endif
     for(bool result:{false,true}){
         app->CameraMode()=0;app->state.followCameraEnabled=0;app->CurrentFrame()=0;
         Write(*app,Seed(5,0,true));graphCapturedView=Read(*app);graphSubsequentView=Seed(35,0,true);
@@ -1381,20 +1377,16 @@ void Lifecycle(){
         previousSession=graphAttemptSession;
         if(!result){
             const HWND main=app->MainWindow();
-#if !MMD_ORIGINAL_PROFILE
             Check(app->deferredSceneMainClose==main,"close requests are deferred to the recording owner's main window");
             RetryDeferredSceneCloses(*app);
             Check(app->sceneMainClosePosted,"the coordinator's safe point posts the replay after startup");
-#endif
             Check(IsWindow(main)&&PeekMessageW(&close,main,closeMessage,closeMessage,PM_REMOVE)&&
                 close.hwnd==main&&close.message==closeMessage,"deferred close posts exactly one message to its owner");
             Check(!PeekMessageW(&close,main,closeMessage,closeMessage,PM_NOREMOVE),
                 "repeated close requests coalesce to one posted close, removed without dispatch");
-#if !MMD_ORIGINAL_PROFILE
             // Discard the intercepted test request to keep the fixture alive.
             app->sceneMainClosePosted=false;
             app->deferredSceneMainClose=nullptr;
-#endif
         }
         Check(graphFailures==calls+1,"reentrant-finish scenario reaches the graph boundary exactly once");
         Check(app->RecordingStartGeneration()!=graphFinishedGeneration&&deferredFinishShows==1,

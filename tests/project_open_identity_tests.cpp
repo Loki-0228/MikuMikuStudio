@@ -16,10 +16,8 @@
 #include "../src/io/project_open.hpp"
 #include "../src/io/pmm_input.hpp"
 #include "../src/io/pmm_io_common.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/history_runtime.hpp"
 #include "../src/plugins/project_storage.hpp"
-#endif
 #include <MinHook.h>
 #include <commctrl.h>
 #include <shellapi.h>
@@ -73,7 +71,6 @@ std::string Header(const char* version = "0002") {
     std::memcpy(bytes.data() + 20, version, 4);
     return bytes;
 }
-#if !MMD_ORIGINAL_PROFILE
 plugins::PluginProject expectedProject;
 void Pair(const fs::path& path, const std::string& bytes, const char* owner) {
     const auto stage = fs::path(path.native() + L".stage");
@@ -129,10 +126,6 @@ void SeedHistory() {
     Check(history->CommitNative(std::move(candidate)) == MMS_OK && journalValue == 1,
         "publish native history fixture");
 }
-#else
-void Pair(const fs::path& path, const std::string& bytes, const char*) { Write(path, bytes); }
-void CheckPluginIdentity() {}
-#endif
 
 int ConfirmationResult(UINT flags) {
     if ((flags & MB_TYPEMASK) == MB_YESNO) {
@@ -184,14 +177,7 @@ bool BeginReplacement(MMDApp* value) {
 bool LoadBody(Body original, MMDApp* value, pmm_io::Input& input, bool& replaced) {
     ++nativeLoads;
     if (nativeMode == NativeMode::RefuseBoundary) {
-#if MMD_ORIGINAL_PROFILE
-        // Original's BeginProjectSceneReplacement is a constant true stub and
-        // can be shorter than a detour. The full profile exercises both real
-        // V1/V2 bodies through the actual rejected Begin boundary below.
-        throw std::runtime_error("fixture boundary refusal in original profile");
-#else
         return original(value, input, replaced);
-#endif
     }
     if (nativeMode == NativeMode::ThrowMemory) throw std::bad_alloc();
     if (nativeMode == NativeMode::ThrowShortRead) throw pmm_io::ShortRead(30, 4, 0);
@@ -232,10 +218,8 @@ struct Identity {
     int frame;
     float camera;
     unsigned effectCount = effects, localizeCount = localized;
-#if !MMD_ORIGINAL_PROFILE
     std::uint64_t revision = 0;
     std::size_t undo = 0, redo = 0;
-#endif
     Identity() : dirty(app->SceneModified()), layout(app->WindowLayoutReady()),
         frame(app->CurrentFrame()), camera(app->CameraDistance()) {
         std::memcpy(file.data(), app->EnvFileName(), sizeof file);
@@ -243,11 +227,9 @@ struct Identity {
         std::memcpy(executable.data(), app->PathWorkspace().executableDirectory, sizeof executable);
         std::memcpy(user.data(), app->DirUser(), sizeof user);
         wchar_t text[512]{}; GetWindowTextW(app->MainWindow(), text, 512); title = text;
-#if !MMD_ORIGINAL_PROFILE
         auto* history = plugins::NativeHistory(app);
         Check(history && history->Revision(revision) == MMS_OK, "capture common-history source revision");
         undo = history->UndoCount(); redo = history->RedoCount();
-#endif
     }
     void Same() const {
         Check(!std::memcmp(file.data(), app->EnvFileName(), sizeof file), "rejected open preserves all save-target bytes");
@@ -259,12 +241,10 @@ struct Identity {
         Check(app->SceneModified() == dirty && app->WindowLayoutReady() == layout &&
             app->CurrentFrame() == frame && app->CameraDistance() == camera, "rejected open preserves dirty, layout, playhead and live pose");
         Check(effects == effectCount && localized == localizeCount, "rejected open sends no accepted-project effect or localization callbacks");
-#if !MMD_ORIGINAL_PROFILE
         auto* history = plugins::NativeHistory(app); std::uint64_t now = 0;
         Check(history && history->Revision(now) == MMS_OK && now == revision &&
             history->UndoCount() == undo && history->RedoCount() == redo && journalValue == 1,
             "rejected open preserves journal revision, nodes and authored state");
-#endif
         const auto previousSaves = saves;
         CommandDispatch(nullptr, 207);
         Check(saves == previousSaves + 1 && savedPath == file.data(), "actual quick-save command still selects the original PMM");
@@ -304,21 +284,15 @@ int main() {
     Pair(badMagic, std::string(30, '!'), "test.bad"); Pair(shortHeader, Header().substr(0, 12), "test.short");
     Pair(v1, Header("0001"), "test.v1"); Pair(v2, Header(), "test.v2");
     const auto originalMain = Bytes(currentPath), rejectedMain = Bytes(unsupported);
-#if !MMD_ORIGINAL_PROFILE
     expectedProject = plugins::ReadPluginProject(currentPath);
     const auto originalSide = Bytes(plugins::PluginSidecar(currentPath)), rejectedSide = Bytes(plugins::PluginSidecar(unsupported));
-#endif
     SetEnvironmentVariableW(L"MMS_RECENT_PROJECTS_FILE", (root / L"recent.txt").c_str());
     INITCOMMONCONTROLSEX controls{sizeof controls, ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES}; InitCommonControlsEx(&controls);
     Check(MH_Initialize() == MH_OK, "initialize isolated function interception");
     Hook(&MessageBoxW, &DialogW); Hook(&MessageBoxA, &DialogA); Hook(&GetUiOpenFileNameW, &Browser);
     Hook(&background_save::Request, &SaveRequest);
     Hook(&NotifyEffectFileOpen, &Effect); Hook(&LocalizeUI, &Localize);
-#if !MMD_ORIGINAL_PROFILE
     Hook(&plugins::BeginProjectSceneReplacement, &BeginReplacement, reinterpret_cast<void**>(&originalBegin));
-#else
-    originalBegin = &plugins::BeginProjectSceneReplacement;
-#endif
     Hook(&TryLoadSceneV1, &LoadV1, reinterpret_cast<void**>(&originalV1));
     Hook(&TryLoadSceneV2, &LoadV2, reinterpret_cast<void**>(&originalV2));
 
@@ -340,12 +314,10 @@ int main() {
     wcscpy_s(app->DirUser(), 1000, L"D:\\old-dialog-directory\\");
     app->EnglishUI() = 1; app->CameraMode() = 1; app->SidebarWidth() = 260;
     app->WindowLayoutReady() = 1; app->SceneModified() = 1; app->CurrentFrame() = 37; app->CameraDistance() = -53.25f;
-#if !MMD_ORIGINAL_PROFILE
     Check(plugins::InitializeHistoryTestRuntime(app), "initialize the production bound journal and project runtime");
     nativeMode = NativeMode::Accept;
     Check(plugins::PrepareProjectLoad(app, currentPath.c_str()) && originalBegin(app), "seed the current sidecar through real preparation and replacement");
     plugins::CommitProjectLoad(app); SeedHistory();
-#endif
     nativeMode = NativeMode::RefuseBoundary;
 
     std::puts("STAGE rejected candidates and all UI entry points");
@@ -368,12 +340,10 @@ int main() {
         }
         else if (entry == 1) Drop(candidate);
         else {
-#if !MMD_ORIGINAL_PROFILE
             recent_projects::Record(app, candidate.c_str());
             recent_projects::HandleMessage(app, WM_ENTERMENULOOP, 0, 0);
             Check(recent_projects::HandleMessage(app, WM_COMMAND, 34800, 0), "actual recent-project item consumes the selected candidate");
             recent_projects::HandleMessage(app, WM_EXITMENULOOP, 0, 0);
-#endif
         }
     };
     for (unsigned entry = 0; entry != 3; ++entry) {
@@ -398,7 +368,6 @@ int main() {
         const Identity before; Check(!LoadSceneFile(v2.c_str()), "sharing failure cannot accept a new save target");
         before.Same(); CloseHandle(locked); Released(v2);
     }
-#if !MMD_ORIGINAL_PROFILE
     std::puts("STAGE mismatched plugin data and canceled prepared identity");
     const auto badPair = root / L"不匹配的扩展.pmm", badPairV1 = root / L"不匹配的扩展一.pmm";
     Pair(badPair, Header(), "test.wrong-pair"); Write(badPair, Header() + "changed after sidecar publication");
@@ -447,12 +416,9 @@ int main() {
     auto* history = plugins::NativeHistory(app);
     Check(history->History(false) == MMS_OK && journalValue == 0, "old journal still undoes after every rejected candidate");
     Check(history->History(true) == MMS_OK && journalValue == 1, "old journal still redoes after every rejected candidate");
-#endif
     Check(Bytes(currentPath) == originalMain && Bytes(unsupported) == rejectedMain, "failed opens and quick-save routing probes never rewrite either PMM");
-#if !MMD_ORIGINAL_PROFILE
     Check(Bytes(plugins::PluginSidecar(currentPath)) == originalSide && Bytes(plugins::PluginSidecar(unsupported)) == rejectedSide,
         "failed opens preserve original and candidate sidecars byte-for-byte");
-#endif
     std::puts("STAGE File > Open modal edits, replacement and reentry");
     nativeMode = NativeMode::Accept;
     const auto editWhileOpening = [&](unsigned entry, bool editInBrowser, const char* noLoad) {
@@ -481,9 +447,7 @@ int main() {
     editWhileOpening(0, false, "a stale File > Open confirmation never loads the V2 candidate");
     editWhileOpening(0, true, "a same-project edit inside the PMM browser prevents loading its stale candidate");
     editWhileOpening(1, false, "a stale Drop confirmation never loads the V2 candidate");
-#if !MMD_ORIGINAL_PROFILE
     editWhileOpening(2, false, "a stale Recent confirmation never loads the V2 candidate");
-#endif
     {
         const auto oldBrowsers = browsers, oldLoads = nativeLoads;
         const auto generation = app->SceneGeneration();
@@ -519,7 +483,6 @@ int main() {
     Check(!std::wcscmp(app->EnvFileName(), v2.c_str()) && app->SceneModified() == 0, "successful Open menu accepts the new save target");
     wchar_t directory[256]{}; ExtractDirFromPath(directory, v2.c_str(), 256);
     Check(!std::wcscmp(app->DirUser(), directory), "successful Open menu updates its remembered directory");
-#if !MMD_ORIGINAL_PROFILE
     Check(history->UndoCount() == 0 && history->RedoCount() == 0, "accepted replacement clears the former scene journal");
     std::puts("STAGE open native PMM without mismatched plugin data");
     for (const auto& candidate : {badPair, badPairV1}) {
@@ -557,7 +520,6 @@ int main() {
     Check(LoadSceneFile(v2.c_str()), "matching plugin data still loads after unmatched PMMs");
     expectedProject = plugins::ReadPluginProject(v2); CheckPluginIdentity();
     Check(plugins::ProjectSave(app).CanPublishTo(v2.c_str()), "a newly opened matching pair accepts its own save path");
-#endif
     nativeMode = NativeMode::CancelAfterBoundary;
     Check(!LoadSceneFile(v1.c_str()), "destructive cancellation reports failure");
     wchar_t title[256]{}; GetWindowTextW(window, title, 256);

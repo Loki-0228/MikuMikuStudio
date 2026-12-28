@@ -1,5 +1,4 @@
 #include "native_morph_curve_write.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -159,4 +158,3 @@ MmsResult PlanMorphCurveWrite(MMDApp& app,unsigned slot,const std::vector<animat
         auto change=std::make_shared<CurveWrite>(app,slot,input);if(change->authoring.Changed())out=std::move(change);return MMS_OK;});
 }
 }
-#endif

@@ -1,6 +1,5 @@
 #pragma once
 #include <cstddef>
-#include "mikumikustudio/build_profile.hpp"
 
 namespace mikumikustudio {
 class MMDApp;
@@ -25,7 +24,6 @@ bool ResolveVacMeshPath(const char* reference, const wchar_t* descriptorDirector
 }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include <cstdint>
 #include <string>
@@ -94,4 +92,3 @@ public:
 }
 }
 }
-#endif

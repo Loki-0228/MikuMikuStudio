@@ -534,7 +534,6 @@ void RegisterSelectedBoneKeys(unsigned char* model, int frame, int mode) {
     }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 static bool AttachMorphUndoLayers(unsigned char* model, const void* aux) {
     auto layers=std::make_shared<morph_curve::AuthoredLayers>();
     std::string error;
@@ -544,7 +543,6 @@ static bool AttachMorphUndoLayers(unsigned char* model, const void* aux) {
     return bytes<=SIZE_MAX-sharedOverhead &&
         undo_storage::Attach(aux,std::move(layers),std::size_t(bytes)+sharedOverhead);
 }
-#endif
 
 static bool BeginModelKeyBatchUndo(unsigned char* model,int frame,std::uint32_t bonePasteCount,
     bool morph,bool display,bool vmdImport,[[maybe_unused]] bool authoredMorph) noexcept {
@@ -584,19 +582,15 @@ static bool BeginModelKeyBatchUndo(unsigned char* model,int frame,std::uint32_t 
             std::memcpy(saved[i].rotation,m.boneTable[i].rotQuat,sizeof(saved[i].rotation));saved[i].physicsDisabled=m.bonePhysicsState[i];}
         if(auxiliary)CaptureDeleteAux(m,layout,static_cast<unsigned char*>(aux.get())+boneBytes);
         const unsigned next=(m.undoState[0]+1)%30;
-#if !MMD_ORIGINAL_PROFILE
         auto sides=bone_scale::PrepareUndoCapture(model,next);
         if(!sides->IsCurrent())return false;
         if(authoredMorph&&!AttachMorphUndoLayers(model,aux.get()))return false;
-#endif
         // No allocating operation remains after this point. The captured
         // display pointers stay owned by the model; replay restores payloads.
         auto& undo=m.undoRings[0].slots[next];undo_storage::Free(undo.bonePose);undo_storage::Free(undo.auxiliaryPose);
         undo={};undo.operation=auxiliary?7:2;undo.frame=frame;undo.reserved0=int(bonePasteCount);
         undo.bonePose=static_cast<mdl::BonePoseSnapshot*>(pose.release());undo.auxiliaryPose=aux.release();
-#if !MMD_ORIGINAL_PROFILE
         sides->Publish();
-#endif
         m.undoState[0]=m.undoState[1]=next;m.undoDirty=1;m.redoDirty=0;
         legacy_undo::MarkPublished(m);
         mdl::BoneKeyVisitClear(m);
@@ -1038,9 +1032,7 @@ void UndoModelEdit(unsigned char* model, std::int32_t* frame) {  // was Sub4A187
 }
 
 void UndoModelEdit(unsigned char* model, std::int32_t* frame, int physicsMode) {
-#if !MMD_ORIGINAL_PROFILE
     TryUndoModelEdit(model,frame,physicsMode);return;
-#endif
     if (model == nullptr || frame == nullptr) return;
     // Capture edited curves for redo before native keys and scale roll back.
     bone_curve::Synchronize(model);
@@ -1140,9 +1132,7 @@ void RedoModelEdit(unsigned char* model, std::int32_t* frame) {  // was Sub4A249
 }
 
 void RedoModelEdit(unsigned char* model, std::int32_t* frame, int physicsMode) {
-#if !MMD_ORIGINAL_PROFILE
     TryRedoModelEdit(model,frame,physicsMode);return;
-#endif
     if (model == nullptr || frame == nullptr) return;
     int cursor = static_cast<int>(mdl::Mdl(model)->undoState[0]) + 1;
     if (cursor >= 30) cursor = 0;

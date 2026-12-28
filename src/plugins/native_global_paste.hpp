@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/clipboard_layout.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
@@ -63,4 +61,3 @@ MmsResult PlanGlobalKeyPaste(MMDApp&, const GlobalPasteSource&,
 MmsResult PlanGlobalKeyPasteSigned(MMDApp&, const GlobalPasteSource&,
     std::shared_ptr<HistoryChange>&) noexcept;
 }
-#endif

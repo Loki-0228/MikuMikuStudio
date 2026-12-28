@@ -1,5 +1,4 @@
 #include "mikumikustudio/mesh_scene_evaluation.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/mesh_definition_snapshot.hpp"
 #include "mikumikustudio/morph_definition_snapshot.hpp"
 #include "mikumikustudio/morph_evaluation.hpp"
@@ -257,4 +256,3 @@ bool MeshSceneFrame::MaterialAt(std::uint32_t model, std::uint32_t material, Mes
     out=value;return true;
 }
 }
-#endif

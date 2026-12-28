@@ -141,7 +141,6 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/history_runtime.hpp"
 #include "../plugins/legacy_scene_history.hpp"
 #include "../plugins/scene_store.hpp"
@@ -149,7 +148,6 @@
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_morph_keys.hpp"
 #include "../plugins/native_pose_scope.hpp"
-#endif
 
 namespace mikumikustudio {
 namespace {
@@ -272,7 +270,6 @@ void VsqMorphKey(unsigned char* model, mdl::MorphRecord* morphs, int idx,
 void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
     if (!app || !path || app->CameraMode() || !SlotModel(app)) return;
     auto& s = *app;
-#if !MMD_ORIGINAL_PROFILE
     auto* const bound = plugins::BoundNativePoseHistory(app);
     auto* const history = bound ? bound : plugins::NativeHistory(app);
     const auto sceneGeneration = s.SceneGeneration();
@@ -305,7 +302,6 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
         return plugins::FindSceneObjectIdentity(modelAtStart, current) && plugins::Same(identity, current) &&
             history->Revision(revision) == MMS_OK && revision == historyRevision;
     };
-#endif
     HWND hwnd = static_cast<HWND>(s.Hwnd());                       // 0xa06b8
     char line[0x100]{};      // shared fgets buffer (single buffer as binary)
     char idbuf[0x100];       // "[ID#%04d]"
@@ -331,12 +327,10 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
     // The port instead closes the probe handle and leaves the path unchanged.
     // Defect B3-16.
     wchar_t* ext = nullptr;
-#if !MMD_ORIGINAL_PROFILE
     if (history) {
         ext = reportPath.data() + reportPath.find_last_of(L'.');
         path = reportPath.c_str();
     } else
-#endif
     ext = const_cast<wchar_t*>(wcsstr(path, L".vsq"));
     if (ext == nullptr) { _close(fd); return; }
     ++ext;
@@ -859,9 +853,7 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
     fclose(out);                                                    // 0x437C41
 
     // ---- 0x437C46: face availability --------------------------------
-#if !MMD_ORIGINAL_PROFILE
     if (history && !editCurrent()) return;
-#endif
     unsigned char* model = SlotModel(app);
     if (!model) return;
     mdl::ModelRecord& modelRecord = *mdl::Mdl(model);
@@ -959,7 +951,6 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
             }
         }
     };
-#if !MMD_ORIGINAL_PROFILE
     if (history) {
         const auto committed = plugins::Boundary([&]() -> MmsResult {
             if (!editCurrent()) return MMS_E_STALE;
@@ -983,7 +974,6 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {  // was Sub435FE0
         if (!bound) plugins::DiscardOrdinaryTimelineRedo(s, int(modelSlot));
         plugins::PublishBoundPoseEdit(s, *history, false);
     } else
-#endif
     {
         auto* boneKeys = mdl::BoneKeys(model);
         for (std::size_t i = 0, capacity = mdl::BoneKeyCapacity(modelRecord); i < capacity; ++i)

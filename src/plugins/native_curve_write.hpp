@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 namespace mikumikustudio { class MMDApp; }
@@ -17,4 +15,3 @@ MmsResult PlanPositiveEnvironmentCurveWrite(MMDApp&,curve_host::Kind,const std::
 MmsResult PlanPositiveAccessoryCurveWrite(MMDApp&,unsigned slot,const std::vector<curve_editor::Channel>&,
     bool restoreNative,std::uint64_t byteLimit,std::shared_ptr<HistoryChange>&) noexcept;
 }
-#endif

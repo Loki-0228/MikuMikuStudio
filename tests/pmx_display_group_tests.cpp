@@ -18,12 +18,10 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "../src/window/timeline_rows.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/scene_store.hpp"
 #include "../src/plugins/ui_selection.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
 #include "mikumikustudio/timeline_scroll.hpp"
-#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -39,12 +37,10 @@
 
 using namespace mikumikustudio;
 
-#if !MMD_ORIGINAL_PROFILE
 namespace mikumikustudio {
 void SyncModelEditControls(unsigned char* model);
 void MorphPanelRefresh(unsigned char* model);
 }
-#endif
 
 namespace {
 int checks = 0, failures = 0, dialogs = 0, compatibilityDialogs = 0;
@@ -118,12 +114,8 @@ Bytes PmxFixture() {
     frame(L"Root", L"Root", 1, {{0, 0}});
     frame(L"表情", L"Facial", 1, {{1, 0}, {1, 1}});
     frame(L"眉毛_自定义", L"Custom brows", 0, {{1, 1}});
-#if MMD_ORIGINAL_PROFILE
-    frame(L"混合_自定义", L"Mixed group", 0, {{0, 0}, {1, 2}});
-#else
     // Two references within the same group, in addition to the pinned root.
     frame(L"混合_自定义", L"Mixed group", 0, {{0, 0}, {1, 2}, {0, 0}});
-#endif
     Put(bytes, 0u); Put(bytes, 0u); // rigid bodies and joints
     return bytes;
 }
@@ -192,7 +184,7 @@ int MorphRow(const mdl::ModelRecord& model, unsigned group, unsigned morph) {
     return Child(model, group, -1 - static_cast<int>(morph));
 }
 int RowY(int row) { return 0xa0 + 14 * row + 7; }
-constexpr WPARAM toggleModifier = MMD_ORIGINAL_PROFILE ? MK_SHIFT : MK_CONTROL;
+constexpr WPARAM toggleModifier = MK_CONTROL;
 void Click(MMDApp* app, int x, int row, WPARAM modifiers = 0) {
     Check(row >= 0 && row < 200, "click target has a visible timeline row");
     if (row < 0 || row >= 200) return;
@@ -272,7 +264,6 @@ void CheckExpandedRows(MMDApp* app, const mdl::ModelRecord& model, std::uint64_t
               PublishedRow(*current, 1, {rows::Group, slot, 2}) &&
               PublishedRow(*current, repeated - 1, {rows::Morph, slot, 1}),
           "scrolling keeps the root fixed and shifts the repeated morph by one row");
-#if !MMD_ORIGINAL_PROFILE
     auto store = plugins::CreateSceneStore(app);
     plugins::SceneClient client;
     MmsTimelineApiV1 api{};
@@ -318,7 +309,6 @@ void CheckExpandedRows(MMDApp* app, const mdl::ModelRecord& model, std::uint64_t
     PostLanguageSweep(app);
     Check(read() == MMS_OK && name(3,true) == L"Custom brows",
           "restored group text keeps its original extended Unicode metadata");
-#endif
     SendMessageW(app->MainWindow(), WM_VSCROLL, SB_LINEUP, reinterpret_cast<LPARAM>(scroll));
     current = rows::Current(app);
     Check(current && current->revision && current->revision != scrolledRevision &&
@@ -327,7 +317,6 @@ void CheckExpandedRows(MMDApp* app, const mdl::ModelRecord& model, std::uint64_t
           "returning to the original model rows does not revive the old revision");
 }
 
-#if !MMD_ORIGINAL_PROFILE
 #include "pmx_member_selection_checks.inc"
 
 void CheckModelLabelGuards(MMDApp* app, mdl::ModelRecord& model) {
@@ -1186,7 +1175,6 @@ void CheckRepeatedBone(MMDApp* app, unsigned char* raw) {
     timeline_scroll::Set(*app, 0);
     SetExpanded(app, model, 4, true);
 }
-#endif
 
 void Exercise(MMDApp* app, unsigned char* raw) {
     auto& model = *mdl::Mdl(raw);
@@ -1223,24 +1211,19 @@ void Exercise(MMDApp* app, unsigned char* raw) {
     Click(app, 40, Header(model, 3));
     Check(Selected(model, 1) && Unselected(model, 0) && Unselected(model, 2) && !model.boneSelection[0],
           "custom group selection affects only its referenced expression");
-#if !MMD_ORIGINAL_PROFILE
     CheckModelLabelGuards(app, model);
-#endif
     Click(app, 40, Header(model, 4));
     Check(Selected(model, 2) && Unselected(model, 0) && Unselected(model, 1) && model.boneSelection[0],
           "mixed group selection selects its bone and expression together");
-#if !MMD_ORIGINAL_PROFILE
     Click(app, 40, Header(model, 4), MK_CONTROL);
     Check(!model.boneSelection[0] && Unselected(model, 2), "Ctrl clears a repeated group target only once");
     Click(app, 40, Header(model, 4), MK_CONTROL);
     Check(model.boneSelection[0] && Selected(model, 2), "Ctrl restores a repeated group target only once");
-#endif
     Click(app, 40, Header(model, 2));
     Check(Selected(model, 0) && Selected(model, 1) && Unselected(model, 2) && !model.boneSelection[0],
           "fixed Facial header selection excludes expressions in other groups");
 
     const HWND combo = GetDlgItem(app->MainWindow(), panel::kMorphCombo0);
-#if !MMD_ORIGINAL_PROFILE
     const HWND slider = GetDlgItem(app->MainWindow(), panel::kMorphSlider0);
     const HWND edit = GetDlgItem(app->MainWindow(), panel::kMorphEdit0);
     const auto checkWeight = [&](int tick, const wchar_t* expected, const char* label) {
@@ -1271,7 +1254,6 @@ void Exercise(MMDApp* app, unsigned char* raw) {
     model.morphs[1].value = 0.539f;
     SyncModelEditControls(raw);
     checkWeight(53, L"0.5390", "frame refresh never rounds an in-between weight up");
-#endif
     model.morphs[1].value = 0.37f;
     Click(app, 40, MorphRow(model, 3, 1));
     const LRESULT selection = SendMessageW(combo, CB_GETCURSEL, 0, 0);
@@ -1281,7 +1263,6 @@ void Exercise(MMDApp* app, unsigned char* raw) {
     Check(SendMessageW(GetDlgItem(app->MainWindow(), panel::kMorphSlider0), TBM_GETPOS, 0, 0) == 37,
           "custom expression click synchronizes the ordinary weight slider");
     Check(Selected(model, 1), "selecting a repeated expression updates every displayed reference");
-#if !MMD_ORIGINAL_PROFILE
     const auto scrollList = [&](unsigned code) {
         const HWND bar = GetDlgItem(app->MainWindow(), panel::kTimelineVScroll);
         SendMessageW(app->MainWindow(), WM_VSCROLL, code, reinterpret_cast<LPARAM>(bar));
@@ -1304,12 +1285,9 @@ void Exercise(MMDApp* app, unsigned char* raw) {
     scrollList(SB_LINEUP);
     scrollList(SB_LINEUP);
     Check(app->selectionAnchor.nameRow == savedRow, "the same anchor survives the return scroll");
-#endif
     Click(app, 40, MorphRow(model, 2, 1), toggleModifier);
     Check(Unselected(model, 1), "the toggle modifier deselects the same expression through another group");
-#if !MMD_ORIGINAL_PROFILE
     Check(Selected(model, 0), "Ctrl toggles only the addressed expression in the range");
-#endif
 
     constexpr unsigned keyFrame = 8;
     RegisterMorphKeyCurrent(raw, 1, keyFrame);
@@ -1327,7 +1305,6 @@ void Exercise(MMDApp* app, unsigned char* raw) {
           "both expanded references map to the same original keyframe record");
     Click(app, 100 + 13 * keyFrame + 6, repeated);
     Check(model.morphKeys[key].allocated != 0, "custom-group keyframe click selects the original record");
-#if !MMD_ORIGINAL_PROFILE
     timeline_scroll::Set(*app, 2);
     PostLanguageSweep(app);
     Click(app, 100 + 13 * (keyFrame - 1) + 6, repeated, MK_SHIFT);
@@ -1338,24 +1315,19 @@ void Exercise(MMDApp* app, unsigned char* raw) {
     Click(app, 100 + 6, original, MK_SHIFT);
     Check(model.morphKeys[1].allocated && model.morphKeys[key].allocated,
           "Shift extends the shared key selection from the repeated row to frame zero");
-#endif
     Click(app, 100 + 13 * keyFrame + 6, original, toggleModifier);
     Check(model.morphKeys[key].allocated == 0, "another reference toggles the same keyframe selection");
-#if !MMD_ORIGINAL_PROFILE
     Check(model.morphKeys[1].allocated != 0, "Ctrl preserves the other frame of the selected range");
-#endif
     SetExpanded(app, model, 3, false);
     const int collapsed = Header(model, 3);
     Check(collapsed >= 0 && app->state.rowHitMorph[200 * keyFrame + collapsed] == -2,
           "collapsed custom group retains a selectable aggregate keyframe cell");
-#if !MMD_ORIGINAL_PROFILE
     Click(app, 100 + 13 * keyFrame + 6, collapsed, MK_CONTROL);
     Check(model.morphKeys[key].allocated && model.morphKeys[1].allocated,
           "Ctrl adds a collapsed cell without clearing the other frame");
     Click(app, 100 + 13 * keyFrame + 6, collapsed, MK_CONTROL);
     Check(!model.morphKeys[key].allocated && model.morphKeys[1].allocated,
           "Ctrl removes a collapsed cell without clearing the other frame");
-#endif
     Click(app, 100 + 13 * keyFrame + 6, collapsed);
     Check(model.morphKeys[key].allocated != 0,
           "collapsed custom-group cell resolves selection to the original expression key");
@@ -1376,7 +1348,6 @@ void Exercise(MMDApp* app, unsigned char* raw) {
     negative_frames::SelectBox(app, -4, -3, secondRow, secondRow + 1, true, false);
     Check(negative_frames::CellSelected(app, -4, firstRow),
           "range selection in one group is not cleared by another reference outside the range");
-#if !MMD_ORIGINAL_PROFILE
     auto service = plugins::CreateTimelineSelectionProvider(*app, [] { return MMS_OK; });
     using View = MmsTimelineSelectionV1;
     using Keys = std::vector<MmsSelectionKeyV1>;
@@ -1460,11 +1431,9 @@ void Exercise(MMDApp* app, unsigned char* raw) {
     for (int r : {firstRow, secondRow}) checkBoth(expandedIndex, r, r);
     Check(query(expandedIndex, Header(model, 3), Header(model, 3), -4, int(keyFrame)).empty(),
           "an expanded group header has no child markers of its own");
-#endif
     SetExpanded(app, model, 3, false);
     Check(negative_frames::CellSelected(app, -4, Header(model, 3)),
           "negative key remains selected in a collapsed custom group");
-#if !MMD_ORIGINAL_PROFILE
     SetExpanded(app, model, 2, false);
     Check(MorphRow(model, 2, 1) < 0 && MorphRow(model, 3, 1) < 0 &&
               marks(1).selectionRevision == expandedSelection.selectionRevision,
@@ -1492,11 +1461,9 @@ void Exercise(MMDApp* app, unsigned char* raw) {
     choice.reset();
     marks(1);
     SetExpanded(app, model, 2, true);
-#endif
     Check(negative_frames::SelectCell(app, -4, Header(model, 3), true) &&
               !negative_frames::CellSelected(app, -4, MorphRow(model, 2, 1)),
           "collapsed group toggles the shared negative key once");
-#if !MMD_ORIGINAL_PROFILE
     auto& bone = model.boneKeys[0];
     auto& display = model.displayKeys[0];
     auto& morph = model.morphKeys[key];
@@ -1531,7 +1498,6 @@ void Exercise(MMDApp* app, unsigned char* raw) {
     CheckFixedRow(app, rows::Light, app->LightKeys(), app->state.rowHitBand1);
     CheckFixedRow(app, rows::Shadow, app->ShadowKeys(), app->state.rowHitBand2);
     CheckFixedRow(app, rows::Gravity, app->GravityKeys(), app->state.rowHitBand3);
-#endif
 }
 } // namespace
 
@@ -1568,7 +1534,7 @@ int wmain(int argc, wchar_t** argv) {
     LoadModelFile(app.get(), fixture.path.c_str(), false);
     app->SetSelectedModelSlot(0);
     auto* raw = app->ModelSlot(0);
-    Check(dialogs == compatibilityDialogs && compatibilityDialogs == (MMD_ORIGINAL_PROFILE ? 1 : 0),
+    Check(dialogs == compatibilityDialogs && compatibilityDialogs == 0,
           "model loading reports only the expected original-format Unicode compatibility warning");
     Check(raw && mdl::Mdl(raw)->vertexCount == 3 && mdl::Mdl(raw)->morphCount == 3,
           "production loader opens the generated triangle and three expressions");

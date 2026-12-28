@@ -5,10 +5,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_scope.hpp"
-#endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -198,10 +195,8 @@ void CacheCamera(MMDApp *app, unsigned char *model, const D3DMATRIX &world, cons
 void End(MMDApp *app) { app->boneSelectionDrag.model = nullptr; }
 void Begin(MMDApp *app) {
     End(app);
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoundNativePoseHistory(app))
         return;
-#endif
     auto &s = app->boneSelectionDrag;
     auto *model = app->SelectedModel();
     if (!model || !s.cameraValid || s.cameraModel != model ||

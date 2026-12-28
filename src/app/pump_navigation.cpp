@@ -136,32 +136,22 @@ bool BoneEditPathActive(MMDApp* app) {
 // The view-lock sequence around PostLanguageSweep2 (0x40D070):
 // 0xA442C = windowLayoutReady, 0xA05D1 = viewDirty view-dirty.
 bool EnterBoneEditRefresh(MMDApp* app, bool hold, UINT button) {
-#if !MMD_ORIGINAL_PROFILE
     const bool bound=plugins::BoundNativePoseHistory(app)!=nullptr;
     const auto source=bound?plugins::ViewportModelFollowRefreshSource(*app):nullptr;
     // MMB has already written its two native float results. Accept that real
     // sample before EnableWindow in PostLanguageSweep2 can synchronously move
     // capture or cancel the gesture; cancellation must own this sample too.
     if(bound&&(!source||!plugins::AcceptViewportCameraPreview(*app)))return false;
-#endif
     app->state.viewDirty = hold ? 1 : 0;                 // 0xA05D1
     app->state.windowLayoutReady = 0;                   // 0xA442C
-#if !MMD_ORIGINAL_PROFILE
     if(bound)plugins::RecordViewportModelFollowHint(*app);
-#endif
     PostLanguageSweep2(app);                            // 0x40D070
-#if !MMD_ORIGINAL_PROFILE
     // A synchronous callback may have cancelled the accepted sample. Do not
     // overwrite its restored layout flag after returning from that callback.
     if(bound&&(plugins::ViewportModelFollowRefreshSource(*app)!=source||
         !plugins::AllowViewportCameraPreview(*app,button)))return false;
-#else
-    (void)button;
-#endif
     app->state.windowLayoutReady = 1;
-#if !MMD_ORIGINAL_PROFILE
     if(bound)plugins::RecordViewportModelFollowHint(*app);
-#endif
     return true;
 }
 
@@ -285,18 +275,11 @@ void ConsumeArrowKeyNavigation(MMDApp* app) {
     }
     if (state.rightKeyState == 3 && !ctrl) {                    // 0x472884
         if (repeatDue()) {
-#if MMD_ORIGINAL_PROFILE
-            state.windowLayoutReady = 0;                        // 0xA442C
-#endif
             // The full editor's coordinator needs layout readiness to poll
             // the next repeat and the eventual release.
             StepFrame(app, true);     // timer deliberately not re-armed
         }
     }
-#if MMD_ORIGINAL_PROFILE
-    if (state.rightKeyState == 2)                               // 0x4728CF
-        state.windowLayoutReady = 1;
-#endif
 
     // ---- LEFT (x86 0x4728DC): previous frame / Ctrl = previous keyframe -
     if (state.leftKeyState == 1) {                              // 0x1C/0x20
@@ -359,10 +342,8 @@ void ConsumeArrowKeyNavigation(MMDApp* app) {
 // (0x9ED9C) sits on the accessory slot.
 // ---------------------------------------------------------------------------
 void ConsumeRightButtonDrag(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoundNativePoseHistory(app) &&
         !plugins::AllowViewportCameraPreview(*app, WM_RBUTTONDOWN)) return;
-#endif
     auto& state = app->state;
     const bool inputActive = app->ViewportInputActive() != 0;   // 0x9EDD1
     const bool modelMode = state.optflag[0] == 0;               // 0x2F8/0x328
@@ -393,12 +374,10 @@ void ConsumeRightButtonDrag(MMDApp* app) {
             app->CameraPitch() = app->CameraPitch() -           // 0x310
                 static_cast<float>(dy) * kRotateScale;
         }
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::BoundNativePoseHistory(app) && !plugins::AcceptViewportCameraPreview(*app)) {
             return;
         }
         if (plugins::BoundNativePoseHistory(app)) { PostViewRefresh(app); return; }
-#endif
         if (!modelMode && EffectiveCoordinateState(app) != 2)             // 0x470D3C
             RefreshRequest(-1);                                 // 0x440AC0
         PostViewRefresh(app);                                   // 0x40D130
@@ -423,10 +402,8 @@ void ConsumeRightButtonDrag(MMDApp* app) {
 // ends in PostViewRefresh (0x40D130).
 // ---------------------------------------------------------------------------
 void ConsumeMiddleButtonPan(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoundNativePoseHistory(app) &&
         !plugins::AllowViewportCameraPreview(*app, WM_MBUTTONDOWN)) return;
-#endif
     auto& state = app->state;
     const bool inputActive = app->ViewportInputActive() != 0;   // 0x9EDD1
     const bool modelMode = state.optflag[0] == 0;               // 0x2F8/0x328
@@ -460,9 +437,7 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
             PanCameraPosition(app, dx, dy);                     // 0x44DCAC..
             CenterOrbitOnPannedView(app);
         }
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::BoundNativePoseHistory(app) && !plugins::AcceptViewportCameraPreview(*app)) return;
-#endif
         PostViewRefresh(app);                                   // 0x44DE66
         return;
     }
@@ -490,7 +465,6 @@ void ConsumeNumpadViewPresets(MMDApp* app) {
                       !FocusInPanelEdit(app);
     if (!gate)                                                  // 0x473145
         return;
-#if !MMD_ORIGINAL_PROFILE
     if(auto* history=plugins::BoundNativePoseHistory(app)){
         std::uint16_t keys=0;constexpr unsigned order[]={2,4,6,8,5,0,1};
         for(const auto key:order)if(state.numpadKeyState[key]==1)keys|=std::uint16_t(1u<<key);
@@ -500,7 +474,6 @@ void ConsumeNumpadViewPresets(MMDApp* app) {
             plugins::PublishBoundPoseEdit(*app,*history,false);
         return;
     }
-#endif
 
     const bool cameraMode = state.optflag[0] != 0 ||
                             state.followCameraEnabled != 0;

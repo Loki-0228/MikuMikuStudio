@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/display_motion_snapshot.hpp"
 #include "mikumikustudio/evaluation_time.hpp"
@@ -110,4 +108,3 @@ public:
         std::uint64_t maxWorkspaceBytes = 128ull * 1024 * 1024) const;
 };
 }
-#endif

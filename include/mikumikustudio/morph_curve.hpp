@@ -76,7 +76,6 @@
 #pragma once
 
 #include "mikumikustudio/animation_curve.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 
 #include <cstddef>
@@ -175,7 +174,6 @@ bool ReadMany(const MMDApp& app, const std::vector<int>& morphs,
 bool ReadManyDetached(const MMDApp& app, const std::vector<int>& morphs,
                       std::vector<animation_curve::Track>& out, std::wstring& error);
 
-#if !MMD_ORIGINAL_PROFILE
 // Preview the effective interval of a single marked, visible authored morph.
 // A marked continuation takes its incoming interval; a marked head alone
 // takes the first interval. Leave the native selection and pose untouched.
@@ -196,7 +194,6 @@ struct CopyAuthoring {
 // the caller. Every failure clears out and leaves the entire source untouched.
 bool CaptureCopyAuthoring(const unsigned char* model, const std::vector<int>& selectedMorphs,
                           std::vector<CopyAuthoring>& out, std::string& error);
-#endif
 
 // Authored-state queries.  They check the model identity but do not derive
 // against the native pool, so they stay cheap enough for a UI refresh.  They
@@ -263,7 +260,6 @@ struct NativeKeyView {
     const mdl::MorphKey* (*key)(const void*, std::uint32_t) noexcept = nullptr;
     std::size_t capacity = 0;
 };
-#if !MMD_ORIGINAL_PROFILE
 class AuthoredReplacement {
     struct Impl;
     std::shared_ptr<Impl> impl_;
@@ -327,7 +323,6 @@ public:
     using Target = AuthoredReplacement::Target;
     std::unique_ptr<Target> Prepare(const NativeKeyView&, bool forward) const;
 };
-#endif
 class AuthoredLayers {
 public:
     AuthoredLayers();
@@ -336,16 +331,12 @@ public:
     AuthoredLayers& operator=(AuthoredLayers&&) noexcept;
     AuthoredLayers(const AuthoredLayers&) = delete;
     AuthoredLayers& operator=(const AuthoredLayers&) = delete;
-#if !MMD_ORIGINAL_PROFILE
     std::uint64_t RetainedBytes() const noexcept;
-#endif
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
-#if !MMD_ORIGINAL_PROFILE
     friend std::uint64_t DeletionPreparationBytes(const unsigned char*, std::size_t) noexcept;
-#endif
     friend bool CaptureLayers(const unsigned char*, AuthoredLayers&, std::string&);
     friend bool LayersTracks(const AuthoredLayers&, std::vector<animation_curve::NamedTrack>&,
                              std::string&);
@@ -353,14 +344,11 @@ private:
                               AuthoredLayers&, std::string&);
     friend void SwapLayers(unsigned char*, AuthoredLayers&) noexcept;
     friend bool LayersUnchanged(const unsigned char*, const AuthoredLayers&);
-#if !MMD_ORIGINAL_PROFILE
     friend std::unique_ptr<native_history::SideState> PrepareLayerRestore(unsigned char*, const AuthoredLayers&);
-#endif
     friend bool SampleLayersTarget(const AuthoredLayers&, const NativeKeyView&,
                                    int, int, float&, std::string&);
 };
 
-#if !MMD_ORIGINAL_PROFILE
 // Read-only, allocation-free bound for one AuthoredLayers capture and the
 // largest sequential source/target SampleLayersTarget scratch. Counts copied
 // layers, native traversal, effective-track growth and reconciliation nodes.
@@ -390,7 +378,6 @@ public:
     // and leaves out unchanged. No clamping to [0,1], preserving native weights.
     bool Sample(int morph, double frame, float& out) const noexcept;
 };
-#endif
 
 // Copies the authoring of one model.  Returns true with an empty layer set when
 // the model has no authoring at all, which is not an error: there is then
@@ -413,11 +400,9 @@ bool HasLayerStorage(const unsigned char* model) noexcept;
 // True while the live layers still carry exactly what `layers` was captured
 // from and the model still has the same morph tables.
 bool LayersUnchanged(const unsigned char* model, const AuthoredLayers& layers);
-#if !MMD_ORIGINAL_PROFILE
 // Replay an exact saved layer set after the caller has restored its native
 // keys. This also supports restoring to or from a model with no authoring.
 std::unique_ptr<native_history::SideState> PrepareLayerRestore(unsigned char*, const AuthoredLayers&);
-#endif
 // Prepare-time sampling against a private target pool. Reuses the pristine
 // authoring/mirror derivation without Sync, cache writes, or live key payload reads.
 // The target must be a complete, strictly ordered track with a frame-zero root.

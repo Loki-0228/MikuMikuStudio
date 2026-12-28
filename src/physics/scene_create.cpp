@@ -45,9 +45,7 @@
 #include "mikumikustudio/physics_scene.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
 #include "mikumikustudio/history_physics.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h"
-#endif
 
 #include "scene_gizmo_data.inc"
 
@@ -125,21 +123,12 @@ bool SceneConstruct(PhysicsScene* scene, D3DRenderer* d3dSub) {
         return false;
 
     // ---- Bullet world stack -------------------------------------------------
-#if MMD_ORIGINAL_PROFILE
-    scene->collisionConfig = new btDefaultCollisionConfiguration();
-#else
     scene->collisionConfig = new btSoftBodyRigidBodyCollisionConfiguration();
     // Bullet 2.75 runs zero convex perturbations by default, but its three-point
     // threshold still computes both angular radii before the empty loop.
     scene->collisionConfig->setConvexConvexMultipointIterations(0, 0);
-#endif
-#if MMD_ORIGINAL_PROFILE
-    auto* dispatcher = new btCollisionDispatcher(scene->collisionConfig);  // 0x405D4F
-    scene->broadphase = new bt32BitAxisSweep3(
-#else
     auto* dispatcher = new SoftGroundDispatcher(scene->collisionConfig);
     scene->broadphase = new history_physics::Broadphase(
-#endif
         btVector3(-10000.0f, -10000.0f, -10000.0f),
         btVector3(10000.0f, 10000.0f, 10000.0f), 1500000);
     scene->dispatcher = dispatcher;
@@ -178,9 +167,7 @@ bool SceneConstruct(PhysicsScene* scene, D3DRenderer* d3dSub) {
     world->addRigidBody(scene->groundBody,                 // 0x405FDF
                         static_cast<short>(0x8000), static_cast<short>(-1));
     scene->groundBody->setRestitution(0.88f);              // 0x405FEA
-#if !MMD_ORIGINAL_PROFILE
     world->SetGround(scene->groundBody, *dispatcher);
-#endif
     return true;
 }
 

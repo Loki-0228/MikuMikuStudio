@@ -1,5 +1,4 @@
 // Included inside negative_frames, with access to its private authored rows.
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 namespace copy_source_detail {
 static_assert(kModelSlotCount<=255,"negative copy reference capacity");
@@ -183,4 +182,3 @@ bool CopySourceCurrent(const MMDApp& app,const CopySource& source) noexcept {
     }
     return true;
 }
-#endif

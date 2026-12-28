@@ -1,11 +1,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/physics_backend.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "btBulletDynamicsCommon.h"
 
-#if !MMD_ORIGINAL_PROFILE
 #include <mms/physics_backend.h>
 #include "mesh_hull.hpp"
 #include "mesh_hull_source.hpp"
@@ -37,12 +35,10 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#endif
 
 namespace mikumikustudio::physics_backend {
 namespace {
 Engine selected=Engine::Bullet275;
-#if !MMD_ORIGINAL_PROFILE
 
 struct OwnedBody {
     btRigidBody* body;
@@ -986,11 +982,9 @@ StepResult RunHybridStep(DynamicsWorld& world, float seconds, const StepTiming& 
     }
     return hasBuiltinDynamic ? StepResult::HandledPartialHybrid : StepResult::HandledAll;
 }
-#endif
 }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace mikumikustudio {
 namespace {
 void AddMixedSoftContacts(DynamicsWorld& world) {
@@ -1794,20 +1788,16 @@ void DynamicsWorld::internalSingleStepSimulation(btScalar dt) {
     updateSoftBodies();
 }
 }
-#endif
 
 namespace mikumikustudio::physics_backend {
 void Select(Engine engine) {
-#if !MMD_ORIGINAL_PROFILE
     physics_solver::SelectBuiltIn();
-#endif
     selected=engine;
     runtime_log::Trace("PHYSICS selected=Bullet 2.75 CPU");
 }
 Engine Selected() { return selected; }
 const wchar_t* Name() { return L"Bullet 2.75"; }
 void SetModelSolver(std::uint64_t modelIdentity, std::uint64_t solver) {
-#if !MMD_ORIGINAL_PROFILE
     if (!modelIdentity) return;
     if (solver == kModelSolverFollowGlobal) {
         if (!modelSolverOverrides.erase(modelIdentity)) return;
@@ -1823,66 +1813,36 @@ void SetModelSolver(std::uint64_t modelIdentity, std::uint64_t solver) {
         (void)w;
         if (sess) sess->Reset();
     }
-#else
-    (void)modelIdentity;
-    (void)solver;
-#endif
 }
 std::uint64_t GetModelSolver(std::uint64_t modelIdentity) {
-#if !MMD_ORIGINAL_PROFILE
     const auto it = modelSolverOverrides.find(modelIdentity);
     return it != modelSolverOverrides.end() ? it->second : kModelSolverFollowGlobal;
-#else
-    (void)modelIdentity;
-    return kModelSolverFollowGlobal;
-#endif
 }
 void ClearModelSolvers() {
-#if !MMD_ORIGINAL_PROFILE
     modelSolverOverrides.clear();
     hybridSessions.clear();
     for (auto& [w, sess] : sessions) {
         (void)w;
         if (sess) sess->Reset();
     }
-#endif
 }
 bool HasHybridAssignments() {
-#if !MMD_ORIGINAL_PROFILE
     return !modelSolverOverrides.empty();
-#else
-    return false;
-#endif
 }
 LiveModelScope::LiveModelScope(const mdl::ModelRecord* const* models, std::size_t count) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     prevModels_ = liveModelRecords;
     prevCount_ = liveModelCount;
     liveModelRecords = models;
     liveModelCount = count;
-#else
-    (void)models;
-    (void)count;
-#endif
 }
 LiveModelScope::~LiveModelScope() noexcept {
-#if !MMD_ORIGINAL_PROFILE
     liveModelRecords = prevModels_;
     liveModelCount = prevCount_;
-#endif
 }
 bool Step(btDiscreteDynamicsWorld& world,float seconds,const StepTiming& timing,
           const EngineOverride& engineOverride) {
-#if MMD_ORIGINAL_PROFILE
-    (void)world;
-    (void)seconds;
-    (void)timing;
-    (void)engineOverride;
-    return false;
-#else
     if (physics_solver::Busy() || !std::isfinite(seconds) || seconds <= 0.f) return false;
     return StepSingle(world, seconds, timing, engineOverride, nullptr);
-#endif
 }
 bool Step(btDiscreteDynamicsWorld& world,float seconds,const StepTiming& timing) {
     return Step(world, seconds, timing, EngineOverride{});
@@ -1891,30 +1851,20 @@ bool Step(btDiscreteDynamicsWorld& world,float seconds) {
     return Step(world, seconds, StepTiming{});
 }
 bool PrepareWorld(btDiscreteDynamicsWorld& world) {
-#if MMD_ORIGINAL_PROFILE
-    (void)world;
-    return false;
-#else
     if (physics_solver::Busy()) return false;
     const auto provider = physics_solver::Active();
     if (!provider) return false;
     auto& session = sessions[&world];
     if (!session) session = std::make_unique<Session>();
     return session->Prepare(world, provider);
-#endif
 }
 void Release(btDiscreteDynamicsWorld& world) {
-#if !MMD_ORIGINAL_PROFILE
     // Remove the map entry before its solver's destroy callback can release
     // another native world.
     const auto retired = sessions.extract(&world);
     const auto retiredHybrid = hybridSessions.extract(&world);
-#else
-    (void)world;
-#endif
 }
 
-#if !MMD_ORIGINAL_PROFILE
 MmsResult CaptureRigidWorld(const btDiscreteDynamicsWorld& world,
     std::vector<MmsPhysicsBodyV1>& bodies, std::vector<MmsPhysicsStateV1>& states,
     std::vector<MmsPhysicsJointV1>& joints, std::vector<const btRigidBody*>& native,
@@ -1935,5 +1885,4 @@ MmsResult CaptureRigidWorld(const btDiscreteDynamicsWorld& world,
     }
     return MMS_OK;
 }
-#endif
 }

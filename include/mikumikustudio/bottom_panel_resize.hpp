@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <vector>
 #include "mikumikustudio/ui_control_layout.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
@@ -30,7 +29,7 @@ inline std::vector<ResizableBottomPanel> BottomPanelSpans(MMDApp* app, int* hori
     add(8,881-p.final,1042-p.final);
     RECT client{}; GetClientRect(app->MainWindow(),&client);
     const int requested = ui_scale::Percent();
-    const int minimum = build_profile::original ? 100 : kMinimumBottomPanelWidthPercent;
+    const int minimum = kMinimumBottomPanelWidthPercent;
     const int fit = std::max(minimum,
         (static_cast<int>(client.right) - 3) * 100 / spans.back().right);
     const int percent = std::min(requested, fit);
@@ -74,11 +73,9 @@ inline RECT BottomCurveRect(MMDApp* app, int clientBottom) {
     const auto spans = BottomPanelSpans(app, &percent);
     curve.left = BottomPanelX(spans, curve.left, percent);
     curve.right = BottomPanelX(spans, curve.right, percent);
-    if (!build_profile::original) {
-        const LONG side = std::max(0L, std::min(curve.right - curve.left, curve.bottom - curve.top));
-        curve.right = curve.left + side;
-        curve.bottom = curve.top + side;
-    }
+    const LONG side = std::max(0L, std::min(curve.right - curve.left, curve.bottom - curve.top));
+    curve.right = curve.left + side;
+    curve.bottom = curve.top + side;
     return curve;
 }
 inline POINT BottomCurveDesignPoint(const RECT& curve, POINT pointer) {
@@ -96,7 +93,7 @@ inline void ResizeBottomPanelControls(MMDApp* app) {
     const bool wideNames = layout.StackNameSelectors() && app->CameraMode() != 0;
     const auto X = [&](int x) { return BottomPanelX(spans, x, percent); };
     const auto W = [&](int width) { return MulDiv(width, percent, 100); };
-    const bool camera = !build_profile::original && app->CameraMode() != 0;
+    const bool camera = app->CameraMode() != 0;
     const bool cameraRow = camera && app->UiOptionFlag(1) &&
         BottomPanelFitsRow(BottomPanelSpan(spans, 2), kCameraFollowRowWidth);
     const bool lightColumns = camera && app->UiOptionFlag(2) &&
@@ -179,7 +176,7 @@ inline int HitBottomPanelEdge(MMDApp* app,int x,int y) {
     RECT r{};GetClientRect(app->MainWindow(),&r);
     if(app->FullscreenMode() || app->sidebarSizing.active || app->sidebarSizing.preparing) return -1;
     const auto layout = MainPanelLayout(app, r.bottom);
-    if (!build_profile::original && !app->RecordingWindow() && layout.heightBudget > 0) {
+    if (!app->RecordingWindow() && layout.heightBudget > 0) {
         if (x >= layout.Pixels(3) && x < app->SidebarWidth() - layout.Pixels(3) &&
             y >= layout.RulerTop() - 3 && y <= layout.RulerTop())
             return kTimelineHeightGrip;
@@ -202,7 +199,6 @@ inline void SetPanelResizeCursor(int grip) {
 inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) {
     auto& s=app->bottomPanelSizing; HWND host=app->MainWindow();
     const int x=static_cast<short>(LOWORD(pos)),y=static_cast<short>(HIWORD(pos));
-#if !MMD_ORIGINAL_PROFILE
     if(msg==WM_CAPTURECHANGED && GetCapture()==host)return false;
     if(s.preparing){
         if(msg==WM_LBUTTONUP || msg==WM_CANCELMODE || msg==WM_CAPTURECHANGED || (msg==WM_KEYDOWN && key==VK_ESCAPE)){
@@ -210,13 +206,12 @@ inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) 
         }
         if(msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_MOUSEMOVE)return true;
     }
-#endif
     const auto entryEpoch=app->bottomPanelSizingSerial;
     const auto entryToken=s.layoutToken;
     const auto entryDragging=s.dragging;
     const auto sidebarEpoch=app->sidebarSizingSerial;
     auto current=[&] {
-        return build_profile::original || (app->bottomPanelSizingSerial==entryEpoch &&
+        return (app->bottomPanelSizingSerial==entryEpoch &&
             s.layoutToken==entryToken && s.dragging==entryDragging && app->sidebarSizingSerial==sidebarEpoch);
     };
     auto redraw=[&](int grip, bool viewportMoved = false) {
@@ -227,7 +222,6 @@ inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) 
         const auto redrawExtra = s.extra;
         const int redrawWidth=app->SidebarWidth();const float redrawRatio=app->SidebarRatio();
         auto unchanged=[&] {
-            if(build_profile::original)return true;
             const bool bottom=(app->bottomPanelSizingSerial==redrawEpoch &&
                 s.layoutToken==redrawToken && s.dragging==redrawDragging) || (s.dragging<0 && !s.preparing);
             const bool side=app->sidebarSizingSerial==redrawSidebar ||
@@ -245,7 +239,7 @@ inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) 
                     epoch(value.bottomPanelSizingSerial),token(value.bottomPanelSizing.layoutToken),side(value.sidebarSizingSerial),dragging(value.bottomPanelSizing.dragging){
                     app.bottomPanelSizing.relayout=true;app.WindowLayoutReady()=0;
                 }
-                ~LayoutScope(){if(build_profile::original || (app.bottomPanelSizingSerial==epoch &&
+                ~LayoutScope(){if((app.bottomPanelSizingSerial==epoch &&
                     app.bottomPanelSizing.layoutToken==token && app.bottomPanelSizing.dragging==dragging && app.sidebarSizingSerial==side) ||
                     (app.bottomPanelSizing.dragging<0 && !app.bottomPanelSizing.preparing &&
                      !app.sidebarSizing.active && !app.sidebarSizing.preparing)){
@@ -318,7 +312,6 @@ inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) 
         const bool heightGrip = IsPanelHeightGrip(id);
         if (msg == WM_LBUTTONDBLCLK && !heightGrip) return false;
         if (heightGrip && GetCapture() != nullptr) return true;
-#if !MMD_ORIGINAL_PROFILE
         if(s.dragging>=0 || app->sidebarSizing.active || app->sidebarSizing.preparing)return true;
         const auto epoch=++app->bottomPanelSizingSerial;
         std::uint64_t token=0;
@@ -335,9 +328,6 @@ inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) 
         }
         s.layoutToken=token;s.epoch=epoch;s.relayout=false;s.preparing=false;
         s.dragging=id;s.startExtra=s.extra[id];s.startX=point.x;s.startY=point.y;
-#else
-        s.dragging=id;s.startExtra=s.extra[id];s.startX=x;
-#endif
         // Keep the requested extent for cancellation and anchor movement
         // at the effective extent when the client has constrained it.
         if (heightGrip) {
@@ -355,7 +345,6 @@ inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) 
                 if(p.id==id)s.startX+=MulDiv(s.startExtra-p.extra,percent,100);
         }
         SetCapture(host);
-#if !MMD_ORIGINAL_PROFILE
         // SetCapture can synchronously cancel this gesture or start a new one.
         if(app->bottomPanelSizingSerial!=epoch || s.epoch!=epoch || s.layoutToken!=token || s.dragging!=id)return true;
         if(GetCapture()!=host){s.dragging=-1;s.layoutToken=0;plugins::EndLayoutInteraction(app,token);return true;}
@@ -364,9 +353,6 @@ inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) 
             if (app->bottomPanelSizingSerial != epoch || s.layoutToken != token ||
                 s.dragging != id || GetCapture() != host) return true;
         }
-#else
-        if(GetCapture()!=host)s.dragging=-1;
-#endif
         SetPanelResizeCursor(id);return true;
     }
     if(s.dragging>=0 && msg==WM_MOUSEMOVE) {
@@ -376,17 +362,15 @@ inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) 
         update();if(!current() || s.dragging<0)return true;
         SetPanelResizeCursor(entryDragging);
         s.dragging=-1;s.layoutToken=0;
-        if(!build_profile::original){s.relayout=false;app->WindowLayoutReady()=1;}
+        s.relayout=false;app->WindowLayoutReady()=1;
         if(GetCapture()==host)ReleaseCapture();
-#if !MMD_ORIGINAL_PROFILE
         ui::InvalidateBottomTrackbars(*app);
         plugins::EndLayoutInteraction(app,entryToken);
-#endif
         return true;
     }
     if(s.dragging>=0 && (msg==WM_CANCELMODE || msg==WM_CAPTURECHANGED || (msg==WM_KEYDOWN && key==VK_ESCAPE))) {
         const int id=s.dragging;s.dragging=-1;s.layoutToken=0;
-        if(!build_profile::original){s.relayout=false;app->WindowLayoutReady()=1;}
+        s.relayout=false;app->WindowLayoutReady()=1;
         if (s.extra[id] != s.startExtra) {
             RECT client{};
             GetClientRect(host, &client);
@@ -394,12 +378,10 @@ inline bool HandleBottomPanelResize(MMDApp* app,UINT msg,WPARAM key,LPARAM pos) 
             s.extra[id] = s.startExtra;
             redraw(id, MainPanelLayout(app, client.bottom).bottomExtra != previousBottom);
         }
-        if((build_profile::original || (s.dragging<0 && !s.preparing &&
+        if(((s.dragging<0 && !s.preparing &&
             !app->sidebarSizing.active && !app->sidebarSizing.preparing)) && GetCapture()==host)ReleaseCapture();
-#if !MMD_ORIGINAL_PROFILE
         ui::InvalidateBottomTrackbars(*app);
         plugins::EndLayoutInteraction(app,entryToken);
-#endif
         return true;
     }
     int grip = -1;

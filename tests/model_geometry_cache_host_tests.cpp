@@ -9,7 +9,6 @@
 #include "../src/model/model_geometry_cache.hpp"
 #include "../src/model/model_index_storage.hpp"
 #include "../src/model/pmx_vertex_parallel.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_load_ui.hpp"
@@ -184,15 +183,14 @@ void FullRoundTrip(Host& host,Environment& environment,ref::Fixture fixture,Rout
     stage=label;std::printf("STAGE %s\n",label);const auto path=root/(L"loader-"+std::to_wstring(++serial)+(fixture.pmd?L".pmd":L".pmx"));Write(path,fixture.bytes);
     environment.Set(false);const auto initial=gc::GetProcessStatistics();const auto cold=Actual(host,path,fixture,route);const auto first=gc::GetProcessStatistics();
     const auto warm=Actual(host,path,fixture,route);const auto second=gc::GetProcessStatistics();Equal(cold,warm);
-    if(build_profile::original)Check(first.hits==initial.hits&&first.stores==initial.stores&&second.hits==first.hits,"original production profile keeps its process geometry cache disabled");
-    else Check(first.misses==initial.misses+1&&first.stores==initial.stores+1&&second.hits==first.hits+1,
+    Check(first.misses==initial.misses+1&&first.stores==initial.stores+1&&second.hits==first.hits+1,
         "actual full first load publishes exactly one miss and second actual load hits");
     environment.Set(true);const auto disabled=Actual(host,path,fixture,route);const auto third=gc::GetProcessStatistics();Equal(cold,disabled);
     Check(third.hits==second.hits&&third.stores==second.stores,"disabled real parser neither hits nor publishes a snapshot");environment.Set(false);
     const auto oldTime=LastWrite(path);const float changed=42.25f;std::memcpy(fixture.bytes.data()+fixture.vertexStart,&changed,4);Write(path,fixture.bytes);RestoreWrite(path,oldTime);
     const auto changedSnapshot=Actual(host,path,fixture,route);const auto fourth=gc::GetProcessStatistics();
     Check(changedSnapshot.cpu!=cold.cpu&&changedSnapshot.main!=cold.main,"real CPU and GPU arrays both reflect the completed source mutation");
-    if(!build_profile::original)Check(fourth.hits==third.hits&&fourth.stores==third.stores+1&&fourth.invalidations>third.invalidations,
+    Check(fourth.hits==third.hits&&fourth.stores==third.stores+1&&fourth.invalidations>third.invalidations,
         "same-size same-mtime source edit invalidates an actual cached full import");
     const auto changedWarm=Actual(host,path,fixture,route);Equal(changedSnapshot,changedWarm);
     Check(!IsWindowVisible(host.window),"real loader validation never displays the test-owned host");std::printf("PASS %s\n",label);
@@ -231,9 +229,8 @@ void PmdTailAdmission(Host& host, Environment& environment) {
         const auto warm = Actual(host, path, fixture, Route::PmdEntry);
         const auto after = gc::GetProcessStatistics();
         Equal(cold, warm);
-        if (!build_profile::original)
-            Check(after.stores == before.stores + 1 && after.hits == before.hits + 1,
-                "legacy PMD with no optional extension still stores and hits");
+        Check(after.stores == before.stores + 1 && after.hits == before.hits + 1,
+            "legacy PMD with no optional extension still stores and hits");
     }
     std::printf("PASS %s\n", stage);
 }
@@ -250,7 +247,7 @@ void LaterFailureDoesNotPublish(Host& host,Environment& environment,const ref::F
     }
     const auto failed=gc::GetProcessStatistics();Check(failed.stores==before.stores&&!failed.pendingBytes,"failed complete native import releases pending geometry without storing");
     Write(path,fixture.bytes);const auto restored=Actual(host,path,fixture,Route::DirectPmx);const auto after=gc::GetProcessStatistics();
-    if(!build_profile::original)Check(after.hits==failed.hits&&after.stores==failed.stores+1,"first successful restored full import still misses and stores only now");
+    Check(after.hits==failed.hits&&after.stores==failed.stores+1,"first successful restored full import still misses and stores only now");
     Equal(restored,Actual(host,path,fixture,Route::DirectPmx));std::printf("PASS %s\n",stage);
 }
 ref::Fixture LargePmx() {
@@ -286,21 +283,19 @@ void ParallelRoundTrip(Host& host,Environment& environment) {
     ProcessEnvironment policy("MMS_PARALLEL_PREPARE_DISABLE"),diagnostic("MIKUMIKUSTUDIO_TRACE_FILE");
     diagnostic.Set(trace.string());policy.Set("");environment.Set(true);
     const auto parallel=Actual(host,path,fixture,Route::DirectPmx);const auto lines=PreparationLines(trace);
-    if(build_profile::original)Check(lines.empty(),"original production loader never enters the CPU worker helper");
-    else Check(lines.size()==1&&lines[0].find("result=0 workers=2 batches=17 vertices=131073 bytes=")!=std::string::npos,
+    Check(lines.size()==1&&lines[0].find("result=0 workers=2 batches=17 vertices=131073 bytes=")!=std::string::npos,
         "actual large cache-disabled production load joined two real CPU workers and all seventeen batches");
     policy.Set("1");const auto serial=Actual(host,path,fixture,Route::DirectPmx);Equal(parallel,serial);
     Check(PreparationLines(trace)==lines,"process disable uses the original field parser without entering workers");
     policy.Set("");environment.Set(false);const auto before=gc::GetProcessStatistics();
     const auto cold=Actual(host,path,fixture,Route::DirectPmx);const auto afterCold=gc::GetProcessStatistics();const auto coldLines=PreparationLines(trace);Equal(parallel,cold);
-    if(build_profile::original)Check(coldLines.empty()&&afterCold.stores==before.stores,"original large loader keeps both optimizations disabled");
-    else Check(coldLines.size()==lines.size()+1&&afterCold.stores==before.stores+1&&afterCold.hits==before.hits,
+    Check(coldLines.size()==lines.size()+1&&afterCold.stores==before.stores+1&&afterCold.hits==before.hits,
         "actual parallel cold miss publishes one complete geometry cache entry");
     const auto warm=Actual(host,path,fixture,Route::DirectPmx);Equal(cold,warm);
     Check(PreparationLines(trace)==coldLines,"warm geometry clone does not prepare or launch CPU workers");
-    if(!build_profile::original)Check(gc::GetProcessStatistics().hits==afterCold.hits+1,"actual large warm load uses its cached parsed geometry");
+    Check(gc::GetProcessStatistics().hits==afterCold.hits+1,"actual large warm load uses its cached parsed geometry");
     LaterFailureDoesNotPublish(host,environment,&fixture);
-    std::printf("PASS actual large PMX serial/parallel/cache and later failure profile=%s\n",build_profile::original?"original-disabled":"full-workers");
+    std::printf("PASS actual large PMX serial/parallel/cache and later failure profile=%s\n","full-workers");
 }
 }
 int wmain(int argc,wchar_t** argv) {
@@ -316,5 +311,5 @@ int wmain(int argc,wchar_t** argv) {
     FullRoundTrip(host,environment,ref::Pmx(3,4,4,4,true),Route::DirectPmx,"real-direct-PMX-four-UV-wide-index");
     LaterFailureDoesNotPublish(host,environment);
     ParallelRoundTrip(host,environment);
-    std::printf("PASS actual hidden Win32/D3D9 loader geometry cache: %u checks profile=%s\n",checks,build_profile::original?"original-disabled":"full-cache");return 0;
+    std::printf("PASS actual hidden Win32/D3D9 loader geometry cache: %u checks profile=%s\n",checks,"full-cache");return 0;
 }

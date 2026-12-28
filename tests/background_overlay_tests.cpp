@@ -2,14 +2,12 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/background_identity.hpp"
 #include "mikumikustudio/background_picture_source.hpp"
 #include "mikumikustudio/background_picture_asset.hpp"
 #include "mikumikustudio/background_picture_activation.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "../src/app/settings_json.hpp"
-#endif
 #include <vfw.h>
 #include <array>
 #include <cmath>
@@ -22,12 +20,11 @@
 #include <vector>
 
 using namespace mikumikustudio;
-#if !MMD_ORIGINAL_PROFILE && defined(MIKUMIKUSTUDIO_D3DX_STATIC_IMPORTS)
+#if defined(MIKUMIKUSTUDIO_D3DX_STATIC_IMPORTS)
 extern "C" d3dx::FnCreateTexInMemEx __imp_D3DXCreateTextureFromFileInMemoryEx;
 #endif
 namespace {
 void Check(bool ok, const char* message);
-#if !MMD_ORIGINAL_PROFILE
 unsigned errorDialogCount = 0;
 LRESULT CALLBACK CloseErrorDialog(int code, WPARAM wparam, LPARAM lparam) {
     if (code == HCBT_ACTIVATE) {
@@ -82,7 +79,6 @@ void WriteImport(d3dx::FnCreateTexInMemEx value) {
     Check(VirtualProtect(&__imp_D3DXCreateTextureFromFileInMemoryEx, sizeof(value), old, &ignored) != FALSE,
           "restore picture decoder import protection");
 }
-#endif
 #endif
 constexpr int width = 160, height = 96;
 void Check(bool ok, const char* message) {
@@ -151,7 +147,6 @@ struct MediaFiles {
     }
 };
 
-#if !MMD_ORIGINAL_PROFILE
 constexpr std::uint64_t MiB = 1024ull * 1024;
 struct BudgetSettings {
     bool enabled = false;
@@ -330,7 +325,6 @@ void CheckLoaderBudget(MMDApp* app, const MediaFiles& files) {
     CloseHandle(locked);
     std::puts("PASS actual picture loader: shared source peaks, lease release, invalid settings and unreadable settings");
 }
-#endif
 
 void CheckPixels(MMDApp* app, int frame, float left, float top, float right, float bottom) {
     auto* device = app->Renderer()->device;
@@ -376,18 +370,12 @@ void CheckPixels(MMDApp* app, int frame, float left, float top, float right, flo
     read->UnlockRect(); read->Release(); back->Release();
     std::printf("PASS background frame %d: %d pixel samples\n", frame, checked);
 }
-#if !MMD_ORIGINAL_PROFILE
 #include "background_picture_activation_checks.hpp"
-#endif
 }
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-#if !MMD_ORIGINAL_PROFILE
     BudgetSettings budgetSettings(argc, argv);
-#else
-    Check(argc == 1, "original profile runs the unchanged overlay suite without ABI budget settings");
-#endif
     MediaFiles files;
     HWND window = CreateWindowW(L"STATIC", L"Background media regression", WS_POPUP,
         0, 0, 192, 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -420,7 +408,6 @@ int wmain(int argc, wchar_t** argv) {
     app->PictureOffsetX() = 20; app->PictureOffsetY() = 15; app->PictureScale() = .5f;
     PicBgOverlayRefresh(app.get());
     CheckPixels(app.get(), 0, 27, 24, 108, 73);
-#if !MMD_ORIGINAL_PROFILE
     Check(plugins::background_identity::Register(app.get()), "register picture test owner");
     auto* previousPicture = app->PictureBackgroundTexture();
     Check(TryReplaceBackgroundPicture(app.get(), files.bitmap.c_str()), "replace picture with a private candidate");
@@ -618,7 +605,6 @@ int wmain(int argc, wchar_t** argv) {
         Check(!std::filesystem::exists(system_settings::Path().parent_path()),
               "activation-only checks create no installation data or settings files");
     }
-#endif
     app->PictureBackgroundEnabled() = 0;
     wcscpy_s(app->AviBackgroundPath(), 256, files.video.c_str());
     LoadAviFile(app.get());
@@ -639,9 +625,7 @@ int wmain(int argc, wchar_t** argv) {
     app->PictureBackgroundTexture()->Release(); app->AviBackgroundTexture()->Release();
     app->AviBackgroundSurface()->Release();
     app->PictureOverlayVertices()->Release(); app->AviOverlayVertices()->Release();
-#if !MMD_ORIGINAL_PROFILE
     { plugins::background_identity::Mutation closing(app.get(), true, true, true); }
-#endif
     device->Release(); renderer->device = nullptr; d3d->Release(); DestroyWindow(window);
     std::puts("Background BMP/AVI loading, frame advance, placement and complete-quad pixel regressions passed.");
 }

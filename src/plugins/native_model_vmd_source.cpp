@@ -1,5 +1,4 @@
 #include "native_model_vmd_source.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../model/vmd_read_guard.hpp"
 #include "../model/vmd_prepare.hpp"
 #include "mikumikustudio/bone_curve.hpp"
@@ -229,4 +228,3 @@ MmsResult PlanModelVmdImport(MMDApp& app,unsigned slot,const ModelVmdSource& sou
     });
 }
 }
-#endif

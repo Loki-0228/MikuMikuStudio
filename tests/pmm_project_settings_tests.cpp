@@ -1,6 +1,4 @@
 #include "mikumikustudio/autosave.hpp"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/project_storage.hpp"
 #include "../src/plugins/native_pose_scope.hpp"
 #include "../src/plugins/history_runtime.hpp"
@@ -9,7 +7,6 @@
 #include "mikumikustudio/negative_frames.hpp"
 #include <MinHook.h>
 #include <commctrl.h>
-#endif
 #include "mikumikustudio/extended_names.hpp"
 #include "mikumikustudio/owned_text.hpp"
 #include "mikumikustudio/display_capacity.hpp"
@@ -89,59 +86,6 @@ constexpr TierLabel kTierLabels[] = {
 void Check(bool ok, const char* message) {
     if (!ok) { std::fprintf(stderr, "FAIL %s\n", message); std::exit(1); }
 }
-#if MMD_ORIGINAL_PROFILE
-// A successful PMX import warns about the 15-byte VMD name limit even when
-// its PMM identity is writable. Accept only this exact warning during one
-// explicitly scoped fixture load; every other dialog remains a test failure.
-struct OriginalNameWarningExpectation {
-    HWND owner=nullptr, window=nullptr;
-    DWORD thread=GetCurrentThreadId();
-    ULONGLONG deadline=GetTickCount64()+5000;
-    bool required=false;
-    unsigned dialogs=0;
-};
-OriginalNameWarningExpectation* originalNameWarning=nullptr;
-bool OriginalNameWarningActivation(HWND window) {
-    auto* expected=originalNameWarning;
-    if(!expected || !expected->required || expected->dialogs ||
-       GetWindow(window,GW_OWNER)!=expected->owner ||
-       GetWindowThreadProcessId(window,nullptr)!=expected->thread)return false;
-    wchar_t title[32]{};GetWindowTextW(window,title,std::size(title));
-    if(std::wcscmp(title,L"MMD"))return false;
-    struct TextProbe { bool matched=false; unsigned buttons=0; } probe;
-    EnumChildWindows(window,[](HWND child,LPARAM parameter)->BOOL {
-        auto& result=*reinterpret_cast<TextProbe*>(parameter);
-        wchar_t cls[32]{},body[1024]{};
-        GetClassNameW(child,cls,std::size(cls));GetWindowTextW(child,body,std::size(body));
-        constexpr wchar_t expectedBody[]=
-            L"The model was loaded. Some original MMD output formats cannot preserve these fields completely:\n"
-            L"- Name characters or lengths (VMD bone/morph names allow 15 CP932 bytes)\n"
-            L"\nThe loaded data has been retained. Saving checks the selected format and warns if it cannot preserve the data completely.";
-        if(std::wcscmp(cls,L"Static")==0 && std::wcscmp(body,expectedBody)==0)result.matched=true;
-        if(std::wcscmp(cls,L"Button")==0 && IsWindowEnabled(child))++result.buttons;
-        return TRUE;
-    },reinterpret_cast<LPARAM>(&probe));
-    if(!probe.matched || probe.buttons!=1)return false;
-    expected->window=window;++expected->dialogs;
-    Check(PostMessageW(window,WM_CLOSE,0,0)!=FALSE,"close only the exact successful-import name warning");
-    return true;
-}
-template<class LoadOperation>
-void WithOriginalNameWarning(MMDApp& app,bool required,LoadOperation&& operation) {
-    Check(!originalNameWarning,"one scoped original-name import warning expectation");
-    OriginalNameWarningExpectation expected;expected.owner=app.MainWindow();expected.required=required;
-    const auto language=app.EnglishUI();app.EnglishUI()=1;originalNameWarning=&expected;
-    const UINT_PTR timer=SetTimer(nullptr,0,20,[](HWND,UINT,UINT_PTR,DWORD){
-        if(originalNameWarning)Check(GetTickCount64()<originalNameWarning->deadline,
-            "scoped model import and its exact warning complete within five seconds");
-    });
-    Check(timer!=0,"install bounded original-name warning guard");
-    operation();
-    KillTimer(nullptr,timer);originalNameWarning=nullptr;app.EnglishUI()=language;
-    Check(expected.dialogs==unsigned(required) && (!expected.window || !IsWindow(expected.window)),
-        "known model-name case emits exactly its expected warning count and closes the native dialog");
-}
-#endif
 void MatchTypes() {
     const std::vector<gpu::Adapter> devices{
         {123, L"Discrete vendor A", false}, {567, L"Integrated vendor B", true},
@@ -223,21 +167,6 @@ std::wstring ItemLabel(HMENU popup, UINT id) {
 void TransparentSortMenuLanguage(MMDApp& app) {
     const HWND window = app.MainWindow();
     const auto language = app.EnglishUI();
-    if (build_profile::original) {
-        for (unsigned char lang : {kUiChinese, kUiEnglish, kUiJapanese, kUiChinese}) {
-            app.EnglishUI() = lang;
-            RefreshMenuLanguage(&app);
-            const HMENU view = GetSubMenu(GetMenu(window), 2);
-            Check(view && !PrecisionPopup(window) &&
-                  GetMenuState(view, kAutoTransparentMaterialSortingMenuId, MF_BYCOMMAND) == UINT(-1) &&
-                  GetMenuState(view, kTransparentSortCrossObjectsMenuId, MF_BYCOMMAND) == UINT(-1),
-                  "original profile has no enhanced sorting menu in any language");
-        }
-        app.EnglishUI() = language;
-        RefreshMenuLanguage(&app);
-        std::puts("PASS original profile keeps enhanced sorting hidden through language switches");
-        return;
-    }
 
     RefreshTransparentSortPrecisionMenu(&app);
     const HMENU popup = PrecisionPopup(window);
@@ -622,13 +551,7 @@ void MeasuredNameBoundariesRoundtrip(MMDApp& app, const std::filesystem::path& d
         const auto pmx = directory / (stem + L".pmx");
         const auto pmm = directory / (stem + L".pmm");
         WritePmmNameBoundaryPmx(pmx, {names[i]}, {names[i]});
-#if MMD_ORIGINAL_PROFILE
-        std::string vmdName;
-        const bool warning=!text_encoding::EncodeExact(names[i].c_str(),932,vmdName) || vmdName.size()>15;
-        WithOriginalNameWarning(app,warning,[&]{LoadModelFile(&app,pmx.c_str(),false);});
-#else
         LoadModelFile(&app, pmx.c_str(), false);
-#endif
         Check(app.ModelSlot(0) != nullptr, "load a measured name through the production PMX loader");
         auto& model = *mdl::Mdl(app.ModelSlot(0));
         Check(model.boneCount == 1 && model.morphCount == 1, "measured-name fixture has one bone and one morph");
@@ -641,40 +564,11 @@ void MeasuredNameBoundariesRoundtrip(MMDApp& app, const std::filesystem::path& d
         model.boneKeys[0].position[0] = float(i + 1);
         const float morphValue = .125f * float(i % 7 + 1);
         model.morphKeys[0].value = morphValue;
-#if MMD_ORIGINAL_PROFILE
-        std::string exact;
-        const bool originalIdentity=text_encoding::EncodeExact(names[i].c_str(),932,exact) &&
-            exact.size()<=20 && exact==mirror && exact==morphMirror;
-        if(!originalIdentity){
-            Check(!SaveSceneCopy(&app,pmm.c_str()) && !std::filesystem::exists(pmm),
-                "original profile refuses non-CP932 or differing full identities without publishing a file");
-            continue;
-        }
-#endif
         Check(SaveSceneCopy(&app, pmm.c_str()), "save the measured-name project");
         const auto document=Read(pmm); // Backups retain an extension container even in the original profile.
-#if MMD_ORIGINAL_PROFILE
-        Check(ext::Find(document,"org.mikumikustudio.model.0.unicode.v1")==nullptr,
-            "original profile backup has no model Unicode extension payload");
-        // CaptureScene skips project metadata in this profile, but every
-        // backup still records its naming stem, filename and ownership marker.
-        const auto* base=ext::Find(document,save_naming::BaseKey);
-        const auto* file=ext::Find(document,save_naming::FileKey);
-        const auto* owner=ext::Find(document,autosave::kOwnershipKey);
-        const auto filename=pmm.filename().u8string();
-        Check(document.records.size()==3 && base && !base->value.empty() && file && owner &&
-            std::string(file->value.begin(),file->value.end())==filename &&
-            std::string(owner->value.begin(),owner->value.end())==filename,
-            "original backup retains exactly its naming and ownership records with the correct filename");
-#else
         Check(ext::Find(document,"org.mikumikustudio.model.0.unicode.v1")!=nullptr,
             "a no-warning decision never suppresses the real Unicode extension");
-#endif
-#if MMD_ORIGINAL_PROFILE
-        WithOriginalNameWarning(app,warning,[&]{Load(app,pmm);});
-#else
         Load(app, pmm);
-#endif
         Check(app.ModelSlot(0) != nullptr, "reload the measured-name PMM");
         const auto& restored = *mdl::Mdl(app.ModelSlot(0));
         Check(restored.boneCount == 1 && restored.morphCount == 1 &&
@@ -685,20 +579,12 @@ void MeasuredNameBoundariesRoundtrip(MMDApp& app, const std::filesystem::path& d
             "PMM v2 roundtrip retains complete bone/morph names, original mirrors and distinct keyed values");
     }
     ResetAppState(&app);
-#if MMD_ORIGINAL_PROFILE
-    std::puts("PASS twelve measured names: original CP932 identities roundtrip and unsupported identities refuse without publishing");
-#else
     std::puts("PASS twelve measured bone/morph cases keep PMM v2 and survive actual MMS save/load");
-#endif
 }
 void PmxNameBoundaries(MMDApp& app, const std::filesystem::path& directory) {
     const auto pmx = directory / L"boundary-bones.pmx";
     WritePmmNameBoundaryPmx(pmx);
-#if MMD_ORIGINAL_PROFILE
-    WithOriginalNameWarning(app,true,[&]{LoadModelFile(&app,pmx.c_str(),false);});
-#else
     LoadModelFile(&app, pmx.c_str(), false);
-#endif
     auto* raw = app.ModelSlot(0);
     Check(raw != nullptr, "load the boundary PMX through the real PMX loader");
     auto& model = *mdl::Mdl(raw);
@@ -755,10 +641,6 @@ void PmxNameBoundaries(MMDApp& app, const std::filesystem::path& directory) {
           "distinct full names sharing one mirror need the extension and cannot be copied");
     model.boneCount = 2;
     const auto canonical = directory / L"boundary-canonical.pmm";
-#if MMD_ORIGINAL_PROFILE
-    Check(!SaveSceneCopy(&app,canonical.c_str()) && !std::filesystem::exists(canonical),
-        "original profile refuses a full name different from its truncated token without publishing");
-#else
     Check(SaveSceneCopy(&app, canonical.c_str()), "save the canonical boundary project");
     int fd = Open(canonical, _O_RDONLY);
     char header30[30]{};
@@ -766,7 +648,6 @@ void PmxNameBoundaries(MMDApp& app, const std::filesystem::path& directory) {
     _close(fd);
     Check(std::memcmp(header30, "Polygon Movie maker 0002", 24) == 0,
           "canonical model names keep the PMM 0002 header");
-#endif
 
     model.boneCount = 0;
     model.maxFrame = frame_limits::legacyMaximum;
@@ -898,13 +779,7 @@ void PmmCaptionReadBoundaries(MMDApp& app,const std::filesystem::path& directory
         const auto source=directory/(stem+L".pmx"),project=directory/(stem+L".pmm");
         WritePmmNameBoundaryPmx(source,{L"bone"},{L"face"},native,english);
         const auto sourceBefore=EncodingFileBytes(source);
-#if MMD_ORIGINAL_PROFILE
-        // Model captions exceed the PMD/VMD header width, but fit PMM's
-        // independent uint8-length fields. The warning does not reject import.
-        WithOriginalNameWarning(app,true,[&]{LoadModelFile(&app,source.c_str(),false);});
-#else
         LoadModelFile(&app,source.c_str(),false);
-#endif
         Check(app.ModelSlot(0)!=nullptr,"load owned source with two complete PMM caption boundary strings");
         auto& model=*mdl::Mdl(app.ModelSlot(0));
         Check(text_encoding::ModelName(model,false)==native && text_encoding::ModelName(model,true)==english,
@@ -917,19 +792,7 @@ void PmmCaptionReadBoundaries(MMDApp& app,const std::filesystem::path& directory
             "real PMM bytes contain both exact 21/255-byte captions, not truncated substitutes");
         std::uint64_t standard=0;Read(project,&standard);
         const auto saved=EncodingFileBytes(project);
-#if MMD_ORIGINAL_PROFILE
-        for(unsigned language=0;language<2;++language){
-            for(const auto& unsupported:{std::wstring(256,L'X'),std::wstring(L"caption\U0001f31f")}){
-                Check(extended_names::Assign(model.pmxTextBuffers[language],unsupported),"prepare an unsupported original PMM caption");
-                Check(!SaveSceneCopy(&app,project.c_str()) && EncodingFileBytes(project)==saved,
-                    "original writer rejects a 256-byte or non-CP932 caption without replacing the valid project");
-            }
-            Check(extended_names::Assign(model.pmxTextBuffers[language],language?english:native),"restore exact supported caption before reload");
-        }
-        WithOriginalNameWarning(app,true,[&]{Load(app,project);});
-#else
         Load(app,project);
-#endif
         Check(app.ModelSlot(0)!=nullptr,"reload a PMM containing both caption boundary fields");
         const auto& restored=*mdl::Mdl(app.ModelSlot(0));
         Check(text_encoding::ModelName(restored,false)==native && text_encoding::ModelName(restored,true)==english &&
@@ -949,11 +812,7 @@ void PmmCaptionReadBoundaries(MMDApp& app,const std::filesystem::path& directory
         Check(!std::filesystem::exists(skip),"caption skip fixture never overwrites a file");
         std::ofstream output(skip,std::ios::binary);output.write(reinterpret_cast<const char*>(skipped.data()),static_cast<std::streamsize>(skipped.size()));
         output.close();Check(bool(output),"write isolated standard caption-skip fixture");
-#if MMD_ORIGINAL_PROFILE
-        WithOriginalNameWarning(app,false,[&]{Load(app,skip);});
-#else
         Load(app,skip);
-#endif
         for(int slot=0;slot<kModelSlotCount;++slot)Check(app.ModelSlot(slot)==nullptr,
             "invalid-slot caption path leaves no partially loaded model");
         Check(app.CameraKeys()[0].distance==-81.f,"caption skip consumes all model bytes and preserves following camera data");
@@ -962,7 +821,6 @@ void PmmCaptionReadBoundaries(MMDApp& app,const std::filesystem::path& directory
     ResetAppState(&app);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void RealUnicodeBindingRoundtrip(MMDApp& app,const std::filesystem::path& directory) {
     const std::array<std::wstring,2> originals{L"source\U0001f31f",L"\u6c49"};
     const std::array<std::wstring,2> edited{L"persisted\U0001f680",L"\u6c49-edited"};
@@ -1424,7 +1282,6 @@ void RealResourcePathCollisionRoundtrip(MMDApp& app, const std::filesystem::path
     }
 }
 
-#endif
 
 template<class K> void TrackFormatBoundaries(MMDApp& app,K*& track,std::size_t original) {
     K* saved=track;
@@ -1596,7 +1453,6 @@ void InvalidFormatEscalation(MMDApp& app, const std::filesystem::path& directory
     const auto dirty = app.SceneModified();
     const auto language = app.EnglishUI();
     const std::wstring savedName = app.EnvFileName();
-#if !MMD_ORIGINAL_PROFILE
     InvalidSaveCaptureProbe captureProbe;
     const auto valid = directory / L"invalid-save-serializer-positive-control.pmm";
     Check(SaveSceneCopy(&app, valid.c_str()) && captureProbe.Calls() == 1,
@@ -1604,27 +1460,22 @@ void InvalidFormatEscalation(MMDApp& app, const std::filesystem::path& directory
     Check(std::filesystem::is_regular_file(plugins::PluginSidecar(valid)),
         "valid serializer control publishes the actual plugin sidecar");
     captureProbe.Reset();
-#endif
     keys[0].next = static_cast<std::uint32_t>(mdl::KeyPoolCapacity(keys));
     const auto path = directory / L"invalid-links-must-not-become-v3.pmm";
     Check(!SaveSceneCopy(&app, path.c_str()), "corrupt links are refused rather than saved as PMM v3");
     Check(!std::filesystem::exists(path), "invalid data creates no PMM file");
-#if !MMD_ORIGINAL_PROFILE
     Check(!std::filesystem::exists(plugins::PluginSidecar(path)), "invalid backup creates no plugin sidecar");
-#endif
     const auto existing = directory / L"invalid-links-preserve-existing.pmm";
     const char marker[] = "existing PMM must remain untouched";
     int fd = Open(existing, _O_CREAT | _O_EXCL | _O_WRONLY);
     Check(_write(fd, marker, sizeof marker) == sizeof marker, "create existing-file preservation fixture");
     _close(fd);
-#if !MMD_ORIGINAL_PROFILE
     const auto sidecar = plugins::PluginSidecar(existing);
     const char pluginMarker[] = "existing plugin data must remain untouched";
     fd = Open(sidecar, _O_CREAT | _O_EXCL | _O_WRONLY);
     Check(_write(fd, pluginMarker, sizeof pluginMarker) == sizeof pluginMarker,
         "create existing plugin sidecar preservation fixture");
     _close(fd);
-#endif
     const auto preservedFiles = [&] {
         fd = Open(existing, _O_RDONLY);
         char actual[sizeof marker]{};
@@ -1632,7 +1483,6 @@ void InvalidFormatEscalation(MMDApp& app, const std::filesystem::path& directory
             std::memcmp(actual, marker, sizeof marker) == 0 && _filelengthi64(fd) == sizeof marker,
             "invalid save never replaces an existing project");
         _close(fd);
-#if !MMD_ORIGINAL_PROFILE
         fd = Open(sidecar, _O_RDONLY);
         char pluginActual[sizeof pluginMarker]{};
         Check(_read(fd, pluginActual, sizeof pluginActual) == sizeof pluginMarker &&
@@ -1640,7 +1490,6 @@ void InvalidFormatEscalation(MMDApp& app, const std::filesystem::path& directory
             _filelengthi64(fd) == sizeof pluginMarker,
             "invalid save preserves the existing plugin sidecar byte for byte");
         _close(fd);
-#endif
     };
     // Backup saves remain silent; normal saves exercise the actual localized
     // MessageBox. Both routes must refuse before any serializer is captured.
@@ -1649,9 +1498,7 @@ void InvalidFormatEscalation(MMDApp& app, const std::filesystem::path& directory
         Check(!SaveSceneCopy(&app, existing.c_str()), "invalid backup refuses existing PMM and sidecar publication");
         Check(app.SceneModified() == dirty, "invalid backup preserves the original dirty state");
         preservedFiles();
-#if !MMD_ORIGINAL_PROFILE
         Check(captureProbe.Calls() == 0, "invalid backup is rejected before plugin serializers are captured");
-#endif
     }
     wcscpy_s(app.EnvFileName(), 256, existing.c_str());
     for (unsigned lang = 0; lang < 3; ++lang) {
@@ -1666,9 +1513,7 @@ void InvalidFormatEscalation(MMDApp& app, const std::filesystem::path& directory
             keys[0].next == static_cast<std::uint32_t>(mdl::KeyPoolCapacity(keys)),
             "invalid normal save preserves its filename, modified state and original invalid data");
         preservedFiles();
-#if !MMD_ORIGINAL_PROFILE
         Check(captureProbe.Calls() == 0, "invalid normal save is rejected before plugin serializers are captured");
-#endif
         std::printf("PASS normal invalid-save language=%u localized dialog and unchanged project pair\n", lang);
     }
     wcscpy_s(app.EnvFileName(), 256, savedName.c_str());
@@ -1693,13 +1538,9 @@ void SignedCursorRoundtrip(MMDApp& app, const std::filesystem::path& directory) 
         Check(app.CurrentFrame()==frame&&app.TimelineStartFrame()==scroll,"saving the clamped PMM body never moves the live signed cursor or timeline");
         std::uint64_t boundary=0;const auto document=Read(project,&boundary);
         const auto* cursor=ext::Find(document,"org.mikudancestudio.timeline.signed_cursor.v1");
-#if MMD_ORIGINAL_PROFILE
-        Check(cursor==nullptr,"original profile does not promise the full-profile signed cursor extension");
-#else
         Check(cursor&&cursor->value.size()==8,"full PMM contains an independent signed current-frame and timeline-left extension");
         std::array<std::int32_t,2> saved{};std::memcpy(saved.data(),cursor->value.data(),sizeof(saved));
         Check(saved[0]==frame&&saved[1]==scroll,"signed cursor extension retains exact negative values, including the minimum frame");
-#endif
         // Strip only the extension from an actual saved project. The real PMM
         // loader then reads the two body fields without a signed-cursor override.
         std::filesystem::copy_file(project,prefix,std::filesystem::copy_options::overwrite_existing);
@@ -1712,13 +1553,8 @@ void SignedCursorRoundtrip(MMDApp& app, const std::filesystem::path& directory) 
               "actual PMM standard body reloads nonnegative current-frame and timeline-left fields independently");
         app.CurrentFrame()=91;app.TimelineStartFrame()=27;
         Load(app,project);
-#if MMD_ORIGINAL_PROFILE
-        Check(app.CurrentFrame()==(std::max)(0,frame)&&app.TimelineStartFrame()==(std::max)(0,scroll),
-              "original-profile reload follows only the nonnegative standard PMM fields");
-#else
         Check(app.CurrentFrame()==frame&&app.TimelineStartFrame()==scroll,
               "full production PMM reload restores the exact signed editing cursor over its safe standard body");
-#endif
     }
     ResetAppState(&app);
     SetDlgItemTextA(app.MainWindow(),panel::kPlayStartFrameEdit,"0");
@@ -1754,10 +1590,6 @@ void AutomaticCameraRoundtrip(MMDApp& app, const std::filesystem::path& director
     std::puts("PASS real PMM stale initial sentinels through compact and ordinary save/load");
     Check(mdl::KeyPoolEnsure(app.CameraKeys(),10001),"reserve fully occupied camera track");
     for(unsigned i=0;i<10001;++i){auto& k=app.CameraKeys()[i];k.frame=i;k.previous=i?i-1:0;k.next=i<10000?i+1:0;k.distance=-float(i);}
-#if MMD_ORIGINAL_PROFILE
-    Check(!SaveSceneCopy(&app,expanded.c_str()) && !std::filesystem::exists(expanded),
-        "original profile refuses camera content requiring PMM v3 without publishing");
-#else
     Check(SaveSceneCopy(&app,expanded.c_str()),"save actual expanded camera content");
     fd=Open(expanded,_O_RDONLY);Check(_read(fd,header,30)==30,"read expanded header");_close(fd);
     Check(std::memcmp(header,"Polygon Movie maker 0003",24)==0,"actual key overflow selects new PMM");
@@ -1765,7 +1597,6 @@ void AutomaticCameraRoundtrip(MMDApp& app, const std::filesystem::path& director
     Check(mdl::KeyPoolCapacity(app.CameraKeys())>10000&&app.CameraKeys()[9999].next==10000&&
           app.CameraKeys()[10000].previous==9999&&app.CameraKeys()[10000].frame==10000&&app.CameraKeys()[10000].distance==-10000,
           "new PMM roundtrip preserves the key beyond the original camera limit");
-#endif
     app.CameraKeys()[9999].next=0;app.CameraKeys()[10000]={};
     const auto reduced=directory/L"automatic-reduced.pmm";
     Check(SaveSceneCopy(&app,reduced.c_str()),"save formerly expanded track after deleting excess keys");
@@ -1779,10 +1610,6 @@ void AutomaticCameraRoundtrip(MMDApp& app, const std::filesystem::path& director
     app.CurrentFrame()=frame_limits::maximum-20;
     SetDlgItemTextA(app.MainWindow(),panel::kPlayStartFrameEdit,"10000001");
     SetDlgItemTextA(app.MainWindow(),panel::kPlayStopFrameEdit,"2147483646");
-#if MMD_ORIGINAL_PROFILE
-    Check(!SaveSceneCopy(&app,longFrame.c_str()) && !std::filesystem::exists(longFrame),
-        "original profile refuses a UI frame range requiring PMM v3 without publishing");
-#else
     Check(SaveSceneCopy(&app,longFrame.c_str()),"save extended UI frame range");
     fd=Open(longFrame,_O_RDONLY);Check(_read(fd,header,30)==30,"read large-frame header");_close(fd);
     Check(std::memcmp(header,"Polygon Movie maker 0003",24)==0,"large UI frame range selects extended PMM");
@@ -1790,7 +1617,6 @@ void AutomaticCameraRoundtrip(MMDApp& app, const std::filesystem::path& director
     char range[32]{};GetDlgItemTextA(app.MainWindow(),panel::kPlayStopFrameEdit,range,sizeof range);
     Check(app.CurrentFrame()==frame_limits::maximum-20 && std::string(range)=="2147483646",
           "extended frame range roundtrips without digit truncation");
-#endif
     std::wstring copy1,copy2;
     Check(save_compatibility::CopyPrefix(compact.c_str(),30,copy1) && save_compatibility::CopyPrefix(compact.c_str(),30,copy2) && copy1!=copy2,
           "compatible copies use distinct names without overwriting");
@@ -1798,11 +1624,7 @@ void AutomaticCameraRoundtrip(MMDApp& app, const std::filesystem::path& director
     ResetAppState(&app);
     SetDlgItemTextA(app.MainWindow(),panel::kPlayStartFrameEdit,"0");
     SetDlgItemTextA(app.MainWindow(),panel::kPlayStopFrameEdit,"0");
-#if MMD_ORIGINAL_PROFILE
-    std::puts("PASS original PMM camera roundtrip and refusal of expanded content/frame ranges");
-#else
     std::puts("PASS real legacy-first and expanded PMM camera roundtrip");
-#endif
 }
 
 void ModelCommentRoundtrip(MMDApp& app, const std::filesystem::path& directory) {
@@ -2413,7 +2235,6 @@ void MirrorPasteRoundtrip(MMDApp& app, const std::filesystem::path& directory) {
     std::puts("PASS timeline mirror paste overwrites, inserts, undoes, redoes and reopens");
 }
 
-#if !MMD_ORIGINAL_PROFILE
 bool batchNumericDialog = false;
 bool HandleBatchNumericDialog(HWND dialog) {
     if (!batchNumericDialog || !GetDlgItem(dialog, panel::kNumInputPosXEdit)) return false;
@@ -2772,11 +2593,10 @@ void BatchBoneNumericRoundtrip(MMDApp& app, const std::filesystem::path& directo
     checkResetKeys(app.ModelSlot(0));
     std::puts("PASS ordinary batch bone position, rotation, scale, modal input, guarded Enter, history and PMM reopen");
 }
-#endif
 
 void DuplicatePasteRoundtrip(MMDApp& app, const std::filesystem::path& directory) {
     std::printf("PROFILE original=%d DUPLICATE_PASTE directory=%ls\n",
-                build_profile::original ? 1 : 0, directory.c_str());
+                0, directory.c_str());
     Check(app.ModelSlot(0) == nullptr && app.ModelSlot(1) == nullptr,
           "the duplicate-paste fixture starts on an empty scene");
 
@@ -3400,7 +3220,7 @@ void CameraTargetVerifyFallback(MMDApp& app, int alphaSlot, int bravoSlot, int c
 
 void CameraModelTargetRoundtrip(MMDApp& app, const std::filesystem::path& directory) {
     std::printf("PROFILE original=%d CAMERA_MODEL_TARGET directory=%ls\n",
-                build_profile::original ? 1 : 0, directory.c_str());
+                0, directory.c_str());
     Check(app.ModelSlot(0) == nullptr && app.ModelSlot(1) == nullptr,
           "the camera-model target fixture starts on an empty scene");
 
@@ -3720,11 +3540,7 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("PMM_SETTINGS verified private-desktop=%ls isolated-device-backend=1\n",desktop);
     }
     if(argc==2&&!std::wcscmp(argv[1],L"--relative-path-encoding-only")){
-#if MMD_ORIGINAL_PROFILE
-        std::puts("SKIP relative resource encoding: original profile retains strict CP932 resource fields");
-#else
         RelativeResourcePathEncodingCases();
-#endif
         return 0;
     }
     if(argc>=2 && wcscmp(argv[1],L"--metadata-only")==0) {
@@ -3754,10 +3570,6 @@ int wmain(int argc, wchar_t** argv) {
     const bool sourceExplicit = argc == 4 && wcscmp(argv[3], L"--model-source-explicit") == 0;
     const bool sourceOrdinary = argc == 4 && wcscmp(argv[3], L"--model-source-ordinary") == 0;
     if (argc == 4 && !capacityOnly && !commentsOnly && !sourceAll && !sourceExplicit && !sourceOrdinary) return 2;
-#if MMD_ORIGINAL_PROFILE
-    if(reversibleEncoding){std::puts("SKIP reversible-encoding host: original profile retains strict CP932 resource fields");return 0;}
-    if(pmdIdentity){std::puts("SKIP pmd-identity host: full-profile PMD identity regression only");return 0;}
-#endif
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     SetWindowsHookExW(WH_CBT,[](int code,WPARAM wp,LPARAM lp)->LRESULT {
         if(code==HCBT_CREATEWND && ((cameraModelTargetDialog && cameraModelTargetDialog->active) ||
@@ -3770,18 +3582,13 @@ int wmain(int argc, wchar_t** argv) {
         if(code==HCBT_ACTIVATE){
             auto window=reinterpret_cast<HWND>(wp);wchar_t cls[32]{};GetClassNameW(window,cls,32);
             if(!wcscmp(cls,L"#32770")){
-#if !MMD_ORIGINAL_PROFILE
                 if (HandleBatchNumericDialog(window)) return CallNextHookEx(nullptr,code,wp,lp);
-#endif
                 if(missingPasteWarning && missingPasteWarning->Handle(window))
                     return CallNextHookEx(nullptr,code,wp,lp);
                 if(cameraModelTargetDialog && cameraModelTargetDialog->active &&
                    cameraModelTargetDialog->Handle(window)) return 1;
                 if(cameraTargetDeleteConfirmation && cameraTargetDeleteConfirmation->Handle(window)) return 1;
                 if (InvalidSaveDialogActivation(window)) return 1;
-#if MMD_ORIGINAL_PROFILE
-                if (OriginalNameWarningActivation(window)) return 1;
-#endif
                 EnumChildWindows(window,[](HWND child,LPARAM)->BOOL {
                     wchar_t text[1024]{};GetWindowTextW(child,text,1024);
                     if(*text)std::fwprintf(stderr,L"PMM unexpected dialog: %ls\n",text);
@@ -3811,26 +3618,16 @@ int wmain(int argc, wchar_t** argv) {
     Check(InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE), "initialize hidden production app");
     ShowWindow(app->MainWindow(), SW_HIDE);
     if (singleBoneHistory) {
-#if !MMD_ORIGINAL_PROFILE
         SingleBoneHistoryChecks(*app, directory, exitWithLiveHistory);
-#endif
         ShutdownCleanup(app); delete app; g_Block = nullptr; return 0;
     }
     if (batchBoneNumeric) {
-#if !MMD_ORIGINAL_PROFILE
         BatchBoneNumericRoundtrip(*app, directory);
-#else
-        std::puts("SKIP batch bone numeric input: full profile only");
-#endif
         ShutdownCleanup(app); delete app; g_Block = nullptr; return 0;
     }
     if (signedGesture || globalDeleteFixture) {
-#if !MMD_ORIGINAL_PROFILE
         if (globalDeleteFixture) pmm_signed_gesture_host::MakeOrdinaryGlobalDeleteFixture(*app,directory);
         else pmm_signed_gesture_host::Run(*app,directory);
-#else
-        std::puts("SKIP common history gesture: full profile only");
-#endif
         ShutdownCleanup(app); delete app; g_Block = nullptr; return 0;
     }
     if (transparentSortMenu) {
@@ -3851,7 +3648,6 @@ int wmain(int argc, wchar_t** argv) {
         SignedCursorRoundtrip(*app,directory);
         ShutdownCleanup(app);delete app;g_Block=nullptr;return 0;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (pmdIdentity) {
         pmm_identity_host::Run(*app,directory);
         ShutdownCleanup(app); delete app; g_Block = nullptr;
@@ -3864,10 +3660,8 @@ int wmain(int argc, wchar_t** argv) {
         ShutdownCleanup(app); delete app; g_Block = nullptr;
         return 0;
     }
-#endif
     if(pmxBoundary || measuredNames || reversibleEncoding) {
         MeasuredNameBoundariesRoundtrip(*app,directory);
-#if !MMD_ORIGINAL_PROFILE
         if(reversibleEncoding){
             RelativeResourcePathEncodingCases();
             RealUnicodeBindingRoundtrip(*app,directory);
@@ -3875,7 +3669,6 @@ int wmain(int argc, wchar_t** argv) {
             RealResourcePathEncodingRoundtrip(*app,directory);
             RealResourcePathCollisionRoundtrip(*app,directory);
         }
-#endif
         if(pmxBoundary) {
             PmmCaptionReadBoundaries(*app,directory);
             FormatTriggerBoundaries(*app);

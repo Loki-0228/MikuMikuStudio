@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <array>
 #include <memory>
 #include <mms/plugin.h>
@@ -28,4 +26,3 @@ public:
 // fallback. The unbound and original-profile command retains its old owner.
 bool TryEditBoundCenterOffset(MMDApp*) noexcept;
 }
-#endif

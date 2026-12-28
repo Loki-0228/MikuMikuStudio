@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -54,4 +52,3 @@ public:
     bool VertexAt(std::uint32_t index, MeshEvaluationVertex& out) const noexcept;
 };
 }
-#endif

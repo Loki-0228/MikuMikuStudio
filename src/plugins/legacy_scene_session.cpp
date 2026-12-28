@@ -632,7 +632,6 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
                 return s.Refresh();
             }
         }
-#if !MMD_ORIGINAL_PROFILE
         {
             std::int32_t physicsMode = 0;
             const MmsResult pmDecode = DecodeLegacyPhysicsModeWriteback(*edits, physicsMode);
@@ -893,7 +892,6 @@ LegacySceneSession::Result LegacySceneSession::End(bool accept, bool handled) no
                 return s.Refresh();
             }
         }
-#endif
         const bool accessoryBlock = std::any_of(edits->Blocks().begin(), edits->Blocks().end(), [](const auto& block) {
             return block.storageType && *block.storageType == typeid(mdl::AccessoryRecord);
         });

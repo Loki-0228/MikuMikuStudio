@@ -21,7 +21,6 @@
 #include "mikumikustudio/gpu_model.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
@@ -1604,7 +1603,7 @@ int wmain(int argc, wchar_t** argv) {
     // Reinstalled before every render: a device reset inside the frame would
     // otherwise put the window-derived viewport and aspect back.
     LONG viewportX = 0, viewportY = 0;
-    if (options.playbackSeconds && requestedWidth && !build_profile::original) {
+    if (options.playbackSeconds && requestedWidth) {
         // Editor playback presents into the panel's client rectangle. A
         // capture viewport at (0, 0) overlaps the sidebar and is rejected.
         const auto window = app->MainWindow();
@@ -1642,7 +1641,7 @@ int wmain(int argc, wchar_t** argv) {
     bool reportedShadowViewport = false;
     const auto renderBenchmarkFrame = [&](void (*render)(MMDApp*)) {
         if (!options.verifyShadowCycle) {
-            if (native || build_profile::original) { render(app); return true; }
+            if (native) { render(app); return true; }
             FrameSceneOutputScope output(app);
             if (!output.Ready()) return false;
             app->frameRate.ready = false;
@@ -1672,7 +1671,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!admitted) return false;
         render(app);
         if (render == RenderFrameScene &&
-            ((!build_profile::original && !app->frameRate.ready) || !app->Renderer()->shadowSurface)) {
+            ((!app->frameRate.ready) || !app->Renderer()->shadowSurface)) {
             std::printf("shadow_output capture failed: scene_ready=%d effect=%d shadow_surface=%d mode=%d\n",
                 int(app->frameRate.ready), int(app->Renderer()->effect != nullptr),
                 int(app->Renderer()->shadowSurface != nullptr), int(app->SelfShadowMode()));

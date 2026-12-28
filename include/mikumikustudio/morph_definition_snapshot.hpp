@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/subrecord_layout.hpp"
 #include <array>
 #include <cstdint>
@@ -59,4 +57,3 @@ public:
     bool BaseMaterialAt(std::uint32_t entry, mdl::MaterialMorphChannels& out) const noexcept;
 };
 }
-#endif

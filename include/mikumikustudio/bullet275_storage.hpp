@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "BulletDynamics/Dynamics/btRigidBody.h"
 #include <cstddef>
 
@@ -52,4 +50,3 @@ template struct ReadOnlyMember<ReferenceData, &References::m_data>;
     return true;
 }
 }
-#endif

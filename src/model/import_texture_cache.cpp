@@ -1,5 +1,4 @@
 #include "mikumikustudio/import_texture_cache.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "texture_reload_preparation.hpp"
 #include "mikumikustudio/d3d_wrapper.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
@@ -407,4 +406,3 @@ MmsResult PrepareCacheTexture(IDirect3DDevice9* device, const wchar_t* path,
     catch (...) { return MMS_E_FAILED; }
 }
 }
-#endif

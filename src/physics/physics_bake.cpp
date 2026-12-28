@@ -27,13 +27,11 @@
 #include "tuned_constraint_solver.hpp"
 #include <btBulletDynamicsCommon.h>
 #include <BulletDynamics/ConstraintSolver/btGeneric6DofSpringConstraint.h>
-#if !MMD_ORIGINAL_PROFILE
 #include "mesh_hull_source.hpp"
 #include "physics_engine_settings.hpp"
 #include "../plugins/model_playback_links.hpp"
 #include "../plugins/physics_solver_registry.hpp"
 #include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -121,9 +119,7 @@ struct ModelCopy {
         }
     }
     void ForgetSideTables() {
-#if !MMD_ORIGINAL_PROFILE
         mesh_hull_source::InvalidateModel(model.get());
-#endif
         pmx21::Forget(raw());
         physics_scale::Forget(raw());
         bone_scale::Forget(raw());
@@ -132,15 +128,9 @@ struct ModelCopy {
     ~ModelCopy() { ForgetSideTables(); }
 };
 struct WorldCopy {
-#if MMD_ORIGINAL_PROFILE
-    btDefaultCollisionConfiguration config;
-    btCollisionDispatcher dispatcher{&config};
-#else
     btSoftBodyRigidBodyCollisionConfiguration config;
     SoftGroundDispatcher dispatcher{&config};
-#endif
     static std::unique_ptr<btBroadphaseInterface> MakeBroadphase(const PhysicsScene& original, const MMDApp& app) {
-#if !MMD_ORIGINAL_PROFILE
         if(dynamic_cast<const history_physics::Broadphase*>(original.world->getBroadphase())) {
             std::size_t handles=original.world->getNumCollisionObjects()+32;
             for(int i=0;i<kModelSlotCount;++i)if(const auto* model=app.ModelSlot(i))
@@ -149,7 +139,6 @@ struct WorldCopy {
                 btVector3(-10000,-10000,-10000),btVector3(10000,10000,10000),
                 static_cast<unsigned>(handles));
         }
-#endif
         return std::make_unique<btDbvtBroadphase>();
     }
     std::unique_ptr<btBroadphaseInterface> broadphase;
@@ -172,7 +161,6 @@ struct WorldCopy {
         world.getSolverInfo().m_erp = tuned.erp;
         world.getSolverInfo().m_globalCfm = tuned.cfm;
         world.getSolverInfo().m_numIterations = tuned.solverIterations;
-#if !MMD_ORIGINAL_PROFILE
         world.SetOffline();
         world.SetRateCompensation(rate);
         {
@@ -191,14 +179,11 @@ struct WorldCopy {
                 : static_cast<std::uint32_t>(rate);
             world.SetStepTiming(stepTiming);
         }
-#endif
         world.setGravity(original.getGravity()); world.ResetLocalTime();
         for (int i=0;i<original.getNumCollisionObjects();++i) {
-#if !MMD_ORIGINAL_PROFILE
             // Soft meshes are reconstructed per ModelCopy, after their rigid
             // anchor references have been rebound to this isolated world.
             if (original.getCollisionObjectArray()[i]->getInternalType() == btCollisionObject::CO_SOFT_BODY) continue;
-#endif
             auto* src = btRigidBody::upcast(original.getCollisionObjectArray()[i]);
             if (!src) throw SceneError{};
             const btScalar mass = src->getInvMass() > 0 ? 1/src->getInvMass() : 0;
@@ -218,9 +203,7 @@ struct WorldCopy {
             bodyMap[src]=dst;
             if (src == originalScene.groundBody) {
                 scene.groundBody = dst;
-#if !MMD_ORIGINAL_PROFILE
                 world.SetGround(dst, dispatcher);
-#endif
             }
         }
     }
@@ -250,7 +233,6 @@ struct WorldCopy {
             auto* b=static_cast<btRigidBody*>(copy.rigids[j.rigidB].body);
             if(!a||!b) { j.constraint=-1; continue; }
             auto* source=dynamic_cast<btGeneric6DofSpringConstraint*>(constraint);
-#if !MMD_ORIGINAL_PROFILE
             if (!source) {
                 // The live bodies may already be far from their bind pose.
                 // Reuse the original local frames, including unscaled 6DOF anchors.
@@ -288,7 +270,6 @@ struct WorldCopy {
                 joints.emplace_back(world.getConstraint(world.getNumConstraints()-1));
                 continue;
             }
-#endif
             if (!source) { j.constraint=-1; continue; }
             btTransform fa,fb; physics_scale::JointBaseline(*source,fa,fb);
             auto joint = std::make_unique<PlaybackSpringConstraint>(*a, *b, fa, fb, true);
@@ -564,7 +545,6 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
     try {
         const std::uint64_t frames=1u+unsigned(request.lastFrame-request.firstFrame)/unsigned(request.step)+((request.lastFrame-request.firstFrame)%request.step?1u:0u);
         if(progress&&!progress(0,request.lastFrame)){result.error=Error::Cancelled;return result;}
-#if !MMD_ORIGINAL_PROFILE
         const MmsHandle bakeSolver = request.useEngineOverride
             ? static_cast<MmsHandle>(request.externalSolver)
             : physics_solver::Active();
@@ -604,11 +584,7 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
                 }
             }
         }
-#else
-        constexpr bool wantsHulls = false;
-#endif
         WorldCopy world(*app.Physics(),request.settings,app,false);
-#if !MMD_ORIGINAL_PROFILE
         if (overrideEngine) {
             physics_backend::EngineOverride engineOverride;
             engineOverride.active = true;
@@ -617,7 +593,6 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
             engineOverride.skipPersistedSettings = scopedSettings.applied;
             world.world.SetEngineOverride(engineOverride);
         }
-#endif
         std::array<unsigned char*,kModelSlotCount> slots{};
         std::vector<std::unique_ptr<ModelCopy>> models;
         std::vector<BakeTarget> targets;
@@ -635,7 +610,6 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
             }
         }
         if(targets.empty()){result.error=Error::NoBones;return result;}
-#if !MMD_ORIGINAL_PROFILE
         const mdl::ModelRecord* records[kModelSlotCount]{};
         std::optional<physics_backend::LiveModelScope> bakeModels;
         std::optional<mesh_hull_source::Scope> bakeHullScope;
@@ -645,7 +619,6 @@ static SceneResult ComputeBatch(MMDApp& app,const Request& request,bool wholeSce
             if (hybrid) bakeModels.emplace(records, models.size());
             if (wantsHulls) bakeHullScope.emplace(records, models.size());
         }
-#endif
         const auto order=BuildPoseOrder(models);
         BakeGravity gravity(app);
         Evaluate(models,order,slots,0,true);
@@ -1346,9 +1319,7 @@ bool VisitImpl(MMDApp& app, int firstFrame, int lastFrame, int fps,
         const int physicsHz=playback_timing::PhysicsRate(timing);
         const double rate=playback_timing::SimulationRate(timing);
         WorldCopy world(*app.Physics(),timing.physics,app,true);
-#if !MMD_ORIGINAL_PROFILE
         if (modelVisitor) world.world.UseEmbeddedSolver();
-#endif
         std::array<unsigned char*,kModelSlotCount> slots{};
         std::array<unsigned char*,kModelSlotCount> liveSlots{};
         std::vector<std::unique_ptr<ModelCopy>> models;
@@ -1373,9 +1344,7 @@ bool VisitImpl(MMDApp& app, int firstFrame, int lastFrame, int fps,
             }
             ~AppRestore(){for(auto& a:accessories)*a.first=a.second;viewport.PreserveGeometryInto(*saved);app.state=*saved;app.PlaybackPhysicsClock()=std::move(clock);app.PlaybackCursorSeconds()=cursor;app.PlaybackStartSeconds()=start;app.PlaybackEndSeconds()=end;viewport.RestoreEditorUi();}
         } restore(app);
-#if !MMD_ORIGINAL_PROFILE
         const model_duplicate::PlaybackLinks sampledLinks(app,slots.data());
-#endif
         // Playback mutates private records only. The renderer still sees live
         // object addresses, so installed caches and effect bindings keep working.
         struct PlaybackWorld {
@@ -1429,9 +1398,7 @@ bool VisitImpl(MMDApp& app, int firstFrame, int lastFrame, int fps,
                     app.PlaybackCursorSeconds()=target;
                     app.state.messageSeen=1;
                     playback_timing::VisualBridgeWindow bridge{};
-#if !MMD_ORIGINAL_PROFILE
                     bridge=clock.VisualBridgeSamples(rate,app.PhysicsResetPending()!=0);
-#endif
                     for (auto& model:models) SampleModelPlaybackVisual(model->raw(),target,bridge);
                     model_duplicate::SyncLinkedModels(&app,playback_timing::TimelineFrame(target));
                     PhysicsFrame(&app,0);

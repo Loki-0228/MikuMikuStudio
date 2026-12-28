@@ -1,7 +1,5 @@
 #pragma once
 
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_global_paste.hpp"
 #include "mikumikustudio/frame_clipboard.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
@@ -77,4 +75,3 @@ frame_clipboard::GlobalCopyStatus ReadGlobalCopySnapshot(
 bool GlobalCopySnapshotCurrent(const MMDApp&, const GlobalCopySnapshot&) noexcept;
 
 }
-#endif

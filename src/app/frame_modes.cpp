@@ -56,10 +56,8 @@
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/modern_edit_tools.hpp"
 #include "../plugins/history_runtime.hpp"
-#endif
 #include "mikumikustudio/runtime_log.hpp"
 #include "frame_state_dump.hpp"
 #include "../plugins/native_pose_scope.hpp"
@@ -67,26 +65,20 @@
 #include "../plugins/native_accessory_hud_history.hpp"
 #include "../plugins/native_model_hud_history.hpp"
 #include "../plugins/native_model_physics.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/background_identity.hpp"
 #include "../plugins/native_picture_gesture.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../window/viewport_pick_input.hpp"
-#endif
 #include "../window/interpolation_curve_handles.hpp"
 #include "mikumikustudio/scene_ownership.hpp"
-#endif
 
 namespace mikumikustudio {
-#if !MMD_ORIGINAL_PROFILE
 void FinishPhysicsDraftInteraction(MMDApp*) noexcept;
 bool HandlePictureGestureInput(MMDApp*,HWND,UINT,WPARAM,LPARAM) noexcept;
 void FinalizePictureGestureInput(MMDApp*,HWND,WPARAM) noexcept;
 namespace plugins { bool StepPhysicsModelDraft(MMDApp*) noexcept; }
-#endif
 
 // Exact doubles from the original image.  These stay double until the final
 // store, matching the x87 instruction stream at 0x470E4B..0x470EDF.
@@ -98,9 +90,7 @@ float g_MouseScaleD = 0.0020000000949949f;        // VA 0x0052E8C0 (true
                                                   // PI/360 guess was wrong)
 
 static void ViewRefreshGate(MMDApp* s) {
-#if !MMD_ORIGINAL_PROFILE
     const auto modelSource=plugins::ModelHudPreviewSource(*s);
-#endif
     // Original dword gates (Ghidra: this+0x9ED98 select-state gate,
     // this+0xA0430 frame cursor).  The old literals 650136/657456 were
     // decimal slips - 650136 landed inside aviOutputPath and 657456 inside
@@ -119,18 +109,12 @@ static void ViewRefreshGate(MMDApp* s) {
         // decimal slip that landed on the frame-range dialog HWND's byte 1)
         s->state.viewDirty = 1;                                   // 0xA05D1
         s->state.windowLayoutReady = 0;
-#if !MMD_ORIGINAL_PROFILE
         if(modelSource)plugins::RecordModelHudRefreshHint(*s);
-#endif
         PostLanguageSweep2(s);                                    // 0x40D070
-#if !MMD_ORIGINAL_PROFILE
         if(modelSource&&(plugins::ModelHudPreviewSource(*s)!=modelSource||
             !plugins::AllowModelHudPreview(*s,plugins::ModelHudOperationForMode(int(s->InteractionDragMode())))))return;
-#endif
         s->state.windowLayoutReady = 1;
-#if !MMD_ORIGINAL_PROFILE
         if(modelSource)plugins::RecordModelHudRefreshHint(*s);
-#endif
     }
     PostViewRefresh(s);                                           // 0x40D130
 }
@@ -265,7 +249,6 @@ int ViewportToolAtPoint(MMDApp* app) {
     int operation = 0;
     const RECT frame = FrameOverlayRect(app);
     auto panels = FramePanelLayout(app);
-    if (MMD_ORIGINAL_PROFILE) panels.overlay.right = client.right;
     if (y > panels.TopY(-25) && y < frame.top) {
         if (x > panels.TopX(60) && x < panels.TopX(36))
             operation = 1;
@@ -363,10 +346,8 @@ int ViewportToolAtPoint(MMDApp* app) {
                 const int radius2 = px * px + py * py;
                 if (radius2 > 1225 && radius2 < 2025)
                     operation = 5;
-#if !MMD_ORIGINAL_PROFILE
                 else if (radius2 < 1225 && std::abs(px) >= 7 && std::abs(py) >= 7)
                     operation = 5;
-#endif
             }
         } else if (operation == 0 &&
                    app->EditMode() == ViewportEditMode::Light && SelectedBoneHudAllows(app, false)) {
@@ -456,9 +437,7 @@ bool WarpCursor(MMDApp* app, POINT point) {
 }
 
 void BeginCenteredDrag(MMDApp* app, int operation) {
-#if !MMD_ORIGINAL_PROFILE
     const auto pictureSerial = plugins::PictureGestureSerial(*app);
-#endif
     const RECT view = app->ViewportRect();
     POINT point{(view.left + view.right) / 2,
                 (view.top + view.bottom) / 2};
@@ -466,9 +445,7 @@ void BeginCenteredDrag(MMDApp* app, int operation) {
     // to the unchanged OS pointer on the next sample.
     app->ViewToolDragOperation() = static_cast<ViewportToolAction>(operation);
     const bool warped = WarpCursorRaw(app, point);
-#if !MMD_ORIGINAL_PROFILE
     if (pictureSerial && plugins::PictureGestureSerial(*app) != pictureSerial) return;
-#endif
     if (warped) {
         app->MouseX() = point.x;
         app->MouseY() = point.y;
@@ -494,7 +471,6 @@ void RestoreViewportToolCursor(MMDApp* app, int operation) {
         RECT client{};
         GetClientRect(window, &client);
         auto panels = FramePanelLayout(app);
-        if (MMD_ORIGINAL_PROFILE) panels.overlay.right = client.right;
         point.x = panels.TopX(operation == 1 ? 48 : 18);
         point.y = panels.TopY(-12);
     } else if (operation >= 22 && operation <= 25) {
@@ -583,13 +559,11 @@ bool PickBoneAtCursor(MMDApp* app, bool additive) {
     const int active = mikumikustudio::mdl::Mdl(model)->selectedBone;
     int firstHit = -1;
     int candidate = -1;
-#if !MMD_ORIGINAL_PROFILE
     int firstIkHit = -1;
     bool activeIkHit = false;
     const auto isIkBone = [](const mdl::BoneRecord& bone) {
         return bone.type == mdl::BoneType::Ik || (bone.flags & mdl::kBoneFlagIk) != 0;
     };
-#endif
     bool changed = false;
     for (int i = 0; i < count; ++i) {
         const mdl::BoneRecord& bone = bones[i];
@@ -605,25 +579,19 @@ bool PickBoneAtCursor(MMDApp* app, bool additive) {
                 mikumikustudio::mdl::Mdl(model)->selectedBone = -1;
             changed = true;
         } else {
-#if !MMD_ORIGINAL_PROFILE
             if (isIkBone(bone)) {
                 if (firstIkHit < 0) firstIkHit = i;
                 if (i == active) activeIkHit = true;
             }
-#endif
             // MMD 9.32 (0x140031C81): advance past the active bone in
             // model order, then wrap to the first hit if none follows it.
             if (firstHit < 0)
                 firstHit = i;
             if (candidate < 0 && i > active) {
                 candidate = i;
-#if MMD_ORIGINAL_PROFILE
-                break;
-#endif
             }
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     if (!additive) {
         if (activeIkHit) {
             candidate = active;
@@ -633,7 +601,6 @@ bool PickBoneAtCursor(MMDApp* app, bool additive) {
             candidate = firstIkHit;
         }
     }
-#endif
     if (!additive && candidate < 0)
         candidate = firstHit;
     if (!additive && candidate >= 0) {
@@ -705,7 +672,6 @@ void BeginBackgroundGesture(MMDApp* app) {
         gesture.target = Target::Picture;
         gesture.x = app->PictureOffsetX(); gesture.y = app->PictureOffsetY();
     }
-#if !MMD_ORIGINAL_PROFILE
     if (gesture.target == Target::Empty) return;
     namespace identity = plugins::background_identity;
     const bool video = gesture.target == Target::Video;
@@ -724,7 +690,6 @@ void BeginBackgroundGesture(MMDApp* app) {
     gesture.x = gesture.appliedX = observed.x;
     gesture.y = gesture.appliedY = observed.y;
     gesture.appliedScale = observed.scale;
-#endif
 }
 
 void DragBackground(MMDApp* app, bool zoom, int dx, int dy) {
@@ -732,7 +697,6 @@ void DragBackground(MMDApp* app, bool zoom, int dx, int dy) {
     auto& gesture = app->backgroundGesture;
     if (gesture.target == Target::Empty || (dx == 0 && dy == 0)) return;
     const bool video = gesture.target == Target::Video;
-#if !MMD_ORIGINAL_PROFILE
     namespace identity = plugins::background_identity;
     if (video ? app->AviBackgroundEnabled() != 1 : !app->PictureBackgroundEnabled()) {
         gesture.target = Target::Empty;
@@ -787,35 +751,6 @@ void DragBackground(MMDApp* app, bool zoom, int dx, int dy) {
     if (journaledPicture) plugins::RefreshPictureGesture(*app);
     else if (video) AviBgPlacementRefresh(app);
     else PicBgOverlayRefresh(app);
-#else
-    if (video ? app->AviBackgroundEnabled() != 1 : !app->PictureBackgroundEnabled()) return;
-    auto& x = video ? app->AviOffsetX() : app->PictureOffsetX();
-    auto& y = video ? app->AviOffsetY() : app->PictureOffsetY();
-    float& scale = video ? app->AviScale() : app->PictureScale();
-    if (zoom) {
-        const double before = std::isfinite(scale) && scale > 0 ? scale : 1.0;
-        scale = static_cast<float>(std::clamp(before * std::exp(std::clamp(-dy * .01, -20.0, 20.0)), .001, 100.0));
-        // Keep the media's centre fixed while scaling.
-        gesture.x += (before - scale) * (video ? app->AviFrameWidth() : app->PictureWidth()) * .5;
-        gesture.y += (before - scale) * (video ? app->AviFrameHeight() : app->PictureHeight()) * .5;
-    } else {
-        // Invert the overlay's screen-space conversion. Accumulate fractions
-        // so slow one-pixel drags work at every viewport scale.
-        const double unitsPerPixel = 1.2000000476837158 / ViewportScale(app);
-        gesture.x += dx * unitsPerPixel;
-        gesture.y += dy * unitsPerPixel;
-    }
-    const auto bounded = [](double value) {
-        return std::clamp(value, double(std::numeric_limits<std::int32_t>::min()),
-                          double(std::numeric_limits<std::int32_t>::max()));
-    };
-    gesture.x = bounded(gesture.x); gesture.y = bounded(gesture.y);
-    x = static_cast<std::int32_t>(std::llround(gesture.x));
-    y = static_cast<std::int32_t>(std::llround(gesture.y));
-    if (video) AviBgPlacementRefresh(app);
-    else PicBgOverlayRefresh(app);
-    app->state.messageSeen = 1;
-#endif
 }
 
 bool EnsureValidSelectedAccessorySlot(MMDApp* app) {
@@ -838,7 +773,6 @@ bool EnsureValidSelectedAccessorySlot(MMDApp* app) {
     return true;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 struct MultiKeyDragSnapshot {
     bool active = false;
@@ -903,10 +837,8 @@ void FinishMultiKeyDragIfEnabled(MMDApp* app) noexcept {
     }
 }
 }  // namespace
-#endif
 
 void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
-#if !MMD_ORIGINAL_PROFILE
     if (app->LeftMouseButtonState() == 1) {
         app->boneTrackballDrag.reset();
     }
@@ -940,7 +872,6 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
         } else if (!plugins::CameraHudOperation(*app, operation) ||
             plugins::BeginCameraHudGesture(*app, *history, ViewportWindow(app), operation) != MMS_OK) return;
     }
-#endif
     const int leftState = app->LeftMouseButtonState();
     if (leftState == 1) {
         // This press is now owned by the tool: whichever detector reports it first
@@ -950,7 +881,6 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
         if (operation == 1 || operation == 2) {
             // Zoom and pan use the same unlimited relative gesture as the HUD.
             BeginBackgroundGesture(app);
-#if !MMD_ORIGINAL_PROFILE
             // Choose the drag target once. Only a picture with a retained
             // asset can participate in ordinary history. Explicit history
             // bindings also reject media without a supported transaction.
@@ -970,7 +900,6 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
                     return;
                 }
             }
-#endif
             BeginCenteredDrag(app, operation);
             return;
         }
@@ -1001,9 +930,7 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
                         bone < count)
                         record->boneSelection[bone] = 1;
                 }
-#if !MMD_ORIGINAL_PROFILE
                 if(!plugins::BoundNativePoseHistory(app))
-#endif
                 PushBoneEditUndo(app);
                 app->state.a06B5 = 1;
             }
@@ -1014,18 +941,13 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
                 BeginCenteredDrag(app, operation);
             }
             app->InteractionDragMode() = static_cast<ViewportDragMode>(mode);
-#if !MMD_ORIGINAL_PROFILE
             BeginMultiKeyDragIfEnabled(app);
-#endif
             if (operation >= 9 && operation <= 11
-#if !MMD_ORIGINAL_PROFILE
                 && !plugins::BoundNativePoseHistory(app)
-#endif
             ) BeginBoneHudPreview(app, operation - 9);
             if (operation == 5) {
                 app->ViewportToolDragOriginX() = app->ViewportToolCenterX();
                 app->ViewportToolDragOriginY() = app->ViewportToolCenterY();
-#if !MMD_ORIGINAL_PROFILE
                 const double x = double(app->MouseX()) - app->ViewportToolCenterX();
                 const double y = double(app->MouseY()) - app->ViewportToolCenterY();
                 if (x*x + y*y < 35*35 && std::abs(x) >= 7 && std::abs(y) >= 7) {
@@ -1033,18 +955,13 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
                     app->PreviousMouseX() = app->MouseX();
                     app->PreviousMouseY() = app->MouseY();
                 }
-#endif
             }
             if (operation <= 8) {
                 app->EditMode() = ViewportEditMode::ToolDrag;
-#if !MMD_ORIGINAL_PROFILE
                 if(!plugins::BoundNativePoseHistory(app))
-#endif
                 PushBoneEditUndo(app);
             } else if (operation <= 14) {
-#if !MMD_ORIGINAL_PROFILE
                 if(!plugins::BoundNativePoseHistory(app))
-#endif
                 PushBoneEditUndo(app);
                 app->state.a06B5 = 1;
             } else if (operation <= 20) {
@@ -1090,7 +1007,6 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
     } else if (leftState == 2) {
         bone_selection_drag::Update(app);
         bone_selection_drag::End(app);
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::PictureGestureActive(*app)) {
             const WPARAM modifiers=(app->ShiftModifierActive()?MK_SHIFT:0)|(app->CtrlModifierActive()?MK_CONTROL:0);
             FinalizePictureGestureInput(app,plugins::PictureGestureOwner(*app),modifiers);
@@ -1108,7 +1024,6 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
         bool hudChanged = false;
         const auto hudResult = modelHud ? plugins::EndModelHudGesture(*app,hudChanged) : accessoryHud ? plugins::EndAccessoryHudGesture(*app, hudChanged) :
             hud ? plugins::EndCameraHudGesture(*app, hudChanged) : MMS_OK;
-#endif
         app->boneTrackballDrag.reset();
         app->PendingTimelineSelectionRow() = TimelineSelectionRow::None;;
         const int viewOperation =
@@ -1138,16 +1053,13 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
             app->state.a06B5 = 0;
         }
         app->BoneBoxSelectionActive() = 0;
-#if !MMD_ORIGINAL_PROFILE
         if (hud) {
             auto* publishHistory = hudHistory ? hudHistory : (accessoryHud ? plugins::NativeHistory(app) : nullptr);
             if (!hudResult && hudChanged && publishHistory) plugins::PublishBoundPoseEdit(*app, *publishHistory, false);
             else plugins::RefreshBoundPoseReadout(*app);
             if (accessoryHud) plugins::RefreshBoundGlobalReadout(*app);
         }
-#endif
     }
-#if !MMD_ORIGINAL_PROFILE
     } catch (...) {
         // A legacy selection-panel refresh can allocate after the gesture's
         // journal reservation. Its failure must retire the hidden cursor and
@@ -1168,12 +1080,10 @@ void BeginOrEndViewportToolDrag(MMDApp* app, int operation) {
         }
         throw;
     }
-#endif
 }
 
 }  // namespace
 
-#if !MMD_ORIGINAL_PROFILE
 void FinishPictureGestureInteraction(MMDApp* app,int operation) noexcept {
     // The backend holds its detached-session barrier across cursor/capture
     // callbacks. Clear the old tool before any synchronous window callback.
@@ -1252,7 +1162,6 @@ void FinishModelHudInteraction(MMDApp* app,int operation,int editMode) noexcept 
     if(plugins::ModelHudOperationForMode(int(app->InteractionDragMode()))==operation)app->InteractionDragMode()=ViewportDragMode::None;
     app->state.a06B5=0;app->LeftMouseButtonState()=LeftButtonPhysicallyDown(app)?3:0;g_viewportPressHandled=false;
 }
-#endif
 
 bool OwnsCenteredViewportDrag(MMDApp* app) {
     const int operation = static_cast<int>(app->ViewToolDragOperation());
@@ -1272,9 +1181,7 @@ void ApplyCenteredDragCursorSample(MMDApp* app, int x, int y) {
 }
 
 void RecentreCenteredDragCursor(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     const auto pictureSerial = plugins::PictureGestureSerial(*app);
-#endif
     const HWND owner = ViewportWindow(app);
     if (owner && (GetCapture() != owner || GetForegroundWindow() != owner)) return;
     // While one of the six operation buttons owns the drag, a pointer that
@@ -1315,9 +1222,7 @@ void RecentreCenteredDragCursor(MMDApp* app) {
     // first pixels of the movement that follows each recentring.  The original
     // marks 0xA16C0/0xA16C2 here, not the 0xA0088 byte its move handler reads.
     if (recentred && WarpCursorRaw(app, point)) {
-#if !MMD_ORIGINAL_PROFILE
         if (pictureSerial && plugins::PictureGestureSerial(*app) != pictureSerial) return;
-#endif
         if (recenterX) app->MouseX() = app->PreviousMouseX() = point.x;
         if (recenterY) app->MouseY() = app->PreviousMouseY() = point.y;
     }
@@ -1330,9 +1235,7 @@ namespace {
 constexpr int kCoordinateStripOperation = 21;
 
 bool PressViewportTool(MMDApp* app, int requiredOperation) {
-#if !MMD_ORIGINAL_PROFILE
     ScopedSceneCloseDeferral close(*app);
-#endif
     const auto active = app->ViewportInputActive();
     app->ViewportInputActive() = 1;
     const int operation = ViewportToolAtPoint(app);
@@ -1353,13 +1256,11 @@ bool PressViewportTool(MMDApp* app, int requiredOperation) {
         return true;
     app->LeftMouseButtonState() = 1;
     BeginOrEndViewportToolDrag(app, operation);
-#if !MMD_ORIGINAL_PROFILE
     if ((operation == 1 || operation == 2) && plugins::BoundNativePoseHistory(app) &&
         !plugins::PictureGestureActive(*app)) {
         app->LeftMouseButtonState() = LeftButtonPhysicallyDown(app) ? 3 : 0;
         return true;
     }
-#endif
     // Consume this edge immediately: the click can complete before the next rendered frame.
     app->LeftMouseButtonState() = 3;
     return true;
@@ -1396,9 +1297,7 @@ int ViewportToolAtPointForTest(MMDApp* app) {
 
 bool HandleViewportToolPress(MMDApp* app) {
     const bool handled = PressViewportTool(app, 0);
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoundPhysicsModelDraft(app)) return true;
-#endif
     return handled;
 }
 
@@ -1414,11 +1313,9 @@ bool HandleCoordinateStripPress(MMDApp* app) {
 
 void ReleaseLeftButtonState(MMDApp* app, bool physicallyHeld) {
     bone_selection_drag::End(app);
-#if !MMD_ORIGINAL_PROFILE
     ScopedSceneCloseDeferral close(*app);
     const auto pictureSerial=plugins::PictureGestureSerial(*app);
     const auto modelSource=plugins::ModelHudPreviewSource(*app);
-#endif
     // The gesture has ended: the next press, regardless of the tracked state, is a
     // new gesture and may run the tools again.
     g_viewportPressHandled = false;
@@ -1426,11 +1323,9 @@ void ReleaseLeftButtonState(MMDApp* app, bool physicallyHeld) {
     // for everything else.
     app->LeftMouseButtonState() = 2;
     BeginOrEndViewportToolDrag(app, 0);
-#if !MMD_ORIGINAL_PROFILE
     if(pictureSerial)return; // The picture session owns all release cleanup.
     if(modelSource&&plugins::ModelHudPreviewSource(*app)!=modelSource&&
         (plugins::ModelHudGestureActive(*app)||plugins::CameraHudGestureActive(*app)||plugins::AccessoryHudGestureActive(*app)))return;
-#endif
     // WM_CAPTURECHANGED and WM_CANCELMODE end a gesture through the same
     // mouse-up path even while the button may still be held. Writing 0 there
     // made the frame driver's PollKey read the same physical press as a *new*
@@ -1444,16 +1339,12 @@ void ReleaseLeftButtonState(MMDApp* app, bool physicallyHeld) {
 }
 
 void HandleViewportToolRelease(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoundPhysicsModelDraft(app)) { ReleaseLeftButtonState(app, LeftButtonPhysicallyDown(app)); return; }
-#endif
     // Include the release position even when the last move was coalesced.
     UpdateBoneBoxSelection(app);
     bone_selection_drag::Update(app);
     ReleaseLeftButtonState(app, LeftButtonPhysicallyDown(app));
-#if !MMD_ORIGINAL_PROFILE
     FinishMultiKeyDragIfEnabled(app);
-#endif
 }
 
 void HandleViewportRightDoubleClick(MMDApp* app) {
@@ -1611,9 +1502,7 @@ void DriveViewportBoxSelect(MMDApp* app, int step, int x, int y) {
 }
 
 void MouseInteractionBegin(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     ScopedSceneCloseDeferral close(*app);
-#endif
     // Latch this poll's keyboard eligibility once, before any key is sampled.
     AdvancePollKeyEligibility(app, PollKeyInputEligible(app));
     // 0x46FF02 -> 0x42D3A0 -> 0x40E3D0.  State values are exactly
@@ -1643,7 +1532,6 @@ void MouseInteractionBegin(MMDApp* app) {
 
     PollKey(app, app->ShiftModifierState(), VK_SHIFT);
     PollKey(app, app->CtrlModifierState(), VK_CONTROL);
-#if !MMD_ORIGINAL_PROFILE
     // The router uses the main HWND for capture too. Polling the same press
     // at the last viewport coordinates could trigger an unrelated HUD tool.
     if (plugins::UiPointerActive(app) || ViewportPickInput::OwnsButton(app) ||
@@ -1654,7 +1542,6 @@ void MouseInteractionBegin(MMDApp* app) {
         g_viewportPressHandled = false;
         return;
     }
-#endif
     PollKey(app, app->LeftMouseButtonState(), VK_LBUTTON);
     PollKey(app, app->RightMouseButtonState(), VK_RBUTTON);
     PollKey(app, app->MiddleMouseButtonState(), VK_MBUTTON);
@@ -1695,9 +1582,7 @@ void MouseInteractionBegin(MMDApp* app) {
 
     if (app->LeftMouseButtonHeld()) {
         const ViewportToolAction viewMode = app->ViewToolDragOperation();
-#if !MMD_ORIGINAL_PROFILE
         const auto pictureSerial=plugins::PictureGestureSerial(*app);
-#endif
         const bool header = viewMode == ViewportToolAction::CameraOrbit || viewMode == ViewportToolAction::CameraPan;
         if (header && app->backgroundGesture.target != MMDApp::BackgroundGesture::Target::Camera) {
             DragBackground(app, viewMode == ViewportToolAction::CameraOrbit, dx, dy);
@@ -1722,9 +1607,7 @@ void MouseInteractionBegin(MMDApp* app) {
         }
         // Geometry refresh may synchronously cancel the old picture session.
         // Its continuation must not warp the cursor or touch a new session.
-#if !MMD_ORIGINAL_PROFILE
         if (pictureSerial && plugins::PictureGestureSerial(*app)!=pictureSerial) return;
-#endif
         if (viewMode == ViewportToolAction::CameraOrbit || viewMode == ViewportToolAction::CameraPan)
             RecentreCenteredDragCursor(app);
     }
@@ -1769,22 +1652,16 @@ mdl::AccessoryRecord* RegSlotOf(MMDApp* s) {
 }
 
 bool EchoEdit(MMDApp* s, int dlgItem, const char* text, int operation) {
-#if !MMD_ORIGINAL_PROFILE
     const auto source=(plugins::BoundNativePoseHistory(s)||plugins::AccessoryHudGestureActive(*s))?plugins::AccessoryHudPreviewSource(*s):nullptr;
     // The accessory axis has really been stored. Own that exact sample before
     // WM_SETTEXT can synchronously cancel it or author another pose field.
     if(source&&!plugins::AcceptAccessoryHudPreview(*s))return false;
-#else
-    (void)operation;
-#endif
     HWND window = static_cast<HWND>(s->Hwnd());
     if (window == nullptr)
         window = static_cast<HWND>(s->Hwnd());
     SetWindowTextA(GetDlgItem(window, dlgItem), text);
-#if !MMD_ORIGINAL_PROFILE
     if(source&&(plugins::AccessoryHudPreviewSource(*s)!=source||
         !plugins::AllowAccessoryHudPreview(*s,operation)))return false;
-#endif
     return true;
 }
 
@@ -1828,13 +1705,11 @@ void NormalizeCoordinateState(MMDApp* app) {
 }
 
 void ModeCameraAdjust(MMDApp* app, int axis) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoundNativePoseHistory(app) || plugins::AccessoryHudGestureActive(*app)) {
         const bool allowed = plugins::AccessoryHudGestureActive(*app) ?
             plugins::AllowAccessoryHudPreview(*app, 15 + axis) : plugins::AllowCameraHudPreview(*app, 15 + axis);
         if (!allowed) return;
     }
-#endif
     // 0x4786FB..0x4790DF, modes 13..15.  The same operation widgets edit
     // either the camera target or the selected accessory position.
     static const int kEdit[3] = {0x1DE, 0x1DF, 0x1E0};
@@ -1885,24 +1760,20 @@ void ModeCameraAdjust(MMDApp* app, int axis) {
                 static_cast<double>(dy) * scale);
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoundNativePoseHistory(app) || plugins::AccessoryHudGestureActive(*app)) {
         const bool accepted = plugins::AccessoryHudGestureActive(*app) ?
             plugins::AcceptAccessoryHudPreview(*app) : plugins::AcceptCameraHudPreview(*app);
         if (!accepted) return;
     }
-#endif
     ViewRefreshGate(app);
 }
 
 void ModeAngleAdjust(MMDApp* app, int axis) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoundNativePoseHistory(app) || plugins::AccessoryHudGestureActive(*app)) {
         const bool allowed = plugins::AccessoryHudGestureActive(*app) ?
             plugins::AllowAccessoryHudPreview(*app, 18 + axis) : plugins::AllowCameraHudPreview(*app, 18 + axis);
         if (!allowed) return;
     }
-#endif
     // 0x4790E0..0x4798xx, modes 16..18.  Stored angles are radians;
     // accessory edit controls display degrees.
     static const int kEdit[3] = {0x1E1, 0x1E2, 0x1E3};
@@ -1931,76 +1802,64 @@ void ModeAngleAdjust(MMDApp* app, int axis) {
             static_cast<double>(app->CameraRotation()[axis]) +
             static_cast<double>(dy) * scale);
     }
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoundNativePoseHistory(app) || plugins::AccessoryHudGestureActive(*app)) {
         const bool accepted = plugins::AccessoryHudGestureActive(*app) ?
             plugins::AcceptAccessoryHudPreview(*app) : plugins::AcceptCameraHudPreview(*app);
         if (!accepted) return;
     }
-#endif
     ViewRefreshGate(app);
 }
 
 void ModeRotate(MMDApp* app, int /*axis*/) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::StepPhysicsModelDraft(app)) return;
     if(plugins::BoundNativePoseHistory(app)){
         if(!plugins::ApplyModelHudSample(*app,plugins::ModelHudOperationForMode(int(app->InteractionDragMode()))))ViewRefreshGate(app);
         return;
     }
-#endif
     // app+0x34C modes 1..3: view-axis bone rotation.
     BoneEditModes(app);
     ViewRefreshGate(app);
 }
 
 void ModeTranslate(MMDApp* app, int /*axis*/) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::StepPhysicsModelDraft(app)) return;
     if(plugins::BoundNativePoseHistory(app)){
         if(!plugins::ApplyModelHudSample(*app,plugins::ModelHudOperationForMode(int(app->InteractionDragMode()))))ViewRefreshGate(app);
         return;
     }
-#endif
     // app+0x34C modes 4..6: selected-bone local-axis rotation.
     BoneEditModes(app);
     ViewRefreshGate(app);
 }
 
 void ModeScale(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::StepPhysicsModelDraft(app)) return;
     if(plugins::BoundNativePoseHistory(app)){
         if(!plugins::ApplyModelHudSample(*app,plugins::ModelHudOperationForMode(int(app->InteractionDragMode()))))ViewRefreshGate(app);
         return;
     }
-#endif
     // app+0x34C mode 7 is horizontal selected-root translation, not scaling.
     BoneEditModes(app);
     ViewRefreshGate(app);
 }
 
 void ModeBoneRotate(MMDApp* app, int) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::StepPhysicsModelDraft(app)) return;
     if(plugins::BoundNativePoseHistory(app)){
         if(!plugins::ApplyModelHudSample(*app,plugins::ModelHudOperationForMode(int(app->InteractionDragMode()))))ViewRefreshGate(app);
         return;
     }
-#endif
     // app+0x34C modes 8/9 add vertical or combined screen-plane movement.
     BoneEditModes(app);
     ViewRefreshGate(app);
 }
 
 void ModePhysicsBody(MMDApp* app, int) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::StepPhysicsModelDraft(app)) return;
     if(plugins::BoundNativePoseHistory(app)){
         if(!plugins::ApplyModelHudSample(*app,plugins::ModelHudOperationForMode(int(app->InteractionDragMode()))))ViewRefreshGate(app);
         return;
     }
-#endif
     // app+0x34C modes 10..12: local-axis translation or active record edits.
     BoneEditModes(app);
     ViewRefreshGate(app);

@@ -1,6 +1,5 @@
 #pragma once
 #include "mikumikustudio/bone_evaluation.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <vector>
 
 namespace mikumikustudio {
@@ -101,4 +100,3 @@ private:
         const std::vector<BoneScenePhysicsSeed>*, const detail::KinematicBakeProbe*) const;
 };
 }
-#endif

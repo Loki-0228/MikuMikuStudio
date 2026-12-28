@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -14,4 +12,3 @@ bool RefuseBoundVmdImport(MMDApp*) noexcept;
 // follows the existing VMD loader convention (zero even on global success).
 bool TryImportBoundVmd(MMDApp*,const char* ansiPath,const wchar_t* widePath,int& result,bool& committed) noexcept;
 }
-#endif

@@ -3,7 +3,6 @@
 #include <CommCtrl.h>
 #include <algorithm>
 #include <vector>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
 
 namespace mikumikustudio::ui {
@@ -370,7 +369,7 @@ inline void MoveLayoutWindow(HWND control, int x, int y, int width, int height, 
     const auto parent = GetParent(control);
     const WindowDpiScope dpi(parent ? parent : control);
     const auto rect = layout_detail::ActualRect(parent, control);
-    if ((!build_profile::original || deferPaint) && rect.left == x && rect.top == y && rect.right - rect.left == width &&
+    if (rect.left == x && rect.top == y && rect.right - rect.left == width &&
         layout_detail::HeightMatches(control, rect, height)) return;
     if (deferPaint) {
         if (SetWindowPos(control, nullptr, x, y, width, height, layout_detail::kMoveFlags))
@@ -433,7 +432,7 @@ inline void RepaintLayout(HWND parent, const std::vector<LayoutChange>& changes,
     layout_detail::PaintCloseGuard close;
     // On hook failure retain every update region for the normal message pump;
     // do not synchronously enter arbitrary child code without a lifetime guard.
-    if (!build_profile::original && !close.Attach(parent)) return;
+    if (!close.Attach(parent)) return;
     UpdateWindow(parent);
     for (std::size_t i = 0; i < changes.size(); ++i) if (firstParent(i) && IsWindow(changes[i].parent)) {
         const WindowDpiScope ownerDpi(changes[i].parent); UpdateWindow(changes[i].parent);

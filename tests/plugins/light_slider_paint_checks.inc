@@ -1,14 +1,12 @@
 // Include after slider_paint_trace_host_checks.inc in a disposable visible host.
 // Observes production drawing; it neither replaces drawing nor judges flicker.
 #include "../slider_paint_trace.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include <cstring>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace light_slider_paint_checks {
 namespace trace=slider_paint_trace;
 namespace prior=slider_paint_trace_host_checks;
@@ -297,4 +295,3 @@ static void Run(MMDApp* app,const std::filesystem::path& output,bool bound,bool 
     }
 }
 } // namespace light_slider_paint_checks
-#endif

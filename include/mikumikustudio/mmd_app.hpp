@@ -17,7 +17,6 @@
 //     MMDApp mirrors behind arch-split accessors.
 // ===========================================================================
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/model_duplicate.hpp"
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/frame_rate.hpp"
@@ -243,20 +242,12 @@ public:
     pmm_settings::State& PmmProjectSettings() { return m_pmmProjectSettings; }
     const pmm_settings::State& PmmProjectSettings() const { return m_pmmProjectSettings; }
 
-#if MMD_ORIGINAL_PROFILE
-    bool AutoTransparentMaterialSortingEnabled() const { return false; }
-#else
     bool AutoTransparentMaterialSortingEnabled() const { return m_transparentMaterialSortPrecision != TransparentSortPrecision::Off; }
-#endif
     TransparentSortPrecision& TransparentMaterialSortPrecision() { return m_transparentMaterialSortPrecision; }
-#if MMD_ORIGINAL_PROFILE
-    TransparentSortPrecision TransparentMaterialSortPrecision() const { return TransparentSortPrecision::Off; }
-#else
     TransparentSortPrecision TransparentMaterialSortPrecision() const { return m_transparentMaterialSortPrecision; }
-#endif
     bool& TransparentMaterialIndexOrderDirty() { return m_transparentMaterialIndexOrderDirty; }
     bool& TransparentSortCrossObjects() { return m_transparentSortCrossObjects; }
-    bool TransparentSortCrossObjects() const { return !MMD_ORIGINAL_PROFILE && m_transparentSortCrossObjects; }
+    bool TransparentSortCrossObjects() const { return m_transparentSortCrossObjects; }
 
     LetterHotkeyState& LetterHotkeys() { return m_letterHotkeys; }
     // Polled keyboard eligibility/history owned by this app instance; runtime
@@ -621,7 +612,6 @@ public:
     ModifiedFlag SceneModified() { return ModifiedFlag(*this); }
     std::uint64_t SceneRevision() const { return m_sceneRevision; }
     std::uint64_t SceneGeneration() const { return m_sceneGeneration; }
-#if !MMD_ORIGINAL_PROFILE
     std::uint64_t& PendingPictureUiTicket() { return m_pendingPictureUiTicket; }
     frame_clipboard::GlobalCopyState& GlobalClipboardCopy() { return m_globalClipboardCopy; }
     const frame_clipboard::GlobalCopyState& GlobalClipboardCopy() const { return m_globalClipboardCopy; }
@@ -640,14 +630,11 @@ public:
             if (state->attempt != std::uint64_t(-1)) ++state->attempt;
         }
     }
-#endif
     void AdvanceSceneGeneration() {
         m_relocationOwner.reset();
-#if !MMD_ORIGINAL_PROFILE
         m_globalClipboardCopy = {};
         m_globalFrameCopy = {};
         m_modelFrameCopy = {};
-#endif
         ++m_sceneGeneration;
     }
     std::uint8_t SceneModified() const {
@@ -833,17 +820,10 @@ public:
             reinterpret_cast<const ViewportEditMode&>(state.editMode));
     }
     bool UsesViewportTool() const {
-#if MMD_ORIGINAL_PROFILE
-        if (EditMode() == ViewportEditMode::Scale)
-            return false;
-        return static_cast<std::int32_t>(EditMode()) >=
-               static_cast<std::int32_t>(ViewportEditMode::None);
-#else
         // Modern MMS keeps full rendering (ground shadows, self-shadows,
         // outlines, and shaders) in bone select, box-select, and scale modes
         // as well as rotate/move/camera.
         return true;
-#endif
     }
     std::int32_t& ViewportToolCenterX() { return state.viewportToolCenterX; }
     std::int32_t& ViewportToolCenterY() { return state.viewportToolCenterY; }
@@ -1665,10 +1645,8 @@ private:
     friend class ScopedSceneMutation;
     unsigned int m_sceneMutationDepth = 0;
     std::uint64_t m_sceneRevision = 0, m_sceneGeneration = 0;
-#if !MMD_ORIGINAL_PROFILE
     // Transient post-publication work, outside the serialized legacy state.
     std::uint64_t m_pendingPictureUiTicket = 0;
-#endif
     // Port settings use the PMM v2 extension, outside the legacy state layout.
     pmm_settings::State m_pmmProjectSettings;
     bool m_transparentMaterialIndexOrderDirty = false;
@@ -1831,15 +1809,12 @@ public:
         enum class Target { Camera, Empty, Picture, Video };
         Target target = Target::Camera;
         double x = 0, y = 0;
-#if !MMD_ORIGINAL_PROFILE
         // A live drag owns only this application instance and media identity.
         // Last accepted values detect another editor replacing its preview.
         std::uint64_t instance = 0, media = 0;
         std::int32_t appliedX = 0, appliedY = 0;
         float appliedScale = 0;
-#endif
     } backgroundGesture;
-#if !MMD_ORIGINAL_PROFILE
     // Transient UI/device work, appended outside the PMM/compatibility state.
     // A pending request always applies current camera data, never an old pose.
     std::int32_t& AudioStartFrame() noexcept { return audioStartFrame; }
@@ -1853,7 +1828,6 @@ public:
     bool sceneMainCloseProcessing = false, sceneFloatingCloseProcessing = false;
     unsigned sceneMutationFinishing = 0;
     unsigned sceneCloseHold = 0;
-#endif
     // Transient host state, appended outside the serialized PMM/compatibility
     // state: true while an irreversible PMM replacement is not yet recovered.
     // Only a ResetAppState that completes in full clears it; refusals and
@@ -1865,10 +1839,8 @@ private:
     friend class project_relocation::Ticket;
     std::shared_ptr<project_relocation::Owner> m_relocationOwner;
     project_relocation::LoadScope* m_relocationLoad = nullptr;
-#if !MMD_ORIGINAL_PROFILE
     frame_clipboard::GlobalCopyState m_globalClipboardCopy;
     frame_clipboard::CopyBatchState m_globalFrameCopy, m_modelFrameCopy;
-#endif
     float m_lastVideoExportFps = 30.0f;
     playback_timing::Settings m_playbackTiming;
     playback_timing::PhysicsClock m_playbackPhysicsClock;

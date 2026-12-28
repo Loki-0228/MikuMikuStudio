@@ -76,9 +76,7 @@ LRESULT AddModelComboRow(HWND hwnd, int comboId, const wchar_t* name, int slot) 
 }  // namespace
 
 void LoadModelFile(MMDApp* app, const wchar_t* path, bool showModelInfo) { // 0x460430
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryImportBoundModel(app, path, showModelInfo)) return;
-#endif
     runtime_log::WritePath("LOAD_MODEL", path);
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     int slot = 0;
@@ -117,11 +115,9 @@ void LoadModelFile(MMDApp* app, const wchar_t* path, bool showModelInfo) { // 0x
             AddModelComboRow(hwnd, panel::kMainComboModel, name.c_str(), slot));
         AddModelComboRow(hwnd, panel::kMainComboGround, name.c_str(), slot);
         AddModelComboRow(hwnd, panel::kMainComboNormal, name.c_str(), slot);
-#if !MMD_ORIGINAL_PROFILE
         model_duplicate::InstallModelComboViewportPickHook(app, GetDlgItem(hwnd, panel::kMainComboModel));
         model_duplicate::InstallModelComboViewportPickHook(app, GetDlgItem(hwnd, panel::kMainComboGround));
         model_duplicate::InstallModelComboViewportPickHook(app, GetDlgItem(hwnd, panel::kMainComboNormal));
-#endif
         mdl::Mdl(model)->comboSelIndex2 = mdl::Mdl(model)->comboSelIndex;
         SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_SETCURSEL,
                      mdl::Mdl(model)->comboSelIndex, 0);
@@ -200,7 +196,6 @@ void LoadModelFile(MMDApp* app, const wchar_t* path, bool showModelInfo) { // 0x
 }
 
 void LoadModelFileFromEditor(MMDApp* app, const wchar_t* path) {
-#if !MMD_ORIGINAL_PROFILE
     MmsResult result = MMS_E_NOT_READY;
     if (plugins::TryImportModelWithHistory(app, path, true, result)) {
         if (result != MMS_OK && result != MMS_E_CANCELLED) {
@@ -211,7 +206,6 @@ void LoadModelFileFromEditor(MMDApp* app, const wchar_t* path) {
         }
         return;
     }
-#endif
     LoadModelFile(app, path);
 }
 

@@ -30,7 +30,6 @@ template<class T> void Unique(std::vector<T*>& values) {
 // These allocation shapes follow the repository's VS 2022 14.44 STL headers.
 // Other STL revisions must be audited before admitting a fresh capture; a
 // reusable owner does not depend on any allocation layout. No guessed fallback.
-#if !MMD_ORIGINAL_PROFILE
 #if defined(_MSVC_STL_VERSION) && _MSVC_STL_VERSION == 143 && _MSVC_STL_UPDATE == 202503L && !_HAS_CXX23
 struct CaptureBytes {
     std::uint64_t value=0;bool valid=true;
@@ -122,7 +121,6 @@ MmsResult InspectCapture(const mdl::ModelRecord& model,btDiscreteDynamicsWorld* 
     }else if(counts.bodies||counts.joints)return MMS_E_NOT_READY;
     return MMS_OK;
 }
-#endif
 }
 struct ModelPhysicsVersion::Impl {
     mdl::RigidRecord* rigids;
@@ -310,7 +308,6 @@ ModelPhysicsResources::~ModelPhysicsResources() {
 std::shared_ptr<ModelPhysicsResources> ModelPhysicsResources::Find(unsigned char* model)noexcept {
     const auto found=owners.find(model);return found==owners.end()?nullptr:found->second.observed.lock();
 }
-#if !MMD_ORIGINAL_PROFILE
 MmsResult ModelPhysicsResources::MeasureCapturePreparation(unsigned char* model,std::uint64_t& bytes)noexcept{
     if(!model)return MMS_E_ARGUMENT;
     if(auto found=Find(model)){
@@ -349,7 +346,6 @@ MmsResult ModelPhysicsResources::MeasureCapturePreparation(unsigned char* model,
     return MMS_E_NOT_READY;
 #endif
 }
-#endif
 std::shared_ptr<ModelPhysicsResources> ModelPhysicsResources::Capture(unsigned char* model) {
     if(!model)throw std::invalid_argument("null model physics owner");
     if(auto found=Find(model)) {

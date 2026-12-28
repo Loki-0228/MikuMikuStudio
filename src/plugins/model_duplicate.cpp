@@ -1,5 +1,4 @@
 #include "mikumikustudio/model_duplicate.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -1908,5 +1907,4 @@ int PickViewportModel(MMDApp* app, int x, int y, MmsUiHudHitV1* out) noexcept tr
     return -1;
 }
 }
-#endif
 #endif

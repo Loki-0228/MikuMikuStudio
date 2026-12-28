@@ -4,7 +4,6 @@
 #include <Windows.h>
 #include <commctrl.h>
 #include <MinHook.h>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/ui_translation.hpp"
@@ -22,14 +21,12 @@
 #include "../src/media/media_diagnostic_text.hpp"
 #include "../src/plugins/startup_diagnostic_text.hpp"
 #include "../src/plugins/manifest.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/global_key_layout.hpp"
 #include "mikumikustudio/negative_frames.hpp"
 #include "slider_readout_spy.hpp"
 #include "../src/plugins/native_pose_scope.hpp"
 #include "../src/window/curve_publication.hpp"
 #include "../src/plugins/storage_store.hpp"
-#endif
 #include <vector>
 #include <type_traits>
 #include <cstdio>
@@ -112,7 +109,6 @@ void NativeCurveLinkRegression(MMDApp* app, HWND owner) {
         DragInterpolationControlPoint(app);
         Check(std::memcmp(cameras[0].interpolation,root.interpolation,sizeof root.interpolation)==0&&std::memcmp(cameras[mode==1?2:1].interpolation,other.interpolation,sizeof other.interpolation)==0,"native boundary edit cannot link outside the track");
     }
-#if !MMD_ORIGINAL_PROFILE
     // Authoring a value curve must leave the visible Rate handles editable.
     mdl::BoneRecord bone{};
     unsigned char physicsState=0;
@@ -186,7 +182,6 @@ void NativeCurveLinkRegression(MMDApp* app, HWND owner) {
     g_Block=previousApp;
     bone_curve::Forget(raw);
     std::puts("PASS native Rate handle hit testing, drag, release and clamping on an authored bone");
-#endif
     for(auto& ring:model->undoRings)for(auto& slot:ring.slots){
         mikumikustudio::undo_storage::Free(slot.bonePose);
         mikumikustudio::undo_storage::Free(slot.auxiliaryPose);
@@ -225,10 +220,8 @@ void EdgeThicknessRegression(MMDApp* app,HWND owner){
         HWND dialog=app->state.edgeThicknessDialog;Check(dialog!=nullptr&&!IsWindowVisible(dialog),"edge dialog opens and stays hidden");
         HWND edit=GetDlgItem(dialog,panel::kEdgeThicknessEdit),slider=GetDlgItem(dialog,panel::kEdgeThicknessSlider);
         Check(SendMessageW(slider,TBM_GETPOS,0,0)==75,"edge dialog loads model thickness");
-#if !MMD_ORIGINAL_PROFILE
         SendMessageW(slider,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),0);
         Check(SendMessageW(slider,TBM_GETPOS,0,0)==75 && model->edgeScale==.75f,"wheel leaves edge thickness unchanged");
-#endif
         SetWindowTextA(edit,"1.25");SendMessageW(edit,WM_KEYDOWN,VK_RETURN,0);
         Check(std::fabs(model->edgeScale-1.25f)<0.001f&&SendMessageW(slider,TBM_GETPOS,0,0)==125,"typing edge thickness updates model and slider");
         SendMessageW(slider,TBM_SETPOS,TRUE,50);SendMessageW(dialog,WM_HSCROLL,TB_THUMBPOSITION,reinterpret_cast<LPARAM>(slider));
@@ -248,7 +241,6 @@ std::wstring Text(HWND window) {
 }
 #include "accessory_message_regression.inc"
 
-#if !MMD_ORIGINAL_PROFILE
 void GravitySliderRegression(HWND owner) {
     auto app = std::make_unique<MMDApp>();
     auto* previous = g_Block;
@@ -344,7 +336,6 @@ void GravitySliderRegression(HWND owner) {
     g_Block = previous;
     std::puts("PASS gravity dialog input, live drag, release and signed seek");
 }
-#endif
 
 int physicsDialogsSeen = 0;
 LRESULT CALLBACK InspectPhysicsDialog(int code, WPARAM wp, LPARAM lp) {
@@ -671,7 +662,7 @@ LRESULT CALLBACK InspectRecoveryLayout(int code, WPARAM wp, LPARAM lp) {
 
 void RecoveryLayoutRegression(MMDApp& app, HWND owner, bool longNames = false) {
     constexpr int requested = 200;
-    const bool original = build_profile::original;
+    const bool original = false;
     if (!original) {
         Check(system_settings::WriteSection("uiScaling", "{\"percent\":200}") == system_settings::Result::Ok,
               "save scale in the isolated test settings");
@@ -832,13 +823,11 @@ int main(int argc,char** argv) {
                                 0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     Check(owner != nullptr, "create test-owned window");
     app->state.hwnd = owner;
-#if !MMD_ORIGINAL_PROFILE
     if (argc > 1 && std::strcmp(argv[1], "gravity-sliders") == 0) {
         GravitySliderRegression(owner);
         DestroyWindow(owner);
         return 0;
     }
-#endif
     if(argc>1&&std::strcmp(argv[1],"accessory-load")==0){const bool ok=AccessoryLoadMessageRegression(app.get(),owner);DestroyWindow(owner);return ok?0:1;}
     if(argc>1&&std::strcmp(argv[1],"auto-curve")==0){NativeCurveLinkRegression(app.get(),owner);DestroyWindow(owner);return 0;}
     if(argc>1&&std::strcmp(argv[1],"edge")==0){EdgeThicknessRegression(app.get(),owner);DestroyWindow(owner);return 0;}
@@ -868,14 +857,12 @@ int main(int argc,char** argv) {
     const HWND modelCombo = combo(panel::kMainComboModel, true);
     const HWND accessoryCombo = combo(panel::kAccessoryCombo, false);
     Check(modelCombo && accessoryCombo, "create selection fixtures");
-#if !MMD_ORIGINAL_PROFILE
     // The modern accessory command checks its dependent controls and
     // journal before showing the confirmation.
     for (int id : {panel::kRegisterScopeCombo, panel::kMainComboNormal, panel::kBoneRegisterCombo,
                    panel::kMainComboGround, panel::kAttachBoneCombo})
         Check(combo(id, false) != nullptr, "create dependent object selector");
     const wchar_t* undoable[] = {L"元に戻せます", L"You can undo this operation", L"可以撤销"};
-#endif
     Check(SendMessageW(modelCombo, CB_GETCOUNT, 0, 0) == 2 &&
           SendMessageW(modelCombo, CB_GETCURSEL, 0, 0) == 1 &&
           SendMessageW(modelCombo, CB_GETITEMDATA, 0, 0) == static_cast<LPARAM>(-1) &&
@@ -934,7 +921,6 @@ int main(int argc,char** argv) {
               "model delete cancel preserves selected model");
         expectedTitle = accessoryTitles[selected]; expectedDetail = nativeName;
         before = seen;
-#if !MMD_ORIGINAL_PROFILE
         {
             plugins::StorageStore storage;
             plugins::SharedHistory history(storage);
@@ -944,9 +930,6 @@ int main(int argc,char** argv) {
             Check(!history.UndoCount() && !history.RedoCount(), "cancelled deletion leaves the journal empty");
         }
         expectedBody = deleteBodies[selected];
-#else
-        CmdControl450(app.get(), owner, 473, 0);
-#endif
         Check(seen == before + 1 && app->AccessorySlot(0) == accessory.get(),
               "accessory delete cancel preserves selected accessory");
         expectedTitle = eyeTitles[selected]; expectedDetail = nullptr;
@@ -1014,9 +997,7 @@ int main(int argc,char** argv) {
     g_Block = previousApp;
     UnhookWindowsHookEx(hook);
     PhysicsDialogTranslation(app.get(), owner);
-#if !MMD_ORIGINAL_PROFILE
     GravitySliderRegression(owner);
-#endif
     ShadowBrightnessDialog(app.get(), owner);
     app->ModelSlot(0) = nullptr; app->AccessorySlot(0) = nullptr;
     DestroyWindow(owner);

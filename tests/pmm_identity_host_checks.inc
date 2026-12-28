@@ -1,6 +1,5 @@
 // Included only by the real PMM host. This cohort owns every model/project it
 // writes and never joins the default reversible-encoding suite.
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include <algorithm>
@@ -288,4 +287,3 @@ void Run(MMDApp& app, const std::filesystem::path& directory) {
     ResetAppState(&app); std::puts("PASS real full-width PMD identity save, reopen, old-file bounds and v2 reconciliation");
 }
 }
-#endif

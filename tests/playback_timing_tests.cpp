@@ -10,7 +10,6 @@
 #include "../src/physics/physics_engine_settings.hpp"
 #include "../src/window/playback_timing_ui.hpp"
 #include "../src/window/physics_settings_controls.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/global_key_layout.hpp"
 #include "../src/animation/native_camera_sampling.hpp"
 #include "../src/app/playback_sample_time.hpp"
@@ -40,7 +39,6 @@
 #include <thread>
 #include <vector>
 #include <wrl/client.h>
-#endif
 #endif
 
 #include "mikumikustudio/system_settings.hpp"
@@ -152,7 +150,6 @@ void LiveSettingsDialog() {
               "physics dialog applies FPS and engine with automatic solver defaults in every language");
     }
     int expectedDialogs=6;
-#if !MMD_ORIGINAL_PROFILE
     const MmsPhysicsSolverV1 solver{{sizeof(solver),1,0},MMS_PHYSICS_CAP_SPHERE,nullptr,
         [](void*,const MmsPhysicsSceneV1*,MmsPhysicsWorld*) -> MmsResult { return MMS_E_FAILED; },
         [](void*,MmsPhysicsWorld,const MmsPhysicsStepV1*) -> MmsResult { return MMS_E_FAILED; },
@@ -174,14 +171,12 @@ void LiveSettingsDialog() {
     settingsEngineCount=1; initialSettingsEngine=0;
     cancelSettings=true; playback_timing_ui::HandleCommand(app.get(),32925);
     expectedDialogs+=5;
-#endif
     UnhookWindowsHookEx(inspect); UnhookWindowsHookEx(hide);
     Check(settingsDialogs==expectedDialogs,"physics settings dialogs complete without extra prompts");
     DestroyWindow(app->MainWindow()); app->MainWindow()=nullptr;
     physics_backend::Select(physics_backend::Engine::Bullet275);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // A physics solver that advertises engine-specific settings. The dialog test
 // checks the rendered controls, the values sent on OK and their persistence.
 struct DialogSettingsProbe {
@@ -333,7 +328,6 @@ void EngineSettingsDialog() {
     physics_backend::Select(physics_backend::Engine::Bullet275);
     Check(physics_solver::RevokeOwner(&probe), "revoke the dialog settings provider");
 }
-#endif
 
 #include "physics_preview_checks.inc"
 
@@ -450,7 +444,6 @@ Result Simulate(int playbackFps, int outputFps, bool recording, bool noise = fal
     return result;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void CheckPresentStatistics() {
     struct Chain {
         unsigned calls = 0;
@@ -1972,7 +1965,6 @@ void CheckCameraInterpolation() {
     Check(native_camera_sampling::Sample(channel, 4.5, false, true).value == 10,
           "an explicitly authored Step segment remains discrete");
 }
-#endif
 
 #include "playback_bone_interpolation_checks.inc"
 
@@ -2044,7 +2036,6 @@ void CheckDeferredPhysicsDisplay() {
           samples.RestoreSimulation(*app) && selector(9) && bone.matExtra[0] == 9,
           "equal rounded timestamps still capture the solver step before a skip");
 
-#if !MMD_ORIGINAL_PROFILE
     // Two captured predictive stops. The extra skip would put the following
     // display just before the checkpoint, leaving no interpolation bracket.
     const auto recover = [&](unsigned step, unsigned planned, double target, double wall, double live,
@@ -2073,7 +2064,6 @@ void CheckDeferredPhysicsDisplay() {
             21.545, 21.553, {.0019693, .001748095913, .0017633}, 21.559591667);
     recover(1244, 4, playback_timing::ScheduledElapsedSeconds(20792, 43451616028, 43451614628, 0, 1e6 / 60),
             20.792, 20.801, {.0034713, .00450890329, .0019342}, 20.816643);
-#endif
 
     // Repeated skips of an exact upper display may keep sharing its solver
     // storage until the next checkpoint or completed step replaces it.
@@ -2343,7 +2333,7 @@ void CheckCompletedPresentation() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--four-view-step") {
-#if MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if MMD_ENABLE_DX12
         return FourViewStep();
 #else
         std::puts("SKIP hardware: DX12 preview is unavailable in this profile");
@@ -2359,7 +2349,6 @@ int main(int argc, char** argv) {
     CheckDeferredPhysicsDisplay();
     CheckIncompletePhysicsInterpolationHoldsPrevious();
     CheckCompletedPresentation();
-#if !MMD_ORIGINAL_PROFILE
     CheckPlaybackWaitLog();
     CheckPlaybackDispatch();
     CheckGeometryDispatch();
@@ -2456,7 +2445,6 @@ int main(int argc, char** argv) {
         worker.Stop();
         Check(!worker.Pending(), "async render submit worker Stop is idempotent");
     }
-#endif
 #endif
     const auto baseline = Simulate(30, 30, true);
     Check(baseline.steps == 120 && baseline.position.y() < 99,

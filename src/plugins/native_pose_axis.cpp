@@ -1,7 +1,6 @@
 #include "native_pose_axis.hpp"
 #include "mikumikustudio/bone_euler_order.hpp"
 #include "mikumikustudio/rotation_edit.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_global_commands.hpp"
@@ -973,4 +972,3 @@ bool TryResetUnboundBoneRotation(MMDApp* app) noexcept {
     return true;
 }
 }
-#endif

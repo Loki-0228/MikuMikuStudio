@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/evaluation_time.hpp"
@@ -64,4 +62,3 @@ public:
         const DisplayMotionSnapshot& display, BoneMotionSample& out) const noexcept;
 };
 }
-#endif

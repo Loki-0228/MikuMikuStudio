@@ -288,18 +288,12 @@ bool WaveLoadFile(void* obj, const wchar_t* path,
     HWND hwnd = audio->mainWindow;
     const unsigned char language = audio->englishUI;
 
-#if MMD_ORIGINAL_PROFILE
-    if (!original_import::Reference(path, hwnd, language)) return false;
-    ResolveUserFilePath(paths, path);
-    if (!original_import::Reference(paths.resolvedPath, hwnd, language)) return false;
-#endif
 
     if (audio->parseStream != nullptr || audio->fileHandle != nullptr ||
         audio->feedThread != 0 || audio->streamingBuffer != nullptr)
         CloseDataFile(audio);                                      // 0x4C2680
     std::memset(&audio->format, 0, sizeof audio->format);           // 0x4C2FA0
 
-#if !MMD_ORIGINAL_PROFILE
     // A PMM may already have resolved this file through its own directory
     // or a confirmed relocation. Do not substitute an installation copy
     // merely because the absolute name contains "UserFile".
@@ -311,7 +305,6 @@ bool WaveLoadFile(void* obj, const wchar_t* path,
     } else {
         ResolveUserFilePath(paths, path);
     }
-#endif
     std::wstring playable, error;
     if (!media::PrepareAudio(audio, paths.resolvedPath, playable, error)) {
         const auto message = media_diagnostic::Text(language, error);
@@ -661,9 +654,7 @@ void LoadWaveFile(MMDApp* app) {
         WaveCtxReset(audio);
         audio->path[0] = L'\0';
         s.WaveEnabled() = 0;                                        // 0x41858C
-#if !MMD_ORIGINAL_PROFILE
         s.AudioStartFrame() = 0;
-#endif
         swprintf_s(s.WavePath(), 0x100, L"");                       // 0x507499
         // blank the timeline strip (hdc = app+0x2E0) 0x41859A..0x418667
         HDC hdc = s.TimelineDC();

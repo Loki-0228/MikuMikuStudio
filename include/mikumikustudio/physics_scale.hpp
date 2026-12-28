@@ -1,11 +1,8 @@
 #pragma once
-#include "build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <mms/plugin.h>
 #include <cstdint>
 #include <memory>
 namespace mikumikustudio::plugins::resource_budget { class Collector; }
-#endif
 class btRigidBody;
 class btCollisionShape;
 class btGeneric6DofConstraint;
@@ -22,7 +19,6 @@ const btCollisionShape *BaseShape(const btRigidBody *body);
 bool CollisionTransform(const btRigidBody *body, float matrix[16]);
 void JointBaseline(const btGeneric6DofConstraint &joint, btTransform &a, btTransform &b);
 float JointRadiusBaseline(const unsigned char *model, int joint);
-#if !MMD_ORIGINAL_PROFILE
 // Allocation-free bound for Capture's wrapper, private Impl and control block.
 // The active scale node is borrowed; no scale map or native resource is copied.
 // Failure preserves bytes. CRT/driver/process allocation metadata is excluded.
@@ -58,5 +54,4 @@ public:
     void MeasureResources(plugins::resource_budget::Collector&) const;
     void MeasureBookkeeping(plugins::resource_budget::Collector&) const;
 };
-#endif
 } // namespace mikumikustudio::physics_scale

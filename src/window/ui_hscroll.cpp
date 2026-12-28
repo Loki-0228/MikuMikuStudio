@@ -78,7 +78,6 @@
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "mikumikustudio/build_profile.hpp"
 #include <Windows.h>
 #include <commctrl.h>
 
@@ -95,10 +94,8 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "parameter_readout.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_morph_commands.hpp"
-#endif
 
 namespace mikumikustudio {
 namespace {
@@ -109,9 +106,7 @@ namespace {
 // MorphRecord::value and only the echo label differs. Defect B1-08.
 void HandleMorphSlider(MMDApp* app, HWND hwnd, int sliderId,
                        std::size_t lane, int echoId, std::uint32_t code) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryCommitBoundMorphSlider(app, GetDlgItem(hwnd, sliderId), code)) return;
-#endif
     if (app->SelectedModelSlot() >= kModelSlotCount) return;
     unsigned char* model = app->SelectedModel();
     if (!model || !mdl::Mdl(model)->morphs) return;
@@ -137,9 +132,7 @@ void HandleMorphSlider(MMDApp* app, HWND hwnd, int sliderId,
     sprintf_s(buf, 0x100, "%5.4f", scaled);
     const HWND edit = GetDlgItem(hwnd, echoId);
     ui::SetReadoutTextIfChangedA(edit, buf);
-#if !MMD_ORIGINAL_PROFILE
     if (code == TB_THUMBTRACK) ui::PaintPendingReadout(edit);
-#endif
 }
 
 // Edit-control echo sequence used by the RGB/acc/FOV blocks: read the
@@ -174,11 +167,9 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
     HWND hwnd = static_cast<HWND>(app->Hwnd());               // 657080
     const HWND ctrl = reinterpret_cast<HWND>(lParam);         // a2
     const std::uint32_t code = LOWORD(wParam);                // a3 low 16
-#if !MMD_ORIGINAL_PROFILE
     const int sliderId = ctrl ? GetDlgCtrlID(ctrl) : 0;
     if (sliderId >= 455 && sliderId <= 460 && ctrl == GetDlgItem(hwnd, sliderId) &&
         plugins::TryCommitBoundLightSlider(app, ctrl, code)) return;
-#endif
 
     // ---- 505/510/515/520: morph value sliders for lanes 0..3 ----------------
     if (ctrl == GetDlgItem(hwnd, panel::kMorphSlider0)) {
@@ -268,9 +259,7 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
     }
     // ---- 447: FOV slider ---------------------------------------------------
     else if (ctrl == GetDlgItem(hwnd, panel::kFovSlider)) {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryCommitBoundCameraFovSlider(app, ctrl, code)) return;
-#endif
         const LRESULT pos = SendMessageA(GetDlgItem(hwnd, panel::kFovSlider),
                                          TBM_GETPOS, 0, 0);
         // State write + projection install in one shared body
@@ -286,9 +275,7 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
     }
     // ---- 560: self-shadow distance/range slider --------------------------------
     else if (ctrl == GetDlgItem(hwnd, panel::kSelfShadowRangeSlider)) {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryCommitBoundShadowSlider(app, ctrl, code)) return;
-#endif
         const LRESULT pos = SendMessageA(GetDlgItem(hwnd, panel::kSelfShadowRangeSlider),
                                          TBM_GETPOS, 0, 0);
         SetShadowSliderPosition(app, static_cast<int>(pos));

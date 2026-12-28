@@ -1,5 +1,4 @@
 #include "mikumikustudio/morph_evaluation.hpp"
-#if !MMD_ORIGINAL_PROFILE
 
 #include "mikumikustudio/morph_definition_snapshot.hpp"
 #include "mikumikustudio/bone_morph_math.hpp"
@@ -804,4 +803,3 @@ bool MorphEvaluationFrame::MaterialAt(std::uint32_t material,
 }
 
 }  // namespace mikumikustudio
-#endif

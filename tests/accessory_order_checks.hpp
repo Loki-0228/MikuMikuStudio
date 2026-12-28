@@ -160,7 +160,6 @@ void ProbeOrderMoves(MMDApp* app, HWND dialog) {
     std::puts("PASS accessory order helper boundaries, rollback, drag hit testing and duplicate item identities");
 }
 
-#if !MMD_ORIGINAL_PROFILE
 struct OrderGuardChange final : plugins::HistoryChange {
     int& value;
     explicit OrderGuardChange(int& target) : value(target) {}
@@ -250,4 +249,3 @@ void CheckBoundOrderRefusal(MMDApp* app) {
     app->state.dialogFlags[8] = oldDialogFlag; app->state.enterKeyState = oldEnter;
     std::puts("PASS accessory ordering rejects playback and both bound and legacy menus remain available");
 }
-#endif

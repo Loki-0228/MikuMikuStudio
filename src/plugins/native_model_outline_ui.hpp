@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <Windows.h>
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -11,4 +9,3 @@ bool HandleBoundModelOutlineDialog(MMDApp&,HWND,UINT,WPARAM,LPARAM,INT_PTR&) noe
 bool RefreshBoundModelOutline(MMDApp&) noexcept;
 bool CancelBoundModelOutlineGesture(MMDApp&) noexcept;
 }
-#endif

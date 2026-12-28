@@ -5,17 +5,14 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include <btBulletDynamicsCommon.h>
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/physics_scene.hpp"
 #include <BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h>
-#endif
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 using namespace mikumikustudio;
 namespace {
-#if !MMD_ORIGINAL_PROFILE
 // Count radius queries on a persistent convex pair after manifold allocation.
 struct ProbeCapsule final : btCapsuleShape {
     ProbeCapsule() : btCapsuleShape(.3f, .8f) {}
@@ -94,7 +91,6 @@ bool CheckConvexContacts(btDefaultCollisionConfiguration& config) {
     }
     return true;
 }
-#endif
 int dialogs = 0;
 LRESULT CALLBACK BlockDialog(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_CREATEWND) {
@@ -196,13 +192,11 @@ int wmain(int argc,wchar_t** argv) {
     HHOOK hook=SetWindowsHookExW(WH_CBT,BlockDialog,nullptr,GetCurrentThreadId());
     if(!InitMainWindowAndD3D(app,GetModuleHandleW(nullptr),SW_HIDE))return 3;
     ShowWindow(app->MainWindow(),SW_HIDE);
-#if !MMD_ORIGINAL_PROFILE
     if (!CheckConvexContacts(*app->Physics()->collisionConfig)) {
         std::puts("FAIL convex contacts or redundant angular radius queries");
         return 5;
     }
     std::puts("PASS convex contact creation, refresh, separation and angular radius queries");
-#endif
     wcscpy_s(app->EnvFileName(),256,argv[1]);LoadSceneFile();
     auto* raw=app->ModelSlot(0);
     if(!raw || dialogs) { std::printf("load_failed dialogs=%d\n",dialogs);return 4; }

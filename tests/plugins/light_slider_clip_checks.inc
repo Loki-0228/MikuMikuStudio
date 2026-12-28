@@ -1,7 +1,6 @@
 // Include after light_slider_geometry_checks.inc and the slider trace host helpers.
 // Diagnostic only: no pixel is drawn, no window is moved, and no SWP refresh is forced.
 #include "../slider_paint_trace.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include <array>
@@ -10,7 +9,6 @@
 #include <fstream>
 #include <vector>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace light_slider_clip_checks {
 namespace trace = slider_paint_trace;
 namespace prior = slider_paint_trace_host_checks;
@@ -221,4 +219,3 @@ static void Run(MMDApp* app,const std::filesystem::path& outputDirectory){
     }
 }
 } // namespace light_slider_clip_checks
-#endif

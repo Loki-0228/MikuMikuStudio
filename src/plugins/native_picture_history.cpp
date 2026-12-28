@@ -1,5 +1,4 @@
 #include "native_picture_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "background_identity.hpp"
 #include "native_picture_gesture.hpp"
 #include "native_pose_scope.hpp"
@@ -412,4 +411,3 @@ void ClearLegacyPicture(MMDApp* app) noexcept {
     RefreshBoundPictureUi(*app);
 }
 }
-#endif

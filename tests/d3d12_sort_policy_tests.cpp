@@ -36,7 +36,6 @@
 #include "mikumikustudio/d3d12_views.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/antialias.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3d12_skinning.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/d3dx_mesh.hpp"
@@ -53,7 +52,7 @@
 #include "mikumikustudio/ui_scale.hpp"
 #include "mikumikustudio/view_options.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
-#if MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if MMD_ENABLE_DX12
 #include "viewport_model_pose_checks.inc"
 #endif
 #include "../src/render/d3d12_index_history.hpp"
@@ -732,7 +731,7 @@ bool HardwareChecks(Host& host, const fs::path& output, bool hullOnly, bool laye
         SphereUvChecks(host, output);
         TextureAlphaChecks(host, output);
     }
-#if MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if MMD_ENABLE_DX12
     if (layersOnly) CheckViewAlpha(host);
     if (layersOnly) CheckCameraShadows(host);
 #endif
@@ -1468,7 +1467,7 @@ bool HardwareChecks(Host& host, const fs::path& output, bool hullOnly, bool laye
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     try {
-#if MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if MMD_ENABLE_DX12
         if (argc == 2 && !wcscmp(argv[1], L"--object-frame")) {
             Check(ViewportModelPoseChecks() == 0, "viewport model pose");
             Check(ViewportObjectFrameChecks() == 0, "viewport object frame");
@@ -1493,7 +1492,7 @@ int wmain(int argc, wchar_t** argv) {
                   "select projection depth policy in this test process");
         auto lifetime = std::make_unique<Host>();
         auto& host = *lifetime;
-#if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if defined(MMD_ENABLE_DX12) && MMD_ENABLE_DX12
         VertexHistoryChecks();
         IndexHistoryChecks();
         AlphaRangeChecks();

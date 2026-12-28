@@ -1,13 +1,10 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #include <cstddef>
 #include <cstdlib>
 #include <memory>
 #include <new>
-#if !MMD_ORIGINAL_PROFILE
 #include <map>
 #include <mutex>
-#endif
 
 namespace mikumikustudio::owned_text {
 // The native records keep their raw wchar_t* ABI. Capacity belongs to the
@@ -18,7 +15,6 @@ struct Allocation {
     const void* registryIdentity = nullptr;
     std::size_t registryBytes = 0;
 };
-#if !MMD_ORIGINAL_PROFILE
 namespace detail {
 inline std::mutex mutex;
 inline std::map<const wchar_t*, std::size_t> capacities;
@@ -47,12 +43,6 @@ inline std::size_t Count() noexcept {
     std::lock_guard<std::mutex> lock(detail::mutex);
     return detail::capacities.size();
 }
-#else
-inline void Remember(const wchar_t*, std::size_t) {}
-inline void Forget(const wchar_t*) noexcept {}
-inline bool Find(const wchar_t*, Allocation&) noexcept { return false; }
-inline std::size_t Count() noexcept { return 0; }
-#endif
 
 // Preserve the loader's allocation/deallocation families. A registry failure
 // cannot orphan a newly allocated buffer; caller-owned fields are untouched.

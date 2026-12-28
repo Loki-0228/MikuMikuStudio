@@ -1,7 +1,5 @@
 #pragma once
 
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <cstdint>
 #include <memory>
 
@@ -39,4 +37,3 @@ public:
 };
 }
 }
-#endif

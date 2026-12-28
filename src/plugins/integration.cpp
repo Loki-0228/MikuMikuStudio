@@ -30,13 +30,11 @@
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
 #include "native_accessory_attachment_edit.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../app/settings_json.hpp"
 #include "offscreen_gdi_bridge.hpp"
 #include "physics_simulation.hpp"
 #include "ui_input.hpp"
 #include "native_display_draft.hpp"
-#endif
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
@@ -69,7 +67,6 @@
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/error_dialogs.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/text_encoding.hpp"
@@ -99,9 +96,7 @@
 namespace mikumikustudio { void LayoutViewportPanels(MMDApp*); }
 
 namespace mikumikustudio::plugins {
-#if !MMD_ORIGINAL_PROFILE
 static bool DispatchUiPointer(MMDApp*, HWND, UINT, WPARAM, LPARAM, bool, HWND) noexcept;
-#endif
 namespace {
 #if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
 // ChildWindowFromPointEx only checks WS_EX_TRANSPARENT. The two DX12
@@ -195,9 +190,7 @@ void RegisterSelectors(UiRegistry& registry, MMDApp& app) {
         [](void* p, MmsObjectRef, MmsValue* out, MmsHandle* lease) -> MmsResult {
             auto* app = static_cast<MMDApp*>(p);
             if (app->SceneMutationInProgress() || app->sceneRecoveryPending) return MMS_E_BUSY;
-#if !MMD_ORIGINAL_PROFILE
             if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
-#endif
             const auto slot = app->SelectedAccessorySlot();
             const auto* item = slot < 255 ? app->AccessorySlot(slot) : nullptr;
             if (!item) return MMS_E_NOT_READY;
@@ -231,7 +224,6 @@ struct Dx9MmeObject {
 };
 std::array<Dx9MmeObject, kModelSlotCount + 255> dx9MmeObjects;
 uint64_t dx9MmeSceneGeneration = UINT64_MAX;
-#if !MMD_ORIGINAL_PROFILE
 class HistoryCommandHost final : public EditHost {
     MMDApp& app_;
     SharedHistory& target_;
@@ -259,7 +251,6 @@ public:
 // Manager/EditStore must detach before this forwarding host or its target die.
 ShutdownOnlyPtr<HistoryCommandHost> historyCommandHost;
 ShutdownOnlyPtr<NativePoseTestBinding> migrationBinding;
-#endif
 ShutdownOnlyPtr<SharedHistory::ResetTransaction> projectHistoryReset;
 MMDApp* owner = nullptr;
 std::uint64_t runtimeBinding = 0;
@@ -293,7 +284,6 @@ bool deviceLost = false;
 constexpr UINT kProjectEvent = WM_APP + 0x6b;
 constexpr UINT_PTR kProjectRetry = 0x4d4d536b;
 constexpr UINT_PTR kHistoryUiRetry = 0x4d4d536c;
-#if !MMD_ORIGINAL_PROFILE
 // Independent of the main HWND so a failed shutdown can retain and retry
 // cleanup after WM_NCDESTROY. These fields are accessed only by the UI thread.
 constexpr UINT kOffscreenCleanup = WM_APP + 0x6d;
@@ -364,13 +354,10 @@ bool EnsureOffscreenCleanupWindow() noexcept {
         HWND_MESSAGE, nullptr, instance, nullptr);
     return offscreenCleanupWindow != nullptr;
 }
-#endif
 MmsResult PrepareHistoryReset(std::unique_ptr<SharedHistory::ResetTransaction>& out) {
     if (!history) return MMS_OK;
-#if !MMD_ORIGINAL_PROFILE
     if (NativeObjectOperationActive(owner) || NativeObjectUiPending(owner)) return MMS_E_BUSY;
     if(owner)CancelViewportCameraGesture(*owner);
-#endif
     // ResetAppState is also used to recover a partially read PMM while the
     // native loader owns ScopedSceneMutation. Only this internal boundary may
     // bypass that gate; serializer and plugin callback checks still apply.
@@ -513,7 +500,6 @@ LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PT
         const unsigned dpi = HIWORD(wp);
         if (owner && dpi) NotifyDpiChangedEvent(owner, dpi);
     }
-#if !MMD_ORIGINAL_PROFILE
     const bool closeRequest = message == WM_CLOSE || (message == WM_SYSCOMMAND && (wp & 0xfff0) == SC_CLOSE);
     if (closeRequest && owner && owner->MainWindow() == hwnd) {
         if (owner->sceneMainCloseProcessing) return 0;
@@ -522,13 +508,7 @@ LRESULT CALLBACK Subclass(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PT
             return 0;
         }
     }
-#else
     if (message == WM_CLOSE && ui && ui->DeferClose(wp, lp)) return 0;
-    if (message == WM_CLOSE && manager && manager->InCallback()) { PostMessageW(hwnd, WM_CLOSE, wp, lp); return 0; }
-#endif
-#if !MMD_ORIGINAL_PROFILE
-    if (message == WM_CLOSE && ui && ui->DeferClose(wp, lp)) return 0;
-#endif
     if (message == kRefresh || (message == WM_TIMER && wp == kHistoryUiRetry)) {
         KillTimer(hwnd, kHistoryUiRetry);
         if (!closing && owner) {
@@ -577,7 +557,6 @@ void PluginNotifyRetainedObjectRemoval(MMDApp* app, const MmsObjectRef& object) 
         QueueBusinessEvent(app, MMS_EVENT_OBJECT_REMOVED, 0, nullptr, 0, object);
 }
 void PluginNotifyDpiChanged(MMDApp* app, unsigned dpi) { NotifyDpiChangedEvent(app, dpi); }
-#if !MMD_ORIGINAL_PROFILE
 void NotifyTimelineSelectionChanged(MMDApp* app) noexcept {
     InvalidateTimelineSnapshot(app);
     if (manager && owner == app && !closing) manager->NotifyTimelineSelection();
@@ -590,7 +569,6 @@ void NotifyRowSelectionChanged(MMDApp* app) noexcept {
     InvalidateTimelineSnapshot(app);
     if (manager && owner == app && !closing) manager->NotifyRowSelection();
 }
-#endif
 void PluginFrameBegin(MMDApp* app) {
     if (!manager || !app || owner != app || manager->InCallback()) return;
     // An independent frame boundary retries pending property events even when
@@ -600,9 +578,7 @@ void PluginFrameBegin(MMDApp* app) {
         (void)manager->FlushPropertyNotifications();
         manager->RetryTimelineSelectionWake();
     }
-#if !MMD_ORIGINAL_PROFILE
     PumpOffscreenCleanup();
-#endif
     if (!FlushDeviceWork(app)) { WakeDeviceWork(app); return; }
     // The message pump can yield to rendering before the posted project wake.
     // Let renderers see the committed project before they bind its first frame.
@@ -1190,7 +1166,6 @@ void PluginNotifyPropertyChanged(MMDApp* app, const std::string& propertyId, uin
     QueueBusinessEvent(app, MMS_EVENT_PROPERTY_CHANGED, 1, &payload, sizeof(payload));
 }
 
-#if !MMD_ORIGINAL_PROFILE
 static bool safeUiRequested = false;
 void RequestSafeUi() noexcept { safeUiRequested = true; }
 
@@ -1205,10 +1180,9 @@ static bool AllowWorkspaceReplacement(const fs::path& path) noexcept {
         return false;
     }
 }
-#endif
 
 static void InitializeRuntime(MMDApp* app, bool migrationTest) {
-    if (build_profile::original || !app || manager) return;
+    if (!app || manager) return;
     const auto initialized = Boundary([&] {
         if (runtimeBinding == UINT64_MAX) throw std::runtime_error("plugin runtime binding exhausted");
         ++runtimeBinding;
@@ -1225,7 +1199,6 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         const auto settingsPath = system_settings::Path();
         manager = std::make_unique<Manager>(data, LogMessage, [window = app->MainWindow()] { PostMessageW(window, kRefresh, 0, 0); },
             false, CreateSceneStore(app), true, CreateEvaluationStore(app), settingsPath);
-#if !MMD_ORIGINAL_PROFILE
         // Service discovery stays available for plugins with other UI features.
         manager->Ui().Input().SetWorkspaceEnabled(AllowWorkspaceReplacement(settingsPath));
         static std::vector<HWND> hiddenBottomChildren, hiddenSidebarChildren;
@@ -1310,7 +1283,6 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             return syncHiddenRegions(true);
         };
         manager->Ui().Input().SetWorkspaceShellHost(std::move(shellHost));
-#endif
         manager->SetDx9ValidationContext([app](MmsDx9ValidationContextV1& out) -> MmsResult {
             if (owner != app || closing || deviceLost || app->SceneMutationInProgress()) return MMS_E_NOT_READY;
             const auto* renderer = app->Renderer();
@@ -1325,12 +1297,10 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
 #if MMD_ENABLE_DX12
         manager->SetSamplerSnapshot(&app->samplerDefaults);
 #endif
-#if !MMD_ORIGINAL_PROFILE
         manager->SetPhysicsProjectCapture([app](uint32_t bodies, uint32_t joints, physics_simulation::ProjectCapture& out) {
             if (owner != app || closing) return MMS_E_NOT_READY;
             return CapturePhysicsProject(app, bodies, joints, out);
         });
-#endif
         manager->SetRefreshGuard([app] { return !closing && app->WindowLayoutReady() && !app->SceneMutationInProgress(); });
         manager->SetDx12ViewportProjectChanged([app](bool dirty) {
             if (app != owner || closing || app->SceneMutationInProgress()) return false;
@@ -1385,10 +1355,8 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             // is exempt; object publication never authorizes this isolation.
             if (app->sceneRecoveryPending && !replacingHistory) return MMS_E_BUSY;
             bool objectPublication = false;
-#if !MMD_ORIGINAL_PROFILE
             objectPublication = NativeObjectPublicationAuthorized(app);
             if ((NativeObjectOperationActive(app) && !objectPublication) || NativeObjectUiPending(app)) return MMS_E_BUSY;
-#endif
             if ((manager->InCallback() && !manager->CanInvokeEdit() && !planning) ||
                 (app->SceneMutationInProgress() && !replacingHistory && !objectPublication)) return MMS_E_BUSY;
             if (!replacingHistory && (app->PlaybackActive() || app->FrameStepPlayback() ||
@@ -1401,7 +1369,6 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             static_cast<Manager*>(context)->NotifyHistoryPublication(revision);
         }}) != MMS_OK) throw std::runtime_error("initialize property history refresh signal");
         manager->Ui().Refresh().PropertyRefresh().SetHistoryAvailable(true);
-#if !MMD_ORIGINAL_PROFILE
         manager->SetLocalPoseAccess(
             [app](MmsLocalPoseViewV1& view, MmsLocalBonePoseV1* rows, uint32_t count, uint32_t first, MmsId* ids) {
                 return ReadLocalBonePoses(*app, view, rows, count, first, ids);
@@ -1482,7 +1449,6 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             if (history->LastPublicationRequiresPhysicsReset()) app->PhysicsResetPending() = 1;
             RequestBoundHistoryUiRefresh(app, effects);
         });
-#endif
         RegisterSelectors(manager->Ui(), *app);
         manager->Ui().Catalog().SetTimelineSource([app](MmsUiTimelineViewV1& view, MmsUiTimelineCellV1* cell) -> MmsResult {
             namespace rows = timeline_rows;
@@ -1494,11 +1460,9 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
                 rows::Collapsed == MMS_UI_TIMELINE_COLLAPSED);
             if (owner != app || closing) return MMS_E_NOT_READY;
             if (app->SceneMutationInProgress() || bake::UiLocked()) return MMS_E_BUSY;
-#if !MMD_ORIGINAL_PROFILE
             // The object journal may already have removed a slot while its
             // deferred Win32 list refresh is still queued.
             if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
-#endif
             const auto* published = rows::Current(app);
             if (!published) return MMS_E_NOT_READY;
             if (app->CameraMode() ? !rows::detail::published.order.Current(*app) :
@@ -1520,7 +1484,6 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             }
             return MMS_OK;
         });
-#if !MMD_ORIGINAL_PROFILE
 #if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
         EditorGestures gestures{};
         gestures.curveBounds = curve_editor::GestureBounds;
@@ -1660,7 +1623,6 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
                 if (auto r = editorAccess()) return r;
                 return interpolation_ui::CommitCurveSettings(*app, source, options);
             });
-#endif
         manager->Ui().Catalog().SetPointerSource([app](MmsUiPointerStateV1& out) -> MmsResult {
             if (owner != app || closing || loadingProject) return MMS_E_NOT_READY;
             out.xPx = app->MouseX();
@@ -1705,9 +1667,7 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
         manager->Ui().Catalog().SetCurveSource([app](interpolation_ui::Mapping& out) -> MmsResult {
             if (owner != app || closing || loadingProject) return MMS_E_NOT_READY;
             if (app->SceneMutationInProgress() || bake::UiLocked()) return MMS_E_BUSY;
-#if !MMD_ORIGINAL_PROFILE
             if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return MMS_E_BUSY;
-#endif
             const auto* mapping = interpolation_ui::Current(app);
             if (!mapping) return MMS_E_NOT_READY;
             out = *mapping;
@@ -1758,7 +1718,6 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
             });
         });
         if (!SetWindowSubclass(app->MainWindow(), Subclass, 0x4d4d5301, 0)) throw std::runtime_error("plugin lifetime hook failed");
-#if !MMD_ORIGINAL_PROFILE
         // Failure only disables the future off-screen presenter. Existing UI
         // and plugin services remain usable. The message-only window is kept
         // after the main HWND is destroyed to retry failed GDI cleanup.
@@ -1770,7 +1729,6 @@ static void InitializeRuntime(MMDApp* app, bool migrationTest) {
                 else offscreenRuntimeReady = offscreenRuntime->Start();
             }
         }
-#endif
         // The focused host test supplies an explicit package tree; production
         // always resolves PLUGINS next to the executable.
         const auto pluginRoot = [] {
@@ -1990,7 +1948,7 @@ MmsResult ReleaseFacadeAccessoryParents(MmsHandle projection) noexcept {
     return release ? release(projection) : MMS_E_NOT_READY;
 }
 bool InitializeHistoryTestRuntime(MMDApp* app) noexcept {
-    if (build_profile::original || !app || !app->MainWindow() || manager) return false;
+    if (!app || !app->MainWindow() || manager) return false;
     InitializeRuntime(app, true);
     return manager && owner == app && history;
 }
@@ -2000,17 +1958,13 @@ void Shutdown() {
     // STATE remains usable and the pending close is posted at that boundary.
     if (ui && ui->DeferClose(0, 0)) return;
     if (manager && (manager->ExecutingCallback() || manager->Ui().Input().Completing())) return;
-#if !MMD_ORIGINAL_PROFILE
     if (NativeObjectOperationActive(owner)) return;
-#endif
     if (closing || shutdownPreflight) return;
     shutdownPreflight = true;
     struct PreflightGuard { ~PreflightGuard() { shutdownPreflight = false; } } preflightGuard;
-#if !MMD_ORIGINAL_PROFILE
     if (manager) manager->Ui().Input().Cancel(MMS_UI_CANCEL_STOPPING);
 #if defined(MMS_ENABLE_UI_GESTURES) && MMS_ENABLE_UI_GESTURES
     curve_editor::SetGestureHost({});
-#endif
 #endif
     FinishD3D12VideoExport(owner);
     QuiesceD3D12Postprocess();
@@ -2021,7 +1975,6 @@ void Shutdown() {
     if (manager && !manager->FlushPropertyNotifications())
         runtime_log::Write("PLUGIN_ABI pending property notification could not be delivered before shutdown");
     closing = true;
-#if !MMD_ORIGINAL_PROFILE
     legacy_undo::SetPublicationObserver(nullptr);
     if(owner)CancelViewportCameraGesture(*owner);
     if (offscreenRuntimeReady && offscreenRuntime) {
@@ -2029,7 +1982,6 @@ void Shutdown() {
         offscreenShutdownPending = true;
         WakeOffscreenCleanup();
     }
-#endif
     if (owner && owner->MainWindow()) {
         KillTimer(owner->MainWindow(), kHistoryUiRetry);
         KillTimer(owner->MainWindow(), kProjectRetry);
@@ -2037,10 +1989,8 @@ void Shutdown() {
     if (manager) manager->Ui().Refresh().PropertyRefresh().SetHistoryAvailable(false);
     if (manager) manager->Stop();
     ui.reset();
-#if !MMD_ORIGINAL_PROFILE
     migrationBinding.reset();
     ForgetBoundObjectUi(owner);
-#endif
     if (manager) {
         auto detached = manager->DetachEditHost();
         // A failed cancel callback clears pending entries and poisons history.
@@ -2051,27 +2001,20 @@ void Shutdown() {
             // The retained manager still references this exact host/storage.
             // Closing rejects later calls before accessing the application.
             history.release(); manager.release(); selectors.release();
-#if !MMD_ORIGINAL_PROFILE
             historyCommandHost.release();
-#endif
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     historyCommandHost.reset();
-#endif
     if (history) history->SetPublicationSignal({});
     history.reset(); manager.reset(); selectors.reset(); projectEvents.clear();
     businessEvents.clear(); propertyProbeIds.clear(); deviceLost = false; deviceGeneration = 1;
     toolbarHeight = propertyAreaHeight = leftAreaWidth = rightAreaWidth = 0;
     owner = nullptr; historyUiPending = false;
     pendingEffects = HistoryEffects::None; historyUiGeneration = 0;
-#if !MMD_ORIGINAL_PROFILE
     // No manager, presenter or app is live now. A failed close remains held
     // by the process-lifetime runtime and the independent retry window.
     PumpOffscreenCleanup();
-#endif
 }
-#if !MMD_ORIGINAL_PROFILE
 OffscreenGdiRuntimeCore<16>* OffscreenRuntimeForUi(MMDApp* app) noexcept {
     if (!app || app != owner || !offscreenRuntimeReady || !offscreenRuntime || closing ||
         !app->MainWindow() || GetWindowThreadProcessId(app->MainWindow(), nullptr) != GetCurrentThreadId() ||
@@ -2083,7 +2026,6 @@ void RequestOffscreenCleanup(MMDApp* app) noexcept {
         GetWindowThreadProcessId(app->MainWindow(), nullptr) != GetCurrentThreadId()) return;
     WakeOffscreenCleanup();
 }
-#endif
 SharedHistory* NativeHistory(MMDApp* app) noexcept { return app == owner && !closing ? history.get() : nullptr; }
 void RequestBoundHistoryUiRefresh(MMDApp* app, HistoryEffects effects) noexcept {
     if (!app || app != owner || closing || !app->MainWindow()) return;
@@ -2128,10 +2070,6 @@ void Layout(MMDApp* app) {
     });
 }
 bool BeginLayoutInteraction(MMDApp* app, std::uint32_t mounts, std::uint64_t& out) noexcept {
-#if MMD_ORIGINAL_PROFILE
-    if (!app) return false;
-    out = 0; return true;
-#else
     if (!app || !mounts || (mounts & ~HostLayoutAll)) return false;
     const auto window = app->MainWindow();
     if (!window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
@@ -2154,14 +2092,11 @@ bool BeginLayoutInteraction(MMDApp* app, std::uint32_t mounts, std::uint64_t& ou
     });
     if (result != MMS_OK) { EndLayoutInteraction(app, token); return false; }
     out = token; return true;
-#endif
 }
 void EndLayoutInteraction(MMDApp* app, std::uint64_t token) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     // Tokens are process-unique. A stale completion cannot unlock another
     // registry after shutdown/reinitialization, even at the same app address.
     if (token && app == owner && manager) manager->Ui().EndHostLayout(token);
-#endif
 }
 int ToolbarHeight(MMDApp* app) { return app && app == owner && !app->FullscreenMode() && !app->FloatingWindow() ? toolbarHeight : 0; }
 int PropertyAreaHeight(MMDApp* app) { return app && app == owner && !app->FullscreenMode() && !app->FloatingWindow() ? propertyAreaHeight : 0; }
@@ -2178,15 +2113,12 @@ void CurveMappingChanged(MMDApp* app, bool eligibilityChanged) noexcept {
 void Refresh(MMDApp* app) {
     if (!ui || app != owner || refreshing || closing) return;
     if (manager && manager->InCallback()) { SetTimer(app->MainWindow(), kHistoryUiRetry, 16, nullptr); return; }
-#if !MMD_ORIGINAL_PROFILE
     PumpOffscreenCleanup();
-#endif
     refreshing = true;
     const auto old = toolbarHeight, oldProperties = propertyAreaHeight, oldLeft = leftAreaWidth, oldRight = rightAreaWidth;
     Boundary([&] { ui->Refresh(); Layout(app);
         if (toolbarHeight != old || propertyAreaHeight != oldProperties || leftAreaWidth != oldLeft || rightAreaWidth != oldRight)
             HandleWindowSize(app);
-#if !MMD_ORIGINAL_PROFILE
         if ((historyUiPending || pendingEffects != HistoryEffects::None) && history && manager &&
             !manager->InCallback() && !app->SceneMutationInProgress()) {
             // Take this batch out before consuming it. A request enqueued by the
@@ -2212,7 +2144,6 @@ void Refresh(MMDApp* app) {
                 historyUiPending = true;
             }
         }
-#endif
         if (manager && !manager->InCallback()) manager->SaveUiPreferences();
         if (history && manager && !manager->InCallback() && !app->SceneMutationInProgress()) history->Collect(); return MMS_OK; });
     refreshing = false;
@@ -2242,7 +2173,6 @@ bool HandleDialogMessage(MSG* message) {
     return !closing && ((manager && manager->HandleDx12EditorMessage(message)) ||
                        (ui && ui->DialogMessage(message)));
 }
-#if !MMD_ORIGINAL_PROFILE
 bool UiPointerActive(const MMDApp* app) noexcept {
     return app && app == owner && manager && manager->Ui().Input().Active();
 }
@@ -2350,7 +2280,6 @@ static bool DispatchUiPointer(MMDApp* app, HWND window, UINT message, WPARAM wp,
     ScopedSceneCloseDeferral hold(*app);
     return input.Dispatch(window, message, wp, lp, hostAvailable, panel);
 }
-#endif
 bool InCallback() { return manager && manager->InCallback(); }
 bool CanRefreshRecovery(MMDApp* app) noexcept {
     return !manager || owner != app || manager->CanRefreshRecovery();
@@ -2430,9 +2359,7 @@ ID3D12PipelineState* SelectDx12Material(const MmsDx12MaterialDrawV1& draw, bool*
 }
 bool CloseBlocked(MMDApp* app) noexcept {
     if (owner != app) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (NativeObjectOperationActive(app)) return true;
-#endif
     return closing || shutdownPreflight || refreshing || (manager && manager->InCallback()) || (ui && ui->Busy());
 }
 
@@ -2468,11 +2395,9 @@ std::optional<effect_save::CaptureIdentity> ProjectSave::Impl::ObserveSceneIdent
     effect_save::CaptureIdentity identity;
     identity.sceneGeneration = app->SceneGeneration();
     identity.sceneRevision = app->SceneRevision();
-#if !MMD_ORIGINAL_PROFILE
     identity.historyBinding = BoundNativePoseGeneration(app);
     if (auto* bound = BoundNativePoseHistory(app); bound && bound->Revision(identity.historyRevision) != MMS_OK)
         return {};
-#endif
     for (unsigned slot = 0; slot < kModelSlotCount; ++slot)
         if (const auto* model = app->ModelSlot(slot)) identity.objectIds.push_back(SceneObjectIdentity(model).generation);
     for (unsigned slot = 0; slot < 255; ++slot)
@@ -2521,10 +2446,8 @@ ProjectSave::ProjectSave(MMDApp* app, const wchar_t* destination, uint32_t kind)
         throw std::runtime_error("project save capture requires the UI thread");
     if(app->SceneMutationInProgress() || (manager && owner==app && manager->InCallback()))throw std::runtime_error("project save during callback or scene mutation");
     auto* journal = owner == app ? history.get() : nullptr;
-#if !MMD_ORIGINAL_PROFILE
     if (!journal) journal = BoundNativePoseHistory(app);
     if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) throw std::runtime_error("object UI refresh pending");
-#endif
     // Capture may run under the save edit gate, so use the read-only admission
     // probe. A pending applied native edit can already have temporary live
     // values which are still cancellable and must never reach a saved pair.
@@ -2537,18 +2460,11 @@ ProjectSave::ProjectSave(MMDApp* app, const wchar_t* destination, uint32_t kind)
     // change legacy SAVE-01 serializer behavior.
     const auto observeHistory=[&](std::uint64_t& revision) noexcept {
         try {
-#if !MMD_ORIGINAL_PROFILE
             auto* bound=BoundNativePoseHistory(app);
             return !bound || bound->Revision(revision)==MMS_OK;
-#else
-            (void)revision;
-            return true;
-#endif
         } catch (...) { return false; }
     };
-#if !MMD_ORIGINAL_PROFILE
     impl_->historyBinding=BoundNativePoseGeneration(app);
-#endif
     const bool observed=observeHistory(impl_->historyRevision);
     if(currentProject.projectId.empty())currentProject.projectId=StorageId();
     impl_->app = app; impl_->data = currentProject;
@@ -2573,10 +2489,8 @@ ProjectSave::ProjectSave(MMDApp* app, const wchar_t* destination, uint32_t kind)
     impl_->frozenSceneAvailable=observed && impl_->sceneGeneration &&
         app->SceneGeneration()==impl_->sceneGeneration && app->SceneRevision()==impl_->sceneRevision &&
         observeHistory(historyRevision) && historyRevision==impl_->historyRevision;
-#if !MMD_ORIGINAL_PROFILE
     impl_->frozenSceneAvailable=impl_->frozenSceneAvailable &&
         BoundNativePoseGeneration(app)==impl_->historyBinding;
-#endif
 }
 ProjectSave::~ProjectSave() { FinishSerializers(false); }
 
@@ -2859,19 +2773,9 @@ bool PrepareProjectLoad(MMDApp* app, const wchar_t* path) {
                 MB_OK | MB_ICONERROR, path);
         return false;
     };
-    if (build_profile::original) {
-        if (!path || !*path) { SetLastError(ERROR_INVALID_PARAMETER); return false; }
-        try { RecoverProjectPair(fs::absolute(path)); return true; }
-        catch (const std::exception& e) { return reportRecoveryFailure(e.what()); }
-        catch (...) { return reportRecoveryFailure("unknown exception"); }
-    }
-#if !MMD_ORIGINAL_PROFILE
     if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return false;
-#endif
     if (loadingProject || (manager && manager->InCallback())) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (manager && app == owner) manager->Ui().Input().Cancel(MMS_UI_CANCEL_STALE);
-#endif
     bool mainOpenFailed = false;
     DWORD mainOpenError = ERROR_SUCCESS;
     try {
@@ -2903,10 +2807,8 @@ bool PrepareProjectLoad(MMDApp* app, const wchar_t* path) {
                 app->SceneGeneration() == generation && app->SceneRevision() == revision &&
                 app->EnvFileName() == source && app->sceneRecoveryPending == recoveryPending &&
                 !app->SceneMutationInProgress() && !SceneSaveInProgress()
-#if !MMD_ORIGINAL_PROFILE
                 && !app->sceneMutationFinishing && !app->deferredSceneMainClose &&
                 !NativeObjectOperationActive(app) && !NativeObjectUiPending(app)
-#endif
                 ;
             if (!current) {
                 CloseHandle(loadingMain);
@@ -2947,7 +2849,7 @@ bool PrepareProjectLoad(MMDApp* app, const wchar_t* path) {
     }
 }
 bool BeginProjectSceneReplacement(MMDApp* app) {
-    if (build_profile::original || !history || owner != app) return true;
+    if (!history || owner != app) return true;
     if (!loadingProject || !projectHistoryReset || historySceneReplaced) return false;
     const auto result = projectHistoryReset->Commit();
     if (result != MMS_OK) { LogMessage("history scene replacement refused: "+std::to_string(result)); return false; }
@@ -2979,16 +2881,11 @@ void CancelProjectLoad(MMDApp* app) {
     if(loadingMain!=INVALID_HANDLE_VALUE){CloseHandle(loadingMain);loadingMain=INVALID_HANDLE_VALUE;}
 }
 bool ResetPluginProject(MMDApp* app) {
-    if(build_profile::original)return true;
-#if !MMD_ORIGINAL_PROFILE
     if (NativeObjectOperationActive(app) || NativeObjectUiPending(app)) return false;
-#endif
     if(manager && owner==app && manager->Storage().InCallback())return false;
     if(manager && owner==app && manager->InCallback() && !loadingProject)return false;
-#if !MMD_ORIGINAL_PROFILE
     if (manager && app == owner) manager->Ui().Input().Cancel(MMS_UI_CANCEL_STALE);
     if(app)CancelViewportCameraGesture(*app);
-#endif
     CancelProjectLoad(app);
     std::unique_ptr<SharedHistory::ResetTransaction> reset;
     if(manager && owner==app){

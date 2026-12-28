@@ -225,7 +225,6 @@ BOOL WINAPI ObserveSliderInvalidation(HWND window, const RECT* area, BOOL erase)
     if (window == watchedSlider && !area) ++wholeSliderInvalidations;
     return realInvalidate(window, area, erase);
 }
-#if !MMD_ORIGINAL_PROFILE
 struct TrackbarFallbackProbe {
     HWND slider;
     WNDPROC native;
@@ -290,7 +289,6 @@ void CheckBottomTrackbarFallback(MMDApp* app, HWND slider) {
         "empty geometry preserves the original print destination, flags and result");
     Check(key == 139 && probe.keys == 1, "the trackbar template forwards input to native code exactly once");
 }
-#endif
 void SaveBottomPreview(MMDApp* app,const char* filename,bool wholeBand=false) {
     HWND host=app->MainWindow();RECT client{};GetClientRect(host,&client);
     const int width=client.right,top=wholeBand?MainPanelLayout(app,client.bottom).bottomTop:client.bottom-160;
@@ -351,7 +349,6 @@ struct GeometryProbe {
     void Reset(){for(auto& entry:entries)entry.changes=0;}
     void Once()const{for(const auto& entry:entries)if(entry.changes>1){std::printf("control=%d changes=%u\n",GetDlgCtrlID(entry.window),entry.changes);Check(false,"each control receives only its final geometry once per layout");}}
 };
-#if !MMD_ORIGINAL_PROFILE
 void CheckScaledViewportToolbar(MMDApp* app) {
     const HWND window = app->MainWindow();
     const auto panels = FramePanelLayout(app);
@@ -822,7 +819,6 @@ void CheckBottomTrackbarPixels(MMDApp* app, bool firstPaint, std::initializer_li
     }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 constexpr UINT kTrackbarChainProbe = WM_APP + 0x155;
 
 LRESULT CALLBACK ExistingTrackbarSubclass(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
@@ -941,7 +937,6 @@ void CheckNewBottomTrackbar(MMDApp* app, HWND existing) {
         "a trackbar outside the main panel keeps its native window procedure");
     DestroyWindow(panel);
 }
-#endif
 
 void CheckFrameOperationTitle(MMDApp* app) {
     const int width = app->SidebarWidth();
@@ -1355,7 +1350,6 @@ void CheckNarrowBottomPanel(MMDApp* app) {
         CheckBottomTrackbarPixels(app, false, {panel::kLightDirSliderX});
     }
 }
-#endif
 
 void CheckBottomPanelResize(MMDApp* app) {
     if (const wchar_t* path=_wgetenv(L"MMS_PANEL_PREVIEW_MODEL")) {
@@ -1818,7 +1812,6 @@ void CheckShadowFilter(MMDApp* app) {
 #include "plugins/storage_host_checks.inc"
 #include "plugins/slider_paint_trace_host_checks.inc"
 #include "plugins/slider_nonoverlap_host_checks.inc"
-#if !MMD_ORIGINAL_PROFILE
 #include "plugins/evaluation_host_checks.inc"
 #include "plugins/morph_sampling_host_checks.inc"
 #include "plugins/display_sampling_host_checks.inc"
@@ -1849,11 +1842,8 @@ void CheckShadowFilter(MMDApp* app) {
 #include "plugins/native_registration_host_checks.inc"
 #include "plugins/global_registration_host_checks.inc"
 #include "plugins/camera_interpolation_host_checks.inc"
-#endif
 
-#if !MMD_ORIGINAL_PROFILE
 #include "bottom_panel_live_drag_checks.inc"
-#endif
 
 int main(int argc, char** argv) {
     const bool geometryOnly = argc >= 2 && std::string(argv[1]) == "--geometry-only";
@@ -1904,7 +1894,6 @@ int main(int argc, char** argv) {
     if(schedulerOnly) SetEnvironmentVariableW(L"MMS_UI_METRICS",L"scheduler-test.metrics.jsonl");
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     bool sliderHoverUnaware=false;
-#if !MMD_ORIGINAL_PROFILE
     const bool firstTrackbarPaint = argc == 2 && std::string(argv[1]) == "--bottom-trackbar-first-paint";
     const bool liveDividerPaint = argc == 2 && std::string(argv[1]) == "--lighting-divider-live-paint";
     sliderHoverUnaware = firstTrackbarPaint;
@@ -1912,15 +1901,12 @@ int main(int argc, char** argv) {
         wchar_t requested[2]{};
         sliderHoverUnaware=GetEnvironmentVariableW(L"MMS_TEST_SLIDER_UNAWARE",requested,2)==1&&requested[0]==L'1';
     }
-#endif
     if(!sliderHoverUnaware)SetProcessDPIAware();
     Check(MH_Initialize() == MH_OK, "initialize hidden-window guards");
     Hook(&ShowWindow, &KeepHidden, &originalShow);
     Hook(&MessageBoxA, &UnexpectedA); Hook(&MessageBoxW, &UnexpectedW, &originalMessageBoxW);
-#if !MMD_ORIGINAL_PROFILE
     if(argc==3 && std::string(argv[1])=="--layout-takeover-only") layout_takeover_host_checks::InstallInputGuards();
     if (firstTrackbarPaint || liveDividerPaint) ui_scale::ApplyAtStartup();
-#endif
     auto* app = new MMDApp;
     // Match the other hidden-window fixtures: avoid a 661 KB value-initialized
     // temporary occupying the 1 MB test-thread stack during nested PMM loads.
@@ -1930,7 +1916,6 @@ int main(int argc, char** argv) {
     SetWindowPos(window, nullptr, 0, 0, 1200,820, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     HandleWindowSize(app);
     Check(!IsWindowVisible(window), "production host stays hidden");
-#if !MMD_ORIGINAL_PROFILE
     if (argc == 2 && std::string(argv[1]) == "--scale-popup-interruption") {
         CheckScalePopupInterruption(app);
         ShutdownCleanup(app); g_Block = nullptr; delete app;
@@ -2000,10 +1985,9 @@ int main(int argc, char** argv) {
         std::puts("PASS picture asset real project reset, redisplay and shutdown");
         return 0;
     }
-#endif
     if (argc == 2 && (std::string(argv[1]) == "--viewport-cursor-only" ||
                       std::string(argv[1]) == "--scaled-viewport-cursor-only")) {
-        if (!build_profile::original && std::string(argv[1]) == "--scaled-viewport-cursor-only") {
+        if (std::string(argv[1]) == "--scaled-viewport-cursor-only") {
             Check(ui_scale_popup_fixture::Choose(window, 125), "select 125 percent through the real popup");
             Check(FrameOverlayScale(app) > 1, "the live Help command enlarges the HUD on this host");
         }
@@ -2015,14 +1999,12 @@ int main(int argc, char** argv) {
     if (argc == 4 && std::string(argv[1]) == "--slider-paint-only") {
         const bool bound = std::string(argv[3]) == "bound";
         try {
-#if !MMD_ORIGINAL_PROFILE
             if (bound) {
                 plugins::Shutdown();
                 Check(plugins::InitializeHistoryTestRuntime(app), "bind actual common history for slider paint diagnosis");
                 Check(plugins::NativeHistory(app)->SetMode(plugins::SharedHistory::RecordingMode::AllOperations) == MMS_OK,
                     "exercise real all-operation slider transactions while tracing");
             }
-#endif
             app->CameraMode() = 1;
             PostLanguageSweep2(app); PostViewRefresh(app); HandleWindowSize(app);
             // This diagnostic alone intentionally exposes its disposable host
@@ -2040,7 +2022,6 @@ int main(int argc, char** argv) {
             ShutdownCleanup(app); g_Block = nullptr; delete app; return 1;
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     if(argc==4&&std::string(argv[1])=="--slider-hover-only") {
         const std::string mode=argv[3];
         try {
@@ -2137,7 +2118,6 @@ int main(int argc, char** argv) {
     if(argc==2 && std::string(argv[1])=="--object-history-only") {
         object_history_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
-#endif
     if(argc==2 && std::string(argv[1])=="--project-sync-only") {
         storage_host_checks::RunProjectSync(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
@@ -2150,7 +2130,6 @@ int main(int argc, char** argv) {
     if(argc==2 && std::string(argv[1])=="--scene-only") {
         scene_host_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
-#if !MMD_ORIGINAL_PROFILE
     if(argc==2 && std::string(argv[1])=="--evaluation-only") {
         evaluation_host_checks::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
@@ -2202,7 +2181,6 @@ int main(int argc, char** argv) {
     if(argc==2 && std::string(argv[1])=="--evaluation-parent-state-only") {
         evaluation_parent_state_probe::Run(app);ShutdownCleanup(app);g_Block=nullptr;delete app;return 0;
     }
-#endif
     if(schedulerOnly) {
         Hook(&BeginPaint,&PreviewBeginPaint,&realBeginPaint);
         Hook(&EndPaint,&PreviewEndPaint,&realEndPaint);

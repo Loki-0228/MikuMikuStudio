@@ -1,6 +1,5 @@
 #pragma once
 #include "native_key_move_source.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 
 namespace mikumikustudio::plugins::key_move_source {
@@ -53,4 +52,3 @@ public:
     }
 };
 }
-#endif

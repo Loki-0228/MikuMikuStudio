@@ -551,9 +551,7 @@ int SeekModelFrame(unsigned char* model, int frameArg, int physicsMode) {  // wa
     }
     bone_scale::Evaluate(model, frameArg);
     morph_curve::Evaluate(model, static_cast<double>(frameArg));
-#if !MMD_ORIGINAL_PROFILE
     bone_curve::Evaluate(model, static_cast<double>(frameArg));
-#endif
     return result;
 }
 

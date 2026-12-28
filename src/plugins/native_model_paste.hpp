@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/clipboard_layout.hpp"
@@ -93,4 +91,3 @@ MmsResult PlanModelKeyPaste(MMDApp&,unsigned modelSlot,const ModelPasteSource&,
 MmsResult PlanModelKeyPasteSigned(MMDApp&,unsigned modelSlot,const ModelPasteSource&,
     std::shared_ptr<HistoryChange>&,ModelPasteReport* = nullptr,bool mirror = false) noexcept;
 }
-#endif

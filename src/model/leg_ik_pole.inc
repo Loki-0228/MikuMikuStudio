@@ -1,4 +1,3 @@
-#if !MMD_ORIGINAL_PROFILE
 // Each FK-driven link turns its solved subchain about the line to the effector.
 static void ApplyLinkPole(D3& d3, mdl::BoneRecord* bones, const std::vector<int>& path, size_t index, bool pmx2) {
     auto& effector = bones[path.front()];
@@ -128,4 +127,3 @@ void ApplyIkPoles(D3& d3, const mdl::IkChain& ik, mdl::BoneRecord* bones, int co
         if (cursor>=2) ApplyLinkPole(d3,bones,path,cursor,pmx2);
     }
 }
-#endif

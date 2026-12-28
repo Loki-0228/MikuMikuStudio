@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -139,4 +137,3 @@ namespace skinning { void MeasureResources(const unsigned char*, plugins::resour
 namespace mmv4mms { void MeasureResources(const void*, plugins::resource_budget::Collector&); }
 namespace mdl { void MeasureBoneKeyStorage(const ModelRecord&, plugins::resource_budget::Collector&); }
 }
-#endif

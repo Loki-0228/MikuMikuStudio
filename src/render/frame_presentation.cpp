@@ -14,7 +14,6 @@
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/viewport_render_scale.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -59,7 +58,6 @@ void BakePreview::Present(){
     if(!app_||!app_->Renderer()||!app_->Renderer()->device)return;
     if(!FrameViewportRenderable(app_))return;
     auto* device=app_->Renderer()->device;
-    if (build_profile::original) FillFramePresentationMargins(app_,device);
     const RECT rect=FramePresentationRect(app_);
     const HWND window=app_->FloatingWindow()?app_->FloatingWindow():app_->MainWindow();
     const HRESULT presented=legacy_mmd_plugin::Present(device, &rect,&rect,window,nullptr);
@@ -98,35 +96,12 @@ static bool ReadFrameGeometry(MMDApp* app, FrameViewportGeometry& geometry,
 static RECT BasePresentationRect(MMDApp* app) {
     RECT result = app->ViewportRect();
     if (app->RecordingWindow() != nullptr) return result;
-    if(!build_profile::original){
-        FrameViewportGeometry geometry;
-        return ReadFrameGeometry(app,geometry)?geometry.available:RECT{};
-    }
-    const HWND window = app->FullscreenMode() != 0 || !app->FloatingWindow()
-        ? app->MainWindow() : app->FloatingWindow();
-    const WindowDpiScope dpi(window);
-    if (app->FullscreenMode() != 0) {
-        GetClientRect(app->MainWindow(), &result);
-        return result;
-    }
-
-    const bool floating = app->FloatingWindow() != nullptr;
-    RECT client{};
-    if (!GetClientRect(window, &client))
-        return result;
-
-    // Keep the GDI controls above/below the scene outside the present region.
-    result.left = std::max<LONG>(0, floating ? 0 : app->SidebarWidth() + 9);
-    result.right = std::max(result.left, client.right);
-    if (!build_profile::original) {
-        result.top = std::min<LONG>(25 + plugins::ToolbarHeight(app), client.bottom);
-        result.bottom = std::max(result.top, client.bottom - (floating ? 32 : 192));
-    }
-    return result;
+    FrameViewportGeometry geometry;
+    return ReadFrameGeometry(app,geometry)?geometry.available:RECT{};
 }
 
 ViewportPanelLayout FramePanelLayout(MMDApp* app) {
-    if(!build_profile::original&&!app->RecordingWindow()){
+    if(!app->RecordingWindow()){
         FrameViewportGeometry geometry;
         ViewportToolbarRows rows;
         if(!ReadFrameGeometry(app,geometry,&rows)||!FrameRectWithin(app->ViewportRect(),geometry.presentationBounds))return {};
@@ -136,20 +111,20 @@ ViewportPanelLayout FramePanelLayout(MMDApp* app) {
         if(!FrameRectWithin(panels.overlay,geometry.presentationBounds))return {};
         return panels;
     }
-    const bool adaptive = !build_profile::original && !app->FullscreenMode() &&
+    const bool adaptive = !app->FullscreenMode() &&
         !app->RecordingWindow() && (app->MainWindow() || app->FloatingWindow());
-    return MakeViewportPanelLayout(build_profile::original ? app->ViewportRect() : BasePresentationRect(app),
+    return MakeViewportPanelLayout(BasePresentationRect(app),
         app->ViewportRect(), adaptive, app->state.optflag[0] == 0,
         adaptive && app->state.optflag[0] == 0 ? ViewportScaleCaptionWidth(app) : 36, {}, rotation_edit::QuaternionInput());
 }
 
 RECT FramePresentationRect(MMDApp* app) {
-    return build_profile::original ? BasePresentationRect(app) : FramePanelLayout(app).overlay;
+    return FramePanelLayout(app).overlay;
 }
 
 RECT FrameLayoutPresentationRect(MMDApp* app) {
     if (!app) return {};
-    if (build_profile::original || app->RecordingWindow()) return FramePresentationRect(app);
+    if (app->RecordingWindow()) return FramePresentationRect(app);
     FrameViewportGeometry geometry;
     ViewportToolbarRows rows;
     if (!ReadFrameGeometry(app, geometry, &rows)) return {};
@@ -162,7 +137,7 @@ RECT FrameLayoutPresentationRect(MMDApp* app) {
 
 bool FrameViewportRenderable(MMDApp* app, RECT* presentation) {
     if(!app)return false;
-    if(build_profile::original||app->RecordingWindow()){
+    if(app->RecordingWindow()){
         if(presentation)*presentation=FramePresentationRect(app);
         return true;
     }
@@ -208,14 +183,14 @@ bool PresentViewportPreview(MMDApp* app) {
     app->DeltaTime() = delta;
     // Native DX12 presents inside RenderFrameScene. A deferred or failed frame
     // also leaves ready clear, but does not advance the presentation count.
-    if (!build_profile::original && !app->RecordingWindow() && !app->frameRate.ready)
+    if (!app->RecordingWindow() && !app->frameRate.ready)
         return app->frameRate.presentedFrames != presentedBefore;
     const RECT rect = FramePresentationRect(app);
     const HWND window = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
     HRESULT result;
     if (app->FullscreenMode() && !app->RecordingWindow())
         result = legacy_mmd_plugin::Present(renderer->device, nullptr, nullptr, nullptr, nullptr);
-    else if (!build_profile::original && updates::Running() && !app->RecordingWindow())
+    else if (updates::Running() && !app->RecordingWindow())
         result = legacy_mmd_plugin::PresentEditorViewport(renderer->device, rect, window, app);
     else
         result = legacy_mmd_plugin::Present(renderer->device, &rect, &rect, window, nullptr);
@@ -263,7 +238,7 @@ FrameViewportPublicationWatch::~FrameViewportPublicationWatch(){
     if(viewportPublication==this)viewportPublication=previous_;
 }
 void FrameViewportPublicationWatch::PreserveGeometryInto(MMDAppState& restored) const noexcept {
-    if(!app_||!observed_||build_profile::original)return;
+    if(!app_||!observed_)return;
     const auto& live=app_->state;
     // Only the fixed-context UI geometry closure belongs to the refresh.
     // Output dimensions, HWND/menu ownership and sampled scene state do not.
@@ -274,7 +249,7 @@ void FrameViewportPublicationWatch::PreserveGeometryInto(MMDAppState& restored) 
     restored.windowLayoutReady=live.windowLayoutReady;
 }
 void FrameViewportPublicationWatch::RestoreEditorUi() noexcept {
-    if(!app_||!observed_||build_profile::original||!IsWindow(app_->MainWindow()))return;
+    if(!app_||!observed_||!IsWindow(app_->MainWindow()))return;
     const bake::ScopedUiInputGate inputGate;
     const auto ready=app_->WindowLayoutReady();
     const bool relayout=app_->bottomPanelSizing.relayout;
@@ -311,13 +286,12 @@ bool FrameSceneRenderable(MMDApp* app){
 }
 
 RECT FrameOverlayRect(MMDApp* app) {
-    return build_profile::original ? app->ViewportRect() : FramePresentationRect(app);
+    return FramePresentationRect(app);
 }
 
 float FrameOverlayScale(MMDApp* app) {
     const float scale = app->Renderer() ? app->Renderer()->viewScale : 1.0f;
     const RECT frame = FrameOverlayRect(app);
-    if (build_profile::original) return scale;
     const float frameWidth = float(frame.right - frame.left), frameHeight = float(frame.bottom - frame.top);
     const float requested = app->RecordingWindow() ? 1.0f : ui_scale::Percent() / 100.0f;
     // Keep the FPS and operation block inside the available presentation area.
@@ -330,7 +304,7 @@ void FillFramePresentationMargins(MMDApp* app, IDirect3DDevice9* device) {
     if (app->RecordingWindow() != nullptr) return;
     const RECT scene = app->ViewportRect();
     const RECT present = FramePresentationRect(app);
-    if(!build_profile::original&&IsRectEmpty(&present))return;
+    if(IsRectEmpty(&present))return;
     if (EqualRect(&present, &scene))
         return;
 

@@ -4,10 +4,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/key_pool.hpp"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../../src/plugins/native_pose_scope.hpp"
-#endif
 #include <fstream>
 #include <cstdio>
 #include <cstring>
@@ -45,12 +42,10 @@ static void Run(mikumikustudio::MMDApp* app,const std::filesystem::path& output)
     const std::vector<mdl::LightKey> light(app->LightKeys(),app->LightKeys()+mdl::KeyPoolCapacity(app->LightKeys()));
     std::array<float,7> values{app->CameraFov(),app->LightColor()[0],app->LightColor()[1],app->LightColor()[2],
         app->LightDirection()[0],app->LightDirection()[1],app->LightDirection()[2]};
-#if !MMD_ORIGINAL_PROFILE
     auto* history=plugins::BoundNativePoseHistory(app);std::uint64_t revision=0;
     if(history)trace::Require(history->Revision(revision)==MMS_OK,"capture the actual common-history revision");
     const auto undo=history?history->UndoCount():0,redo=history?history->RedoCount():0;
     const auto retained=history?history->RetainedBytes():0;
-#endif
     std::filesystem::create_directories(output);std::ofstream report(output/"nonoverlap-report.txt");
     trace::Require(bool(report),"create native slider geometry/pixel report");
     trace::Trace observer(app->MainWindow(),windows);
@@ -123,10 +118,8 @@ static void Run(mikumikustudio::MMDApp* app,const std::filesystem::path& output)
         app->RecordedFrameCountByte1()==recorded&&app->PhysicsResetPending()==physics&&camera.size()==mdl::KeyPoolCapacity(app->CameraKeys())&&
         light.size()==mdl::KeyPoolCapacity(app->LightKeys())&&!std::memcmp(camera.data(),app->CameraKeys(),camera.size()*sizeof(mdl::CameraKey))&&
         !std::memcmp(light.data(),app->LightKeys(),light.size()*sizeof(mdl::LightKey)),"geometry/pixel regression changes no live authored parameter playhead dirty flag physics flag or VMD key");
-#if !MMD_ORIGINAL_PROFILE
     if(history){std::uint64_t current=0;trace::Require(history->Revision(current)==MMS_OK&&current==revision&&history->UndoCount()==undo&&
         history->RedoCount()==redo&&history->RetainedBytes()==retained,"native painting and the old-geometry counterexample do not record common history");}
-#endif
     std::puts("SLIDER_NONOVERLAP controls=7 idle_peer_samples=42 native_direction_size=132x20 counterexample=observed (no full-flicker claim)");
 }
 }

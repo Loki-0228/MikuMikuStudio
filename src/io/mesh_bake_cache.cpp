@@ -8,10 +8,8 @@
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/win32_file_path.hpp"
 #include "../plugins/scene_resource_budget.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mesh_cache_history.hpp"
 #include "../plugins/shared_history.hpp"
-#endif
 
 #include "mikumikustudio/mmd_app.hpp"
 
@@ -1101,7 +1099,6 @@ std::shared_ptr<ObjectEntry> MakeLiveEntry(int slot, int lastFrame, LiveSampler 
     return entry;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 MmsResult MeasureBinding(const ObjectEntry* entry, plugins::resource_budget::Collector& out, bool includeFiles) {
     if (!entry) return MMS_OK;
     for (const auto* part : {entry, entry->fallback.get()}) {
@@ -1193,7 +1190,6 @@ struct CacheHistory final : plugins::HistoryChange {
     uint64_t RetainedBytes() const noexcept override { return bytes; }
     bool RequiresPhysicsReset() const noexcept override { return false; }
 };
-#endif
 
 }  // namespace
 
@@ -1299,7 +1295,6 @@ bool Install(MMDApp& app, const std::filesystem::path& abc, std::string& error,
     return true;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 uint64_t Revision() {
     auto& store = GetStore();
     std::lock_guard<std::mutex> lock(store.mutex);
@@ -1396,7 +1391,6 @@ bool StageImportedAccessory(const void* object, int slot,
     entry->children = std::move(group->second);
     return ParkImport(store, object, std::move(entry), error);
 }
-#endif
 bool InstallLive(MMDApp& app, int accessorySlot, int lastFrame,
                  LiveSampler sampler, std::string& error) {
     try {
@@ -1610,7 +1604,6 @@ bool Sample(const void* object, double seconds, std::vector<Mesh>& meshes, std::
     return SampleEntry(active ? *active : *found->second, seconds, meshes, error);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 MmsResult FreezeAccessoryPlayback(const void* object, std::uint64_t limit, std::uint64_t& bytes,
     std::uint64_t& revision, FrozenPlayback& out) {
     auto& store = GetStore();
@@ -1636,7 +1629,6 @@ MmsResult FreezeAccessoryPlayback(const void* object, std::uint64_t limit, std::
     bytes = measured;
     return MMS_OK;
 }
-#endif
 
 void Forget(const void* object) {
     if (!object) return;

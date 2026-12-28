@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <mms/evaluation.h>
 #include <vector>
@@ -108,4 +106,3 @@ struct RangeScaleResult;
 MmsResult PlanMorphRangeScale(MMDApp&, unsigned modelSlot,
     const BoneRangeScaleOptions&, RangeScaleResult&) noexcept;
 }
-#endif

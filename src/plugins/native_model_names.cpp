@@ -1,5 +1,4 @@
 #include "native_model_names.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
@@ -605,4 +604,3 @@ bool TryEditBoundModelNames(MMDApp* app, void* ownerWindow) noexcept {
     return true;
 }
 }
-#endif

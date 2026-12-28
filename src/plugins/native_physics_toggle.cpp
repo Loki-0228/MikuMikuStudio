@@ -1,5 +1,4 @@
 #include "native_physics_toggle.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -436,4 +435,3 @@ bool TryApplyBoundPhysicsKeyToggle(MMDApp* app, bool disabled) noexcept {
     return true;
 }
 }
-#endif

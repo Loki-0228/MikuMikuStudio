@@ -1,5 +1,4 @@
 #include "native_morph_commands.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -275,4 +274,3 @@ void RefreshBoundMorphReadout(MMDApp& app) noexcept {
     }
 }
 }
-#endif

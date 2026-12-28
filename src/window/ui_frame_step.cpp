@@ -23,9 +23,7 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "parameter_readout.hpp"
 #include "mikumikustudio/panel_controls.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_history_commands.hpp"
-#endif
 
 namespace mikumikustudio {
 
@@ -144,9 +142,7 @@ void RefreshFrameContext(MMDApp* app) {
 
     RefreshLightPanel(app);
     RefreshSelfShadowPanel(app);
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::RefreshTimelineHistoryButtons(*app)) return;
-#endif
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
 }

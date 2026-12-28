@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <Windows.h>
 #include <commctrl.h>
 #include <memory>
@@ -92,4 +90,3 @@ bool TryRegisterBoundAccessory(MMDApp*, HWND) noexcept;
 void RefreshBoundLightReadout(MMDApp&) noexcept;
 void RefreshBoundGlobalReadout(MMDApp&) noexcept;
 }
-#endif

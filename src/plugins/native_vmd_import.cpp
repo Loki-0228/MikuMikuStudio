@@ -1,5 +1,4 @@
 #include "native_vmd_import.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_vmd_source.hpp"
@@ -238,4 +237,3 @@ bool TryImportBoundVmd(MMDApp* app,const char* ansiPath,const wchar_t* widePath,
     return true;
 }
 }
-#endif

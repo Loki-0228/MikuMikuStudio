@@ -42,9 +42,7 @@
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/d3d_object_guard.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/transparent_triangles.hpp"
-#endif
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/default_effect.hpp"
@@ -598,7 +596,7 @@ std::uint64_t CompletedEditorScenes() noexcept { return completedEditorScenes; }
 
 void RenderFrameScene(MMDApp* app) {
     if (!app) return;
-    const bool interactivePreview = !build_profile::original && updates::Running();
+    const bool interactivePreview = updates::Running();
     // A nested capture must mask any outer viewport draft, even on an early return.
     const auto editing = [&] {
         return !app->PlaybackActive() && !app->RecordingWindow() && !NativeBakePreviewActive() &&
@@ -626,7 +624,6 @@ void RenderFrameScene(MMDApp* app) {
     antialias::PrepareFrame(app);
     UpdateDefaultEffect(app);
 
-#if !MMD_ORIGINAL_PROFILE
     if (!app->RecordingWindow()) {
         // An effect/state block can restore the viewport captured before a
         // window resize. Bind the current scene rectangle for every frame,
@@ -636,9 +633,8 @@ void RenderFrameScene(MMDApp* app) {
             DWORD(scene.right - scene.left), DWORD(scene.bottom - scene.top), 0.0f, 1.0f};
         if (FAILED(device->SetViewport(&viewport))) return;
     }
-#endif
 
-    if (app->MessageSeen() && (!build_profile::original || image_sequence::Active(app)))
+    if (app->MessageSeen())
         PrepareUninitializedModelPoses(app);
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
         auto* model = app->ModelSlot(slot);
@@ -656,13 +652,13 @@ void RenderFrameScene(MMDApp* app) {
 #endif
     SetupFrameWorldTransform(app);
     UpdateFrameStereo(app);
-    if (!build_profile::original || NativeBakePreviewActive())
+    // Prepare line overlay unconditionally.
         PrepareFrameLineOverlay(app);
     PrepareFrameSpriteOverlay(app); // 0x46BD79, after transform setup
     D3DMATRIX frameWorld{};
     [[maybe_unused]] const HRESULT worldStatus = device->GetTransform(D3DTS_WORLD, &frameWorld);
     deformed_mesh_capture::SetCamera(device, reinterpret_cast<const float*>(&frameWorld));
-    const bool presentOverlays = !MMD_ORIGINAL_PROFILE || LegacyMmeLoaded();
+    const bool presentOverlays = true;
     // Use the editor camera before effects and temporal AA change device transforms.
     BoneOperationCamera boneCamera{};
     const bool haveBoneCamera = presentOverlays && !app->RecordingWindow() &&
@@ -752,7 +748,7 @@ void RenderFrameScene(MMDApp* app) {
     if (!antialias::PrepareDx9Presentation(app)) return;
     sub=app->Renderer();device=sub?sub->device:nullptr;
     if(!device)return;
-    if (!build_profile::original && !app->RecordingWindow() && !app->FullscreenMode()) {
+    if (!app->RecordingWindow() && !app->FullscreenMode()) {
         // Legacy callbacks and the host draw against the same editor scene
         // rectangle. Private targets may install their own viewport below.
         const auto& rect = app->ViewportRect();
@@ -785,10 +781,8 @@ void RenderFrameScene(MMDApp* app) {
         return;
     }
     D3dObjectValidationScope validatedObjects;
-#if !MMD_ORIGINAL_PROFILE
     TransparentSortFrameCache transparentSortCache(
         app->AutoTransparentMaterialSortingEnabled() && mikumikustudio::LegacyMmeLoaded());
-#endif
     model_vertex_cache::BeginFrame();
     if (app->state.accessoryEditDialogOpen == 0) {
         for (int slot = 0; slot < kModelSlotCount; ++slot) {

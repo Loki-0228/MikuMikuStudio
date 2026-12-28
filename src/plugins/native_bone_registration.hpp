@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/bone_curve.hpp"
@@ -210,4 +208,3 @@ MmsResult PlanBoneKeyPaste(MMDApp&,unsigned modelSlot,bool mirror,const ModelPas
     std::shared_ptr<HistoryChange>&,ModelPasteFamilyResult* aggregate=nullptr,
     std::shared_ptr<DisplayKeyDeletion> display={},bool allowNegativePlayhead=false) noexcept;
 }
-#endif

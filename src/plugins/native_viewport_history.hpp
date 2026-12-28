@@ -1,5 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #include <array>
 #include <cstdint>
 namespace mikumikustudio::plugins {
@@ -40,7 +39,6 @@ inline bool ComputeNumpadViewPreset(const ViewportPresetContext& context,unsigne
     out=target;return true;
 }
 }
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -86,4 +84,3 @@ MmsResult AdjustViewportNumpadPresets(MMDApp&, SharedHistory&, std::uint16_t pre
     bool& changed) noexcept;
 bool HandleBoundViewportMessage(MMDApp&, HWND, UINT, WPARAM, LPARAM) noexcept;
 }
-#endif

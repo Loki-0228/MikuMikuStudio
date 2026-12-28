@@ -5,7 +5,6 @@
 #include <algorithm>
 
 #include "mikumikustudio/animation_curve_editor.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ui_control_readout.hpp"
@@ -61,7 +60,7 @@ void ApplyPercent(MMDApp* app, int percent) {
     constexpr UINT repaint = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
     RedrawWindow(app->MainWindow(), nullptr, nullptr, repaint);
     if (const HWND floating = app->FloatingWindow()) RedrawWindow(floating, nullptr, nullptr, repaint);
-    if constexpr (!build_profile::original) curve_editor::RefreshInterfaceScale(percent);
+    curve_editor::RefreshInterfaceScale(percent);
     PresentViewportPreview(app);
 }
 
@@ -133,9 +132,7 @@ INT_PTR CALLBACK ScaleDialogProc(HWND dialog, UINT message, WPARAM wp, LPARAM lp
             EndDialog(dialog, IDCANCEL);
             return TRUE;
         }
-#if !MMD_ORIGINAL_PROFILE
         ui::GuardTrackbarWheel(GetDlgItem(dialog, kSlider));
-#endif
         // Keep the thumb and the popup in place throughout a preview.
         native_dialog_backdrop::Attach(dialog, session->initial);
         return TRUE;
@@ -173,7 +170,7 @@ INT_PTR CALLBACK ScaleDialogProc(HWND dialog, UINT message, WPARAM wp, LPARAM lp
 }  // namespace
 
 int Percent() noexcept {
-    return build_profile::original ? kMin : currentPercent;
+    return currentPercent;
 }
 
 int Pixels(int designPixels) noexcept {
@@ -181,7 +178,6 @@ int Pixels(int designPixels) noexcept {
 }
 
 void ApplyAtStartup() {
-    if (build_profile::original) return;
     settings_json::Json section;
     system_settings::Result result{};
     currentPercent = kMin;
@@ -193,7 +189,6 @@ void ApplyAtStartup() {
 }
 
 void RefreshMenu(MMDApp* app) {
-    if (build_profile::original) return;
     const HMENU help = HelpMenu(app->MainWindow());
     if (!help) return;
     const auto caption = std::wstring(Title(app)) + L"…";
@@ -204,7 +199,7 @@ void RefreshMenu(MMDApp* app) {
 }
 
 bool HandleCommand(MMDApp* app, unsigned command) {
-    if (build_profile::original || command != kMenuCommand) return false;
+    if (command != kMenuCommand) return false;
     if (popupOpen || app->RecordingWindow() || app->SceneMutationInProgress() || app->sceneRecoveryPending) return true;
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_BAR_CLASSES};
     if (!InitCommonControlsEx(&controls)) return true;

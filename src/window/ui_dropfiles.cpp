@@ -76,11 +76,9 @@
 #include <new>
 
 #include "mikumikustudio/mmd_app.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_vpd_import.hpp"
 #include "../plugins/native_audio_history.hpp"
 #include "../plugins/native_picture_history.hpp"
-#endif
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -179,7 +177,6 @@ void HandleDropFiles(HDROP hDrop) {
         if (!length || szFile[length] != L'\0' || std::wmemchr(szFile, L'\0', length))
             continue;
 
-#if !MMD_ORIGINAL_PROFILE
         if (mesh_import::IsObj(szFile)) {
             if (DirMenuChecked(app)) wcscpy_s(app->DirAccs(), 0x3E8, DirOf(app, szFile));
             accessory_import::LoadFromEditor(szFile);
@@ -189,7 +186,6 @@ void HandleDropFiles(HDROP hDrop) {
             accessory_import::LoadFromEditor(szFile);
             continue;
         }
-#endif
         // ---- .pmm - project file -----------------------------------------
         if (pmm_paths::IsProject(szFile)) {
             ProjectOpenUiScope open(app);
@@ -221,9 +217,7 @@ void HandleDropFiles(HDROP hDrop) {
                     UiText3(app->EnglishUI(), L"モデルが選択されていません！", L"Not selected model!", L"未选择模型！"),
                     UiText3(app->EnglishUI(), L"ポーズデータ読込", L"open pose data", L"打开姿势数据"), MB_OK);
             } else {
-#if !MMD_ORIGINAL_PROFILE
                 if (plugins::TryLoadBoundVpd(app, szFile, DirMenuChecked(app))) continue;
-#endif
                 if (DirMenuChecked(app)) {
                     wcscpy_s(app->DirPose(), 0x3E8, DirOf(app, szFile));  // 0xA2CB0
                 }
@@ -278,7 +272,6 @@ void HandleDropFiles(HDROP hDrop) {
         }
 
         // ---- backdrop image ------------------------------------------------
-#if !MMD_ORIGINAL_PROFILE
         // Accept the same image formats as the background picker.
         const auto* extension = std::wcsrchr(szFile, L'.');
         const bool picture = extension && (!_wcsicmp(extension, L".bmp") || !_wcsicmp(extension, L".jpg") ||
@@ -286,17 +279,11 @@ void HandleDropFiles(HDROP hDrop) {
             !_wcsicmp(extension, L".dds") || !_wcsicmp(extension, L".dib") || !_wcsicmp(extension, L".pfm") ||
             !_wcsicmp(extension, L".hdr"));
         const bool remember = picture;
-#else
-        const bool remember = wcsstr(szFile, L".bmp") || wcsstr(szFile, L".BMP") || wcsstr(szFile, L".Bmp");
-        const bool picture = remember || wcsstr(szFile, L".jpg") || wcsstr(szFile, L".JPG") || wcsstr(szFile, L".Jpg");
-#endif
         if (remember && DirMenuChecked(app)) wcscpy_s(app->DirBg(), 0x3E8, DirOf(app, szFile));
         if (!picture) {
             // ---- .wav - wave audio ----
             if (media::IsAudioPath(szFile)) {
-#if !MMD_ORIGINAL_PROFILE
                 if(plugins::TryLoadBoundAudio(app,szFile,DirMenuChecked(app)))continue;
-#endif
                 wcscpy_s(app->state.wavPath, 0x100, szFile);  // 0xD0
                 if (DirMenuChecked(app)) {
                     wcscpy_s(app->DirWave(), 0x3E8, DirOf(app, szFile));  // 0xA3480
@@ -337,13 +324,7 @@ void HandleDropFiles(HDROP hDrop) {
             continue;  // 0x461A65 (LABEL_64)
         }
         // Picture matched: backdrop tail shared at 0x46199F
-#if MMD_ORIGINAL_PROFILE
-        wcscpy_s(app->state.pictureBackgroundPath, 0x100, szFile);
-        LoadBackgroundPicture(app);
-        app->SceneModified() = 1;
-#else
         if (!plugins::TryLoadBoundPicture(app, szFile)) (void)TryReplaceBackgroundPicture(app, szFile);
-#endif
     }
 }
 

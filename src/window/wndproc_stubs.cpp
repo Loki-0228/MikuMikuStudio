@@ -15,12 +15,9 @@
 // MAINTENANCE: production-keep; historical path, see CLEANUP(C06).
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_axis.hpp"
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/native_global_commands.hpp"
-#endif
 #include <Windows.h>
 
 #include <cstdio>
@@ -142,10 +139,8 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
     char text[0x100];
     switch (id) {
     case 0x218: {                                                // 0x4620D5
-#if !MMD_ORIGINAL_PROFILE
         if (const auto* history = plugins::BoundNativePoseHistory(app))
             if (history->CheckNativeNavigation() != MMS_OK) break;
-#endif
         if (s.CameraMode() != 0) {
             const std::int32_t sel = ResolveModelComboSelection(app);
             if (sel < 0) break;
@@ -168,10 +163,8 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
     case 0x21A:
     case 0x21B: {
         const std::size_t axis = id - 0x219;  // 0/1/2 -> +320/+324/+328
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetBoundPoseAxis(app, plugins::NativePoseAxisKind::Position,
             static_cast<int>(axis), plugins::NativePoseAxisSource::FloatingWindow)) break;
-#endif
         // Reset replaces the pending coordinate draft even when keyboard
         // focus stays on that edit throughout the forwarded command.
         const HWND owner = separate ? separate : main;
@@ -204,12 +197,10 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
     case 0x21E: {
         const int axis = id - 0x21C;  // which degree cache stays non-zero
         if (rotation_edit::ResetComponent(app, axis)) break;
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetBoundPoseAxis(app, plugins::NativePoseAxisKind::Rotation,
             axis, plugins::NativePoseAxisSource::FloatingWindow)) break;
         if (plugins::TryResetUnboundBoneRotationAxis(app, axis,
             plugins::NativePoseAxisSource::FloatingWindow)) break;
-#endif
         const HWND owner = separate ? separate : main;
         SendDlgItemMessageA(owner, panel::kReadoutRotXEdit + axis, EM_SETMODIFY, FALSE, 0);
         if (s.CameraMode() == 0) {
@@ -266,9 +257,7 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
     }
     case 0x21F:                                                  // 0x46266B
         if (rotation_edit::ResetComponent(app,3)) break;
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetBoundCameraField(app, 6, false)) break;
-#endif
         if (s.CameraMode() != 0)
             s.CameraDistance() = 0.0f;
         PostViewRefresh(app);
@@ -315,9 +304,7 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) {  // was Sub
         break;
     }
     case 0x22D: {                                                // 0x46269C
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundGridDisplay(app)) break;
-#endif
         if (s.GroundGridEnabled() != 0) {
             s.GroundGridEnabled() = 0;
             CheckMenuItem(GetMenu(main), 0xD7, MF_UNCHECKED);

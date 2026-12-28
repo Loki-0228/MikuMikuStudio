@@ -1,5 +1,4 @@
 // Included by the hidden native/MME host. Timing excludes captures and resize.
-#include "mikumikustudio/build_profile.hpp"
 #include "viewport_scale_target_checks.hpp"
 #include "viewport_scale_gpu_checks.hpp"
 namespace scale_cache_verify {
@@ -52,8 +51,8 @@ void CheckViewportScalePerformance(MMDApp* app, const wchar_t* output) {
     if (const auto* mapping = _wgetenv(L"MMS_SCALE_EMM")) NotifyEffectFileOpen(mapping);
     // Isolate CPU outline reuse from automatic adapter calibration between runs.
     if (std::getenv("MMS_SCALE_CPU_SKINNING")) skinning::SetPreference({skinning::Mode::Cpu});
-    std::printf("SCALE_SKINNING preference=%u original_profile=%d\n",
-        unsigned(skinning::GetPreference().mode),int(build_profile::original));
+    std::printf("SCALE_SKINNING preference=%u original_profile=0\n",
+        unsigned(skinning::GetPreference().mode));
     std::ofstream report(directory/"performance.tsv");
     report<<"enhanced\tadaptive\tblock\tpercent\tframes\tfps\tshadow_size\tfiltered_size\tscene_ms\tpresent_ms\n";
     for (int slot=0;slot<kModelSlotCount;++slot) if(auto* model=app->ModelSlot(slot)) {
@@ -136,7 +135,7 @@ void CheckViewportScalePerformance(MMDApp* app, const wchar_t* output) {
         unsigned fullShadow=0,fullFiltered=0;
         for(int block=0;block<4;++block) {
             motionFrame=0;
-            const int percent=!build_profile::original && (block==1||block==2)?25:100;
+            const int percent=(block==1||block==2)?25:100;
             Check(viewport_render_scale::Configure(app,false,percent,error),"configure scale throughput");
             // A ray effect's first frame can compile shaders for longer than
             // the time budget. Still complete enough frames to warm the cache.
@@ -223,7 +222,7 @@ void CheckViewportScalePerformance(MMDApp* app, const wchar_t* output) {
 #ifdef MIKUMIKUSTUDIO_PERF
             perf::Report(frames);
 #endif
-            Check(presented==frames && (build_profile::original || app->frameRate.presentedFrames==frames),
+            Check(presented==frames && (app->frameRate.presentedFrames==frames),
                 "throughput counts completed scene presents");
             D3DSURFACE_DESC coarse{},filtered{};
             auto* renderer=app->Renderer();

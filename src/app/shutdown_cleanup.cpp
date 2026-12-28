@@ -22,10 +22,7 @@
 #include "mikumikustudio/native_media.hpp"
 #include "mikumikustudio/native_mesh.hpp"
 #include "device_lost_wait.hpp"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/transparent_peeling.hpp"
-#endif
 // ===========================================================================
 // VA 0x00462C40 - ShutdownCleanup  (original: sub_462C40, 0x6A8 bytes)
 // ===========================================================================
@@ -87,10 +84,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/background_identity.hpp"
 #include "../plugins/native_picture_gesture.hpp"
-#endif
 #include <objbase.h>  // CoUninitialize
 #include <dshow.h>    // IMediaControl/IMediaEvent complete types
 #include <vfw.h>      // AVIFile*/AVIStream*/DrawDib*
@@ -325,9 +320,7 @@ int NvapiStereoDestroyHandle(void* stereoHandle) {
 void DisposeRenderSubsystem(D3DRenderer* sub) {
     shadow_filter::ReleaseRenderer(sub, true);
     CancelDefaultEffectCompilation(sub);
-#if !MMD_ORIGINAL_PROFILE
     ClearTransparentPeelingCache();
-#endif
     ReleaseSlot(sub->effect);             // +120160  0x406BF8
     ReleaseSlot(sub->shadowSurface);      // +120144
     ReleaseSlot(sub->hdrTexture);         // +120136
@@ -492,10 +485,8 @@ void ShutdownCleanup(MMDApp* app) {
     legacy_mmd_plugin::Stop();
     legacy_playback_map::Detach(app);
     ResetBoneHudPreview(app);
-#if !MMD_ORIGINAL_PROFILE
     plugins::CancelPictureGesture(*app);
     plugins::background_identity::Mutation mediaMutation(app, true, true, true);
-#endif
     transparent_sort_cache::Release(app);
     negative_frames::Reset(app);
     frame_clipboard::Reset(app);

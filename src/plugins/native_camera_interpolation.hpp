@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <array>
 #include <cstdint>
@@ -25,4 +23,3 @@ struct CameraInterpolationOptions {
 MmsResult PlanCameraInterpolationEdit(MMDApp&, const CameraInterpolationOptions&,
     std::shared_ptr<HistoryChange>& out) noexcept;
 }
-#endif

@@ -1,6 +1,5 @@
 #pragma once
 #include "mikumikustudio/bone_motion_snapshot.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <memory>
 #include <vector>
 
@@ -32,4 +31,3 @@ private:
 
 } // namespace kinematic_bake
 } // namespace mikumikustudio
-#endif

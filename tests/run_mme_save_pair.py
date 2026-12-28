@@ -221,7 +221,7 @@ def main():
     provider = parser.add_mutually_exclusive_group()
     provider.add_argument("--bridge", type=Path, help="standalone MMHack.dll from the same build")
     provider.add_argument("--builtin", action="store_true", help="use the combined facade without a standalone MMHack")
-    parser.add_argument("--profile", choices=("full", "mmd932"), required=True)
+    parser.add_argument("--profile", choices=("full",), default="full")
     parser.add_argument("--output", type=Path, required=True, help="short ASCII evidence directory")
     parser.add_argument("--case", choices=CASES, action="append", help="run only this case; repeat as needed")
     parser.add_argument("--file-integrity-only", action="store_true",

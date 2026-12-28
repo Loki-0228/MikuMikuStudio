@@ -10,7 +10,6 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/runtime_log.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/pmm_project_settings.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
@@ -256,7 +255,7 @@ bool PostProcess(const Settings& settings) {
     return settings.enabled && (settings.algorithm==Algorithm::Fxaa || settings.algorithm==Algorithm::Taa || Smaa(settings.algorithm));
 }
 HRESULT ApplyRenderStateChecked(MMDApp* app) {
-    if(build_profile::original || !app || !app->Renderer() || !app->Renderer()->device)return S_OK;
+    if(!app || !app->Renderer() || !app->Renderer()->device)return S_OK;
     return app->Renderer()->device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS,
         app->antialiasing.enabled && !PostProcess(app->antialiasing));
 }
@@ -436,7 +435,7 @@ HRESULT Draw(IDirect3DDevice9* device,IDirect3DTexture9* source,IDirect3DPixelSh
 }
 
 void Initialize(MMDApp* app) {
-    if(build_profile::original || !app || app->antialiasing.initialized || !app->Renderer() || !app->Renderer()->device)return;
+    if(!app || app->antialiasing.initialized || !app->Renderer() || !app->Renderer()->device)return;
     auto& s=app->antialiasing;auto& pp=app->Renderer()->presentParameters;
     unsigned samples=0,quality=0;
     if(!ReadPresentation(app->Renderer()->device,samples,quality))return;
@@ -452,11 +451,11 @@ void Initialize(MMDApp* app) {
     RefreshMenu(app);ApplyRenderState(app);
 }
 void AcceptNativePresentation(MMDApp* app) {
-    if(!app || build_profile::original)return;
+    if(!app)return;
     Initialize(app);if(app->antialiasing.initialized && app->antialiasing.presentationPending)RememberPresentationChoice(app,app->antialiasing.algorithm);
 }
 void ApplyProjectSettings(MMDApp* app,bool enabled,Algorithm algorithm,Algorithm lastSmaa) {
-    if(!app || build_profile::original)return;
+    if(!app)return;
     Initialize(app);Release(app);
     auto& settings=app->antialiasing;settings.projectOverride=true;
     settings.enabled=enabled;settings.algorithm=algorithm<Algorithm::Count?algorithm:Algorithm::MmdOriginal;
@@ -464,7 +463,7 @@ void ApplyProjectSettings(MMDApp* app,bool enabled,Algorithm algorithm,Algorithm
     ResolveUnsupported(app);settings.presentationPending=settings.algorithm<=Algorithm::Msaa8;RefreshMenu(app);ApplyRenderState(app);
 }
 void ReloadUserSettings(MMDApp* app) {
-    if(!app || build_profile::original)return;
+    if(!app)return;
     Release(app);app->antialiasing.projectOverride=false;
     ReadUserPreferences(app->antialiasing);ResolveUnsupported(app);
     ReadOutlineHull(app->antialiasing);
@@ -512,7 +511,7 @@ void ApplyRenderState(MMDApp* app) {
 }
 void Release(MMDApp* app){outline_multisample::Release(app);motion::Release(app);targets.erase(app);}
 bool UnjitteredProjection(MMDApp* app,float projection[16]) {
-    if(build_profile::original || !app || !projection)return false;
+    if(!app || !projection)return false;
     const auto found=targets.find(app);
     if(found==targets.end() || !found->second.projectionValid)return false;
     const auto& target=found->second;
@@ -525,7 +524,7 @@ bool UnjitteredProjection(MMDApp* app,float projection[16]) {
 }
 static bool DrawOutlineImpl(MMDApp* app,unsigned char* model,unsigned firstIndex,
                             unsigned indexCount,const float* uniformColor,const RecordedOutlineShaders* stock) {
-    if(build_profile::original || !app || !model || !app->Renderer() || !app->Renderer()->device)return false;
+    if(!app || !model || !app->Renderer() || !app->Renderer()->device)return false;
     const bool silhouette=app->antialiasing.silhouetteHullEnabled;
     const bool postProcess=PostProcess(app->antialiasing);
     if(!silhouette && !postProcess)return false;
@@ -750,13 +749,13 @@ bool DrawRecordedOutline(MMDApp* app,unsigned char* model,unsigned firstIndex,un
     return DrawOutlineImpl(app,model,firstIndex,indexCount,color,&stock);
 }
 void FinishOutlines(MMDApp* app) {
-    if(build_profile::original || !app)return;
+    if(!app)return;
     if(outline_multisample::Finish(app))return;
     const auto found=targets.find(app);
     if(found!=targets.end())found->second.outlineStateFailed=true;
 }
 bool NativeOutlineMaskDraw(MMDApp* app,IDirect3DDevice9* device) {
-    if(build_profile::original || !app || !device ||
+    if(!app || !device ||
        app->ActiveRenderPass()!=AccessoryRenderPass::ModelOutline || !PostProcess(app->antialiasing))return false;
     const auto found=targets.find(app);if(found==targets.end())return false;
     const auto& target=found->second;
@@ -789,7 +788,7 @@ bool NativeOutlineMaskDraw(MMDApp* app,IDirect3DDevice9* device) {
     return true;
 }
 bool Initializing(MMDApp* app) {
-    if(build_profile::original || !app || !PostProcess(app->antialiasing))return false;
+    if(!app || !PostProcess(app->antialiasing))return false;
     const auto found=targets.find(app);
     return found==targets.end() || found->second.algorithm!=app->antialiasing.algorithm ||
         (Temporal(app->antialiasing.algorithm) && !found->second.history[0]) ||
@@ -870,7 +869,7 @@ static bool SaveOutlineHull(bool silhouetteHull) {
     return system_settings::WriteSection("outlineHull", json) == system_settings::Result::Ok;
 }
 bool SetSilhouetteHull(MMDApp* app, bool enabled) {
-    if (!app || build_profile::original) return false;
+    if (!app) return false;
     if (!SaveOutlineHull(enabled)) return false;
     if (app->antialiasing.silhouetteHullEnabled != enabled) {
         app->antialiasing.silhouetteHullEnabled = enabled;
@@ -881,7 +880,7 @@ bool SetSilhouetteHull(MMDApp* app, bool enabled) {
 }
 bool SelectOutlineMode(MMDApp* app,OutlineMode mode,std::wstring& error) {
     error.clear();
-    if(!app || build_profile::original)return false;
+    if(!app)return false;
     Initialize(app);
     if(unsigned(mode)>unsigned(OutlineMode::Multisample)) {
         error=app->EnglishUI()==2?L"无效的描边抗锯齿策略。":app->EnglishUI()==1?
@@ -908,7 +907,7 @@ bool Toggle(MMDApp* app,std::wstring& error) {
     return true;
 }
 bool PrepareDx9Presentation(MMDApp* app) {
-    if(build_profile::original || !app)return true;
+    if(!app)return true;
     Initialize(app);auto& state=app->antialiasing;
     auto* renderer=app->Renderer();
     if(!state.initialized || !renderer || !renderer->device)return false;
@@ -940,7 +939,6 @@ bool PrepareDx9Presentation(MMDApp* app) {
     return ready;
 }
 void PrepareFrame(MMDApp* app) {
-    if(build_profile::original)return;
     Initialize(app);
     // Native AA owns its offscreen targets. Resetting the auxiliary D3D9
     // device here invalidates textures before the native scene can upload them.
@@ -1004,7 +1002,6 @@ struct FrameScope::Impl {
     }
 };
 FrameScope::FrameScope(MMDApp* app) {
-    if(build_profile::original)return;
     // A new frame must never expose the previous frame's camera projection.
     if(auto found=targets.find(app);found!=targets.end())found->second.projectionValid=false;
     Initialize(app);ApplyRenderState(app);

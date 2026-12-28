@@ -34,7 +34,6 @@
 #include <d3d12sdklayers.h>
 #include "mikumikustudio/viewport_render_scale.hpp"
 #include <MinHook.h>
-#include "mikumikustudio/build_profile.hpp"
 #if defined(REQUIRE_MME) && defined(_WIN64)
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/background_save.hpp"
@@ -43,14 +42,12 @@
 #include <iterator>
 #include <string_view>
 #endif
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/native_pose_scope.hpp"
 #include "../src/plugins/history_runtime.hpp"
 #include "../src/plugins/native_object_commands.hpp"
 #include "mikumikustudio/history_physics.hpp"
 #include "mikumikustudio/import_texture_cache.hpp"
 #include "mikumikustudio/model_import.hpp"
-#endif
 #include <commctrl.h>
 #include <cstdio>
 #include <cstdlib>
@@ -655,7 +652,6 @@ void CheckViewTools(MMDApp* app) {
     app->CameraPitch() = app->CameraYaw() = app->CameraRoll() = 0.f;
     app->ViewOffsetX() = 3.f; app->ViewOffsetY() = 12.f; app->CameraDistance() = -70.f;
     // Deliberately separate the first bone from the named center bone.
-#if !MMD_ORIGINAL_PROFILE
     const auto panCheckbox = GetDlgItem(window, panel::kPanOrbitCheckbox);
     SendMessageW(panCheckbox, BM_CLICK, 0, 0);
     float panFocus[3]{};
@@ -668,7 +664,6 @@ void CheckViewTools(MMDApp* app) {
     SendMessageW(panCheckbox, BM_CLICK, 0, 0);
     Check(!app->panOrbitEnabled && std::fabs(app->ViewOffsetX() - 3.f) < 1e-4f &&
           std::fabs(app->ViewOffsetY() - 12.f) < 1e-4f, "leaving pan orbit preserves the view");
-#endif
     auto* root = &model->boneTable[0];
     auto savedRoot = *root;
     std::fill(root->matInit, root->matInit + 16, 0.f);
@@ -2170,8 +2165,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto preparation = GetProcAddress(hack, "MMSSetMmeAccessoryPreparation");
         if (preparation)
             Check(preparation == GetProcAddress(hack, MAKEINTRESOURCEA(ordinalBase + 25)), "private MMHack import scope ordinal");
-        if (build_profile::original) LoadAccessoryFile(scenePath);
-        else accessory_import::LoadFromEditor(scenePath);
+        accessory_import::LoadFromEditor(scenePath);
         Check(app->AccessorySlot(0) != nullptr, "load real accessory through MMHack hooks");
         auto* importedAccessory = app->AccessorySlot(0);
         app->GroundGridEnabled() = 0;
@@ -2205,7 +2199,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto enabled = greenPixels(true), disabled = greenPixels(false), restored = greenPixels(true);
         std::printf("legacy effect green pixels enabled=%zu disabled=%zu restored=%zu\n", enabled, disabled, restored);
         Check(enabled > disabled + 100 && restored > disabled + 100, "real FX rendering changes pixels and restores after toggle");
-        if (!build_profile::original) {
+        {
             const auto historyCommand = [&](int id) {
                 const auto window = app->MainWindow();
                 SendMessageW(window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED),
@@ -2250,13 +2244,11 @@ int wmain(int argc, wchar_t** argv) {
         CheckAccessoryFeedback(app, scenePath, argc > 4 ? argv[4] : L"all");
         ShutdownCleanup(app); delete app; g_Block = nullptr; return 0;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (argc > 4 && std::wcscmp(argv[3], L"--sequence-scatter") == 0) {
         wcscpy_s(app->EnvFileName(), 256, scenePath); LoadSceneFile();
         CheckSequenceScatter(app, argv[4]);
         ShutdownCleanup(app); delete app; g_Block = nullptr; return 0;
     }
-#endif
     if (argc > 3 && std::wcscmp(argv[3], L"--repeat-delete") == 0) {
         wcscpy_s(app->EnvFileName(), 256, scenePath); LoadSceneFile();
         CheckRepeatedDelete(app);

@@ -51,7 +51,6 @@
 #include "parameter_readout.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "transform_edit_layout.hpp"
 #include "ui_controls.inc"
@@ -60,12 +59,10 @@
 
 namespace mikumikustudio {
 
-#if !MMD_ORIGINAL_PROFILE
 namespace model_duplicate {
 void InstallModelComboContextHook(MMDApp* app, HWND combo) noexcept;
 void InstallModelComboViewportPickHook(MMDApp* app, void* comboHwnd) noexcept;
 }
-#endif
 
 static int EvalPos(const ui::PosExpr& e, int sidebar) {
     switch (e.kind) {
@@ -546,8 +543,6 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     };
 
     for (const ui::ControlSpec& c : ui::kControls) {
-        // Added bone-scale readouts have no counterpart in MMD 9.32.
-        if (MMD_ORIGINAL_PROFILE && c.id >= 570 && c.id <= 577) continue;
         HWND control = CreateUiPanelControl(c, hwnd, hInst, sidebar);
         if (control == nullptr)
             return false;   // original exits the process from WM_CREATE
@@ -555,13 +550,11 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
         initializeTrackRange(control, c.id);
         InstallControlSubclass(app, control, c.id);
         InstallPanelCheckboxPaint(control);
-#if !MMD_ORIGINAL_PROFILE
         if (c.id == panel::kMainComboModel)
             model_duplicate::InstallModelComboContextHook(app, control);
         if (c.id == panel::kMainComboModel || c.id == panel::kMainComboGround ||
             c.id == panel::kMainComboNormal)
             model_duplicate::InstallModelComboViewportPickHook(app, control);
-#endif
     }
 
     curve_host::CreateControls(app, hwnd);
@@ -570,7 +563,6 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     // CreateWindow caption empty made the top overlay differ by one glyph.
     SetWindowTextA(GetDlgItem(hwnd, panel::kGotoFrameEdit), "0");
 
-#if !MMD_ORIGINAL_PROFILE
     HWND forcePaste = CreateWindowExW(0, L"BUTTON", L"強制貼付",
         WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_TABSTOP | BS_PUSHBUTTON,
         0, 0, 72, 18, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(panel::kForcePasteButton)), hInst, nullptr);
@@ -588,7 +580,6 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     ApplyUiFontToControl(app, adaptiveShadow, panel::kAdaptiveShadowCheckbox);
     InstallControlSubclass(app, adaptiveShadow, panel::kAdaptiveShadowCheckbox);
     InstallPanelCheckboxPaint(adaptiveShadow);
-#endif
 
     // UI-init tail (original 0x004675FB / 0x00467602, adjacent calls):
     // toon gradient textures, then the in-scene HUD font atlas.  Both are
@@ -604,11 +595,9 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
         const auto edit = GetDlgItem(hwnd, id);
         SendMessageA(edit, EM_REPLACESEL, 0,
                      reinterpret_cast<LPARAM>(t));
-#if !MMD_ORIGINAL_PROFILE
         // Initial numeric output is not a user draft. Otherwise the first
         // bound refresh would retain this startup text as a pending edit.
         SendMessageA(edit, EM_SETMODIFY, FALSE, 0);
-#endif
     };
     auto setTrack = [&](int id, int pos) {
         SendMessageA(GetDlgItem(hwnd, id), TBM_SETPOS, 1, pos);

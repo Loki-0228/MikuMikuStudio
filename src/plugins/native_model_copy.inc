@@ -1,6 +1,5 @@
 // Include at file scope at the end of native_model_keys.cpp.
 #include "native_model_copy.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/app_layout.hpp"
 #include "mikumikustudio/frame_clipboard.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -195,4 +194,3 @@ bool ModelCopySnapshotCurrent(const MMDApp& app, const ModelCopySnapshot& snapsh
 }
 
 }
-#endif

@@ -8,7 +8,6 @@
 #include "mikumikustudio/timeline_scroll.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "mikumikustudio/model_order_projection.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <type_traits>
@@ -729,11 +728,7 @@ public:
                               std::unique_ptr<TimelineSelectionChange>& result) override {
         if (auto r = Writable(false)) return r;
         if (app_.AutomaticFrameAdvanceEnabled() != 0) return MMS_E_BUSY;
-#if MMD_ORIGINAL_PROFILE
-        if (editMode == MMS_EDIT_MODE_SCALE) return MMS_E_UNSUPPORTED;
-#else
         if (editMode == MMS_EDIT_MODE_BOX_SELECT) return MMS_E_UNSUPPORTED;
-#endif
         if (app_.CameraMode() != 0 && editMode != MMS_EDIT_MODE_NONE) return MMS_E_CONFLICT;
         struct EditModeChange final : TimelineSelectionChange {
             Provider& provider;

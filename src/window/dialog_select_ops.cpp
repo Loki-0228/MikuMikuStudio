@@ -285,7 +285,6 @@ void InitSelectNavDialog(MMDApp* app, HWND hDlg) {  // was Sub466630, VA 0x00466
     }
 
     SyncSelectAttachCombo(app, hDlg);                                            // 0x4669F0
-#if !MMD_ORIGINAL_PROFILE
     model_duplicate::InstallModelComboViewportPickHook(app, combo673);
     // Dynamically add a bone-scoped external-parent key transfer button below the Apply button (630).
     constexpr int kTransferBoneKeysButtonId = 698;
@@ -323,7 +322,6 @@ void InitSelectNavDialog(MMDApp* app, HWND hDlg) {  // was Sub466630, VA 0x00466
             }
         }
     }
-#endif
 }
 
 // ===========================================================================
@@ -642,9 +640,7 @@ void RefreshSelectNavDisplay(MMDApp* app, HWND hDlg) {  // was Sub4250C0, VA 0x0
         for (int i = 0; i < 6; ++i)                              // 0x42513D
             SetWindowTextA(GetDlgItem(hDlg, 688 + i), "------");
         EnableWindow(GetDlgItem(hDlg, panel::kOrderUpButton), FALSE);              // 0x42569A
-#if !MMD_ORIGINAL_PROFILE
         if (HWND xfer = GetDlgItem(hDlg, 698)) EnableWindow(xfer, FALSE);
-#endif
         return;
     }
 
@@ -744,12 +740,9 @@ void RefreshSelectNavDisplay(MMDApp* app, HWND hDlg) {  // was Sub4250C0, VA 0x0
         SetWindowTextA(GetDlgItem(hDlg, 688 + i), text);
     }
     EnableWindow(GetDlgItem(hDlg, panel::kOrderUpButton), TRUE);                   // 0x425685
-#if !MMD_ORIGINAL_PROFILE
     if (HWND xfer = GetDlgItem(hDlg, 698)) EnableWindow(xfer, TRUE);
-#endif
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void TransferSelectNavBoneKeys(MMDApp* app, HWND hDlg) {
     if (!app || app->PlaybackActive() || app->CameraMode() || !app->SelectedModel()) return;
     const int boneSel = static_cast<int>(SendMessageA(
@@ -793,6 +786,5 @@ void TransferSelectNavBoneKeys(MMDApp* app, HWND hDlg) {
         MessageBoxW(hDlg, msg, L"MikuMikuStudio", MB_OK | MB_ICONWARNING);
     }
 }
-#endif
 
 }  // namespace mikumikustudio

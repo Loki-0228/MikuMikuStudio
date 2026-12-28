@@ -15,7 +15,6 @@
 #include <memory>
 #include <new>
 #include "negative_native_frame_zero_checks.inc"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/bone_motion_snapshot.hpp"
 #include "mikumikustudio/display_motion_snapshot.hpp"
 #include "../src/animation/negative_camera_author_codec.hpp"
@@ -24,7 +23,6 @@
 #include "../src/animation/negative_key_data.hpp"
 #include "../src/animation/negative_model_sampling.hpp"
 #include "../src/plugins/scene_history.hpp"
-#endif
 using namespace mikumikustudio;
 static unsigned checks=0;
 void Check(bool value,const char* message){++checks;if(!value){std::fprintf(stderr,"FAIL %s\n",message);std::exit(1);}}
@@ -34,7 +32,6 @@ static std::unique_ptr<MMDApp> NewTestApp() {
     ::new (static_cast<void*>(&app->state)) MMDAppState{};
     return app;
 }
-#if !MMD_ORIGINAL_PROFILE
 #include "negative_value_persistence_checks.inc"
 static void CheckNegativeEnvironmentAuthorPersistence() {
     namespace nf = negative_frames;
@@ -981,7 +978,6 @@ static void CheckNegativeAccessoryParentRemoval() {
     app->AccessorySlot(0) = nullptr;
     app->AccessoryKeys(0) = nullptr;
 }
-#endif
 static void DuplicateCrossModelNegativePaste() {
     auto app=NewTestApp();
     auto source=std::make_unique<mdl::ModelRecord>();
@@ -1091,10 +1087,8 @@ void CheckSelectionPersistence() {
     Check(parent.linkedModel==-1,"negative PMM retains inherited selector before cut");
     negative_frames::EvaluateModel(model,-10);
     Check(parent.linkedModel==-2,"negative PMM retains ground selector at cut");
-#if !MMD_ORIGINAL_PROFILE
     const auto frozen = negative_frames::ModelSamplingState::Capture(*app, model, 1024 * 1024);
     Check(frozen && frozen->RetainedBytes()>0,"negative model sampling captures owned rows");
-#endif
     checkSelection(true);
     const auto* selection=pmm_extension::Find(document,selectionKey);
     Check(selection && selection->value.size()==12+20,"negative selection has an independent versioned extension");
@@ -1136,7 +1130,6 @@ void CheckSelectionPersistence() {
           "selection roundtrip leaves legacy negative key bytes unchanged");
     Check(pmm_extension::Find(recaptured,selectionKey)->value==selectionBytes,
           "all visibility, IK and parent flags survive selection roundtrip");
-#if !MMD_ORIGINAL_PROFILE
     auto target = std::make_unique<mdl::ModelRecord>();
     std::array<mdl::BoneRecord, 2> targetBones{};
     target->boneCount=static_cast<std::uint32_t>(targetBones.size());
@@ -1153,11 +1146,9 @@ void CheckSelectionPersistence() {
     negative_frames::EvaluateModel(model,-10);
     Check(parent.linkedModel==-2 && parent.linkedBone==0,"negative selector adaptation keeps ground sentinel");
     app->ModelSlot(1)=nullptr;
-#endif
     negative_frames::Reset(app.get());negative_frames::Capture(*app,recaptured);
     Check(!pmm_extension::Find(recaptured,negative_frames::kPmmKey) && !pmm_extension::Find(recaptured,selectionKey),
           "empty negative tracks remove both payload and selection metadata");
-#if !MMD_ORIGINAL_PROFILE
     app->ModelSlot(0)=nullptr;
     BoneMotionSample pose{};
     pose.physicsDisabled=true;
@@ -1176,7 +1167,6 @@ void CheckSelectionPersistence() {
     Check(enabled==0,"detached negative IK is disabled before the registered cut");
     frozen->SampleIk(0,-10,enabled);
     Check(enabled==1,"detached negative IK enables at the registered cut");
-#endif
     bone_scale::Forget(model);g_Block=previous;
 }
 static void CheckAccessorySlotIdentity(bool sameFrame) {
@@ -1229,7 +1219,6 @@ static void CheckAccessorySlotIdentity(bool sameFrame) {
     negative_frames::Reset(app.get());g_Block=previous;
 }
 int main(int argc,char** argv) {
-#if !MMD_ORIGINAL_PROFILE
     if(argc==2 && std::strcmp(argv[1],"--value-persistence")==0) {
         CheckNegativeValuePersistence();
         std::printf("PASS negative value persistence checks=%u\n",checks);
@@ -1251,7 +1240,6 @@ int main(int argc,char** argv) {
         std::printf("PASS negative accessory parent removal checks=%u\n",checks);
         return 0;
     }
-#endif
     if(argc==2 && (std::strcmp(argv[1],"--accessory-identity-same-frame")==0 ||
                    std::strcmp(argv[1],"--accessory-identity-different-frame")==0)) {
         CheckAccessorySlotIdentity(std::strcmp(argv[1],"--accessory-identity-same-frame")==0);
@@ -1448,13 +1436,11 @@ int main(int argc,char** argv) {
     CheckSelectionPersistence();
     CheckAccessorySlotIdentity(true);
     CheckAccessorySlotIdentity(false);
-#if !MMD_ORIGINAL_PROFILE
     CheckNegativeValuePersistence();
     CheckNegativeEnvironmentAuthorPersistence();
     CheckNegativeAccessoryAuthorPersistence();
     CheckNegativeCameraAuthorPersistence();
     CheckNegativeModelParentRemoval();
     CheckNegativeAccessoryParentRemoval();
-#endif
     std::printf("PASS negative frames checks=%u\n",checks);
 }

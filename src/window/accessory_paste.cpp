@@ -136,9 +136,7 @@ void ApplyAccessoryTrack(MMDApp* app, int slot) {
     // matches the reachable behaviour.
     if (keys == nullptr || obj == nullptr)
         return;
-#if !MMD_ORIGINAL_PROFILE
     plugins::AccessoryAttachmentEvaluation attachment(app, unsigned(slot));
-#endif
     struct ApplyCurves {
         MMDApp* app; int slot;
         ~ApplyCurves() { curve_host::Apply(app, curve_host::Kind::Accessory, app->CurrentFrame(), slot); }
@@ -169,9 +167,7 @@ void ApplyAccessoryTrack(MMDApp* app, int slot) {
         obj->shadowEnabled = rec.shadowEnabled;
         obj->parentModel = rec.parentModel;
         obj->parentBone = rec.parentBone;
-#if !MMD_ORIGINAL_PROFILE
         attachment.Complete({rec.parentModel, rec.parentBone});
-#endif
         std::memcpy(obj->rotation, rec.rotation, sizeof obj->rotation);
         std::memcpy(obj->position, rec.position, sizeof obj->position);
         if (withFloats) {

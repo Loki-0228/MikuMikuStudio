@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <array>
 #include <cstdint>
@@ -79,4 +77,3 @@ public:
 MmsResult CaptureCameraFollowSamples(MMDApp&,
     std::shared_ptr<CameraFollowSampleSource>& out) noexcept;
 }
-#endif

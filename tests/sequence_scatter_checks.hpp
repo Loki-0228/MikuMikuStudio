@@ -1,5 +1,4 @@
 // Included inside the scene lifecycle test namespace.
-#if !MMD_ORIGINAL_PROFILE
 std::filesystem::path scatterOutput;
 int scatterUiAction = 0, scatterUiSeen = 0;
 void CaptureScatterDialog(HWND window) {
@@ -240,7 +239,6 @@ void CheckSequenceScatter(MMDApp* app, const std::filesystem::path& output) {
     std::puts("PASS scatter: bone/morph/mixed selection, unsigned bone frame boundary rejection, native Bezier/physics/scale, deterministic randomness, gaps, speed, collisions, one undo/redo, prepared stale replay, staged-growth rollback, three-language dialog, cancellation, PMM roundtrip");
 }
 
-#endif
 
 void CheckRepeatedDelete(MMDApp* app) {
     auto* raw = app->SelectedModel(); Check(raw != nullptr, "delete fixture model");

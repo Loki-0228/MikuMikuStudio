@@ -25,7 +25,6 @@ namespace mikumikustudio {
 void ViewWorldAxis(MMDApp*, int, float[3]);
 namespace bone_scale {
 namespace {
-#if !MMD_ORIGINAL_PROFILE
 // The registry is owned by the model/UI thread, like the existing scale maps.
 // A fresh storage identity prevents an erased/recreated node at the same
 // address from satisfying a prepared candidate's optimistic check.
@@ -34,7 +33,6 @@ std::uint64_t NewStorageIdentity() {
     if (!nextStorageIdentity) throw std::overflow_error("bone scale storage identity exhausted");
     return nextStorageIdentity++;
 }
-#endif
 struct State {
     Snapshot current;
     std::array<Snapshot, 30> undo, redo;
@@ -42,9 +40,7 @@ struct State {
     std::vector<Transform> rigid;
     bool applied = false;
     std::uint64_t revision = 0;
-#if !MMD_ORIGINAL_PROFILE
     std::uint64_t identity = NewStorageIdentity();
-#endif
 };
 std::unordered_map<const unsigned char*, State> states;
 struct ClipboardState { Values pose, keys; Curves poseCurves, keyCurves; };
@@ -335,7 +331,6 @@ void CaptureUndo(unsigned char* model) {
     bone_curve::CaptureUndo(model,ring);
     s.undo[ring]=s.current; s.undoValid[ring]=true; s.redoValid[ring]=false;
 }
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 class UndoCaptureState final:public native_history::SideState {
     unsigned char* model_;unsigned ring_;State* expected_=nullptr;
@@ -371,7 +366,6 @@ public:
 std::unique_ptr<native_history::SideState> PrepareUndoCapture(unsigned char* model,unsigned ring){
     return std::make_unique<UndoCaptureState>(model,ring);
 }
-#endif
 bool StageBakeState(unsigned char* model,Snapshot current,std::size_t capacity,StagedBakeState& out) {
     if(!model)return false;
     for(const auto& p:current.pose)if(p.first<0||p.first>=int(mdl::Mdl(model)->boneCount)||!Valid(p.second))return false;
@@ -552,7 +546,6 @@ bool ExchangePoseValues(unsigned char* model,Values& pose) noexcept {
     state.current.pose.swap(pose);++state.revision;
     return true;
 }
-#if !MMD_ORIGINAL_PROFILE
 struct AuthoringState::Impl {
     Values keys;
     Curves curves;
@@ -856,7 +849,6 @@ void MeasureResources(const unsigned char* model,plugins::resource_budget::Colle
     const auto snapshot=[&](const Snapshot& value){out.Nodes(value.pose);out.Nodes(value.keys);out.Nodes(value.curves);};
     snapshot(state.current);for(const auto& value:state.undo)snapshot(value);for(const auto& value:state.redo)snapshot(value);
 }
-#endif
 static Transform Pivot(const mdl::BoneRecord& bone,const Matrix& scale) {
     Transform pivot=Affine(scale);
     for(int c=0;c<3;++c) {
@@ -918,7 +910,6 @@ void BuildTransforms(const unsigned char* model,const Values& pose,std::vector<T
     }
     BuildTransformsFromRigid(bones,count,pose,rigid,corrected);
 }
-#if !MMD_ORIGINAL_PROFILE
 void BuildTransformsPrivate(const mdl::ModelRecord& ownedModel,const Values& pose,
                             const std::vector<Transform>& rigid,std::vector<Transform>& out) {
     if(ownedModel.boneCount>static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
@@ -932,7 +923,6 @@ void BuildTransformsPrivate(const mdl::ModelRecord& ownedModel,const Values& pos
     if(count)BuildTransformsFromRigid(ownedModel.boneTable,count,pose,rigid,candidate);
     out.swap(candidate);
 }
-#endif
 bool TransformsApplied(const unsigned char* model) noexcept {
     const auto it=states.find(model);
     return it!=states.end()&&it->second.applied;
@@ -949,7 +939,6 @@ void ApplyTransforms(unsigned char* model) {
 }
 void ExchangeState(unsigned char* first,unsigned char* second) {
     if(!first||!second||first==second)return;
-#if !MMD_ORIGINAL_PROFILE
     auto& a=states[first];auto& b=states[second];
     const auto firstIdentity=NewStorageIdentity(),secondIdentity=NewStorageIdentity();
     // A whole-state exchange is a new storage incarnation for both owners.
@@ -957,9 +946,6 @@ void ExchangeState(unsigned char* first,unsigned char* second) {
     // exchange can revive a candidate that captured either previous identity.
     a.identity=firstIdentity;b.identity=secondIdentity;
     std::swap(a,b);
-#else
-    std::swap(states[first],states[second]);
-#endif
     bone_curve::ExchangeState(first,second);
 }
 void CopyState(const unsigned char* source,unsigned char* destination) {

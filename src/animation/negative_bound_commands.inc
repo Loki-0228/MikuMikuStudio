@@ -1,5 +1,4 @@
 // Included inside negative_frames' private namespace after clipboard helpers.
-#if !MMD_ORIGINAL_PROFILE
 bool NegativeInteractionReady(MMDApp& app,const State* state,bool historyTraversal=false) noexcept {
     // The real undo route has already admitted input and holds its own scene
     // lock. Only that publication may pass these two guards; all other input,
@@ -435,4 +434,3 @@ bool TryBoundNegativeCommand(MMDApp* app,unsigned id,bool useCopyReceipt) noexce
         return true;
     }
 }
-#endif

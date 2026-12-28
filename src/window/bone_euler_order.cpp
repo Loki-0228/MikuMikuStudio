@@ -1,6 +1,5 @@
 #define NOMINMAX
 #include "mikumikustudio/bone_euler_order.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
@@ -20,7 +19,7 @@ struct ModelOrders {
 std::map<const unsigned char*, ModelOrders> modelOrders;
 
 const mdl::ModelRecord* ValidModel(const unsigned char* model, int bone) noexcept {
-    if (build_profile::original || !model || bone < 0) return nullptr;
+    if (!model || bone < 0) return nullptr;
     const auto* record = mdl::Mdl(model);
     return record->boneTable && unsigned(bone) < record->boneCount ? record : nullptr;
 }

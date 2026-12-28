@@ -2,7 +2,6 @@
 
 #include <algorithm>
 
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ui_scale.hpp"
@@ -138,10 +137,10 @@ struct MainPanelVerticalLayout {
 };
 
 inline bool IsSidebarHidden(const MMDApp* app) noexcept {
-    return !build_profile::original && app && (app->hiddenWorkspaceRegions & 1u) != 0;
+    return app && (app->hiddenWorkspaceRegions & 1u) != 0;
 }
 inline bool IsBottomHidden(const MMDApp* app) noexcept {
-    return !build_profile::original && app && (app->hiddenWorkspaceRegions & 2u) != 0;
+    return app && (app->hiddenWorkspaceRegions & 2u) != 0;
 }
 inline int ViewportLeftInset(MMDApp* app) noexcept {
     return (!app || IsSidebarHidden(app)) ? 0 : app->SidebarWidth() + 9;
@@ -150,7 +149,7 @@ inline int EffectiveSidebarForViewport(MMDApp* app) noexcept {
     return (!app || IsSidebarHidden(app)) ? -9 : app->SidebarWidth();
 }
 inline bool HasShellViewportOverride(const MMDApp* app) noexcept {
-    return !build_profile::original && app && app->shellActive && app->shellViewportOverride;
+    return app && app->shellActive && app->shellViewportOverride;
 }
 inline bool ApplyShellViewportOverride(const MMDApp* app, const RECT& client,
         int renderWidth, int renderHeight, FrameViewportGeometry& result) noexcept {
@@ -198,14 +197,14 @@ inline MainPanelVerticalLayout MainPanelLayout(MMDApp* app, int clientBottom) {
     const int wrap = panel::TimelinePanelShift(layout.DesignPixels(app->SidebarWidth()));
     const int budget = std::max(0, clientBottom - bottomHeight - layout.Pixels(sidebarMinimumHeight));
     const auto& extra = app->bottomPanelSizing.extra;
-    const int timeline = build_profile::original ? 0 : std::clamp(extra[kTimelineHeightGrip], 0, budget);
-    const int dragHeight = (build_profile::original || hideBottom) ? 0 : std::clamp(extra[kBottomHeightGrip], 0, budget - timeline);
+    const int timeline = std::clamp(extra[kTimelineHeightGrip], 0, budget);
+    const int dragHeight = (hideBottom) ? 0 : std::clamp(extra[kBottomHeightGrip], 0, budget - timeline);
     layout.timelineOffset = timeline;
     layout.bottomExtra = hideBottom ? -kBottomPanelHeight : (dragHeight + bottomHeight - kBottomPanelHeight);
     layout.heightBudget = budget;
     layout.bottomTop = clientBottom - bottomHeight - dragHeight;
     layout.timelineBottom = layout.FooterY(248 + wrap);
-    layout.nameColumnRight = (build_profile::original || !app)
+    layout.nameColumnRight = (!app)
         ? kDefaultTimelineNameColumnRight
         : std::clamp(app->timelineNameWidthDesign, kMinTimelineNameColumnRight, kMaxTimelineNameColumnRight);
     return layout;

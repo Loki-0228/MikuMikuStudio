@@ -1,5 +1,4 @@
 #include "native_morph_reset.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -186,4 +185,3 @@ bool TryResetBoundMorphs(MMDApp* app) noexcept {
     });return true;
 }
 }
-#endif

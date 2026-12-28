@@ -2,7 +2,6 @@
 // This path does not exercise the host's temporal-AA regression suite.
 #include <stdexcept>
 #include <iomanip>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/pmm_paths.hpp"
 
 namespace mme_scene_capture {
@@ -38,7 +37,7 @@ void InitializeScene(MMDApp* app) {
     app->DeltaTime() = 0;
     app->state.messageSeen = 10;
     RenderFrameScene(app);
-    Need(build_profile::original || app->frameRate.ready,
+    Need(app->frameRate.ready,
         "MME capture completes its production initialization scene before Reset");
     Need(SUCCEEDED(app->Renderer()->device->Present(nullptr, nullptr, app->MainWindow(), nullptr)),
         "MME capture presents its initialization scene while hidden");

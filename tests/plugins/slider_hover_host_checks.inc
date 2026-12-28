@@ -2,7 +2,6 @@
 // slider paint checks; this never changes their input policy or stage verdict.
 #include "../slider_paint_trace.hpp"
 
-#if !MMD_ORIGINAL_PROFILE
 namespace slider_hover_host_checks {
 namespace trace=slider_paint_trace;
 namespace prior=slider_paint_trace_host_checks;
@@ -495,4 +494,3 @@ static void Run(MMDApp* app,const std::filesystem::path& output,bool bound,HWND 
         report<<(session.incomplete?"INCOMPLETE":"FAILED")<<" observation_complete=0; evidence retained; not a PASS.\n";report.flush();throw;}
 }
 } // namespace slider_hover_host_checks
-#endif

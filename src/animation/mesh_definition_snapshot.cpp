@@ -1,5 +1,4 @@
 #include "mikumikustudio/mesh_definition_snapshot.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/model.hpp"
 #include <cmath>
 #include <cstddef>
@@ -233,4 +232,3 @@ bool MeshDefinitionSnapshot::MaterialAt(std::uint32_t index, MeshDefinitionMater
     out = impl_->materials[index]; return true;
 }
 }
-#endif

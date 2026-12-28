@@ -4,7 +4,6 @@
 #include <bcrypt.h>
 #include "model_geometry_cache.hpp"
 #include "pmd_geometry_wire.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/sequential_file_reader.hpp"
 #include <algorithm>
 #include <array>
@@ -310,7 +309,6 @@ Session::Session(Session&&) noexcept = default;
 Session& Session::operator=(Session&&) noexcept = default;
 namespace { Cache& ProcessCache() { static Cache cache; return cache; } }
 Statistics GetProcessStatistics() noexcept {
-    if (build_profile::original) return {};
     try { return ProcessCache().GetStatistics(); } catch (...) { return {}; }
 }
 Session Session::Begin(int descriptor, Layout layout, std::int64_t vertexStart, Cache* cache, bool disabled) noexcept {
@@ -330,7 +328,7 @@ Session Session::BeginImpl(int descriptor, Layout layout, std::int64_t vertexSta
                            bool disabled, fileio::SequentialFileReader* pmxReader, bool consumedPmd) noexcept {
     Session result;
     try {
-        if (!cache) { if (build_profile::original) return result; cache = &ProcessCache(); }
+        if (!cache) cache = &ProcessCache();
         const bool pmx = layout.format == Format::pmx;
         const std::uint64_t minimum = pmx ? 42u + layout.additionalUv * 16u : sizeof(mdl::PmdVertex);
         if (disabled || Disabled() || descriptor < 0 || vertexStart < 0 ||

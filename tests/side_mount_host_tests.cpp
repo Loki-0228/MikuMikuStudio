@@ -6,7 +6,6 @@
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/frame_sampling.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
@@ -63,11 +62,6 @@ int wmain(int argc,wchar_t** argv) {
     if(argc<2||argc>3||(argc==3&&std::wcscmp(argv[2],L"ordinary")&&std::wcscmp(argv[2],L"bound"))) {
         std::fprintf(stderr,"usage: side_mount_host_tests <absolute-probe-dll> [ordinary|bound]\n");return 2;
     }
-#if MMD_ORIGINAL_PROFILE
-    // The production compatibility profile deliberately does not initialize
-    // plugin runtime. Its pure geometry/NativeUi checks live in other targets.
-    std::puts("SKIP actual side mount host: original runtime gate is closed");return 0;
-#else
     const bool bound=argc==3&&!std::wcscmp(argv[2],L"bound");
     SetProcessDPIAware();
     auto app=std::make_unique<MMDApp>();bool initialized=false,minhook=false;
@@ -96,5 +90,4 @@ int wmain(int argc,wchar_t** argv) {
         if(initialized)ShutdownCleanup(app.get());
         g_Block=nullptr;if(minhook)MH_Uninitialize();return 1;
     }
-#endif
 }

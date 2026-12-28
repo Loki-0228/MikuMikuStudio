@@ -12,7 +12,6 @@
 #include <cstring>
 
 #include "mikumikustudio/mmd_app.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
@@ -117,7 +116,7 @@ void PrepareFrameTextOverlay(MMDApp* app) {  // 0x423420
     if (app->FpsOverlayEnabled() != 0) {
         const int fps = app->FramesPerSecond();
         // The scale row occupies the usual FPS location when docked bottom-left.
-        const bool bottomLeftHud = !build_profile::original && !app->RecordingWindow() &&
+        const bool bottomLeftHud = !app->RecordingWindow() &&
             !app->PlaybackActive() && viewport_corner_settings::Current() == viewport_tool_layout::Corner::BottomLeft;
         const int fpsOrigin = bottomLeftHud ? view.right - static_cast<int>(185.0f * scale) : view.left;
         const float fpsTop = static_cast<float>(view.bottom -

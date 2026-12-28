@@ -372,9 +372,7 @@ void PumpDeleteRebuild(MMDApp* app, HWND focus, bool focusNotInPanelEdit) {
     if (!DeleteShortcutAllowed(app, focusAcceptsKeys, inFrameEdit)) {
         return;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryDeleteTimelineKeys(app, true)) return;
-#endif
     // Explicit timeline marks define the deletion. Only fall back to the
     // viewport's selected bones when no timeline keys are selected.
     if (unsigned char* model = app->SelectedModel(); model && app->CameraMode() == 0) {

@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <Windows.h>
 #include <cstdint>
@@ -126,4 +124,3 @@ bool TrySelectBoundAccessoryParentBone(MMDApp*, HWND) noexcept;
 // Readout of these two combos only. Numeric EDIT drafts are never touched.
 void RefreshBoundAccessoryParentReadout(MMDApp&) noexcept;
 }
-#endif

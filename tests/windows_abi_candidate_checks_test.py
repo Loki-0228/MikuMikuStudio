@@ -163,10 +163,9 @@ class PackageTests(Fixture):
         cache = self.build / "CMakeCache.txt"
         base = (f"CMAKE_HOME_DIRECTORY:INTERNAL={self.root.as_posix()}\n"
                 "CMAKE_GENERATOR_PLATFORM:STRING=x64\n"
-                "MIKUMIKUSTUDIO_PROFILE:STRING=full\n"
                 "MIKUMIKUSTUDIO_BUILD_UI_TESTS:BOOL=")
         self.put(cache, (base + "ON\n").encode())
-        self.assertEqual(cache_values(self.build, self.root)["MIKUMIKUSTUDIO_PROFILE"], "full")
+        self.assertEqual(cache_values(self.build, self.root)["CMAKE_GENERATOR_PLATFORM"], "x64")
         with self.assertRaisesRegex(ValueError, "different checkout"):
             cache_values(self.build, self.install)
         self.put(cache, (base + "OFF\n").encode())

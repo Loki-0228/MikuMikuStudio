@@ -488,16 +488,6 @@ void BindSelectedCompressor(DShowRecorder* rec) { BindCompressor(rec,nullptr); }
 
 int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     SendMessageA(hCombo, CB_RESETCONTENT, 0, 0);
-#if MMD_ORIGINAL_PROFILE
-    const auto selectRaw = [&]() {
-        const LRESULT row = SendMessageW(hCombo, CB_ADDSTRING, 0,
-            reinterpret_cast<LPARAM>(L"AVI Raw"));
-        SendMessageW(hCombo, CB_SETITEMDATA, row, -1);
-        SendMessageW(hCombo, CB_SETCURSEL, row, 0);
-        if (rec) rec->selectedCodec = -1;
-        return static_cast<int>(row);
-    };
-#else
     const int builtInRow = static_cast<int>(SendMessageW(
         hCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(english
             ? L"Windows Media Foundation H.264 (MP4)"
@@ -522,7 +512,6 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     const int pngRow = static_cast<int>(SendMessageW(hCombo, CB_ADDSTRING, 0,
         reinterpret_cast<LPARAM>(english == 1 ? L"PNG (transparent MOV)" : L"PNG（透明 MOV）")));
     SendMessageW(hCombo, CB_SETITEMDATA, pngRow, kNativePngMovCodec);
-#endif
     ICreateDevEnum* devEnum = nullptr;
     if (CoCreateInstance(CLSID_SystemDeviceEnum, nullptr,
                          CLSCTX_INPROC_SERVER, IID_ICreateDevEnum,
@@ -533,11 +522,7 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
                 L"Failed to create system enumerator",
                 L"创建系统设备枚举器失败。"),
             L"DirectShow", 0);
-#if MMD_ORIGINAL_PROFILE
-        return selectRaw();
-#else
         return builtInRow;
-#endif
     }
     IEnumMoniker* enumMon = nullptr;
     // Deliberate hardening: the original checks only the HRESULT (0x14000A1AE
@@ -558,11 +543,7 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
                 L"创建类别枚举器失败。"),
             L"DirectShow", 0);
         devEnum->Release();
-#if MMD_ORIGINAL_PROFILE
-        return selectRaw();
-#else
         return builtInRow;
-#endif
     }
     enumMon->Reset();                                            // 0x4091E4 tail
     IMoniker* mon = nullptr;
@@ -599,11 +580,6 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
         mon = nullptr;
         enumMon->Next(1, &mon, &fetched);
     }
-#if MMD_ORIGINAL_PROFILE
-    enumMon->Release();
-    devEnum->Release();
-    return selectRaw();
-#else
     LRESULT index;
     if (english)
         index = SendMessageA(hCombo, CB_ADDSTRING, 0,
@@ -618,7 +594,6 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     enumMon->Release();
     devEnum->Release();
     return builtInRow;
-#endif
 }
 
 // ===========================================================================
@@ -635,9 +610,6 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
 // =========================================================================//
 void RebindCodecOnComboChange(DShowRecorder* rec, int sel, HWND hButton,
                               char english) {
-#if MMD_ORIGINAL_PROFILE
-    if (sel < -1) sel = -1;
-#endif
     if (sel < 0 || sel == kNativePngMovCodec) {
         if (rec->compressorState != nullptr) {
             std::free(rec->compressorState);
@@ -847,16 +819,6 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                unsigned char uiLanguage, const recording_output_path::Selection* approved) {
     const std::uint64_t leadingSilenceSamples = TakePendingRecordingAudioDelay(rec);
     CleanupPendingRecordingAudioTempFile(rec);
-#if MMD_ORIGINAL_PROFILE
-    if (rec->selectedCodec < -1) {
-        MessageBoxW(hwnd, UiText3(uiLanguage,
-            L"この MMD 9.32 プロファイルは AVI 出力のみ対応しています。",
-            L"This MMD 9.32 profile supports AVI output only.",
-            L"当前 MMD 9.32 配置仅支持 AVI 输出。"),
-            UiText3(uiLanguage, L"AVI 出力", L"AVI export", L"AVI 导出"), MB_OK | MB_ICONERROR);
-        return false;
-    }
-#else
     if (rec->selectedCodec == kNativePngMovCodec) {
         const auto* output = static_cast<const std::int32_t*>(config);
         std::wstring error;
@@ -898,7 +860,6 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
             UiText3(uiLanguage, L"MP4 出力", L"MP4 export", L"MP4 导出"), MB_OK | MB_ICONERROR);
         return false;
     }
-#endif
     ReleaseCom(rec->compressorInput);
     ReleaseCom(rec->sourceOutput);
     ReleaseCom(rec->videoSource);

@@ -2,7 +2,6 @@
 // and common transaction; no mouse sample writes live pools or private rings.
 using DragTrack = std::tuple<unsigned char*, const void*, int, bool>;
 DragTrack TrackOf(const Key& key) { return {key.model, key.identity, key.target, key.morph}; }
-#if !MMD_ORIGINAL_PROFILE
 bool DragReady(MMDApp& app, bool replay = false) noexcept {
     const bool publication = replay && plugins::NativeObjectPublicationAuthorized(&app);
     const auto capture = GetCapture();
@@ -373,17 +372,12 @@ MmsResult FinishBoundDrag(MMDApp& app, State& state) noexcept {
     }
     return result;
 }
-#endif
 const std::vector<Key>& DragReadout(const State& state) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     if (state.boundDrag && !state.boundDrag->preview.empty()) return state.boundDrag->preview;
-#endif
     return state.keys;
 }
 std::int64_t DragReadoutFrame(const State& state, const Key& key) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     if (state.boundDrag && state.boundDrag->deferred && key.selected)
         return std::int64_t(key.frame) + state.dragOffset;
-#endif
     return key.frame;
 }

@@ -11,12 +11,10 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/runtime_log.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_curve_commands.hpp"
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/native_accessory_parent_history.hpp"
 #include "../plugins/native_global_key_delete.hpp"
-#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -236,14 +234,12 @@ struct State {
     // Also identifies writes that only change editor metadata or callbacks.
     // Such writes need not change the native pool or the authored key values.
     std::uint64_t revision = NextAuthoringRevision();
-#if !MMD_ORIGINAL_PROFILE
     // The allocation may move while a registered pool keeps its identity.
     // Borrowed pools have no such guarantee and retain the address guard.
     std::uint64_t poolIdentity = 0;
     void* poolAllocation = nullptr;
     // Native reconciliation changes the effective layer, not its author.
     std::uint64_t author = revision;
-#endif
 };
 using Address=std::tuple<MMDApp*,Kind,int>;
 std::map<Address,State> states;
@@ -266,7 +262,6 @@ void* Identity(MMDApp&app,Kind kind,int slot){
     if(kind==Kind::Accessory)return slot>=0&&slot<255?app.AccessorySlot(slot):nullptr;
     switch(kind){case Kind::Camera:return app.CameraKeys();case Kind::Light:return app.LightKeys();case Kind::Shadow:return app.ShadowKeys();default:return app.GravityKeys();}
 }
-#if !MMD_ORIGINAL_PROFILE
 void* TrackPoolAllocation(MMDApp& app, Kind kind, int slot) noexcept {
     switch(kind) {
     case Kind::Camera:return app.CameraKeys();
@@ -288,35 +283,23 @@ std::uint64_t PoolIdentity(Kind kind, const void* pool) {
 std::uint64_t TrackPoolIdentity(MMDApp& app, Kind kind, int slot) {
     return PoolIdentity(kind, TrackPoolAllocation(app, kind, slot));
 }
-#endif
 void CaptureStateIdentity(State& state, MMDApp& app, Kind kind, int slot) {
     state.identity=Identity(app,kind,slot);
-#if !MMD_ORIGINAL_PROFILE
     state.poolAllocation=TrackPoolAllocation(app,kind,slot);
     state.poolIdentity=PoolIdentity(kind,state.poolAllocation);
-#endif
 }
 bool StateIdentityCurrent(const State& state, MMDApp& app, Kind kind, int slot) {
-#if !MMD_ORIGINAL_PROFILE
     const auto identity=Identity(app,kind,slot);
     if(!identity||(kind==Kind::Accessory&&state.identity!=identity))return false;
     const auto* pool=TrackPoolAllocation(app,kind,slot);
     const auto poolIdentity=PoolIdentity(kind,pool);
     if(state.poolIdentity)return state.poolIdentity==poolIdentity;
     return !poolIdentity&&state.poolAllocation==pool&&state.identity==identity;
-#else
-    return state.identity==Identity(app,kind,slot);
-#endif
 }
 bool SameStateIdentity(const State& left, const State& right, Kind kind) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     if(kind==Kind::Accessory&&left.identity!=right.identity)return false;
     if(left.poolIdentity||right.poolIdentity)return left.poolIdentity==right.poolIdentity;
     return left.poolAllocation==right.poolAllocation&&left.identity==right.identity;
-#else
-    (void)kind;
-    return left.identity==right.identity;
-#endif
 }
 // Detect edits made by the existing registration/delete/paste/undo commands.
 // Only changed native keys replace authored keys; unrelated tangents survive.
@@ -625,7 +608,6 @@ bool SameCameraEditorMetadata(const std::vector<Channel>& authored, const std::v
 }
 
 static bool ReadChannels(MMDApp& app,Kind kind,int slot,std::vector<Channel>&out,std::wstring&error,bool detachedView){
-#if !MMD_ORIGINAL_PROFILE
     if(detachedView||plugins::BoundNativePoseHistory(&app)){
         const auto found=states.find({&app,kind,slot});
         std::vector<Channel> native;
@@ -641,7 +623,6 @@ static bool ReadChannels(MMDApp& app,Kind kind,int slot,std::vector<Channel>&out
             error=Error(app,L"トラックが無効です。",L"Track unavailable.",L"轨道不可用。");return false;
         }
     }else
-#endif
     {
     auto* state=Current(app,kind,slot);
     if(state){
@@ -928,9 +909,7 @@ bool RetimePreservedChannel(const Channel& source,Channel& transformed,std::wstr
     }catch(const std::exception&){return CurvePreparationFailure(error,L"无法映射精确保形相机区间，请先显式烘焙后再转换。");}
 }
 bool Write(MMDApp&app,Kind kind,int slot,const std::vector<Channel>&input,std::wstring&error){
-#if !MMD_ORIGINAL_PROFILE
     if(plugins::BoundNativePoseHistory(&app))return plugins::WriteBoundGlobalCurves(app,kind,slot,input,error);
-#endif
     if(!Identity(app,kind,slot))return false;
     const auto&f=Fields(kind);
     if(input.size()!=f.size())return false;
@@ -963,12 +942,10 @@ bool Write(MMDApp&app,Kind kind,int slot,const std::vector<Channel>&input,std::w
     case Kind::Accessory:transaction.Begin(app.AccessoryKeys(slot));Mirror(app.AccessoryKeys(slot),static_cast<const mdl::AccessoryKey*>(transaction.before),input,frames);transaction.Updated(app.AccessoryKeys(slot));break;
     }
     next.identity=kind==Kind::Accessory ? app.AccessorySlot(slot) : transaction.FinalIdentity();
-#if !MMD_ORIGINAL_PROFILE
     // A same-capacity write copies back into the old pool on destruction;
     // only a larger write publishes the staged allocation.
     next.poolAllocation=transaction.FinalIdentity();
     next.poolIdentity=PoolIdentity(kind,next.poolAllocation);
-#endif
     if (!NativeRead(app,kind,slot,next.baseline)) throw std::runtime_error("Invalid mirrored key track");
     next.fingerprint=Fingerprint(app,kind,slot);
     for(auto& channel:next.channels)channel.mmdFallback={};
@@ -997,7 +974,6 @@ bool Write(MMDApp&app,Kind kind,int slot,const std::vector<Channel>&input,std::w
 }
 void Apply(MMDApp*app,Kind kind,double frame,int slot){
     if(!app||!std::isfinite(frame)||states.empty())return;
-#if !MMD_ORIGINAL_PROFILE
     plugins::AccessoryAttachmentEvaluation attachment(kind==Kind::Accessory?app:nullptr,unsigned(slot));
     if(!attachment.CanApply())return;
     if(kind==Kind::Accessory&&plugins::BoundNativePoseHistory(app)){
@@ -1005,11 +981,8 @@ void Apply(MMDApp*app,Kind kind,double frame,int slot){
         if(found!=states.end())for(const auto* channels:{&found->second.channels,&found->second.baseline})
             for(const auto& channel:*channels)if(channel.sample&&!CanonicalCameraTiming(channel))return;
     }
-#endif
     State*s=Current(*app,kind,slot);if(!s||s->nativeCameraTiming)return;
-#if !MMD_ORIGINAL_PROFILE
     if(!attachment.CanApply())return;
-#endif
     double v[12]{};const auto&fields=Fields(kind);
     const bool continuousCamera = kind == Kind::Camera && app->PlaybackActive() && app->PlaybackTiming().interpolate;
     for(size_t c=0;c<s->channels.size();++c){
@@ -1018,9 +991,7 @@ void Apply(MMDApp*app,Kind kind,double frame,int slot){
         v[c] = continuousCamera && sampler && *sampler == CameraSample
             ? native_camera_sampling::Sample(channel, frame, false, true).value
             : SampleValue(channel, frame);
-#if !MMD_ORIGINAL_PROFILE
         if(!attachment.CanApply())return;
-#endif
         if(!std::isfinite(v[c]))return;v[c]=std::clamp(v[c],fields[c].minimum,fields[c].maximum);}
     switch(kind){
     case Kind::Camera:
@@ -1037,9 +1008,7 @@ void Apply(MMDApp*app,Kind kind,double frame,int slot){
     case Kind::Accessory:{auto&a=*app->AccessorySlot(slot);
         for(int i=0;i<3;++i){a.position[i]=float(v[i]);a.rotation[i]=float(v[i+3]*pi/180);}
         a.scale=float(v[6]);a.opacity=float(v[7]);a.visible=uint8_t(v[8]);a.shadowEnabled=uint8_t(v[9]);a.parentModel=int(v[10]);a.parentBone=int(v[11]);
-#if !MMD_ORIGINAL_PROFILE
         attachment.Complete({int(v[10]),int(v[11])});
-#endif
         break;}
     }
 }
@@ -1163,7 +1132,6 @@ void RemapPmmParents(const MMDApp& app, Kind kind, std::vector<Channel>& channel
         channels[boneChannel].track.keys.swap(mapped);
 }
 }
-#if !MMD_ORIGINAL_PROFILE
 bool RemapPmmParentTracks(const MMDApp& app, const ac::Track& models, const ac::Track& bones,
     const std::vector<PmmModelAdaptation>& adaptations, ac::Track& mappedBones) {
     std::vector<ac::Key> mapped;
@@ -1183,7 +1151,6 @@ double RemapPmmParentBone(const MMDApp& app, const std::vector<PmmModelAdaptatio
     remaps[size_t(model)]=&*it;
     return RemappedParentBone(app,remaps,model,bone);
 }
-#endif
 void Load(MMDApp&app,const pmm_extension::Document&doc,
           const std::vector<PmmModelAdaptation>& adaptations){
     const auto parentRemaps = ParentRemaps(adaptations);
@@ -1272,7 +1239,6 @@ std::uint64_t AuthoringDigest(const State& state) {
         for (const Channel& channel : channels) {
             for (const char character : channel.id) mix(static_cast<std::uint64_t>(static_cast<std::uint8_t>(character)));
             mix(channel.track.discrete ? 1u : 0u);
-#if !MMD_ORIGINAL_PROFILE
             // These change evaluation/linking without necessarily changing any
             // native field. Keep them in history's semantic source fingerprint.
             mix(channel.interpolationGroup.size());
@@ -1286,7 +1252,6 @@ std::uint64_t AuthoringDigest(const State& state) {
                 mix(collection.id.size());for(const unsigned char character:collection.id)mix(character);
                 mix(collection.label.size());for(const wchar_t character:collection.label)mix(std::uint32_t(character));
             }
-#endif
             for(const auto&controls:channel.nativeControls)for(double value:controls){
                 std::uint64_t bits=0;std::memcpy(&bits,&value,sizeof(bits));mix(bits);
             }
@@ -1477,7 +1442,6 @@ AccessoryAuthoring::AccessoryAuthoring(MMDApp& app, int slot, bool initiallyPres
     impl_->present = initiallyPresent;
 }
 AccessoryAuthoring::~AccessoryAuthoring() = default;
-#if !MMD_ORIGINAL_PROFILE
 void AccessoryAuthoring::MeasureResources(plugins::resource_budget::Collector& out) const {
     out.Array(this, 1); out.Array(impl_.get(), 1);
     const State* state = nullptr;
@@ -1498,7 +1462,6 @@ void AccessoryAuthoring::MeasureResources(plugins::resource_budget::Collector& o
         }
     }
 }
-#endif
 std::unique_ptr<AccessoryAuthoring::Exchange> AccessoryAuthoring::Prepare(bool present) {
     return std::unique_ptr<Exchange>(new Exchange(std::make_unique<Exchange::Impl>(impl_, present)));
 }
@@ -1544,7 +1507,6 @@ bool AuthoringUnchanged(MMDApp& app, const AuthoringTable& table) {
     return true;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 template<class K> std::vector<Channel> TargetChannels(const NativeKeyView& view, Kind kind) {
     if(!view.key||!view.capacity)throw std::invalid_argument("target native track");
@@ -2415,5 +2377,4 @@ MmsResult MeasureGlobalDeletionRetimingPreparation(const TrackAuthoring& authori
     catch(const std::invalid_argument&){return MMS_E_ARGUMENT;}
     catch(...){return MMS_E_FAILED;}
 }
-#endif
 }

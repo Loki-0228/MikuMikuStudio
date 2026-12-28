@@ -1,7 +1,6 @@
 #include "mikumikustudio/viewport_render_scale.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/runtime_log.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -156,7 +155,7 @@ Size PreviewSize(MMDApp* app, bool automatic, double percent) {
     return size;
 }
 unsigned ShadowSize(MMDApp* app, unsigned fullSize) {
-    if (build_profile::original || !app || app->viewportRender.automatic || app->RecordingWindow()) return fullSize;
+    if (!app || app->viewportRender.automatic || app->RecordingWindow()) return fullSize;
     const double percent = app->viewportRender.percent;
     if (!std::isfinite(percent) || percent <= 0 || percent >= 100) return fullSize;
     const double required = std::max(512.0, fullSize * (percent / 100));
@@ -212,7 +211,7 @@ bool FrameScope::ScaleBuffer(IDirect3DVertexBuffer9* buffer, unsigned count, uns
     return true;
 }
 FrameScope::FrameScope(MMDApp* app) {
-    if (build_profile::original || app->RecordingWindow() || !app->Renderer() || !app->Renderer()->device) return;
+    if (app->RecordingWindow() || !app->Renderer() || !app->Renderer()->device) return;
     auto* r = app->Renderer();
     const bool customScale = !app->viewportRender.automatic && app->viewportRender.percent != 100;
     if (!customScale) return;

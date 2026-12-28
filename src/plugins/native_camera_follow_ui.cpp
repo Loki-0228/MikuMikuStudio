@@ -1,6 +1,5 @@
 #include "native_camera_follow_ui.hpp"
 #include "native_camera_parent_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -230,4 +229,3 @@ void RefreshBoundCameraFollowReadout(MMDApp& app) noexcept {
     });
 }
 }
-#endif

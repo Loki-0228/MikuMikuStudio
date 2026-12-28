@@ -14,12 +14,9 @@
 #include "mikumikustudio/scene_ownership.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/ui_translation.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "../src/window/image_sequence_dialog.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/native_pose_scope.hpp"
 #include "../src/plugins/project_storage.hpp"
-#endif
 #include <MinHook.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -282,13 +279,11 @@ void SaveFailureThenSaveAsTest(MMDApp* app) {
         auto bytes = Bytes(path);
         Check(!bytes.empty(), "each retained project generation exists on disk");
         members.emplace_back(path, std::move(bytes));
-#if !MMD_ORIGINAL_PROFILE
         const auto companion = plugins::PluginSidecar(path);
         bytes = Bytes(companion);
         Check(!bytes.empty() && plugins::ReadPluginProject(path).mainHash == plugins::FileHash(path),
               "each retained project has its matching plugin companion");
         members.emplace_back(companion, std::move(bytes));
-#endif
     }
     const auto checkRetained = [&] {
         for (const auto& [path, bytes] : members)
@@ -324,17 +319,15 @@ void SaveFailureThenSaveAsTest(MMDApp* app) {
     chosen = recovered;
     SaveCommand(app, 208);
     auto expectedRecent = historyBefore;
-    if (!build_profile::original) expectedRecent.insert(expectedRecent.begin(), recovered.native());
+    expectedRecent.insert(expectedRecent.begin(), recovered.native());
     Check(picks == picksBefore + 1 && errors == errorsBefore + 1 &&
           fs::path(app->EnvFileName()) == recovered && app->SceneGeneration() == generation &&
           !app->SceneModified() && fs::is_regular_file(recovered) &&
           Recent() == expectedRecent &&
           std::wstring_view(background_save::StatusText(app)) == L"Saved",
           "ordinary File Save As saves the retained edit to a new destination while the original is still locked");
-#if !MMD_ORIGINAL_PROFILE
     Check(plugins::ReadPluginProject(recovered).mainHash == plugins::FileHash(recovered),
           "the recovered project has a matching plugin companion");
-#endif
     checkRetained();
     Check(CloseHandle(locked), "release only the owned project fixture handle");
 
@@ -367,7 +360,7 @@ void SaveAsGenerationTests(MMDApp* app) {
     const std::vector<char> sentinel{'S', 'A', 'V', 'E', '\0', '\r', '\n'};
     std::ofstream(stale, std::ios::binary).write(sentinel.data(), static_cast<std::streamsize>(sentinel.size()));
     Check(Bytes(stale) == sentinel, "seed existing stale destination with sentinel bytes");
-    const bool recordsRecentProjects = !build_profile::original;
+    const bool recordsRecentProjects = true;
     std::vector<std::wstring> expectedRecent;
     if (recordsRecentProjects) expectedRecent = {replacement.wstring(), original.wstring()};
     std::vector<char> replacementHistory;
@@ -414,9 +407,7 @@ void SaveAsGenerationTests(MMDApp* app) {
 WNDPROC realMain = nullptr;
 unsigned deferredCloses = 0;
 LRESULT CALLBACK WatchClose(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
-#if !MMD_ORIGINAL_PROFILE
     if (msg == kSceneCloseReplayMessage) { ++deferredCloses; return 0; }
-#endif
     if (msg == WM_CLOSE && !SceneSaveInProgress()) { ++deferredCloses; return 0; }
     return CallWindowProcW(realMain, window, msg, wp, lp);
 }
@@ -438,9 +429,7 @@ void SaveCaptureCloseTest(MMDApp* app, bool synchronous) {
         reinterpret_cast<LONG_PTR>(WatchClose)));
     Check(realMain != nullptr, "install capture-close window observer");
     const auto drainCloses = [&] {
-#if !MMD_ORIGINAL_PROFILE
         RetryDeferredSceneCloses(*app);
-#endif
         MSG msg{};
         while (PeekMessageW(&msg, window, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
         return deferredCloses;
@@ -454,8 +443,7 @@ void SaveCaptureCloseTest(MMDApp* app, bool synchronous) {
     app->CameraFov() = 71;
     app->SceneModified() = 1;
     messageAction = [&](HWND owner, LPCWSTR text) {
-        const wchar_t* diagnostic = build_profile::original ? L"cannot fit an original MMD CP932 field exactly"
-                                                            : L"Path exceeds the PMM field size.";
+        const wchar_t* diagnostic = L"Path exceeds the PMM field size.";
         Check(owner == window && std::wstring(text).find(diagnostic) != std::wstring::npos,
             "observe the production path-encoding refusal dialog");
         Check(SceneSaveBlocksEdits() && SceneSaveInProgress(), "send close while snapshot capture holds both save gates");
@@ -874,7 +862,6 @@ void BackupAudit02Tests(MMDApp* app) {
     wcscpy_s(app->EnvFileName(), kPathFieldCapacity, previousPath.c_str());
     Check(autosave::Configure(app, originalSettings, error), "restore autosave settings after the audit regression");
 }
-#if !MMD_ORIGINAL_PROFILE
 // A metadata-only participant deliberately changes the common journal without
 // calling SceneModified. This catches completion checks based only on PMM's
 // scene revision, independently of any particular model command.
@@ -1030,7 +1017,6 @@ void AbiTransactionTests(MMDApp* app) {
     journal.Collect();
     CloseHandle(entered); CloseHandle(release);
 }
-#endif
 void SaveOpenAliasTests(MMDApp* app) {
     // Use different path lengths as well as FOV values: completion replaces
     // EnvFileName while LoadSceneFile is waiting for the writer.
@@ -1334,7 +1320,6 @@ int wmain(int argc, wchar_t** argv) {
     const auto* importPanelPath = _wgetenv(L"MMS_IMPORT_PANEL_TEST");
     const auto* deleteModelViewPath = _wgetenv(L"MMS_DELETE_MODEL_VIEW_TEST");
     if (editorModelPath || importPanelPath || deleteModelViewPath) {
-        Check(!build_profile::original, "editor history import requires a modern build");
         constexpr size_t prefix = _countof(isolated_test_desktop::childOption) - 1;
         const bool child = argc == 3 && !wcsncmp(argv[1], isolated_test_desktop::childOption, prefix);
         Check(child || argc == 2, "supply only the editor import artifact directory");
@@ -1353,7 +1338,7 @@ int wmain(int argc, wchar_t** argv) {
         mode == L"--prepublication-decision-write" || mode == L"--prepublication-reopen" ||
         mode == L"--prepublication-retry" || mode == L"--prepublication-verify" ||
         mode == L"--prepublication-archive-missing" || mode == L"--prepublication-archive-replaced";
-    cacheSaveChecks = !build_profile::original && argc == 3 && std::wstring(argv[2]) == L"--cache-save-only";
+    cacheSaveChecks = argc == 3 && std::wstring(argv[2]) == L"--cache-save-only";
     Check(argc == 2 || numberedOnly || saveAsGenerationOnly || saveCaptureCloseOnly || saveFailureRetryOnly ||
         backupSceneStatusOnly || cacheSaveChecks || prepublication,
         "isolated artifact directory required");
@@ -1432,7 +1417,6 @@ int wmain(int argc, wchar_t** argv) {
         ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
         std::printf("PASS numbered save checks=%u\n", checks); return 0;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (editorModelPath) {
         CheckEditorModelLoadView(app, editorModelPath);
         ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
@@ -1451,7 +1435,6 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("PASS deleted model view checks=%u\n", checks);
         return 0;
     }
-#endif
     if (const auto* modelPath = _wgetenv(L"MMS_MODEL_LOAD_VIEW_TEST"); modelPath && !cacheSaveChecks) {
         CheckModelLoadView(app, modelPath);
         ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
@@ -1463,9 +1446,7 @@ int wmain(int argc, wchar_t** argv) {
         ShutdownCleanup(app); g_Block = nullptr; delete app; UnhookWindowsHookEx(hook);
         std::printf("PASS cache save/export checks=%u\n", checks); return 0;
     }
-#if !MMD_ORIGINAL_PROFILE
     std::puts("SAVE_TEST phase=abi-transactions"); AbiTransactionTests(app);
-#endif
     std::puts("SAVE_TEST phase=save-open-alias"); SaveOpenAliasTests(app);
     VersionTests(app);
     std::puts("SAVE_TEST phase=backup-audit-02");

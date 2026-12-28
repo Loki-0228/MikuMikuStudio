@@ -1,5 +1,4 @@
 #include "native_model_multiply.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
@@ -300,4 +299,3 @@ MmsResult NativeModelMultiplyPlan::Take(std::shared_ptr<HistoryChange>& out) noe
     });
 }
 }
-#endif

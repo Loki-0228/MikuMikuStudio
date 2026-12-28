@@ -1,5 +1,4 @@
 #include "native_curve_commands.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_curve_write.hpp"
 #include "../animation/negative_value.hpp"
 #include "native_morph_curve_write.hpp"
@@ -143,4 +142,3 @@ bool CommitRateHandle(MMDApp& app, bool camera, unsigned slot, unsigned channel,
     }, error);
 }
 }
-#endif

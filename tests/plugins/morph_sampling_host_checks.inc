@@ -1,6 +1,5 @@
 #include "mikumikustudio/morph_curve.hpp"
 
-#if !MMD_ORIGINAL_PROFILE
 namespace morph_sampling_host_checks {
 namespace {
 std::vector<unsigned char> CopyBytes(const void* data, std::size_t size) {
@@ -130,4 +129,3 @@ void Run(MMDApp* app) {
     std::puts("Frozen morph host: real authoring, private reconciliation, unchanged editing and source lifetime passed");
 }
 }
-#endif

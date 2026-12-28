@@ -138,7 +138,6 @@
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_camera_follow.hpp"
 #include "../plugins/native_pose_scope.hpp"
@@ -156,7 +155,6 @@
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
 #include "mikumikustudio/runtime_log.hpp"
-#endif
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include <algorithm>
@@ -546,7 +544,6 @@ INT_PTR __stdcall ModelOffsetDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
 // 0x267).  WM_INITDIALOG: topmost, edit 0x268 pre-filled "0", focus +
 // select-all.  OK: app+0xA08F4 = atol(edit 0x268) and EndDialog(1).
 // Cancel: EndDialog(2).
-#if !MMD_ORIGINAL_PROFILE
 struct MorphToolSession {
     MMDApp* app;
     plugins::NativeMorphToolsPlan* plan;
@@ -559,15 +556,12 @@ static bool ReadMorphToolInteger(HWND dialog,int id,int& value) {
     if(errno==ERANGE||end==text||*end||number<(std::numeric_limits<int>::min)()||number>(std::numeric_limits<int>::max)())return false;
     value=int(number);return true;
 }
-#endif
 INT_PTR __stdcall FrameShiftDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                                     LPARAM lParam) {  // was Sub40F0B0, VA 0x0040F0B0
     MMDApp* app = g_Block;
-#if !MMD_ORIGINAL_PROFILE
     auto* session=msg==WM_INITDIALOG?reinterpret_cast<MorphToolSession*>(lParam):reinterpret_cast<MorphToolSession*>(GetWindowLongPtrW(hDlg,DWLP_USER));
     if(msg==WM_INITDIALOG&&session)SetWindowLongPtrW(hDlg,DWLP_USER,lParam);
     if(session)app=session->app;
-#endif
     (void)lParam;
     if (msg == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(app, hDlg);
@@ -575,11 +569,9 @@ INT_PTR __stdcall FrameShiftDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         SelectAllEdit(hDlg, panel::kShiftFramesEdit);
     } else if (msg == WM_COMMAND) {
         if (LOWORD(wParam) == 1) {  // IDOK
-#if !MMD_ORIGINAL_PROFILE
             if(session){int shift=0;const auto status=ReadMorphToolInteger(hDlg,panel::kShiftFramesEdit,shift)?session->plan->ReadShift(shift):MMS_E_ARGUMENT;
                 if(status!=MMS_OK){runtime_log::Write("PLUGIN_ABI mouth shift input refused: %d",status);MessageBeep(MB_ICONWARNING);return TRUE;}
                 session->shift=shift;EndDialog(hDlg,1);return TRUE;}
-#endif
             app->MorphFrameShift() = ReadIntFromEdit(hDlg, panel::kShiftFramesEdit);
             EndDialog(hDlg, 1);
         } else if (LOWORD(wParam) == 2) {  // IDCANCEL
@@ -595,22 +587,18 @@ INT_PTR __stdcall FrameShiftDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
 INT_PTR __stdcall BlinkRegisterDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                                        LPARAM lParam) {  // was Sub40F1E0, VA 0x0040F1E0
     MMDApp* app = g_Block;
-#if !MMD_ORIGINAL_PROFILE
     auto* session=msg==WM_INITDIALOG?reinterpret_cast<MorphToolSession*>(lParam):reinterpret_cast<MorphToolSession*>(GetWindowLongPtrW(hDlg,DWLP_USER));
     if(msg==WM_INITDIALOG&&session)SetWindowLongPtrW(hDlg,DWLP_USER,lParam);
     if(session)app=session->app;
-#endif
     (void)lParam;
     if (msg == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(app, hDlg);
     } else if (msg == WM_COMMAND) {
         if (LOWORD(wParam) == 1) {  // IDOK
-#if !MMD_ORIGINAL_PROFILE
             if(session){int start=0,end=0;const auto status=ReadMorphToolInteger(hDlg,panel::kBlinkStartEdit,start)&&ReadMorphToolInteger(hDlg,panel::kBlinkEndEdit,end)?
                     session->plan->ReadBlink(start,end):MMS_E_ARGUMENT;
                 if(status!=MMS_OK){runtime_log::Write("PLUGIN_ABI random blink input refused: %d",status);MessageBeep(MB_ICONWARNING);return TRUE;}
                 session->start=start;session->end=end;EndDialog(hDlg,1);return TRUE;}
-#endif
             app->BlinkStartFrame() = ReadIntFromEdit(hDlg, panel::kBlinkStartEdit);
             app->BlinkEndFrame() = ReadIntFromEdit(hDlg, panel::kBlinkEndEdit);
             EndDialog(hDlg, 1);
@@ -621,7 +609,6 @@ INT_PTR __stdcall BlinkRegisterDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     return 0;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 static bool TryBoundMorphTool(MMDApp* app,plugins::NativeMorphTool tool) noexcept {
     auto* bound=plugins::BoundNativePoseHistory(app);
     auto* history=bound?bound:plugins::NativeHistory(app);
@@ -671,7 +658,6 @@ static bool TryBoundMorphTool(MMDApp* app,plugins::NativeMorphTool tool) noexcep
     });
     if(result!=MMS_OK)runtime_log::Write("PLUGIN_ABI native morph tool refused: %d",result);return true;
 }
-#endif
 
 // VA 0x0040F2F0 - AVI-output options dialog proc (case 223, tpl 0x28E/
 // 0x260).  WM_INITDIALOG: topmost; edits 0x261/0x262 copy the main-window
@@ -716,9 +702,7 @@ struct VideoExportOptions {
     std::uint64_t scene;
     wchar_t path[kPathFieldCapacity]{};
     std::optional<VideoRecordingParameters> parameters;
-#if !MMD_ORIGINAL_PROFILE
     recording_output_path::Selection approved;
-#endif
 
     bool Current(MMDApp* app) const {
         return app && IsWindow(owner) && app->MainWindow() == owner &&
@@ -737,16 +721,10 @@ bool ChooseVideoDestination(MMDApp* app, HWND owner, wchar_t (&path)[kPathFieldC
         ? app->DirUser() : L"UserFile";
     picker.nFilterIndex = 1;
     picker.lpstrTitle = UiText3(app, L"動画出力", L"output video file", L"输出视频文件");
-#if MMD_ORIGINAL_PROFILE
-    picker.lpstrFilter = L"AVI files (*.avi)\0*.avi\0";
-    picker.Flags = OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY;
-    picker.lpstrDefExt = L"avi";
-#else
     // The encoder decides the final extension in the settings dialog.
     picker.lpstrFilter = L"Video files (*.mp4;*.avi;*.mov)\0*.mp4;*.avi;*.mov\0MP4 video (*.mp4)\0*.mp4\0AVI video (*.avi)\0*.avi\0PNG transparent MOV (*.mov)\0*.mov\0";
     picker.Flags = OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     picker.lpstrDefExt = L"mp4";
-#endif
     return GetUiSaveFileNameW(&picker) != FALSE;
 }
 
@@ -765,7 +743,6 @@ void AddVideoDestinationButton(HWND dialog, MMDApp* app) {
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 bool ConfirmVideoSelection(MMDApp* app, HWND dialog, const wchar_t* destination,
                            recording_output_path::Selection& selected) {
     DWORD error = recording_output_path::ReadSelection(destination, selected);
@@ -788,7 +765,6 @@ bool ConfirmVideoSelection(MMDApp* app, HWND dialog, const wchar_t* destination,
         L"确认覆盖", L"Confirm replacement", L"上書きの確認"),
         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
 }
-#endif
 }
 
 INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
@@ -805,14 +781,9 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     if (msg == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(app, hDlg);
         LocalizeChineseDialog(app, hDlg);
-#if MMD_ORIGINAL_PROFILE
-        SetWindowTextW(hDlg, app->EnglishUI() == 1 ? L"AVI Output Settings"
-            : app->EnglishUI() == 2 ? L"AVI 输出设置" : L"AVI出力設定");
-#else
         SetWindowTextW(hDlg, app->EnglishUI() == 1
             ? L"Video Export Settings"
             : app->EnglishUI() == 2 ? L"视频导出设置" : L"動画出力設定");
-#endif
         char startText[256]{}, endText[256]{};
         GetDlgItemTextA(app->MainWindow(), panel::kPlayStartFrameEdit, startText, sizeof startText);
         GetDlgItemTextA(app->MainWindow(), panel::kPlayStopFrameEdit, endText, sizeof endText);
@@ -862,9 +833,6 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             app->Recorder(), GetDlgItem(hDlg, panel::kAviCodecCombo),
             app->EnglishUI());
         if (options) AddVideoDestinationButton(hDlg, app);
-#if MMD_ORIGINAL_PROFILE
-        EnableWindow(GetDlgItem(hDlg, panel::kAviSettingsButton), FALSE);
-#else
         EnableWindow(GetDlgItem(hDlg, panel::kAviSettingsButton), TRUE);
         if (const wchar_t* extension = wcsrchr(options ? options->path : app->AviOutputPath(), L'.');
             extension && _wcsicmp(extension, L".mov") == 0) {
@@ -880,7 +848,6 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                 break;
             }
         }
-#endif
     } else if (msg == WM_COMMAND) {
         if (options && LOWORD(wParam) == panel::kVideoChangeDestinationButton && HIWORD(wParam) == BN_CLICKED) {
             recording_state::Guard choosing(hDlg, recording_state::Operation::VideoOptions);
@@ -911,21 +878,9 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             wchar_t* ext = wcsrchr(outputPath, L'.');
             if (ext == nullptr || (slash != nullptr && ext < slash))
                 ext = outputPath + wcslen(outputPath);
-#if MMD_ORIGINAL_PROFILE
-            if (codecKind < -1) {
-                MessageBoxW(hDlg, UiText3(app,
-                    L"この MMD 9.32 プロファイルは AVI 出力のみ対応しています。",
-                    L"This MMD 9.32 profile supports AVI output only.",
-                    L"当前 MMD 9.32 配置仅支持 AVI 输出。"),
-                    UiText3(app, L"AVI 出力", L"AVI export", L"AVI 导出"), MB_OK | MB_ICONERROR);
-                return TRUE;
-            }
-            const wchar_t* wantedExtension = L".avi";
-#else
             const wchar_t* wantedExtension =
                 (codecKind == kBuiltInH264Codec || codecKind == kSystemH264Codec)
                     ? L".mp4" : codecKind == kNativePngMovCodec ? L".mov" : L".avi";
-#endif
             const auto extensionCapacity = kPathFieldCapacity - static_cast<std::size_t>(ext - outputPath);
             if (wcslen(wantedExtension) >= extensionCapacity) {
                 const auto message = recording_output_path::FailureMessage(
@@ -947,7 +902,6 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             const auto height = ReadIntFromEdit(hDlg, panel::kAviHeightEdit);
             const bool dimensionsValid =
                 width >= 2 && height >= 2 && width <= 16384 && height <= 16384;
-#if !MMD_ORIGINAL_PROFILE
             if (codecKind == kNativePngMovCodec && stereo) {
                 MessageBoxW(hDlg, UiText3(app,
                     L"透過 MOV 出力は 3D Vision に対応していません。このオプションをオフにしてください。",
@@ -956,7 +910,6 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                     UiText3(app, L"MOV 出力", L"MOV export", L"MOV 导出"), MB_OK | MB_ICONWARNING);
                 return TRUE;
             }
-#endif
             if (!recording_state::ValidFps(fps)) {
                 const wchar_t* messages[] = {
                     L"フレームレートは 0.001 から 240 の範囲で指定してください。",
@@ -970,7 +923,6 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                     ? std::wstring(outputPath, ext) + wantedExtension : std::wstring(outputPath);
                 if (!recording_output_path::ProtectBackgroundVideo(hDlg, destination.c_str(),
                         app->AviBackgroundPath(), app->EnglishUI())) return TRUE;
-#if !MMD_ORIGINAL_PROFILE
                 if (options) {
                     recording_output_path::Selection selected;
                     const bool confirmed = ConfirmVideoSelection(app, hDlg, destination.c_str(), selected);
@@ -983,7 +935,6 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                     wcscpy_s(outputPath, kPathFieldCapacity, selected.path.c_str());
                     options->approved = std::move(selected);
                 } else
-#endif
                 // The Save dialog only confirmed the path it returned. A
                 // container change can name a different existing output.
                 if (containerChanged) {
@@ -1090,9 +1041,6 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             const LRESULT codecKind = SendMessageW(
                 GetDlgItem(hDlg, panel::kAviCodecCombo), CB_GETITEMDATA,
                 selection, 0);
-#if MMD_ORIGINAL_PROFILE
-            if (codecKind >= 0) ShowCodecConfigDialog(app->Recorder(), hDlg);
-#else
             if (codecKind == kBuiltInH264Codec || codecKind == kSystemH264Codec) {
                 // Full encoder-settings window (all editable options of the
                 // encoder used for export, incl. rate control CBR/VBR) - the
@@ -1114,7 +1062,6 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                         WM_GETFONT, 0, 0)));
             } else if (codecKind != kNativePngMovCodec)
                 ShowCodecConfigDialog(app->Recorder(), hDlg);
-#endif
         }
     }
     return 0;
@@ -1128,21 +1075,17 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
 // select-all on 0x2AE.  OK: ApplyCameraFrameMultiplyDialog (reads the 16
 // edits into the camera frame transform scale/offset) then EndDialog(1).
 // Cancel: EndDialog(2).
-#if !MMD_ORIGINAL_PROFILE
 struct CameraMultiplySession {
     MMDApp* app;
     plugins::NativeCameraMultiplyPlan* plan;
 };
-#endif
 INT_PTR __stdcall CameraFrameMultiplyDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                                              LPARAM lParam) {  // was Sub44D2D0, VA 0x0044D2D0
     MMDApp* app = g_Block;
-#if !MMD_ORIGINAL_PROFILE
     auto* session = msg == WM_INITDIALOG ? reinterpret_cast<CameraMultiplySession*>(lParam) :
         reinterpret_cast<CameraMultiplySession*>(GetWindowLongPtrW(hDlg, DWLP_USER));
     if (msg == WM_INITDIALOG) SetWindowLongPtrW(hDlg, DWLP_USER, reinterpret_cast<LONG_PTR>(session));
     if (session) app = session->app;
-#endif
     (void)lParam;
     if (msg == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(app, hDlg);
@@ -1155,7 +1098,6 @@ INT_PTR __stdcall CameraFrameMultiplyDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         SelectAllEdit(hDlg, panel::kCamMulPosXScaleEdit);
     } else if (msg == WM_COMMAND) {
         if (LOWORD(wParam) == 1) {  // IDOK
-#if !MMD_ORIGINAL_PROFILE
             if (session) {
                 if (const auto result = session->plan->ReadDialog(hDlg)) {
                     runtime_log::Write("PLUGIN_ABI camera multiply input refused: %d", result);
@@ -1168,7 +1110,6 @@ INT_PTR __stdcall CameraFrameMultiplyDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                 EndDialog(hDlg, 1);
                 return 0;
             }
-#endif
             ApplyCameraFrameMultiplyDialog(app, hDlg);
             EndDialog(hDlg, 1);
             return 0;
@@ -1210,9 +1151,7 @@ INT_PTR __stdcall GroundShadowColorDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_SETTICFREQ, 0x64, 0);
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_SETPOS, 1,
                      ui::HundredthTick(app->ProjectedShadowAmbientIntensity()));
-#if !MMD_ORIGINAL_PROFILE
         ui::GuardTrackbarWheel(GetDlgItem(hDlg, panel::kGroundShadowSlider));
-#endif
         break;
     case WM_COMMAND:
         if (LOWORD(wParam) == 2) {  // IDCANCEL
@@ -1223,9 +1162,7 @@ INT_PTR __stdcall GroundShadowColorDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         break;
     case WM_HSCROLL: {
         app->state.messageSeen = 1;  // flag set first
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryCommitBoundProjectedShadowSlider(app, hDlg, LOWORD(wParam))) return 1;
-#endif
         const float v = static_cast<float>(
             static_cast<double>(SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider),
                                              TBM_GETPOS, 0, 0)) /
@@ -1252,9 +1189,7 @@ static int g_accOrderCount = 0;
 // Cancel discards it. Use the same move for buttons and drag-and-drop.
 bool MoveAccessoryOrderItem(MMDApp* app,HWND dialog,int from,int to) {
     if(!app||!dialog)return false;
-#if !MMD_ORIGINAL_PROFILE
     if(plugins::BoundNativePoseHistory(app)&&!plugins::BoundAccessorySettingsDialog(app,dialog))return false;
-#endif
     const HWND list=GetDlgItem(dialog,panel::kOrderListBox);
     if(!list||!IsWindow(list))return false;
     auto** order=static_cast<mdl::AccessoryRecord**>(app->AccessoryOrderArray());
@@ -1374,7 +1309,6 @@ INT_PTR __stdcall AccessorySettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         return TRUE;
     }
     if (msg == WM_INITDIALOG) {
-#if !MMD_ORIGINAL_PROFILE
         if(plugins::BoundNativePoseHistory(app)) {
             if(!plugins::InitializeBoundAccessorySettings(app,hDlg,g_accOrderCount)) {EndDialog(hDlg,2);return 0;}
             MakeDialogTopmostIfRequested(app,hDlg);
@@ -1382,7 +1316,6 @@ INT_PTR __stdcall AccessorySettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             MakeDragList(GetDlgItem(hDlg,panel::kOrderListBox));
             return 0;
         }
-#endif
         if(app->AccessoryOrderArray()) {EndDialog(hDlg,2);return 0;}
         MakeDialogTopmostIfRequested(app, hDlg);
         const HWND main = MainHwnd(app);
@@ -1432,9 +1365,7 @@ INT_PTR __stdcall AccessorySettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             return 0;
         }
         case 0x278: {  // OK: commit the new order
-#if !MMD_ORIGINAL_PROFILE
             if(plugins::AcceptBoundAccessorySettings(app,hDlg))return 0;
-#endif
             const auto list=GetDlgItem(hDlg,panel::kOrderListBox);
             if(g_accOrderCount<0||g_accOrderCount>255||
                SendMessageW(list,LB_GETCOUNT,0,0)!=g_accOrderCount||
@@ -1584,9 +1515,7 @@ INT_PTR __stdcall AccessorySettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         }
         if (text[0] != 0 && sel < g_accOrderCount && sel >= 0 &&
             SendMessageW(list,LB_GETCOUNT,0,0)==g_accOrderCount) {
-#if !MMD_ORIGINAL_PROFILE
             if(plugins::BoundNativePoseHistory(app)&&!plugins::BoundAccessorySettingsDialog(app,hDlg))return 0;
-#endif
             const auto data=SendMessageW(list,LB_GETITEMDATA,sel,0);
             const auto inserted=SendMessageW(list,LB_INSERTSTRING,sel,reinterpret_cast<LPARAM>(text));
             if(inserted==LB_ERR||inserted==LB_ERRSPACE)return 0;
@@ -1706,12 +1635,10 @@ LRESULT __stdcall GroundShadowColorEditSubclassProc(HWND hWnd, UINT uMsg,
                                                     LPARAM lParam) {  // was Sub40F730, VA 0x0040F730
     auto* app = g_Block;
     if (uMsg == WM_KILLFOCUS || (uMsg == WM_KEYDOWN && wParam == VK_RETURN)) {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryCommitBoundProjectedShadowText(app, hWnd)) {
             if (uMsg == WM_KEYDOWN) return 0;
             return CallWindowProcA(app->GroundShadowColorEditProc(), hWnd, uMsg, wParam, lParam);
         }
-#endif
         char text[64]{};
         GetWindowTextA(hWnd, text, sizeof(text));
         char* end = nullptr;
@@ -1721,11 +1648,7 @@ LRESULT __stdcall GroundShadowColorEditSubclassProc(HWND hWnd, UINT uMsg,
             app->SetProjectedShadowAmbient(value);
             app->state.messageSeen = 1;
             SendDlgItemMessageW(GetParent(hWnd), panel::kGroundShadowSlider,
-#if MMD_ORIGINAL_PROFILE
-                               TBM_SETPOS, TRUE, static_cast<LPARAM>(value * 100.f));
-#else
                                TBM_SETPOS, TRUE, ui::HundredthTick(value));
-#endif
         }
         sprintf_s(text, "%3.2f", app->ProjectedShadowAmbientIntensity());
         SetWindowTextA(hWnd, text);
@@ -1855,9 +1778,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // frame counter exceeds the bone count.
     // ------------------------------------------------------------------
     case 219: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryEditBoundCenterOffset(app)) break;
-#endif
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }
@@ -1916,9 +1837,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // ------------------------------------------------------------------
     case 221: {
         app->state.dialogFlags[8] = 1;
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundProjectedShadowFlag(app, 0)) break;
-#endif
         if (app->state.groundShadowEnabled != 0) {
             app->state.groundShadowEnabled = 0;
             CheckMenuItem(GetMenu(MainHwnd(app)), 0xDD, MF_UNCHECKED);
@@ -1945,7 +1864,6 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }
-#if !MMD_ORIGINAL_PROFILE
         std::uint32_t boundDeleted = 0; MmsResult boundResult = MMS_OK;
         if (plugins::TryDeleteUnusedBoundKeys(app, boundDeleted, boundResult)) {
             if (boundResult == MMS_OK) {
@@ -1960,7 +1878,6 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             }
             break;
         }
-#endif
         app->state.dialogFlags[4] = 1;
         // clear the used flags of all three frame tables
         {
@@ -2249,10 +2166,8 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (!recording_output_path::ProtectBackgroundVideo(options.owner, options.path,
                 app->AviBackgroundPath(), app->EnglishUI())) break;
         const recording_output_path::Selection* approved = nullptr;
-#if !MMD_ORIGINAL_PROFILE
         if (options.approved.path.empty()) break;
         approved = &options.approved;
-#endif
         CopyPathW(app->AviOutputPath(), options.path);
         options.parameters->Apply(*app);
         if ((GetMenuState(GetMenu(MainHwnd(app)), 0x12D, 0) & 8) != 0) {
@@ -2277,9 +2192,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // the shifted value turns positive; the chain tail ends the walk.
     // ------------------------------------------------------------------
     case 225: {
-#if !MMD_ORIGINAL_PROFILE
         if(TryBoundMorphTool(app,plugins::NativeMorphTool::MouthShift))break;
-#endif
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }
@@ -2370,9 +2283,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // MB_TOPMOST, then PurgeMorphFrames(app, 3) and the shared purge tail.
     // ------------------------------------------------------------------
     case 226: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryPurgeBoundMorphCategory(app, 3)) break;
-#endif
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }
@@ -2397,9 +2308,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // morph via RegisterMorphKeyCurrent, using the app+0x9EB7F blink-phase byte.
     // ------------------------------------------------------------------
     case 227: {
-#if !MMD_ORIGINAL_PROFILE
         if(TryBoundMorphTool(app,plugins::NativeMorphTool::RandomBlink))break;
-#endif
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }
@@ -2494,9 +2403,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // 228 (0x004890A7): delete all eyes frames - PurgeMorphFrames(app, 2).
     // ------------------------------------------------------------------
     case 228: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryPurgeBoundMorphCategory(app, 2)) break;
-#endif
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }
@@ -2538,10 +2445,8 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             } else if (morphTarget < 0) {
                 ShowUiMessage(app, hwnd, UiMessage::SelectMorph, MB_OK | topmost);
             } else {
-#if !MMD_ORIGINAL_PROFILE
                 if (plugins::TryForcePasteTimelineKeys(*app, hwnd, plugins::ForcePasteKind::Morph,
                     morphTarget, MB_OKCANCEL | topmost)) break;
-#endif
                 if (ShowUiMessage(app, hwnd, UiMessage::PasteMorph, MB_OKCANCEL | topmost) == IDOK &&
                     ForcePasteMorphKeys(app, morphTarget)) {
                     SeekModelFrame(ActiveModel(app), app->CurrentFrame(), app->PlaybackPhysicsMode());
@@ -2571,11 +2476,9 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         }
         const std::uint32_t flags =
             app->state.floatingWindow != 0 ? (MB_OKCANCEL | MB_TOPMOST) : MB_OKCANCEL;
-#if !MMD_ORIGINAL_PROFILE
         if (targetSelected && plugins::TryForcePasteTimelineKeys(*app, MainHwnd(app),
             isAcc ? plugins::ForcePasteKind::Accessory : plugins::ForcePasteKind::Bone,
             isAcc ? -1 : mdl::Mdl(ActiveModel(app))->selectedBone, flags)) break;
-#endif
         if (ShowUiMessage(app, MainHwnd(app),
                           isAcc ? UiMessage::PasteAccessory : UiMessage::PasteBone, flags) != IDOK) {
             break;
@@ -2752,9 +2655,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // beyond belongs to the out-of-scope 282..287 cases.)
     // ------------------------------------------------------------------
     case 229: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryRegisterAllBoundMorphs(app)) break;
-#endif
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }
@@ -2823,9 +2724,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // repaint - the case ends here (0x48DACB..0x48DBFA).
     // ------------------------------------------------------------------
     case 230: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetBoundMorphs(app)) return;
-#endif
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }
@@ -2855,9 +2754,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // PurgeMorphFrames(app, 1).
     // ------------------------------------------------------------------
     case 231: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryPurgeBoundMorphCategory(app, 1)) break;
-#endif
         if (app->state.optflag[0] != 0) {  // 0x2F8
             break;
         }
@@ -2887,9 +2784,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // ------------------------------------------------------------------
     case 247: {
         app->state.dialogFlags[2] = 1;
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundCameraFollow(app, app->state.followCameraEnabled == 0)) break;
-#endif
         // Match the checkbox: enable restores the camera, disable carries its
         // view into the model editor across the pivot change.
         float focusOld[3] = {0.0f, 0.0f, 0.0f};
@@ -2962,9 +2857,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // LoadBackgroundPicture (was Sub4337A0) and the dirty flag.
     // ------------------------------------------------------------------
     case 232: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryPickBoundPicture(app)) break;
-#endif
         app->state.enterKeyState = 1;
         SetCurrentDirectoryW(app->ExeDir());
         wchar_t path[0x100];
@@ -3026,20 +2919,12 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
                 app->PathWorkspace().projectDirectory, path, kPathFieldCapacity);
             CopyDirPathW(app->DirBg(), dir);                 // 0x42AE20
         }
-#if MMD_ORIGINAL_PROFILE
-        CopyPathW(app->state.pictureBackgroundPath, path);
-        LoadBackgroundPicture(app);
-        app->SceneModified() = 1;
-#else
         (void)TryReplaceBackgroundPicture(app, path);
-#endif
         break;
     }
 
     case 233: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundPicture(app)) break;
-#endif
         app->state.dialogFlags[12] = 1;
         if (app->state.pictureBackgroundEnabled != 0) {
             app->state.pictureBackgroundEnabled = 0;
@@ -3078,7 +2963,6 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (app->state.optflag[0] == 0) {  // 0x2F8
             break;
         }
-#if !MMD_ORIGINAL_PROFILE
         if (auto* bound = plugins::BoundNativePoseHistory(app);
             auto* history = bound ? bound : plugins::NativeHistory(app)) {
             static bool dialogActive = false;
@@ -3123,7 +3007,6 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI camera multiply refused: %d", result);
             break;
         }
-#endif
         app->state.enterKeyState = 1;
         UiDialogBoxParamA(
             static_cast<HINSTANCE>(app->HInstance()),
@@ -3158,11 +3041,9 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             for (int slot = 0; slot < 255; ++slot) select(app->AccessoryKeys(slot));
             break;
         }
-#if !MMD_ORIGINAL_PROFILE
         constexpr unsigned families[]{MMS_TIMELINE_CAMERA, MMS_TIMELINE_LIGHT, MMS_TIMELINE_SHADOW,
                                       MMS_TIMELINE_GRAVITY, MMS_TIMELINE_ACCESSORY};
         negative_frames::SelectTimelineFamily(*app, families[id - 237]);
-#endif
         plugins::NotifyTimelineSelectionChanged(app);
         PanelPaint(app);
         if (id == 237) SelectionReeval(app);
@@ -3239,9 +3120,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // 0x273 JP); a cancel result falls through to the no-op default.
     // ------------------------------------------------------------------
     case 249: {
-#if !MMD_ORIGINAL_PROFILE
         if(plugins::TryEditBoundAccessorySettings(app))break;
-#endif
         app->state.dialogFlags[8] = 1;
         app->state.enterKeyState = 1;
         const std::intptr_t r = UiDialogBoxParamA(

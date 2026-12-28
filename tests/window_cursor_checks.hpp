@@ -4,9 +4,7 @@
 #include <limits>
 #include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/viewport_tool_layout.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/background_identity.hpp"
-#endif
 
 // Exercise native window procedures without moving the user's pointer or focus.
 namespace cursor_checks {
@@ -95,7 +93,7 @@ inline void Run(MMDApp* app) {
     Check(warps == 1, "capture loss prevents recentering over another window");
     HandleViewportToolRelease(app);
     Check(warps == 1 && visibility == 0, "capture cancellation restores visibility without warping");
-    if (!build_profile::original && scale > 1) {
+    if (scale > 1) {
         capture = main;
         app->LeftMouseButtonState() = 0;
         app->MouseX() = int(hud.X(70));
@@ -117,7 +115,6 @@ inline void Run(MMDApp* app) {
     RECT client{}; GetClientRect(main,&client);
     const auto headerPoint = [&](int operation) {
         auto panels = FramePanelLayout(app);
-        if (MMD_ORIGINAL_PROFILE) panels.overlay.right = client.right;
         app->MouseX() = panels.TopX(operation == 1 ? 48 : 18);
         app->MouseY() = panels.TopY(-12);
     };
@@ -266,7 +263,6 @@ inline void Run(MMDApp* app) {
                   "topmost video gesture does not move the picture underneath");
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     // Drive the actual header press/frame samples while changing the production
     // identity registry exactly as loaders do. These fixtures model identity
     // publication; they do not claim to exercise another codec or file decoder.
@@ -399,14 +395,11 @@ inline void Run(MMDApp* app) {
                   "ending a conflicted drag does not roll back external placement");
         }
     }
-#endif
     app->PictureBackgroundEnabled() = app->AviBackgroundEnabled() = 0;
     const int emptyWarps = warps;
     press(2);
-    if (!build_profile::original) {
-        Check(!OwnsCenteredViewportDrag(app) && warps == emptyWarps && visibility == 0,
-              "Ctrl without visible media cannot capture a centered camera drag or hide the pointer");
-    }
+    Check(!OwnsCenteredViewportDrag(app) && warps == emptyWarps && visibility == 0,
+          "Ctrl without visible media cannot capture a centered camera drag or hide the pointer");
     move(20, 20); held = false; HandleViewportToolRelease(app);
     Check(camera() == cameraBefore, "Ctrl drag without visible media does not move camera");
     app->Renderer()->viewScale = savedScale;

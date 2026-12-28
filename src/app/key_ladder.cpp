@@ -142,9 +142,7 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
     // Body = command case 282 minus its dialogFlags[4] write: flip
     // app+0xA0194 and mirror menu item 0x11A.
     if (focusOK && !focusInEdit && pressed(kSlotB)) {
-#if !MMD_ORIGINAL_PROFILE
         if (!plugins::TryToggleBoundBlackBackground(app)) {
-#endif
         HMENU menu = GetMenu(main);
         if (state.blackBackgroundEnabled != 0) {
             state.blackBackgroundEnabled = 0;
@@ -153,9 +151,7 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
             state.blackBackgroundEnabled = 1;
             CheckMenuItem(menu, 0x11A, MF_CHECKED);
         }
-#if !MMD_ORIGINAL_PROFILE
         }
-#endif
     }
 
     // ---- 'V' (0x471F37): transparent models / outline / paste ------------
@@ -318,12 +314,10 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
 
     // ---- 'X' (0x472D5C): redo / camera mode ------------------------------
     bool redoHandled = false;
-#if !MMD_ORIGINAL_PROFILE
     if (focusOK && !playing && !focusInEdit && ctrl && pressed(kSlotX))
         redoHandled = plugins::TryBoundHistoryCommand(app, true) ||
             plugins::TryOrdinaryLegacySceneHistory(app, true)
             || (!plugins::NativeHistory(app) && negative_frames::Command(app, 401));
-#endif
     if (!redoHandled && focusOK && modelMode && !playing && !focusInEdit && pressed(kSlotX)) {
         unsigned char* model = app->SelectedModel();
         if (ctrl && model != nullptr &&
@@ -350,9 +344,7 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
             SelectionReeval(app);                          // 0x430510
             app->SceneModified() = 1;
             app->PhysicsResetPending() = 1;
-#if !MMD_ORIGINAL_PROFILE
             plugins::RefreshTimelineHistoryButtons(*app);
-#endif
         } else if (!ctrl) {
             // MMS: RefreshBoneModePanel writes all four mode buttons and the
             // merged select / box-select caption from the stored mode.
@@ -363,12 +355,10 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
 
     // ---- 'Z' (0x472ED7): undo / light mode -------------------------------
     bool undoHandled = false;
-#if !MMD_ORIGINAL_PROFILE
     if (focusOK && !playing && !focusInEdit && ctrl && pressed(kSlotZ))
         undoHandled = plugins::TryBoundHistoryCommand(app, false) ||
             plugins::TryOrdinaryLegacySceneHistory(app, false)
             || (!plugins::NativeHistory(app) && negative_frames::Command(app, 400));
-#endif
     if (!undoHandled && focusOK && modelMode && !playing && !focusInEdit && pressed(kSlotZ)) {
         unsigned char* model = app->SelectedModel();
         if (ctrl && model != nullptr &&
@@ -393,9 +383,7 @@ void DispatchLetterHotkeys(MMDApp* app, HWND focus) {
             SelectionReeval(app);                          // 0x430510
             app->SceneModified() = 1;
             app->PhysicsResetPending() = 1;
-#if !MMD_ORIGINAL_PROFILE
             plugins::RefreshTimelineHistoryButtons(*app);
-#endif
         } else if (!ctrl) {
             app->EditMode() = ViewportEditMode::Light;     // 0x914 = 4
             RefreshBoneModePanel(app);

@@ -7,7 +7,6 @@
 #include <commdlg.h>
 #include <MinHook.h>
 #include <wrl/client.h>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -25,7 +24,6 @@
 #include <string>
 #include <vector>
 
-static_assert(!MMD_ORIGINAL_PROFILE,"The original profile has no MMV renderer");
 using namespace mikumikustudio;
 using Microsoft::WRL::ComPtr;
 namespace {

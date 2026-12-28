@@ -24,7 +24,7 @@
 
 六个写操作只能在宿主 UI 线程、本插件注册的 UI 命令执行回调或由 `enqueueUi` 调度的本插件 UI 任务内发起。仅在 UI 线程上执行并不足以获得写入权限；`start`、事件、状态或属性读取、渲染、序列化、停止及嵌套编辑回调不能发起编辑。后台线程须入队，任务执行时重新验证对象引用。待提交事务、场景保存或修改、播放、物理求解及其他编辑冲突均可阻止提交。`readEditSource` 是仅供宿主内部桥客户端使用的来源读取，不是第七个写入口，也不授予写回调权限。服务上下文仅在该插件实例的有效生命周期内使用，不能在卸载后继续调用。
 
-本轮限定范围已有[普通初始化来源链932项](../../build/facade-parent-write-20261201/host-source.json)及[真实普通旧插件19步](../../build/facade-parent-write-20261201/real-positive-03/report.json)通过证据，含双附件单节点、普通撤销／重做、模型删除恢复和保存重开；组件、Manager与真实运行的边界见[本批说明](../../docs/abi/facade-parent-write.md)。恢复键比较只在期望副本中刷新精确命中的旧父引用，其余字节精确；`crossReloadKeyBytesCompared=false`，不等于保存重开前后完整键载荷已比较。实际普通最终 admission失效注入和完整第三方兼容仍未验收，不能用前一单项接口的结果替代这些边界。
+本轮限定范围已有普通初始化来源链 932 项（本地证据 `build/facade-parent-write-20261201/host-source.json`，未随 SDK 分发）及真实普通旧插件 19 步（本地证据 `build/facade-parent-write-20261201/real-positive-03/report.json`，未随 SDK 分发）通过证据，含双附件单节点、普通撤销／重做、模型删除恢复和保存重开；组件、Manager与真实运行的边界见[本批说明](../../docs/abi/facade-parent-write.md)。恢复键比较只在期望副本中刷新精确命中的旧父引用，其余字节精确；`crossReloadKeyBytesCompared=false`，不等于保存重开前后完整键载荷已比较。实际普通最终 admission失效注入和完整第三方兼容仍未验收，不能用前一单项接口的结果替代这些边界。
 
 ## 附件删除
 

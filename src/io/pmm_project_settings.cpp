@@ -6,7 +6,6 @@
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/ui_message.hpp"
 #include "mesh_diagnostic_text.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -112,34 +111,22 @@ skinning::Preference ResolveProcessor(Processor processor, const std::vector<gpu
 void Reset(MMDApp& app) {
     negative_frames::Reset(&app);
     plugins::ResetSceneIdentity();
-#if !MMD_ORIGINAL_PROFILE
     curve_host::Reset(&app);
     morph_curve::Reset(&app);
     bone_curve::Reset();
     bone_euler::Reset();
-#endif
     app.PmmProjectSettings() = {};
     app.TransparentMaterialSortPrecision() = kDefaultTransparentSortPrecision;
     app.TransparentSortCrossObjects() = false;
     // Processor settings are per machine user, not per project: creating a new
     // scene never resets them (docs/records/performance/devices.md).
-#if !MMD_ORIGINAL_PROFILE
     antialias::ReloadUserSettings(&app);
     bone_scale_io::ResetPmm();
-#endif
     Refresh(app);
 }
 
 void Load(MMDApp& app, int fd, const std::vector<PmmModelAdaptation>& adaptedModels) {
     negative_frames::Reset(&app);
-#if MMD_ORIGINAL_PROFILE
-    // Original MMD stops at the standard body. Do not parse, retain or apply
-    // even unknown extension records from a full-profile project.
-    (void)fd; (void)adaptedModels;
-    app.PmmProjectSettings() = {};
-    app.TransparentMaterialSortPrecision() = kDefaultTransparentSortPrecision;
-    app.TransparentSortCrossObjects() = false;
-#else
     curve_host::Reset(&app);
     morph_curve::Reset(&app);
     bone_curve::Reset();
@@ -247,14 +234,9 @@ void Load(MMDApp& app, int fd, const std::vector<PmmModelAdaptation>& adaptedMod
         ShowUiMessageBox(&app, app.MainWindow(), message.c_str(), L"FBX / PMM", MB_OK | MB_ICONWARNING);
     }
     Refresh(app);
-#endif
 }
 
 pmm_extension::Document Capture(const MMDApp& app) {
-#if MMD_ORIGINAL_PROFILE
-    (void)app;
-    return {};
-#else
     const auto& state = app.PmmProjectSettings();
     auto document = state.document;
     // The processor choice is per machine user (processor.ini), never project
@@ -314,7 +296,6 @@ pmm_extension::Document Capture(const MMDApp& app) {
     plugins::SaveSceneIdentity(app, document);
     model_duplicate::CapturePmm(app, document);
     return document;
-#endif
 }
 
 void ProcessorChanged(MMDApp& app) {

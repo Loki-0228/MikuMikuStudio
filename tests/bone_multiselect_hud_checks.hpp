@@ -322,7 +322,7 @@ void Run() {
     }
     f.ResetPose(); std::fill_n(f.selected, 3, 1); f.selected[3] = 0; f.selected[4] = 1;
     f.model->selectedBone = 2;
-    for (int kind = 1; kind < (build_profile::original ? 2 : 3); ++kind) {
+    for (int kind = 1; kind < 3; ++kind) {
         f.Hover(kind, 0);
         CheckOrigins(f, f.Draw(), 0, {false, false, true, false, false});
     }

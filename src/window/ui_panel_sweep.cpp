@@ -66,13 +66,11 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "timeline_rows.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "model_timeline_layout.hpp"
 #include "../plugins/native_morph_commands.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "curve_publication.hpp"
-#endif
 #include "../plugins/timeline_selection_signal.hpp"
 
 namespace mikumikustudio {
@@ -184,11 +182,7 @@ void PaintTimelineKeys(MMDApp*);
 bool timeline_rows::ModelLayoutCurrent(MMDApp& app) {
     const auto& state = detail::published;
     if (app.CameraMode() || !Current(&app) || !state.model) return false;
-#if MMD_ORIGINAL_PROFILE
-    return true;
-#else
     return state.layout && state.layout->Matches(*state.model);
-#endif
 }
 
 static void SweepTimelineRows(MMDApp* app, bool membersOnly) {
@@ -217,7 +211,6 @@ static void SweepTimelineRows(MMDApp* app, bool membersOnly) {
             const bool rowsChanged = published.globalRowMask != next.globalRowMask ||
                 published.nameAnchor != next.nameAnchor || published.accessoryMarks != next.accessoryMarks ||
                 published.selectedAccessory != next.selectedAccessory;
-#if !MMD_ORIGINAL_PROFILE
             // A folded or offscreen member can change without moving a
             // single label. The selection and worker view still expire.
             if (next.model) {
@@ -248,13 +241,11 @@ static void SweepTimelineRows(MMDApp* app, bool membersOnly) {
                         capture(next.model->bonePhysicsState, published.boneEdits, next.boneEdits);
                 }
             }
-#endif
             if (!previouslyReady || !published.Matches(app) ||
                 published.layout != next.layout ||
                 published.view.rows != view.rows || published.owners != owners ||
                 published.order.ranks != next.order.ranks ||
                 published.earlierBones != next.earlierBones) {
-#if !MMD_ORIGINAL_PROFILE
                 // Shift ranges follow the same owner through a scroll or
                 // reorder. Drop an anchor if its track is no longer visible.
                 auto& anchor = s.selectionAnchor;
@@ -292,7 +283,6 @@ static void SweepTimelineRows(MMDApp* app, bool membersOnly) {
                         remap(anchor.timelineRow);
                     }
                 }
-#endif
                 view.revision = published.view.revision + 1;
                 if (!view.revision) ++view.revision;
                 next.nameAnchor = nameAnchor();
@@ -363,10 +353,8 @@ static void SweepTimelineRows(MMDApp* app, bool membersOnly) {
         const int active = record->selectedBone;
         if (active < 0 || static_cast<unsigned>(active) >= record->boneCount ||
             record->boneSelection[active] == 0) {
-#if !MMD_ORIGINAL_PROFILE
             if (active >= 0 && unsigned(active) < record->boneCount)
                 plugins::RememberBoneFocus(record,active);
-#endif
             record->selectedBone = -1;
             for (std::uint32_t i = 0; i < record->boneCount; ++i) {
                 if (record->boneSelection[i] != 0) {
@@ -693,7 +681,6 @@ static void SweepTimelineRows(MMDApp* app, bool membersOnly) {
 
 void PostLanguageSweep(MMDApp* app) { SweepTimelineRows(app,false); }
 
-#if !MMD_ORIGINAL_PROFILE
 void PublishMorphPanelChange(MMDApp* app, unsigned lane) noexcept {
     // Stepping through the panel never changes row geometry or membership.
     // Advance its cached target now so a later repaint does not publish twice.
@@ -743,6 +730,5 @@ void RefreshModelMemberUi(MMDApp* app, bool activeBoneChanged, int morphLane, bo
     }
     PostLanguageSweep2(app);
 }
-#endif
 
 }  // namespace mikumikustudio

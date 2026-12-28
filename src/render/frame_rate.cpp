@@ -1,6 +1,5 @@
 #include "mikumikustudio/frame_rate.hpp"
 #include "mikumikustudio/viewport_resize_preview.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "playback_frame_audit.hpp"
 #include <chrono>
@@ -16,14 +15,14 @@ void Mirror(MMDApp* app) {
 }
 }
 void Reset(MMDApp* app) {
-    if (build_profile::original || !app) return;
+    if (!app) return;
     app->frameRate = {};
     app->frameRate.Tick(Now());
     app->FramesPerSecond() = 0;
     Mirror(app);
 }
 void Tick(MMDApp* app) {
-    if (build_profile::original || !app) return;
+    if (!app) return;
     audit::Idle(app);
     if (app->RecordingWindow()) {
         // Offline frames and their convergence samples are not editor FPS.
@@ -34,7 +33,7 @@ void Tick(MMDApp* app) {
     Mirror(app);
 }
 void BeginScene(MMDApp* app) {
-    if (build_profile::original || !app) return;
+    if (!app) return;
     Tick(app);
     app->frameRate.Begin();
     if (app->PlaybackActive() && !app->FrameStepPlayback()) {
@@ -43,11 +42,11 @@ void BeginScene(MMDApp* app) {
     }
 }
 void CompleteScene(MMDApp* app) {
-    if (build_profile::original || !app || app->RecordingWindow()) return;
+    if (!app || app->RecordingWindow()) return;
     app->frameRate.Complete();
 }
 void Presented(MMDApp* app, bool success) {
-    if (build_profile::original || !app) return;
+    if (!app) return;
     if (!app->RecordingWindow() && app->frameRate.ready) {
         viewport_resize_preview::Presented(app, success);
     }

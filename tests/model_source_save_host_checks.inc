@@ -1,6 +1,5 @@
 // Included by the real PMM host after its Check/Load helpers. The file picker
 // is controlled; model serialization, common history and PMM reload are real.
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/native_model_toon.hpp"
 #include "../src/plugins/native_pose_scope.hpp"
 #include "../src/plugins/native_object_commands.hpp"
@@ -138,4 +137,3 @@ void Run(MMDApp& app, const std::filesystem::path& directory, int mode) {
     std::printf("PASS real model source save and PMM reopen mode=%d\n", mode);
 }
 }
-#endif

@@ -680,31 +680,20 @@ namespace {
 float OutlineDistanceForVertex(const model_vertex_cache::OutlineCamera& camera,
                                const float position[3]) noexcept {
     if (!camera.perVertexCamera) return camera.fallbackDistance;
-#if MMD_ORIGINAL_PROFILE
-    const double dx = static_cast<double>(position[0]) - static_cast<double>(camera.position[0]);
-    const double dy = static_cast<double>(position[1]) - static_cast<double>(camera.position[1]);
-    const double dz = static_cast<double>(position[2]) - static_cast<double>(camera.position[2]);
-    return static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz) *
-                              static_cast<double>(camera.fovFactor));
-#else
     const float dx = position[0] - camera.position[0];
     const float dy = position[1] - camera.position[1];
     const float dz = position[2] - camera.position[2];
     return std::sqrt(dx * dx + dy * dy + dz * dz) * camera.fovFactor;
-#endif
 }
 
 model_vertex_cache::OutlineCamera ResolveOutlineCamera(MMDApp* app, unsigned char* model,
                                                        const float frameWorld[16]) {
     model_vertex_cache::OutlineCamera camera{};
     const auto anchor = GpuOutlineAnchor::Capture(model);
-    const auto view = OutlineView(*app, !build_profile::original && app->CameraPerspective() != 0);
+    const auto view = OutlineView(*app, app->CameraPerspective() != 0);
     camera.fovFactor = static_cast<float>(kOutlineDistanceUnit * OutlineFovMultiplier(view.fovDegrees) *
                                          static_cast<double>(anchor.edgeScale));
     camera.fallbackDistance = anchor.Distance(frameWorld, view);
-#if MMD_ORIGINAL_PROFILE
-    return camera;
-#else
     if (view.orthographic) return camera;
     const bool recording = app->RecordingWindow() != nullptr &&
         (app->FrameStepPlayback() != 0 || app->state.recordPlaybackStartPending != 0);
@@ -738,7 +727,6 @@ model_vertex_cache::OutlineCamera ResolveOutlineCamera(MMDApp* app, unsigned cha
         camera.perVertexCamera = true;
     }
     return camera;
-#endif
 }
 
 void SkinPmd(unsigned char* model, const mdl::BoneRecord* bones,
@@ -846,14 +834,12 @@ void SkinPmx(unsigned char* model, const mdl::BoneRecord* bones,
         case mdl::PmxWeightType::sdef:
             SkinPmxSdef(source, bones, aux, boneCount, base);
             break;
-#if !MMD_ORIGINAL_PROFILE
         case mdl::PmxWeightType::qdef:
             affine::SkinQdef(source.position, source.normal, source.bone, source.weight,
                 boneCount, [bones](int b) { return bones[b].matInit; }, aux,
                 base.position, base.normal);
             std::memcpy(base.uv, source.uv, sizeof source.uv);
             break;
-#endif
         default:
             break;
         }
@@ -1005,7 +991,6 @@ bool UpdateCachedOutline(MMDApp* app, unsigned char* model, const model_vertex_c
 
 }  // namespace
 
-#if !MMD_ORIGINAL_PROFILE
 static bool SkinModelSample(unsigned char* model, std::vector<mdl::SkinnedVertexBase>& vertices,
                             bool viewport) {
     const auto& record = *mdl::Mdl(model);
@@ -1076,7 +1061,6 @@ void pmx21::RefreshVertexMorphs(unsigned char* model) {
     const auto& record = *mdl::Mdl(model);
     ApplyPmxVertexMorphRange(record.pmxVertices, LiveVertexMorphs(record, true), 0, record.vertexCount);
 }
-#endif
 
 // MMV_HOST_MME_BRIDGE: share the source renderer's outline width calculation.
 float ModelOutlineDistance(MMDApp* app, unsigned char* model, const float world[16]) {

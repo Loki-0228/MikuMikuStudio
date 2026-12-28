@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "native_bone_registration.hpp"
 #include "native_display_keys.hpp"
@@ -91,4 +89,3 @@ struct ModelRangeScaleOptions {
 MmsResult PlanModelRangeScale(MMDApp&, unsigned modelSlot, const ModelRangeScaleOptions&,
     std::shared_ptr<HistoryChange>&) noexcept;
 }
-#endif

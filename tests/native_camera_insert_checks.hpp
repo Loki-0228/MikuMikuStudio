@@ -66,7 +66,6 @@ static void CheckNativeCameraInsertion() {
         pmm_extension::Find(document,"org.mikumikustudio.camera_intervals.v1"),"exact intervals occupy a separate optional PMM record");
     curve_host::Reset(f.app.get());curve_host::Load(*f.app,document);
     Check(curve_host::Read(*f.app,curve_host::Kind::Camera,0,stored,error),"reload persisted exact native intervals");sameSamples(stored);
-#if !MMD_ORIGINAL_PROFILE
     stage("history retiming candidate");
     {
         curve_host::TrackAuthoring authoring(*f.app,curve_host::Kind::Camera);
@@ -89,7 +88,6 @@ static void CheckNativeCameraInsertion() {
                 "retiming maps preserved source time without changing float easing");}
         Check(authoring.IsCurrent(),"private retiming does not publish or invalidate live authoring");
     }
-#endif
     // The detached pre-edit read remains independent of all later host writes.
     Check(original[0].track.keys.size()==3&&original[0].preservedCameraIntervals.empty(),"old channel snapshot retains its own native topology");
     stage("export proxies and preparation budget");

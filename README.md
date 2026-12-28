@@ -2,15 +2,16 @@
 
 [English](#english) | [中文](#中文) | [日本語](#日本語) · [Releases](https://github.com/Loki-0228/MikuMikuStudio/releases) · [Docs](docs/README.md)
 
-Windows ABI builds pair `MikuMikuStudio.exe` with a matching `MMDFacade.dll` (legacy MMD x64 plugins support 9.32 or 9.26 per process).
+Windows ABI builds pair `MikuMikuStudio.exe` with a matching `MMDFacade.dll` (legacy x64 `MMDPlugin` packages support simultaneous 9.32 and 9.26 layouts isolated by folder).
 
-当前 Windows ABI 完整档由同一构建的 `MikuMikuStudio.exe` 与配套 `MMDFacade.dll` 组成（原版插件每进程支持 9.32 或 9.26 两种 x64 布局）。
+当前 Windows ABI 完整档由同一构建的 `MikuMikuStudio.exe` 与配套 `MMDFacade.dll` 组成（原版 x64 `MMDPlugin` 支持按目录隔离的 9.32 与 9.26 双布局同进程并行）。
 
-Windows ABI 完全版は、同一ビルドの `MikuMikuStudio.exe` と `MMDFacade.dll` を組み合わせて使用します（旧プラグインはプロセスごとに 9.32 または 9.26 の x64 レイアウトに対応）。
+Windows ABI 完全版は、同一ビルドの `MikuMikuStudio.exe` と `MMDFacade.dll` を組み合わせて使用します（旧 x64 `MMDPlugin` はフォルダー別分離により 9.32 と 9.26 の同時稼働に対応）。
 
 <details>
 <summary>Developer &amp; platform docs / 开发与平台文档 / 開発・プラットフォーム資料</summary>
 
+- [Plugin SDK / 插件 SDK / プラグイン SDK](sdk/mms/README.md)
 - [Facade installation / Facade 安装 / 導入方法](docs/MMDFACADE.md)
 - [Agent guide / 架构与需求查询 / 設計と要件の検索](docs/SKILL.md)
 - [Platform builds / 分平台编译与验收 / プラットフォーム別ビルド](docs/development/pipeline-and-platforms.md)
@@ -19,142 +20,17 @@ Windows ABI 完全版は、同一ビルドの `MikuMikuStudio.exe` と `MMDFacad
 
 </details>
 
-## Downloads and package differences
-
-[GitHub Releases](https://github.com/Loki-0228/MikuMikuStudio/releases/latest) provides Windows x64 packages with `full` or `minimal` in the filename and lists their contents in the release notes. The table below describes the current source profiles, including changes that have not been released. The minimal build uses the `mmd932` build profile:
-
-| Area | Full `full` | Minimal `minimal` |
-| --- | --- | --- |
-| PMD and PMX loading, original animation tools, rigid-body physics, language fixes, MME interface | Included | Included |
-| Image sequences, periodic backups, crash backup attempts, and morph force paste | Included | Included |
-| Equivalent skinning and morph optimizations, unchanged-model reuse, and camera-only outline updates with CPU skinning | Included in unreleased source | Included in unreleased source |
-| MME auto-reload using file-change notifications | Included in unreleased source | Included in unreleased source |
-| Preview shadow resolution | Scales the built-in renderer's shadow map; MME-owned targets follow their FX declarations | No preview scaling |
-| Recent projects, timeline force-paste button, and viewport render scaling | Included | Omitted |
-| FXAA, TAA, SMAA | Included; NVIDIA fix DLL is a separate optional download | Original anti-aliasing switch only |
-| New transparency sorting | Optional, disabled by default | Omitted; original single-pass material order |
-| Shadow reconstruction, dynamic precision, filtering | Clipping prevention, optional dynamic precision and enhanced filtering (on by default) | Original projection and SM2/SM3 shaders; no enhanced-filter control |
-| Bone scaling, nine-channel bone curves, and morph curves | Included | Omitted. Original Bezier interpolation retained. |
-| DX12, mesh capture, Alembic, additional baking | DX12 on modern Windows only. Mesh capture, Alembic and additional baking use the full profile. | Omitted |
-| Media | Modern imports and MP4/MOV export through Windows media components | WAV audio, AVI backgrounds and AVI export |
-| PMM, VMD, VPD saving | Can include MMS extensions | Standard data only; imported MMS extensions are ignored |
-
-Choose one package and keep its executable and licenses together. Models, user settings and MME are supplied separately. The optional `MMSNvidiaAAFix.dll` has [separate installation instructions](docs/records/releases.md#optional-nvidia-fix).
-
-The minimal build checks names and file references during import and rejects text that cannot fit the standard CP932 fields. Compatible PMX models remain available for scenes and animation. Model editing supports PMD only and rejects PMX before opening an editor. Save-time checks remain as a safeguard for later edits. Save extended full-build projects as separate copies when using the minimal build, because scale, curve, and mesh-cache extensions are discarded. Round-trip loading and saving with the actual MMD 9.32 executable has not yet been validated. See [minimal build limits](docs/reference/minimal-build.md).
-
-Extract the two builds into separate directories and run the executable in each directory. Keep your existing installation if it contains settings or plugins.
-
-### PMM and VMD files
-
-PMM saves a project, including model and media references, scene settings, and keyframes. VMD saves motion tracks for use with another model or project; it does not replace a PMM project file.
-
-PMM `0002` extensions preserve bone curves, project settings, and scene and accessory curve records without changing the standard file header. VMD tail extensions store supported curves and bone-scale data while retaining the standard VMD sections. Re-saving an extended project in original MMD may discard MMS-only data. See [curve editor](docs/guides/animation-curves.md) and [PMM v2 extensions](docs/reference/pmm-extensions.md).
-
-The current full-build source also provides the following extended-save behavior, which has not yet been released.
-
-PMM saving prefers the original `0002` header. Unused reserved space does not force a new format, and sparse high key slots are compacted when their live contents still fit. Only content outside the original limits or legacy path encoding selects the MMS `0003` format. Original MMD and the minimal build cannot open that format.
-
-If names cannot be encoded without loss, MMS preserves the complete names in an extension and reports the difference. It also writes a `.compat.pmm` or `.compat.vmd` copy with legacy short names when that copy is usable. Existing copies receive a numbered suffix. Capacity overflow, ambiguous short names, or unsupported reference paths prevent a compatible copy; MMS reports this instead of dropping keys or assigning motion to the wrong bone.
-
-Processor choices are saved per Windows user and take effect on the next
-startup. They are not stored in project files.
-
-## 下载与版本区别
-
-[GitHub Releases](https://github.com/Loki-0228/MikuMikuStudio/releases/latest) 同时提供 Windows x64 完整包和最小包，实际收录内容见发布页面的日志。需要 MMS 新增功能时选择文件名含 `full` 的 ZIP；主要使用 MMD 原有功能时选择含 `minimal` 的 ZIP。下表描述当前源码的两种构建档，包含尚未发布的改动。完整档和最小档是独立的功能配置，`mmd932` 不决定 Facade 的布局。
-
-| 项目 | 完整包 `full` | 最小包 `minimal`（构建档 `mmd932`） |
-| --- | --- | --- |
-| PMD、PMX 载入，原有骨骼、表情、相机、灯光和刚体物理 | 保留 | 保留 |
-| 原生功能、输入、编码及 MME 兼容修复 | 保留 | 保留 |
-| 图片序列、周期备份、崩溃备份尝试、表情强制粘贴 | 保留 | 保留 |
-| 蒙皮与表情的等价计算优化、未变化模型缓存、CPU 蒙皮下相机移动时仅更新描边 | 当前源码已包含，尚未发布 | 当前源码已包含，尚未发布 |
-| MME 自动重载使用文件变更通知 | 当前源码已包含，尚未发布 | 当前源码已包含，尚未发布 |
-| 预览阴影分辨率 | 只调整默认渲染的阴影贴图；MME 自建目标遵循 FX 声明 | 不包含预览缩放 |
-| 最近工程、时间轴强制粘贴按钮、视口渲染比例 | 保留 | 不包含 |
-| FXAA、TAA、SMAA | 保留；NVIDIA 补丁 DLL 另行按需下载 | 仅保留原抗锯齿开关 |
-| 新透明排序 | 可选低、标准、高、最高；默认关闭 | 不编入排序与剥层实现，使用原始单遍材质顺序 |
-| 阴影重构、动态精度和滤波 | 保留防裁切与动态精度，「滤波加强」默认开启 | 使用原版投影及 SM2/SM3 着色器，无「滤波加强」 |
-| 骨骼缩放、九通道骨骼曲线和表情曲线 | 保留 | 不编入，保留原有 Bezier 插值 |
-| DX12、通用 mesh 捕获、Alembic 和新增烘焙 | DX12 仅限现代档。完整功能档保留网格捕获、Alembic 和新增烘焙。 | 不编入对应实现 |
-| 音视频 | 保留现代音视频导入与 MP4/MOV 输出，依赖 Windows 媒体组件 | WAV 音频、AVI 背景与 AVI 输出 |
-| PMM、VMD、VPD 保存 | 可写 MMS 扩展数据 | 仅写标准内容，忽略读取到的 MMS 扩展 |
-| MME | 保留原生 DX9 接口，插件需另行安装 | 保留原生 DX9 接口，插件需另行安装 |
-
-按目标选择单个包。用户配置、模型和 MME 另行准备，`MMSNvidiaAAFix.dll` 按需单独下载，见[安装说明](docs/records/releases.md#nvidia-修复安装可选)。
-
-最小包仍保留三语界面等便利修复，并非原版 MMD 的逐字节复刻。它在导入时检查名称和文件内引用：须能完整表示为 CP932，并符合标准字段的字节上限，超出范围时拒绝导入。合规 PMX 仍可用于场景和动画；模型编辑仅支持 PMD，PMX 在进入模型编辑时即被拦截。保存端保留校验，防止后续编辑产生无法表示的内容。
-
-含缩放、曲线或 mesh 缓存等扩展的完整包工程，经最小包保存后会丢失这些扩展，请另存为副本。真实 MMD 9.32 程序的双向载入及再保存尚未完成验证，不能据此保证任意工程无损互导。选择下载前可查看[最小包范围与格式限制](docs/reference/minimal-build.md)及[透明排序验收记录](docs/records/rendering/transparency.md#record-transparent-sort-validation)。
-
-各版本分别解压到独立目录，运行各自的主程序。更新前保留旧目录和用户插件，不要相互覆盖。
-
-### PMM 与 VMD 的区别和兼容性
-
-PMM 保存完整工程，包括模型与媒体引用、场景设置和关键帧。VMD 保存动作轨道，便于应用到其他模型或工程，不能代替 PMM 工程文件。
-
-PMM `0002` 在保留标准文件头的前提下，通过扩展保存骨骼曲线、工程设置及场景、附件曲线记录。支持的曲线和骨骼缩放也可写入 VMD 尾部扩展，标准数据段保持不变。原版 MMD 重新保存扩展工程时可能丢弃 MMS 专有数据。详见[曲线编辑器](docs/guides/animation-curves.md)和[PMM v2 扩展](docs/reference/pmm-extensions.md)。
-
-当前完整档源码还支持以下扩展保存行为，这部分尚未发布。
-
-保存 PMM 时优先采用旧版 `0002`。未使用的预留空间不会触发新版格式；高位关键帧槽位存在空洞时，保存器会压紧槽位。只有实际内容超出旧版能力或引用路径无法用旧编码表示时，才采用 MMS `0003`。原版 MMD 和最小包不能打开该格式。
-
-名称无法无损编码时，MMS 在扩展中保留完整名称并提示，同时在能生成可用副本时自动写入 `.compat.pmm` 或 `.compat.vmd`。副本采用旧格式短名称，同名副本添加序号。容量不足、短名称冲突或引用路径不兼容时，MMS 会说明无法生成兼容副本，不会删减关键帧或把动作分配给错误的骨骼。
-
-运算器选择按 Windows 用户跨工程保存，下次启动生效，不写入工程文件。
-
-## ダウンロードとパッケージの違い
-
-[GitHub Releases](https://github.com/Loki-0228/MikuMikuStudio/releases/latest) では、ファイル名に `full` または `minimal` を含む Windows x64 パッケージを配布しています。収録内容は公開ページのリリースノートを参照してください。下表は現在のソースの構成で、未公開の変更も含みます。最小版は `mmd932` ビルドプロファイルを使用します。
-
-| 項目 | 完全版 `full` | 最小版 `minimal` |
-| --- | --- | --- |
-| PMD・PMX 読み込み、従来のアニメーション編集、剛体物理、言語関連の修正、MME インターフェース | 含む | 含む |
-| 連番画像、定期バックアップ、クラッシュ時のバックアップ試行、モーフの強制貼り付け | 含む | 含む |
-| スキニング・モーフの等価な計算最適化、変化のないモデルの再利用、CPU スキニングでのカメラ移動時の輪郭のみの更新 | 未公開のソースに含む | 未公開のソースに含む |
-| ファイル変更通知による MME 自動再読み込み | 未公開のソースに含む | 未公開のソースに含む |
-| プレビューのシャドウ解像度 | 標準レンダラーのシャドウマップのみ調整。MME 独自のターゲットは FX の宣言に従う | プレビュー縮小なし |
-| 最近使ったプロジェクト、タイムラインの強制貼り付けボタン、ビューポート描画倍率 | 含む | 含まない |
-| FXAA、TAA、SMAA | 含む。NVIDIA 修正 DLL は任意の別ダウンロード | 従来のアンチエイリアス切り替えのみ |
-| 新しい透明ソート | 任意で有効化、初期設定は無効 | 含まない。従来の単一パスの材質順序を使用 |
-| シャドウ処理の再構成、動的精度、フィルタリング | クリッピング防止、動的精度、フィルター強化（初期設定は有効） | 従来の投影と SM2/SM3 シェーダー。平滑化スイッチなし |
-| ボーンスケール、9 チャンネルのボーン曲線、モーフ曲線 | 含む | 含まない。従来の Bezier 補間を維持 |
-| DX12、メッシュ取得、Alembic、追加のベイク機能 | DX12 はモダン版のみ。完全版ではメッシュ取得、Alembic、追加のベイク機能を使用可能。 | 含まない |
-| 音声・動画 | Windows メディアコンポーネントによる各種形式の読み込みと MP4・MOV 出力 | WAV 音声、AVI 背景、AVI 出力 |
-| PMM・VMD・VPD 保存 | MMS 拡張を保存可能 | 標準データのみ保存。読み込んだ MMS 拡張は無視 |
-
-使用するパッケージを一つ選び、モデル、設定、MME は別途用意してください。`MMSNvidiaAAFix.dll` は任意の[個別ダウンロード](docs/records/releases.md#nvidia-修正の導入任意)です。
-
-最小版は読み込み時に名前と参照先の CP932 表現およびフィールド長を確認し、表現できない内容の読み込みを拒否します。条件を満たす PMX はシーンやアニメーションで利用できます。モデル編集は PMD のみ対応し、PMX は編集画面を開く前に拒否します。読み込み後の編集に備え、保存時の確認も残しています。完全版の拡張を含むプロジェクトを最小版で保存すると、スケール、曲線、メッシュキャッシュの拡張が失われるため、別名で保存してください。実際の MMD 9.32 を使った双方向の読み込みと再保存は、まだ検証できていません。[最小版の制限](docs/reference/minimal-build.md)も参照してください。
-
-両方を使う場合は別々のフォルダーに展開し、それぞれの実行ファイルを起動してください。設定やプラグインが入った既存のフォルダーは残してください。
-
-### PMM と VMD の違いと互換性
-
-PMM はモデルとメディアの参照、シーン設定、キーフレームを含むプロジェクトを保存します。VMD は別のモデルやプロジェクトに適用するモーションを保存します。VMD は PMM プロジェクトの代わりにはなりません。
-
-PMM `0002` は標準ヘッダーを維持し、拡張データとしてボーン曲線、プロジェクト設定、シーンとアクセサリの曲線を保存します。対応する曲線とボーンスケールは VMD の末尾拡張にも保存でき、標準データ部分は保持します。オリジナル MMD で再保存すると MMS 固有データが失われることがあります。[曲線エディタ](docs/guides/animation-curves.md)と[PMM v2 拡張](docs/reference/pmm-extensions.md)を参照してください。
-
-現在の完全版ソースには、次の拡張保存機能もあります。この部分は未公開です。
-
-PMM は従来の `0002` 形式を優先します。未使用の予約領域では新形式に切り替わりません。高い番号に残ったキーは、保存時に空きスロットを詰めます。実際の内容が従来の範囲を超える場合、または参照パスを旧文字コードで表現できない場合にだけ、MMS `0003` 形式を使います。オリジナル MMD と最小版はこの形式を開けません。
-
-名前を無損失で保存できない場合は、拡張に完全な名前を保存して通知します。利用可能な互換コピーを作れる場合は、旧形式の短い名前を使った `.compat.pmm` または `.compat.vmd` を自動保存します。同名のコピーは上書きせず連番を付けます。容量不足、短縮名の重複、参照パスの制約がある場合は、キーの省略や誤ったボーンへの割り当てを行わず、コピーを作れない理由を通知します。
-
-処理デバイスの選択は Windows ユーザーごとに保存され、次回起動時に反映されます。プロジェクトファイルには保存されません。
-
 ---
 
 ## English
 
-MikuMikuStudio (MMS) is a Windows desktop application for creating and editing MMD dance animations. The following sections describe the current MMS-ABI source architecture, single-Facade legacy compatibility, and features. See [Downloads and package differences](#downloads-and-package-differences) for the full and minimal builds and their format compatibility.
+MikuMikuStudio (MMS) is a Windows desktop application for creating and editing MMD dance animations. The following sections describe the current MMS-ABI source architecture, single-Facade legacy compatibility, and features.
 
 ### ABI architecture refactoring
 
 - **Unified C ABI 1.0**: Plugins receive `MmsHostV1` and query full service tables with `(name, 1, 0)` through `queryService`, with no linking against the host EXE or legacy bridges. Native DLLs can embed `MMS_PLUGIN_MANIFEST_V1` as an `RCDATA` resource or be auto-discovered by exporting `MMSPluginGetApi` (assigned a deterministic `auto.native.*` ID). *(Personal development habit: before the official stable release, ABI changes are folded directly into `1.0` without keeping minor compatibility structs; formal versioned updates begin only after release.)*
 - **Modular service surface**: Core capabilities are separated into explicit services declared under `sdk/mms/include/mms/` and wired in `src/plugins/manager.cpp`:
-  - Scene, animation & data: `mms.scene`, `mms.scene.evaluate`, `mms.scene.topology`, `mms.animation.time`, `mms.animation.layers`, `mms.animation.bone_curve`, `mms.edit`, `mms.events`, `mms.tasks`, `mms.data.schema`, `mms.formats`, `mms.settings`, `mms.storage`.
+  - Scene, animation & data: `mms.scene`, `mms.scene.evaluate`, `mms.scene.topology`, `mms.animation.time`, `mms.animation.layers`, `mms.animation.bone_curve`, `mms.edit`, `mms.events`, `mms.tasks`, `mms.data.schema`, `mms.formats`, `mms.settings`, `mms.cache`, `mms.storage`.
   - UI, layout & refresh: `mms.ui`, `mms.ui.catalog`, `mms.ui.surface`, `mms.ui.layout`, `mms.ui.layout.session`, `mms.ui.style`, `mms.ui.canvas`, and asynchronous `mms.ui.refresh` (`bind`, `subscribe`, `property`, `dependencies`, `state`), plus gesture/HUD interfaces on modern Windows builds.
   - Compute & rendering: `mms.compute.deformer`, `mms.compute.parameters`, `mms.render`, `mms.render.image`, and DX12 extensions (`mms.render.dx12.material`, `mms.render.dx12.postprocess`, `mms.render.dx12.depth-transfer`, `mms.render.dx12.export-history`, plus named frame layers).
 - **Shared history and transactional editing**: `SharedHistory` unifies undo/redo and state transitions across native host edits, ABI plugins, and legacy plugin callbacks.
@@ -162,8 +38,8 @@ MikuMikuStudio (MMS) is a Windows desktop application for creating and editing M
 
 ### Single-Facade legacy compatibility
 
-- **One `MMDFacade.dll`, two layouts**: The Windows full build ships a single `MMDFacade.dll` alongside `MikuMikuStudio.exe`, supporting both **MMD 9.32** and **9.26** x64 layouts (one layout per process).
-- **Zero-rename & automatic layout selection**: Neither renaming the executable to `MikuMikuDance.exe` nor installing extra `MMDPlugin.dll` / `MMHack.dll` proxies is required. Place legacy packages under `plugins/legacy932/` or `plugins/legacy926/` (defaults to 9.32; if both contain packages, a conflict warning is logged and 9.32 is used).
+- **One `MMDFacade.dll`, simultaneous dual layouts**: The Windows full build ships a single `MMDFacade.dll` alongside `MikuMikuStudio.exe`, supporting **MMD 9.32** and **9.26** x64 layouts simultaneously in the same process with per-module isolated `MMDMainData` views, version/EXE-hash thunks, and shared writeback arbitration.
+- **Zero-rename & folder-based layout isolation**: Neither renaming the executable to `MikuMikuDance.exe` nor installing extra `MMDPlugin.dll` / `MMHack.dll` proxies is required. Place 9.32 packages under `plugins/legacy932/` and 9.26 packages under `plugins/legacy926/` (defaults to 9.32 when both are empty; when both contain packages, each module binds to its folder's layout in parallel). Legacy `MMEffect.dll` remains one instance per process.
 - **Two isolated paths**:
   - **Legacy MME**: Forwards 37 `Exp*` host exports and provides a built-in MME bridge (with optional explicit external MMHack selection), preserving D3D9 / D3D9On12 rendering when legacy effects are active.
   - **Legacy MMDPlugin**: Exposes legacy entries such as `getHWND` and `createWM_APP_ID`, isolating memory views by layout version and bridging menus, input, drawing, and device events.
@@ -171,10 +47,9 @@ MikuMikuStudio (MMS) is a Windows desktop application for creating and editing M
 
 ### Installing legacy MMD 9.26 plugins
 
-1. Keep a **separate installation** directory for 9.26 if you also use 9.32 legacy plugins (each process supports only one `MMDMainData` layout; mixing both logs a conflict warning and falls back to 9.32).
-2. Extract each 9.26 plugin package (DLL plus its dependencies/resources) directly into a subfolder under `plugins/legacy926/` (e.g., `plugins/legacy926/<package>/`).
-3. Ensure `plugins/config.json` sets a sufficient `maxDepth` (the Facade release package defaults to `maxDepth: 2`; depth resets to `0` inside `plugins/legacy926/` and `plugins/legacy932/`).
-4. Restart `MikuMikuStudio.exe`. The host detects `plugins/legacy926/` automatically and switches the process layout to **9.26**.
+1. Extract each 9.26 plugin package (DLL plus its dependencies/resources) into a subfolder under `plugins/legacy926/` (e.g., `plugins/legacy926/<package>/`). You can keep 9.32 `MMDPlugin` packages under `plugins/legacy932/` in the same installation—the host isolates their 9.26 and 9.32 views per module (keep only one `MMEffect.dll` per installation).
+2. Ensure `plugins/config.json` sets a sufficient `maxDepth` (the Facade release package defaults to `maxDepth: 2`; depth resets to `0` inside `plugins/legacy926/` and `plugins/legacy932/`).
+3. Restart `MikuMikuStudio.exe`. The host detects `plugins/legacy926/` automatically and binds those modules to the **9.26** layout view.
 
 ### Recent ABI additions
 
@@ -324,7 +199,7 @@ For another target, use its own dependency lock and build directory. See [platfo
 
 ### MikuMikuEffect (MME)
 
-Keep the matching `MMDFacade.dll` beside the Windows ABI executable. Install one compatible x64 `MMEffect.dll` in `plugins/legacy932/MME/`, or use `plugins/legacy926/MME/` in a separate installation for 9.26. Restart MMS. The built-in bridge works without renaming the EXE or adding a startup proxy. See [MME packages](docs/LEGACY_MME_PACKAGES.md) and [effect assignment](docs/guides/effects.md).
+Keep the matching `MMDFacade.dll` beside the Windows ABI executable. Install one compatible x64 `MMEffect.dll` in `plugins/legacy932/MME/` (or `plugins/legacy926/MME/` if targeting 9.26; keep only one `MMEffect.dll` per installation). Restart MMS. The built-in bridge works without renaming the EXE or adding a startup proxy. See [MME packages](docs/LEGACY_MME_PACKAGES.md) and [effect assignment](docs/guides/effects.md).
 
 ### Personal usage changes
 
@@ -363,6 +238,11 @@ out the bulk of the behavior-level port and the x64 alignment. 洛琪
 and contributes MME compatibility work, Chinese UI improvements, playback and
 input fixes, crash diagnostics, and build and release organization.
 
+For feedback and bug reports, you can also reach out on X (Twitter) at
+[@luoqi268](https://x.com/luoqi268). If you have a GitHub account, please
+prefer [GitHub Issues](https://github.com/Loki-0228/MikuMikuStudio/issues)
+for easier issue tracking.
+
 ### Acknowledgments
 
 - Yu Higuchi (樋口優), original author of
@@ -378,6 +258,8 @@ input fixes, crash diagnostics, and build and release organization.
   extensions to MMD. See the [MME introduction coauthored by its creator](https://codezine.jp/article/detail/5997).
 - MME community effect authors and contributors, for sharing effects,
   tools, and knowledge.
+- [@DanFessler](https://x.com/DanFessler), for the Silhouette Hull outline
+  concept that inspired MMS's new outline implementation.
 - 老面星星 (StarNoodle495) for continued testing and suggestions ([BowlRoll](https://bowlroll.net/user/182602)); 沙拉酱 ([Bilibili](https://space.bilibili.com/3493080791517295)) and 肖尔万 ([Bilibili](https://space.bilibili.com/506630118)) for technical guidance; and 微波叮桃子 ([AplayBox](https://www.aplaybox.com/u/972840773)), 靡苦居士 ([Bilibili](https://space.bilibili.com/8545990)), 幽灵_U0 ([Bilibili](https://space.bilibili.com/454701392)), and 低智商鼻嘎 for testing and bug reports.
 
 ### License
@@ -389,13 +271,13 @@ Bullet Physics (zlib), Alembic and Imath (BSD-3-Clause), MinHook (BSD-2-Clause),
 
 ## 中文
 
-MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌面应用。以下说明以当前 MMS-ABI 源码为准，并结合提交记录补充结构重构、单 Facade 兼容机制及新增功能；完整包、最小包的范围及格式兼容性见[下载与版本区别](#下载与版本区别)。
+MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌面应用。以下说明以当前 MMS-ABI 源码为准，并结合提交记录补充结构重构、单 Facade 兼容机制及新增功能。
 
 ### ABI 版本结构重构特色
 
 - **统一 C ABI 1.0**：宿主通过 `MmsHostV1` 与 `queryService(name, 1, 0, ...)` 提供完整服务表，原生插件无需链接宿主 EXE 或旧插件桥。支持在 DLL 中嵌入 `MMS_PLUGIN_MANIFEST_V1`（`RCDATA` 资源）描述清单，也支持仅导出 `MMSPluginGetApi` 的无清单自动发现（生成确定性 `auto.native.*` ID）。*（注：正式发布前将 ABI 变更直接合入 `1.0`、不叠加历史次版本仅为个人开发习惯，不属于架构特色；正式发布后才会按版本演进更新。）*
 - **模块化服务分层**：能力按职责拆分到 `sdk/mms/include/mms/` 并在 `src/plugins/manager.cpp` 注册：
-  - 场景、动画与数据：`mms.scene`、`mms.scene.evaluate`、`mms.scene.topology`、`mms.animation.time`、`mms.animation.layers`、`mms.animation.bone_curve`、`mms.edit`、`mms.events`、`mms.tasks`、`mms.data.schema`、`mms.formats`、`mms.settings`、`mms.storage`。
+  - 场景、动画与数据：`mms.scene`、`mms.scene.evaluate`、`mms.scene.topology`、`mms.animation.time`、`mms.animation.layers`、`mms.animation.bone_curve`、`mms.edit`、`mms.events`、`mms.tasks`、`mms.data.schema`、`mms.formats`、`mms.settings`、`mms.cache`、`mms.storage`。
   - 界面、布局与异步刷新：`mms.ui`、`mms.ui.catalog`、`mms.ui.surface`、`mms.ui.layout`、`mms.ui.layout.session`、`mms.ui.style`、`mms.ui.canvas` 及 `mms.ui.refresh`（含 `bind`、`subscribe`、`property`、`dependencies`、`state`），现代 Windows 档同时启用手势与 HUD 接口。
   - 计算与渲染：`mms.compute.deformer`、`mms.compute.parameters`、`mms.render`、`mms.render.image` 及 DX12 扩展（`mms.render.dx12.material`、`mms.render.dx12.postprocess`、`mms.render.dx12.depth-transfer`、`mms.render.dx12.export-history` 与命名帧图层接口）。
 - **共享历史与事务化编辑**：引入 `SharedHistory` 统一宿主原生操作、ABI 插件和旧版插件回调的编辑事务与撤销/重做。
@@ -403,8 +285,8 @@ MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌�
 
 ### 单 Facade 兼容特色
 
-- **单个 `MMDFacade.dll` 兼容双布局**：Windows 完整档只交付一个与 `MikuMikuStudio.exe` 配套的 `MMDFacade.dll`，同时支持 **MMD 9.32** 与 **9.26** 两种 x64 布局（每进程一种）。
-- **免改名与目录自动择一**：无需把主程序改名为 `MikuMikuDance.exe`，也无需另装 `MMDPlugin.dll` 或 `MMHack.dll`。旧插件分别放入 `plugins/legacy932/` 或 `plugins/legacy926/` 即可自动切换（默认 9.32；两目录均有旧包时记录冲突警告并退回 9.32）。
+- **单个 `MMDFacade.dll` 支持双布局同进程并行**：Windows 完整档只交付一个与 `MikuMikuStudio.exe` 配套的 `MMDFacade.dll`，支持在同一进程内按模块目录同时运行 **MMD 9.32** 与 **9.26** 两套 x64 `MMDPlugin`（各自隔离 `MMDMainData` 投影视图、版本/EXE 哈希转发与共同写回仲裁）。
+- **免改名与目录隔离**：无需把主程序改名为 `MikuMikuDance.exe`，也无需另装 `MMDPlugin.dll` 或 `MMHack.dll`。9.32 旧插件放入 `plugins/legacy932/`、9.26 旧插件放入 `plugins/legacy926/` 即可按目录分别绑定（两目录均为空时默认 9.32；两目录均有旧包时自动启用双布局并行；旧版 `MMEffect.dll` 仍为每进程单套）。
 - **双路径隔离与桥接**：
   - **旧 MME 路径**：转发 37 个 `Exp*` 宿主导出并集成内置 MME 桥（支持显式切换外部 MMHack），启用旧效果时保留 D3D9 / D3D9On12 绘制路径。
   - **旧 MMDPlugin 路径**：提供 `getHWND`、`createWM_APP_ID` 等旧入口，按目标布局提供隔离内存视图并桥接菜单、输入、绘制与设备事件。
@@ -412,10 +294,9 @@ MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌�
 
 ### 原版 MMD 9.26 插件安装方式
 
-1. 若同时需要 9.32 与 9.26 旧插件，请准备**两份独立的 MMS 安装目录**（每个进程仅启用一种 `MMDMainData` 布局；两目录共存时宿主会记录冲突警告并退回 9.32）。
-2. 将 9.26 插件包（DLL 及其所需资源/依赖）直接解压到 `plugins/legacy926/` 下的独立子目录（如 `plugins/legacy926/<插件包>/`）。
-3. 确认 `plugins/config.json` 中的 `maxDepth` 足够（Facade 发行包默认设为 `2`；进入 `plugins/legacy926/` 与 `plugins/legacy932/` 后扫描深度会重置为 `0`）。
-4. 重启 `MikuMikuStudio.exe`，宿主会自动识别 `plugins/legacy926/` 并将当前进程切换为 **9.26 布局**。
+1. 将 9.26 插件包（DLL 及其所需资源/依赖）直接解压到 `plugins/legacy926/` 下的独立子目录（如 `plugins/legacy926/<插件包>/`）。可与 `plugins/legacy932/` 中的 9.32 旧 `MMDPlugin` 在同一安装目录中共存，宿主会按模块目录隔离各自的 9.26 / 9.32 视图（但每个安装目录只保留一套 `MMEffect.dll`）。
+2. 确认 `plugins/config.json` 中的 `maxDepth` 足够（Facade 发行包默认设为 `2`；进入 `plugins/legacy926/` 与 `plugins/legacy932/` 后扫描深度会重置为 `0`）。
+3. 重启 `MikuMikuStudio.exe`，宿主会自动识别 `plugins/legacy926/` 并为这些模块绑定 **9.26 布局视图**。
 
 ### ABI 新增功能
 
@@ -539,7 +420,7 @@ Media Foundation。AVI 和 MP4 录制都不要求用户另行放置或注册 `MM
 cmake --install build/modern --config Release --prefix build/install/modern-x64
 ```
 
-安装树按目标分开。ABI 完整档用[发布清单](tools/package-abi-release.py)核对运行组件、配置和许可。不要把不同平台、Win7、现代档、最小档和用户插件打成一个通用包。
+安装树按目标分开。ABI 完整档用[发布清单](tools/package-abi-release.py)核对运行组件、配置和许可。不要把不同平台、Win7、现代档和用户插件打成一个通用包。
 
 默认 Toon 贴图已内置，无需额外放置 Toon 文件。
 如需改变默认渲染风格，可将 `toon01.bmp` 至 `toon10.bmp` 中任意所需的文件放入
@@ -563,7 +444,7 @@ ctest --test-dir build/modern -C Release -R keyboard_input_regressions --output-
 
 #### 安装与使用
 
-将配套的 `MMDFacade.dll` 放在 Windows ABI 主程序旁。把可信来源的 x64 `MMEffect.dll` 放入 `plugins/legacy932/MME/` 并重启。全套旧插件需 9.26 时在独立安装中使用 `plugins/legacy926/MME/`。不要混用两种布局。默认桥无需改名或另装启动代理。详见[旧 MME 插件包](docs/LEGACY_MME_PACKAGES.md)。
+将配套的 `MMDFacade.dll` 放在 Windows ABI 主程序旁。把可信来源的 x64 `MMEffect.dll` 放入 `plugins/legacy932/MME/`（或 9.26 对应的 `plugins/legacy926/MME/`，同一进程只保留一套 `MMEffect.dll`）并重启。默认桥无需改名或另装启动代理。详见[旧 MME 插件包](docs/LEGACY_MME_PACKAGES.md)。
 
 #### 兼容实现说明
 
@@ -600,6 +481,9 @@ ctest --test-dir build/modern -C Release -R keyboard_input_regressions --output-
 本项目由洛琪（[Loki-0228](https://github.com/Loki-0228)）维护，
 主要改动包括 MME 兼容适配、中文界面改进、播放与输入修复、崩溃诊断，以及构建与发布整理。
 
+问题反馈与建议也可通过 X（Twitter）[@luoqi268](https://x.com/luoqi268) 联系；
+如有 GitHub 账号，建议优先在 [GitHub Issues](https://github.com/Loki-0228/MikuMikuStudio/issues) 提交，方便后续问题追踪。
+
 ### 致谢
 
 - 樋口優：[MikuMikuDance](https://learnmmd.com/downloads/) 原作者。
@@ -612,6 +496,7 @@ ctest --test-dir build/modern -C Release -R keyboard_input_regressions --output-
 - 舞力介入P：MikuMikuEffect（MME）原作者，感谢其为 MMD 带来的特效扩展能力。
   可参阅[作者参与撰写的 MME 介绍](https://codezine.jp/article/detail/5997)。
 - MME 社区的特效作者与贡献者：感谢他们创作和分享特效、工具与使用经验。
+- [@DanFessler](https://x.com/DanFessler)：感谢其提出的 Silhouette Hull 轮廓壳思路，为 MMS 的新版轮廓线实现提供了灵感。
 - 老面星星（StarNoodle495，[BowlRoll](https://bowlroll.net/user/182602)）：感谢一直以来持续进行测试并提出建议；感谢沙拉酱（[Bilibili](https://space.bilibili.com/3493080791517295)）和肖尔万（[Bilibili](https://space.bilibili.com/506630118)）提供技术指导；感谢微波叮桃子（[AplayBox](https://www.aplaybox.com/u/972840773)）、靡苦居士（[Bilibili](https://space.bilibili.com/8545990)）、幽灵_U0（[Bilibili](https://space.bilibili.com/454701392)）和低智商鼻嘎参与测试并提交 bug。
 
 ### 许可
@@ -623,7 +508,7 @@ MMS-ABI 本体的原版及修改版均可免费再发布，禁止以本体本身
 
 ## 日本語
 
-MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・編集する Windows デスクトップアプリです。以下は現在の MMS-ABI ソースに基づく構造再構成、単一 Facade 互換、追加機能の説明です。完全版・最小版の範囲と形式の互換性は[ダウンロードとパッケージの違い](#ダウンロードとパッケージの違い)を参照してください。
+MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・編集する Windows デスクトップアプリです。以下は現在の MMS-ABI ソースに基づく構造再構成、単一 Facade 互換、追加機能の説明です。
 
 ### ABI 版の構造再構成の特徴
 
@@ -634,17 +519,16 @@ MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・�
 
 ### 単一 Facade 互換の特徴
 
-- **1 つの `MMDFacade.dll` で 2 レイアウト対応**：Windows 完全版は `MikuMikuStudio.exe` と組み合わせた単一の `MMDFacade.dll` のみで、**MMD 9.32** と **9.26** の x64 レイアウトを切り替えます（プロセスごとに 1 種）。
-- **リネーム不要・ディレクトリ自動選択**：`MikuMikuDance.exe` への改名や `MMDPlugin.dll` / `MMHack.dll` の追加配置は不要です。`plugins/legacy932/` または `plugins/legacy926/` に配置した旧プラグインからレイアウトを自動判定します（既定は 9.32。両方に存在する場合は警告を出して 9.32 にフォールバック）。
+- **1 つの `MMDFacade.dll` で 2 レイアウト同時稼働**：Windows 完全版は `MikuMikuStudio.exe` と組み合わせた単一の `MMDFacade.dll` のみで、同一プロセス内で **MMD 9.32** と **9.26** の旧 x64 `MMDPlugin` をモジュール別に分離した `MMDMainData` ビュー・バージョン／EXE ハッシュ転送・共通書き戻し調停付きで同時実行できます。
+- **リネーム不要・フォルダー別レイアウト分離**：`MikuMikuDance.exe` への改名や `MMDPlugin.dll` / `MMHack.dll` の追加配置は不要です。9.32 向けは `plugins/legacy932/`、9.26 向けは `plugins/legacy926/` に配置してください（両方空なら既定で 9.32。両方に存在する場合はそれぞれ対応するレイアウトで並行稼働します。旧 `MMEffect.dll` は引き続き 1 プロセス 1 セットです）。
 - **2 つの分離パス**：旧 MME（37 個の `Exp*` 転送と内蔵ブリッジ、有効時は D3D9 / D3D9On12 維持）と旧 MMDPlugin（`getHWND` / `createWM_APP_ID`、レイアウト別メモリビュー、メニュー・入力・描画・デバイスイベントのブリッジ）。
 - **`MMDMainData` の制御付き書き戻し**：`legacy_mmd_plugin.cpp` が `LegacySceneSession` と `SharedHistory` を介して選択状態・スクロール・表示フラグ・`physics_mode`・`floorVisible`・シャドウ／投影／視野角・ライト方向・カメラ姿勢スカラーなどを安全に書き戻します。
 
 ### 旧 MMD 9.26 プラグインの導入方法
 
-1. 9.32 と 9.26 の両方の旧プラグインを使う場合は、**別々のインストールフォルダー**を用意してください（1 プロセスにつき 1 つの `MMDMainData` レイアウトのみ有効です。両方置くと警告を出力して 9.32 にフォールバックします）。
-2. 各 9.26 プラグイン（DLL および必要なリソース／依存ファイル）を `plugins/legacy926/` 以下の個別フォルダー（例：`plugins/legacy926/<パッケージ>/`）へそのまま展開します。
-3. `plugins/config.json` の `maxDepth` を確認してください（Facade 配布パッケージの既定値は `2` で、`plugins/legacy926/` と `plugins/legacy932/` に入ると階層が `0` にリセットされます）。
-4. `MikuMikuStudio.exe` を再起動すると、`plugins/legacy926/` が自動検出され、レイアウトが **9.26** に切り替わります。
+1. 各 9.26 プラグイン（DLL および必要なリソース／依存ファイル）を `plugins/legacy926/` 以下の個別フォルダー（例：`plugins/legacy926/<パッケージ>/`）へそのまま展開します。同じインストール先で `plugins/legacy932/` の 9.32 向け `MMDPlugin` と共存可能です（ただし `MMEffect.dll` は 1 セットのみ配置してください）。
+2. `plugins/config.json` の `maxDepth` を確認してください（Facade 配布パッケージの既定値は `2` で、`plugins/legacy926/` と `plugins/legacy932/` に入ると階層が `0` にリセットされます）。
+3. `MikuMikuStudio.exe` を再起動すると、`plugins/legacy926/` が自動検出され、該当モジュールが **9.26** レイアウトビューにバインドされます。
 
 ### ABI 版の主な追加機能
 
@@ -765,7 +649,7 @@ cmake --install build/modern --config Release --prefix build/install/modern-x64
 
 ### MikuMikuEffect（MME）対応
 
-同じビルドの `MMDFacade.dll` を本体の隣に置きます。対応する x64 版 `MMEffect.dll` を `plugins/legacy932/MME/` に置いて再起動してください。9.26 が必要な場合は別のインストール先で `plugins/legacy926/MME/` を使用します。内蔵ブリッジでは EXE の改名や起動用プロキシの追加は不要です。[導入方法](docs/LEGACY_MME_PACKAGES.md)と[エフェクトの割り当て](docs/guides/effects.md)を参照してください。
+同じビルドの `MMDFacade.dll` を本体の隣に置きます。対応する x64 版 `MMEffect.dll` を `plugins/legacy932/MME/`（または 9.26 向けの `plugins/legacy926/MME/`。1 プロセスにつき `MMEffect.dll` は 1 セットのみ）に置いて再起動してください。内蔵ブリッジでは EXE の改名や起動用プロキシの追加は不要です。[導入方法](docs/LEGACY_MME_PACKAGES.md)と[エフェクトの割り当て](docs/guides/effects.md)を参照してください。
 
 ### 個人的な使用習慣による変更
 
@@ -801,6 +685,10 @@ cmake --install build/modern --config Release --prefix build/install/modern-x64
 本リポジトリを保守し、MME 互換対応、中国語 UI の改善、再生・入力の不具合修正、
 クラッシュ診断、ビルド・配布構成の整備に取り組んでいます。
 
+フィードバックや不具合報告は X（Twitter）の [@luoqi268](https://x.com/luoqi268) でも
+受け付けていますが、GitHub アカウントをお持ちの方は追跡管理のしやすさのため、
+できる限り [GitHub Issues](https://github.com/Loki-0228/MikuMikuStudio/issues) のご利用をおすすめします。
+
 ### 謝辞
 
 - 樋口優氏：[MikuMikuDance](https://learnmmd.com/downloads/) の原作者。
@@ -817,6 +705,8 @@ cmake --install build/modern --config Release --prefix build/install/modern-x64
   [作者が共著した MME 紹介記事](https://codezine.jp/article/detail/5997)もご覧ください。
 - MME コミュニティのエフェクト作者・貢献者の皆様：
   エフェクト、ツール、ノウハウの共有に感謝します。
+- [@DanFessler](https://x.com/DanFessler) 氏：MMS の新しい輪郭線実装の着想源となった
+  Silhouette Hull 輪郭線のコンセプトに感謝します。
 - 老面星星氏（StarNoodle495、[BowlRoll](https://bowlroll.net/user/182602)）：継続的なテストと提案に感謝します。沙拉酱氏（[Bilibili](https://space.bilibili.com/3493080791517295)）と肖尔万氏（[Bilibili](https://space.bilibili.com/506630118)）には技術指導を、微波叮桃子氏（[AplayBox](https://www.aplaybox.com/u/972840773)）、靡苦居士氏（[Bilibili](https://space.bilibili.com/8545990)）、幽灵_U0 氏（[Bilibili](https://space.bilibili.com/454701392)）、低智商鼻嘎氏にはテストとバグ報告に感謝します。
 
 ### ライセンス

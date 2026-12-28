@@ -95,9 +95,7 @@ int Run(mikumikustudio::MMDApp* app, int seconds, const wchar_t* jsonPath, bool 
     auto* device = app->Renderer()->device;
     DeviceObserver observer;
     SceneDraws scene;
-    if constexpr (build_profile::original) {
-        if (!observer.Install(device)) return 50;
-    } else {
+    {
         std::string error;
         scene.installed = deformed_mesh_capture::Observe(*app, &scene, error);
         if (!scene.installed) {
@@ -105,16 +103,16 @@ int Run(mikumikustudio::MMDApp* app, int seconds, const wchar_t* jsonPath, bool 
             return 50;
         }
     }
-    const auto presentCount = [&] { return build_profile::original ? observer.presents : app->frameRate.presentedFrames; };
-    const auto drawCount = [&] { return build_profile::original ? observer.draws : scene.draws; };
-    const auto primitiveCount = [&] { return build_profile::original ? observer.primitives : scene.primitives; };
+    const auto presentCount = [&] { return app->frameRate.presentedFrames; };
+    const auto drawCount = [&] { return scene.draws; };
+    const auto primitiveCount = [&] { return scene.primitives; };
     app->FpsLimit() = 1000.f;
     app->PlaybackStartsAtCurrentFrame() = 0;
     app->MilliToSec() = 0.001f;
     app->TimeNowLow() = timeGetTime();
     app->TimeNowHigh() = 0;
     const HWND window = app->MainWindow();
-    if constexpr (!build_profile::original) {
+    {
         RECT rect{};
         if (!GetWindowRect(window, &rect)) return 53;
         const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
@@ -146,8 +144,8 @@ int Run(mikumikustudio::MMDApp* app, int seconds, const wchar_t* jsonPath, bool 
             if (message.message == WM_PAINT) ValidateRect(message.hwnd, nullptr);
             else { TranslateMessage(&message); DispatchMessageW(&message); }
         }
-        if ((build_profile::original ? IsWindowVisible(window) : (!IsWindowVisible(window) ||
-            MonitorFromWindow(window, MONITOR_DEFAULTTONULL) || GetForegroundWindow() == window)) || IsIconic(window) ||
+        if ((!IsWindowVisible(window) ||
+            MonitorFromWindow(window, MONITOR_DEFAULTTONULL) || GetForegroundWindow() == window) || IsIconic(window) ||
             device->TestCooperativeLevel() != D3D_OK || !app->PlaybackActive()) return 53;
         const auto now = Clock::now();
         if (!sampling && std::chrono::duration<double>(now - warmupStart).count() >= 5.0) {
@@ -161,29 +159,12 @@ int Run(mikumikustudio::MMDApp* app, int seconds, const wchar_t* jsonPath, bool 
         }
         if (sampling && std::chrono::duration<double>(now - sampleStart).count() >= seconds) break;
         prepare();
-        if constexpr (!build_profile::original) {
-            updates::SafePoint(app);
-        } else {
-            DWORD tick = timeGetTime();
-            const float delta = static_cast<float>(tick - previousTick) * 0.001f;
-            app->DeltaTime() = delta;
-            const float sleep = 1.f / app->FpsLimit() - delta;
-            if (sleep > 0.f) {
-                Sleep(static_cast<DWORD>(sleep * 1000.f));
-                tick += static_cast<DWORD>(sleep / 0.001f);
-                app->DeltaTime() += sleep;
-            }
-            app->TimeNowLow() = tick;
-            app->TimeNowHigh() = 0;
-            previousTick = tick;
-            app->state.messageSeen = 10;
-            FrameDriver(app);
-        }
+        updates::SafePoint(app);
         const auto end = Clock::now();
         if (sampling) workMs += std::chrono::duration<double, std::milli>(end - now).count();
         // FrameDriver may service input without rendering when the timeline
         // is still on its previously presented sample.
-        if (sampling && (build_profile::original || presentCount() != previousPresents || drawCount() != previousDraws)) {
+        if (sampling && (presentCount() != previousPresents || drawCount() != previousDraws)) {
             frames.push_back({std::chrono::duration<double, std::milli>(end - sampleStart).count(),
                 std::chrono::duration<double, std::milli>(end - previousFrame).count(),
                 presentCount() - previousPresents, drawCount() - previousDraws,
@@ -193,12 +174,10 @@ int Run(mikumikustudio::MMDApp* app, int seconds, const wchar_t* jsonPath, bool 
             previousDraws = drawCount();
             previousPrimitives = primitiveCount();
         }
-        if constexpr (!build_profile::original) {
-            updates::WaitForWork(app);
-            if (sampling) {
-                waitMs += std::chrono::duration<double, std::milli>(Clock::now() - end).count();
-                ++waits;
-            }
+        updates::WaitForWork(app);
+        if (sampling) {
+            waitMs += std::chrono::duration<double, std::milli>(Clock::now() - end).count();
+            ++waits;
         }
     }
     const double elapsed = std::chrono::duration<double>(Clock::now() - sampleStart).count();
@@ -220,7 +199,7 @@ int Run(mikumikustudio::MMDApp* app, int seconds, const wchar_t* jsonPath, bool 
     if (std::fclose(csv)) return 54;
     FILE* json = nullptr;
     if (_wfopen_s(&json, jsonPath, L"wb") || !json) return 54;
-    const std::string failures = build_profile::original ? std::to_string(observer.failures) : "null";
+    const std::string failures = "null";
     std::fprintf(json,
         "{\"metric\":\"background_playback_present_fps\",\"valid\":%s,"
         "\"seconds\":%.6f,\"frames\":%zu,\"presents\":%llu,\"fps\":%.6f,"
@@ -231,8 +210,8 @@ int Run(mikumikustudio::MMDApp* app, int seconds, const wchar_t* jsonPath, bool 
         "\"hidden\":%s,\"offscreen\":%s,\"minimized\":false,\"fps_limit\":1000,\"mme\":%s}",
         valid ? "true" : "false", elapsed, frames.size(), presents, presents / elapsed,
         draws, primitives, failures.c_str(), firstPhysicsStep, lastPhysicsStep, sceneStart, static_cast<int>(app->PlaybackCursorSeconds() * 30.f),
-        workMs, waitMs, waits, build_profile::original ? "true" : "false",
-        build_profile::original ? "false" : "true", GetModuleHandleW(L"MMEffect.dll") ? "true" : "false");
+        workMs, waitMs, waits, "false",
+        "true", GetModuleHandleW(L"MMEffect.dll") ? "true" : "false");
     if (std::fclose(json)) return 54;
     std::printf("background_playback_present_fps=%.3f valid=%u frames=%zu\n", presents / elapsed, valid, frames.size());
     app->PlaybackActive() = 0;

@@ -1,5 +1,4 @@
 #include "native_model_outline.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
@@ -280,4 +279,3 @@ bool NativeModelOutlinePlan::Changed() const noexcept {
 
 NativeModelOutlinePlan::~NativeModelOutlinePlan() { Cancel(); }
 }
-#endif

@@ -1,9 +1,7 @@
 #include "native_ui.hpp"
 #include "native_ui_catalog.hpp"
 #include "localization_service.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "ui_input.hpp"
-#endif
 #include "native_ui_overflow.hpp"
 #include "native_property_input.hpp"
 #include <native_ui/layout.hpp>
@@ -1777,12 +1775,10 @@ struct NativeUi::Impl {
                     state->id, state->element, id});
             return catalogObserver->Observe(aliases);
         });
-#if !MMD_ORIGINAL_PROFILE
         if (result) {
             registry.Catalog().InvalidateEditorGeometry();
             registry.Input().Cancel(MMS_UI_CANCEL_STALE);
         } else registry.Input().Validate();
-#endif
         if (result && log) try { log("UI catalog publication refused result=" + std::to_string(result)); } catch (...) {}
     }
     void LayoutPanels(std::map<std::string, UiRegistry::Geometry>& geometry, bool& applied, HostLayoutPaint& paint) {

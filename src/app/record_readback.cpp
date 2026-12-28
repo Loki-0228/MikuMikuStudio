@@ -222,7 +222,6 @@ void ReportNativeReadFailure(MMDApp* app) {
         L"DX12 出力フレームを読み取れなかったため、出力を中止しました。"), L"MMS", MB_OK | MB_ICONERROR);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 enum class NativeSink { Sequence, H264, Mov };
 
 struct NativeFrameWriter {
@@ -279,7 +278,6 @@ struct NativeFrameWriter {
         return false;
     }
 };
-#endif
 
 bool WriteSequenceFrame(MMDApp* app, IDirect3DSurface9* surface) {
     std::wstring error;
@@ -324,7 +322,6 @@ bool RecordingReadbackPass(MMDApp* app) {
         // ShowWindow can dispatch cancellation. Never hold a mapped buffer or
         // a borrowed encoder while revealing the recording window.
         if (!RevealNativeRecordingPreview(app, s.RecordingWindow()) || !D3D12VideoExportActive(app)) return false;
-#if !MMD_ORIGINAL_PROFILE
         auto* target = s.Recorder();
         if (imageSequence && image_sequence::SupportsAsyncWrite(app))
             return NativeFrameWriter{app, NativeSink::Sequence, unsigned(capW), unsigned(capH)}.Submit();
@@ -334,7 +331,6 @@ bool RecordingReadbackPass(MMDApp* app) {
             if (IsPngMovRecording(target))
                 return NativeFrameWriter{app, NativeSink::Mov, unsigned(capW), unsigned(capH)}.Submit();
         }
-#endif
     }
 
     // ---- one-time surfaces + bits buffer ------------------------------

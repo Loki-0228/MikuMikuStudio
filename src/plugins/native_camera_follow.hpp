@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -9,4 +7,3 @@ namespace mikumikustudio::plugins {
 MmsResult PlanCameraFollow(MMDApp&,bool enabled,std::shared_ptr<HistoryChange>&) noexcept;
 bool TrySetBoundCameraFollow(MMDApp*,bool enabled) noexcept;
 }
-#endif

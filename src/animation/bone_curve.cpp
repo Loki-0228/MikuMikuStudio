@@ -671,7 +671,6 @@ bool SameHistory(const State& a,const State& b) noexcept {
     for(unsigned i=0;i<30;++i)if(!SameCurves(a.undo[i],b.undo[i])||!SameCurves(a.redo[i],b.redo[i]))return false;
     return true;
 }
-#if !MMD_ORIGINAL_PROFILE
 class UndoCaptureState final:public native_history::SideState {
     unsigned char* model_;unsigned ring_;const void* identity_;
     State* expected_=nullptr;
@@ -697,7 +696,6 @@ public:
         expected_->undoValid[ring_]=true;expected_->redoValid[ring_]=false;
     }
 };
-#endif
 class HistoryState final:public native_history::SideState {
     unsigned char* model_;
     bool present_;
@@ -729,16 +727,13 @@ public:
     }
 };
 }
-#if !MMD_ORIGINAL_PROFILE
 std::unique_ptr<native_history::SideState> PrepareUndoCapture(unsigned char* model,unsigned ring){
     if(!model)throw std::invalid_argument("bone curve undo model");
     return std::make_unique<UndoCaptureState>(model,ring);
 }
-#endif
 std::unique_ptr<native_history::SideState> PrepareHistory(unsigned char* model,const std::vector<native_history::RingStep>& steps) {
     return std::make_unique<HistoryState>(model,steps);
 }
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 std::vector<NativeKey> SnapshotTarget(const NativeKeyView& view,int bone,std::uint32_t boneCount) {
     if(!view.key||!view.scale||view.capacity>std::size_t(UINT32_MAX)||boneCount>view.capacity||bone<0||unsigned(bone)>=boneCount)
@@ -1265,7 +1260,6 @@ void MeasureResources(const unsigned char* model,plugins::resource_budget::Colle
     }};
     curves(state.curves);for(const auto& value:state.undo)curves(value);for(const auto& value:state.redo)curves(value);
 }
-#endif
 void CopyState(const unsigned char* source,unsigned char* destination){
     if(!destination||source==destination)return;
     auto destinationState=states.find(destination);

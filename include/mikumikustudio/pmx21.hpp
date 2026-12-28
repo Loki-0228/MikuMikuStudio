@@ -1,5 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -19,7 +18,6 @@ struct GpuSoftVertex {
     bool replaceNormal;
     float position[3], normal[3];
 };
-#if !MMD_ORIGINAL_PROFILE
 bool ReadSoftBodies(unsigned char* model, fileio::SequentialFileReader& reader,
                     std::int64_t fileLength, bool utf8);
 int CreateJoint(PhysicsScene& scene, mdl::ModelRecord& model,
@@ -54,21 +52,5 @@ void ApplyGpuSoftVertices(const std::vector<GpuSoftVertex>&, gpu::Vertex* vertic
 void WriteGpuSoftVertices(unsigned char* model, std::vector<gpu::Vertex>& vertices);
 void WriteSoftVertices(unsigned char* model, void* vertices, std::size_t stride,
                        mdl::EdgeVertex* edges, float edgeDistance);
-#else
-inline void Forget(unsigned char*) noexcept {}
-inline void SuspendSoftBodies(unsigned char*) noexcept {}
-inline void SetPresent(unsigned char*, bool) noexcept {}
-inline void CopyState(const unsigned char*, unsigned char*) {}
-inline void ExchangeRenderState(unsigned char*, unsigned char*) noexcept {}
-inline bool HasSoftBodies(const unsigned char*) { return false; }
-inline std::size_t SoftBodyCount(const unsigned char*) { return 0; }
-inline void SyncSoftBodies(unsigned char*, bool) {}
-inline void ApplyImpulses(unsigned char*) {}
-inline void CaptureGpuSoftVertices(const unsigned char*, std::vector<GpuSoftVertex>& out) { out.clear(); }
-inline bool MatchesGpuSoftVertices(const unsigned char*, const std::vector<GpuSoftVertex>& vertices) { return vertices.empty(); }
-inline void ApplyGpuSoftVertices(const std::vector<GpuSoftVertex>&, gpu::Vertex*, std::size_t) {}
-inline void WriteGpuSoftVertices(unsigned char*, std::vector<gpu::Vertex>&) {}
-inline void WriteSoftVertices(unsigned char*, void*, std::size_t, mdl::EdgeVertex*, float) {}
-#endif
 } // namespace pmx21
 } // namespace mikumikustudio

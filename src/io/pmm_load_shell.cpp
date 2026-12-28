@@ -1,6 +1,5 @@
 #include "mikumikustudio/background_save.hpp"
 #include "mikumikustudio/autosave.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/progress_dialog.hpp"
@@ -163,9 +162,7 @@ thread_local bool projectOpenUiActive = false;
 
 bool CanStartProjectOpen(MMDApp* app) {
     return app && g_Block == app && !app->SceneMutationInProgress()
-#if !MMD_ORIGINAL_PROFILE
         && !app->sceneMutationFinishing && !app->sceneCloseHold
-#endif
         && !plugins::InCallback();
 }
 }
@@ -358,10 +355,8 @@ bool LoadSceneFile(const wchar_t* candidate) {
         explicit OpenScope(bool& value) : active(value) { active = true; }
         ~OpenScope() { active = false; }
     } openScope(opening);
-#if !MMD_ORIGINAL_PROFILE
     // Outlives plugin preparation, cancellation, and native mutation scopes.
     ScopedSceneCloseDeferral closeDeferral(*app);
-#endif
     // The input can alias EnvFileName. Freeze it before assigning read context.
     wchar_t path[0x100]{};
     std::wmemcpy(path, candidate, length + 1);
@@ -444,9 +439,7 @@ bool LoadSceneFile(const wchar_t* candidate) {
     }
     const bool version1 = strncmp(hdr + 0x14, "0001", 5) == 0;
     const bool supported = version1 || strncmp(hdr + 0x14, "0002", 5) == 0
-#if !MMD_ORIGINAL_PROFILE
         || strncmp(hdr + 0x14, "0003", 5) == 0
-#endif
         ;
     if (!supported) {
         return refuseBeforeReplacement(UiMessage::UnsupportedProjectVersion, path);

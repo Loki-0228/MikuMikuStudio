@@ -2,7 +2,6 @@
 // Test-only RedrawWindow policy comparison. It never replaces native painting.
 #include "../slider_paint_trace.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "../../src/window/light_slider_paint_buffer.hpp"
@@ -16,7 +15,6 @@
 #include <memory>
 #include <vector>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace layout_slider_repaint_checks {
 namespace trace = slider_paint_trace;
 namespace prior = slider_paint_trace_host_checks;
@@ -479,4 +477,3 @@ static void Run(MMDApp& app,const std::filesystem::path& output) {
     }
 }
 } // namespace layout_slider_repaint_checks
-#endif

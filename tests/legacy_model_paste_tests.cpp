@@ -90,9 +90,7 @@ struct Fixture {
     }
     unsigned char* Raw() { return reinterpret_cast<unsigned char*>(model.get()); }
     ~Fixture() {
-#if !MMD_ORIGINAL_PROFILE
         bone_curve::Forget(Raw());
-#endif
         bone_scale::Forget(Raw());
         for (auto& ring : model->undoRings) for (auto& e : ring.slots) {
             undo_storage::Delete(e.bonePose); undo_storage::Delete(e.auxiliaryPose);

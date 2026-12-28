@@ -1,5 +1,4 @@
 #include "mikumikustudio/viewport_corner_settings.hpp"
-#if !MMD_ORIGINAL_PROFILE
 // Included after the internal scene oracle and evaluation plugin helpers.
 namespace scene_evaluation_abi_probe {
 using namespace mikumikustudio::plugins;
@@ -253,4 +252,3 @@ void Run(MMDApp* app) {
     std::puts("Production evaluation 1.0: BIND identities, native skeleton scene and independent frame lifetime passed");
 }
 }
-#endif

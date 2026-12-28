@@ -1,5 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -52,7 +51,7 @@ using Curves = std::map<int, Curve>;
 // channels, 4 is the bone scale channel and 5 is the trailing "all" entry.  The
 // camera panel keeps its own layout (six channels, "all" at 6).
 constexpr int kInterpScaleChannel = 4;
-constexpr int kInterpBoneAll = MMD_ORIGINAL_PROFILE ? 4 : 5;
+constexpr int kInterpBoneAll = 5;
 constexpr int kInterpCameraAll = 6;
 using Transform = std::array<float, 16>;
 struct Snapshot { Values pose, keys; Curves curves; };
@@ -158,11 +157,9 @@ Snapshot Capture(const unsigned char* model);
 std::uint64_t Revision(const unsigned char* model);
 bool Restore(unsigned char* model, Snapshot snapshot);
 void CaptureUndo(unsigned char* model);
-#if !MMD_ORIGINAL_PROFILE
 // Captures scale and free-curve undo together; publication only exchanges the
 // prepared ring snapshots, without restoring transforms or editing current.
 std::unique_ptr<native_history::SideState> PrepareUndoCapture(unsigned char* model,unsigned ring);
-#endif
 struct StagedBakeState { unsigned char* model=nullptr; unsigned ring=0; Snapshot undo,current; };
 // Allocate scale/undo copies before a multi-model bake publishes any keys.
 bool StageBakeState(unsigned char* model, Snapshot current, std::size_t capacity, StagedBakeState&);
@@ -184,7 +181,6 @@ Values PoseValues(const unsigned char* model);
 bool PoseValuesEqual(const unsigned char* model, const Values&) noexcept;
 bool HasPoseStorage(const unsigned char* model) noexcept;
 bool ExchangePoseValues(unsigned char* model, Values&) noexcept;
-#if !MMD_ORIGINAL_PROFILE
 // Internal gesture drafts copy only current pose and its derived matrix
 // baseline. Keys, curves and legacy undo state are neither read nor changed.
 void CopyPoseRuntime(const unsigned char* source, unsigned char* destination);
@@ -270,12 +266,10 @@ public:
     // transforms are invalidated. Never allocates; false leaves state intact.
     bool Publish() noexcept;
 };
-#endif
 // Child pivots follow the parent's deformation. Inherited scale acts in the
 // unposed model basis before each child's rotation, preserving its shape.
 void BuildTransforms(const unsigned char* model, const Values& pose, std::vector<Transform>& out,
                      const std::vector<Transform>* rigidBaseline=nullptr);
-#if !MMD_ORIGINAL_PROFILE
 // Internal independent evaluation: consumes only the supplied bone definitions,
 // full 3x3 pose scales and explicit rigid matrices. Never reads live registries
 // or matInit. Caller owns/stabilizes inputs; parent references, pose matrices and
@@ -289,7 +283,6 @@ void BuildTransforms(const unsigned char* model, const Values& pose, std::vector
 // separately reject nonfinite computed results before exposing them.
 void BuildTransformsPrivate(const mdl::ModelRecord& ownedModel, const Values& pose,
                             const std::vector<Transform>& rigid, std::vector<Transform>& out);
-#endif
 // Copy animation state for an isolated simulator, undoing any display-only
 // affine matrices in its copied bone array without touching the source.
 void CopyState(const unsigned char* source, unsigned char* destination);

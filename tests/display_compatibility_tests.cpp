@@ -72,7 +72,6 @@ template<class Function> void Hook(Function target, Function detour, Function* o
     Require(MH_EnableHook(reinterpret_cast<void*>(target)) == MH_OK, "enable test hook");
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void CheckShadowCheckboxPainting(MMDApp* app, HWND checkbox, const char* caption) {
     RECT client{}, main{};
     GetClientRect(checkbox, &client);
@@ -120,7 +119,6 @@ void CheckShadowCheckboxPainting(MMDApp* app, HWND checkbox, const char* caption
     DeleteObject(paintedBitmap); DeleteObject(panelBitmap);
     DeleteDC(painted); DeleteDC(panel);
 }
-#endif
 }
 
 #include "bottom_panel_layout_checks.hpp"
@@ -137,11 +135,9 @@ int main(int argc, char** argv) {
     g_Block = app;
     app->state = MMDAppState{};
     app->InitDefaults();
-#if !MMD_ORIGINAL_PROFILE
     std::string savedShadow;
     const bool freshShadow = system_settings::ReadSection("shadow", savedShadow) == system_settings::Result::Missing &&
         !std::filesystem::exists(system_settings::Path().parent_path() / L"adaptive_shadow.ini");
-#endif
     Require(InitMainWindowAndD3D(app, GetModuleHandleW(nullptr), SW_HIDE), "initialize production host");
     HandleWindowSize(app); // Hidden ShowWindow does not send the visible startup resize.
     Check(!IsWindowVisible(app->MainWindow()), "startup window stays hidden");
@@ -161,7 +157,6 @@ int main(int argc, char** argv) {
               std::atoi(text) == expected && ShadowSliderPosition(app) == expected,
               "mode switch preserves the precision value and slider position");
     };
-#if !MMD_ORIGINAL_PROFILE
     const HWND fine = GetDlgItem(app->MainWindow(), panel::kSelfShadowCheckbox);
     Require(dynamic && fine, "full build offers shadow quality controls");
     const auto checked = [](HWND control) { return SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED; };
@@ -173,10 +168,6 @@ int main(int argc, char** argv) {
     Check(checked(fine) && app->ShadowResolutionLimit() == 4096, "fine shadow starts at the 4096 reference size");
     Check(IsWindowEnabled(dynamic), "dynamic precision control starts enabled");
     CheckShadowCheckboxPainting(app, dynamic, "dynamic precision checkbox matches its shadow panel");
-#else
-    Check(!dynamic && !app->AdaptiveShadowResolution(),
-          "original profile keeps uniform precision and omits enhanced controls");
-#endif
     for (int precision : {0, 6560, 9999, 5000}) {
         SendMessageW(shadowSlider, TBM_SETPOS, TRUE, precision);
         SendMessageW(app->MainWindow(), WM_HSCROLL, TB_THUMBPOSITION, reinterpret_cast<LPARAM>(shadowSlider));
@@ -184,17 +175,14 @@ int main(int argc, char** argv) {
         checkPrecision(precision);
         Check(std::memcmp(&light, &app->SceneLight(), sizeof(light)) == 0,
               "precision leaves the light unchanged");
-#if !MMD_ORIGINAL_PROFILE
         Check(app->AdaptiveShadowResolution() == initialDynamic &&
               app->ShadowResolutionLimit() == 4096, "slider leaves all shadow quality switches unchanged");
-#endif
     }
     app->ShadowDistance() = .01234567f; // A keyframe's unrounded value.
     SyncSelfShadowControls(app);
     checkPrecision(8765);
     const float keyedRange = app->ShadowDistance();
     const int keyedModified = app->SceneModified();
-#if !MMD_ORIGINAL_PROFILE
     const auto keyedRevision = app->SceneRevision();
     const auto preference = std::filesystem::path(app->ExeDir()) / L"Data/adaptive_shadow.ini";
     const bool preferenceExisted = std::filesystem::exists(preference);
@@ -280,7 +268,6 @@ int main(int argc, char** argv) {
     setChecked(dynamic, initialDynamic);
     if (preferenceExisted) { std::ofstream saved(preference, std::ios::binary); saved << previousPreference; }
     else std::filesystem::remove(preference);
-#endif
     unsigned previous = 8192;
     bool ordered = true;
     for (int precision = 0; precision <= 9999; ++precision) {

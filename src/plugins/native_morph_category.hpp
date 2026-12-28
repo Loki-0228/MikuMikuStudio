@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -13,4 +11,3 @@ MmsResult PlanMorphCategoryPurge(MMDApp&, unsigned modelSlot, unsigned panel,
 // retain the legacy confirmation and immediate command behavior.
 bool TryPurgeBoundMorphCategory(MMDApp*, unsigned panel) noexcept;
 }
-#endif

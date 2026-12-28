@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <Windows.h>
 #include <cstdint>
 #include <mms/plugin.h>
@@ -21,4 +19,3 @@ bool TryRegisterMorph(MMDApp*, unsigned lane) noexcept;
 bool TryRegisterAllBoundMorphs(MMDApp*) noexcept;
 bool TryRegisterBoundDisplay(MMDApp*) noexcept;
 }
-#endif

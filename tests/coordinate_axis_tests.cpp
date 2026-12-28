@@ -433,7 +433,6 @@ int main() {
     app->EnglishUI() = kUiEnglish;
     app->state.optflag[0] = 0;
     Check(InitSceneFontTexture(app.get()), "build the English HUD atlas");
-#if !MMD_ORIGINAL_PROFILE
     auto fontRevision = scene_font::Revision(app->TextOverlayTexture());
     Check(fontRevision != 0, "completed host atlas carries a nonzero revision");
     const scene_font::UploadStamp uploaded{fontRevision, 7};
@@ -445,7 +444,6 @@ int main() {
     Check(SUCCEEDED(sameAddress->FreePrivateData(scene_font::revisionKey)) &&
           !uploaded.Matches({scene_font::Revision(sameAddress), 7}),
           "losing a font revision invalidates an unchanged DX9 address");
-#endif
     for (const char* key : {"Local", "Global", "View", "Accessory"}) {
         SceneFontCell cell{};
         if (!SceneFontLabelCell(key, renderer->viewScale, &cell)) {
@@ -866,11 +864,9 @@ int main() {
             app->state.optflag[0] = static_cast<unsigned char>(panel);
             Check(InitSceneFontTexture(app.get()),
                   "build the HUD font atlas for every UI language");
-#if !MMD_ORIGINAL_PROFILE
             const auto fresh = scene_font::Revision(app->TextOverlayTexture());
             Check(fresh && fresh != fontRevision, "every HUD atlas rebuild publishes a fresh revision");
             fontRevision = fresh;
-#endif
             // The toolbar can compress to a different height in each panel.
             // HUD drawing and hit testing use the remaining presentation area,
             // which can extend below the scene's aspect-ratio rectangle.

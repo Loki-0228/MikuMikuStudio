@@ -68,7 +68,6 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "interpolation_curve_handles.hpp"
 #include "curve_publication.hpp"
@@ -204,7 +203,7 @@ static void ClearSelectionBitmaps(MMDApp* app) {
     for (int s = 0; s < 0xFF; ++s) {
         // Startup reserves a pool even for vacant slots. Only loaded
         // tracks participate, including those scrolled out of view.
-        if (!build_profile::original && !app->AccessorySlot(s)) continue;
+        if (!app->AccessorySlot(s)) continue;
         auto* keys = app->AccessoryKeys(s);
         for (std::size_t i = 0, capacity = mdl::KeyPoolCapacity(keys); i < capacity; ++i)
             keys[i].selected = 0;
@@ -292,13 +291,11 @@ static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
     app->SelectionBoxAnchorX() = x - 6;
     app->SelectionBoxAnchorY() = y - kTimelineGridTop;
     plugins::InvalidateTimelineSnapshot(app);
-#if !MMD_ORIGINAL_PROFILE
     if (app->TimelineSelectionChanged() && (plugins::BoundNativePoseHistory(app) || plugins::NativeHistory(app))) {
         negative_frames::BeginDrag(app);
         PanelPaint(app);
         return;
     }
-#endif
     if (app->TimelineSelectionChanged() != 0) {
         memset(app->TimelineSelectionRegion(), 0, 0x40);        // 656364 (0xA03EC)
         if (app->state.optflag[0] != 0) {   // 760 (0x2F8)
@@ -564,7 +561,6 @@ static void StageRangeRow(MMDApp* app, std::int32_t type,
     }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // Validate both the typed publication and the records consumed by the native
 // click handlers. Repeated references cannot be checked by a reverse link.
 static bool CurrentModelLabelRange(MMDApp& app, int lo, int hi) {
@@ -595,7 +591,6 @@ static bool CurrentModelLabelRange(MMDApp& app, int lo, int hi) {
     }
     return true;
 }
-#endif
 
 // ---- S2 (VA 0x446B01-0x446B9C): margin column (X in (4,20)) ---------------
 // Row-type display toggle, edit mode only; entered with the row gates
@@ -606,9 +601,7 @@ static void HandleLButtonDown_MarginColumnToggle(MMDApp* app,
                                                  std::int32_t y) {
     if (app->state.optflag[0] == 0) {  // 760 (0x2F8)
         const auto row = Div14(y - 0xA0);
-#if !MMD_ORIGINAL_PROFILE
         if (!CurrentModelLabelRange(*app, row, row)) return;
-#endif
         unsigned char* model = app->SelectedModel();
         if (model == nullptr)
             return;
@@ -622,7 +615,6 @@ static void HandleLButtonDown_MarginColumnToggle(MMDApp* app,
     return;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // Name and grid ranges have separate anchors within the same model or camera view.
 static MMDApp::SelectionAnchor& BindSelectionAnchor(MMDApp& app, const void* model) {
     auto& anchor = app.selectionAnchor;
@@ -647,7 +639,6 @@ static bool CurrentGlobalNameRange(MMDApp& app, int lo, int hi) {
         if (app.state.jointLineMap[line] < 0) return false;
     return timeline_rows::AccessoryRangeCurrent(app, first, end);
 }
-#endif
 
 // ---- S3+S4 (VA 0x446BA1-0x44738F): name column (X in (20,95]) --------------
 // Bone/morph row selection; entered with the row gates already checked.
@@ -669,7 +660,6 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
             {0xCA, 0xD8, GlobalTimelineTrack::Gravity},     // rigid band
         };
         const std::int32_t clickedRow = Div14(y - 0xA0);
-#if !MMD_ORIGINAL_PROFILE
         const auto& anchor = app->selectionAnchor;
         const bool extend = app->ShiftModifierActive() && anchor.mode == 1 &&
                             !anchor.model && anchor.nameRow >= 0;
@@ -678,11 +668,6 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
         const int hi = std::max(start, clickedRow);
         if (!CurrentGlobalNameRange(*app, lo, hi)) return;
         const bool keepExisting = app->CtrlModifierActive();
-#else
-        if (clickedRow >= 4 && !timeline_rows::AccessoryRangeCurrent(*app, clickedRow - 4, clickedRow - 3))
-            return;
-        const bool keepExisting = app->ShiftModifierActive();
-#endif
         const auto clearCameraRows = [&] {
             for (int i = 0; i < 255; ++i) {
                 mdl::AccessoryRecord* accessory =
@@ -692,7 +677,6 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
             }
             app->ClearGlobalTimelineTrackSelection();  // 0xA03E4..0xA03E7
         };
-#if !MMD_ORIGINAL_PROFILE
         if (extend) {
             if (!keepExisting) clearCameraRows();
             for (std::int32_t r = lo; r <= hi; ++r) {
@@ -710,13 +694,10 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
             PostLanguageSweep2(app);
             return;
         }
-#endif
         if (!keepExisting) {
             clearCameraRows();
         }
-#if !MMD_ORIGINAL_PROFILE
         BindSelectionAnchor(*app, nullptr).nameRow = clickedRow;
-#endif
         // loc_447210: column-band toggles (band selected by this+8) - four
         // isomorphic {y-range, global-track} blocks merged into the table
         // below; the y-ranges are disjoint/contiguous ([0xA0, 0xD8) in 14px
@@ -759,7 +740,6 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
 
     // ---- edit-mode name column: clear stale selection state ---------
     // (0x446BC7-0x446C8A)
-#if !MMD_ORIGINAL_PROFILE
     const bool ctrlModel = app->CtrlModifierActive();
     const int clickedModelRow = Div14(y - 0xA0);
     const auto& anchor = app->selectionAnchor;
@@ -770,10 +750,6 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
     const int lo = std::min(start, clickedModelRow);
     const int hi = std::max(start, clickedModelRow);
     if (!CurrentModelLabelRange(*app, lo, hi)) return;
-#else
-    if (ActiveModel(app) == nullptr)
-        return;
-#endif
     const auto clearModelRows = [&] {
         unsigned char* m0 = ActiveModel(app);
         const std::int32_t boneCount =
@@ -789,7 +765,6 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
         }
         mikumikustudio::mdl::Mdl(ActiveModel(app))->displayKeyframesPresent = 0;
     };
-#if !MMD_ORIGINAL_PROFILE
     if (!ctrlModel) clearModelRows();
     if (extend) {
         unsigned char* m = ActiveModel(app);
@@ -816,11 +791,6 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd,
         return;
     }
     BindSelectionAnchor(*app, ActiveModel(app)).nameRow = clickedModelRow;
-#else
-    if (!app->ShiftModifierActive()) {
-        clearModelRows();
-    }
-#endif
 
     // loc_446C8A: row lookup + selection toggle
     {
@@ -996,20 +966,14 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
     const auto negativeCell=std::int64_t(app->state.timelineStartFrame)+layout.FrameColumn(x);
     if(negativeCell<0 && negativeCell>=frame_limits::minimum) {
         const int row = Div14(y - 160);
-#if !MMD_ORIGINAL_PROFILE
         if (!app->CameraMode() && !CurrentModelLabelRange(*app, row, row)) return;
-#endif
         if (app->CameraMode() && y >= 0xD8) {
             const auto line = Div14(y - 0xD8);
             if (!timeline_rows::AccessoryRangeCurrent(*app, line, line + 1)) return;
         }
         app->TimelineSelectionChanged()=0;
         app->ClearTimelineRange();
-#if !MMD_ORIGINAL_PROFILE
         const bool multi=app->CtrlModifierActive();
-#else
-        const bool multi=app->ShiftModifierActive();
-#endif
         const bool selected=negative_frames::CellSelected(app,int(negativeCell),row);
         if(!multi && !selected)ClearTimelineKeySelection(app);
         const bool hit=selected && !multi ? true : negative_frames::SelectCell(app,int(negativeCell),row,multi);
@@ -1032,13 +996,9 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
         const std::int32_t rowY = Div14(y - 0xA0);
         std::int32_t bandIdx = -1;  // var_194 / hWnd var / var_198 / wParam var
         std::int32_t joint2dIdx = -1;                        // var_18C
-#if !MMD_ORIGINAL_PROFILE
         const bool ctrlActive = app->CtrlModifierActive();
         const bool rangeShift = app->ShiftModifierActive();
         const bool shiftActive = ctrlActive;
-#else
-        const bool shiftActive = app->ShiftModifierActive();
-#endif
         // four isomorphic band toggles (0x4473DA-0x4479BB), table-driven:
         // rigid/joint/IK/morph differ only in {y-range, row-hit table,
         // track array}.  At most one band matches; the shared bandIdx latch
@@ -1049,7 +1009,6 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
             {0xBC, 0xCA, app->state.rowHitBand2, ShadowKeySelected},  // IK
             {0xCA, 0xD8, app->state.rowHitBand3, GravityKeySelected}, // morph
         };
-#if !MMD_ORIGINAL_PROFILE
         const auto anchorColumn = std::int64_t(app->selectionAnchor.timelineCol) +
             app->selectionAnchor.timelineFirstFrame - app->TimelineStartFrame();
         if (rangeShift && app->selectionAnchor.mode == 1 && !app->selectionAnchor.model &&
@@ -1087,17 +1046,14 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
             SelectionStats(app, x, y, hwnd);
             return;
         }
-#endif
         if (rowD < 0 || rowD >= 200 || rowY < 0 || rowY >= 200) return;
         if (rowY < 4 && !timeline_rows::FixedRangeCurrent(*app, 1u << rowY, rowD, rowD + 1)) return;
         if (rowY >= 4 && !timeline_rows::AccessoryRangeCurrent(*app, rowY - 4, rowY - 3, rowD, rowD + 1))
             return;
-#if !MMD_ORIGINAL_PROFILE
         auto& anchor = BindSelectionAnchor(*app, nullptr);
         anchor.timelineCol = rowD;
         anchor.timelineFirstFrame = app->TimelineStartFrame();
         anchor.timelineRow = rowY;
-#endif
         for (const TimelineBandHit& band : bands) {
             if (y < band.yMin || y >= band.yMax)
                 continue;
@@ -1133,7 +1089,6 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
             return;
         const std::int32_t col = layout.FrameColumn(x);
         const std::int32_t row = Div14(y - 0xA0);
-#if !MMD_ORIGINAL_PROFILE
         const bool ctrlActive = app->CtrlModifierActive();
         const bool rangeShift = app->ShiftModifierActive();
         const bool shiftActive = ctrlActive;
@@ -1173,20 +1128,15 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd,
             SelectionStats(app, x, y, hwnd);
             return;
         }
-#endif
         if (!timeline_rows::ModelRangeCurrent(*app, col, col + 1, row, row + 1)) return;
         app->TimelineSelectionChanged() = 0;
         app->ClearTimelineRange();
-#if !MMD_ORIGINAL_PROFILE
         if (col >= 0 && col < 200 && row >= 0 && row < 200) {
             auto& anchor = BindSelectionAnchor(*app, ActiveModel(app));
             anchor.timelineCol = col;
             anchor.timelineFirstFrame = app->TimelineStartFrame();
             anchor.timelineRow = row;
         }
-#else
-        const bool shiftActive = app->ShiftModifierActive();
-#endif
         const std::int32_t row2d = col * 0xC8 + row;
         // stage 1 (loc_447A4D): IK-type flags, model+0x26E8 0x1C-stride
         // records with flag at +0x14
@@ -1394,7 +1344,6 @@ bool BeginInterpolationControlDrag(MMDApp* app, POINT pointer) {
     };
     const auto handle = interpolation_ui::HitControl(false, design, grip(0), grip(2));
     if (!handle) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (curve_host::MainRoutesCurvePress(*app) || plugins::BoneCommandHistory(app) ||
         negative_frames::HasSelectedInterpolationKey(*app, app->CameraMode() ? nullptr : app->SelectedModel())) {
         if (!interpolation_ui::BeginRateDraft(*app, handle, pointer, plot)) {
@@ -1402,7 +1351,6 @@ bool BeginInterpolationControlDrag(MMDApp* app, POINT pointer) {
             return true;
         }
     } else
-#endif
     if (auto* model = ActiveModel(app))
         SnapshotSelectedKeysForUndo(model, app->state.currentFrame);
     app->PendingTimelineSelectionRow() = handle == 1
@@ -1431,7 +1379,6 @@ void HandleLButtonDown(MMDApp* app) {
     // [0xA0D38]==0 && sidebar <= x.
     if (!IsSidebarHidden(app) && clientY <= layout.bottomTop + 2 && x <= sidebar + 6 &&
         app->FloatingWindow() == nullptr && sidebar <= x) {
-#if !MMD_ORIGINAL_PROFILE
         // Claim before invoking plugin refresh: it may dispatch another input
         // message, including a failed start that must invalidate this attempt.
         if (app->sidebarSizing.active || app->sidebarSizing.preparing ||
@@ -1459,9 +1406,6 @@ void HandleLButtonDown(MMDApp* app) {
             return;
         }
         app->sidebarSizing = {true,currentSide,app->SidebarRatio(),token,epoch};
-#else
-        app->sidebarSizing = {true, app->SidebarWidth(), app->SidebarRatio()};
-#endif
         app->SidebarResizeDragging() = 1;
         return;
     }
@@ -1471,7 +1415,6 @@ void HandleLButtonDown(MMDApp* app) {
     const int timelineX = layout.DesignX(x);
     const auto hits = layout.TimelineHits(sidebar);
     const POINT point{x, clientY};
-#if !MMD_ORIGINAL_PROFILE
     // ---- timeline name-column right-edge resize grip
     const int nameGripX = layout.Pixels(6) + layout.Pixels(layout.nameColumnRight - 6);
     if (!IsSidebarHidden(app) && clientY >= layout.GridTop() && clientY < layout.timelineBottom &&
@@ -1480,7 +1423,6 @@ void HandleLButtonDown(MMDApp* app) {
         SetCapture(hwnd);
         return;
     }
-#endif
 
     // ---- S2: margin column (X in (4,20)): row-type display toggle
     if (PtInRect(&hits.margin, point)) {

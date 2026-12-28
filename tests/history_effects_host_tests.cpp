@@ -9,7 +9,6 @@
 #include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/panel_controls.hpp"
@@ -117,7 +116,6 @@ void ClearPublicationScalars(MMDApp& app) {
     app.state.sceneModified = 0; app.RecordedFrameCountByte1() = 0; app.PhysicsResetPending() = 0;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 using plugins::HistoryEffects;
 struct Probe {
     int (*value)() = nullptr; uint64_t (*flags)() = nullptr;
@@ -486,15 +484,11 @@ void ReentrantAndRefusedUi(MMDApp& app, plugins::SharedHistory& history, Observe
     Require(history.Revision(after) == MMS_OK && after == revision && history.UndoCount() == undo && history.RedoCount() == redo &&
         !app.SceneModified() && !app.RecordedFrameCountByte1() && !app.PhysicsResetPending(), "UI queue controls neither edit journal nor project/physics data");
 }
-#endif
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (!VerifyHostFixtureDesktop(argc, argv)) { std::fprintf(stderr, "usage: history_effects_host_tests <absolute-manager_edit_probe.dll> [--test-ui=isolated --test-desktop=NAME]\n"); return 2; }
-#if MMD_ORIGINAL_PROFILE
-    std::puts("SKIP actual history effects host: original plugin runtime gate remains closed"); return 0;
-#else
     SetProcessDPIAware(); auto app = std::make_unique<MMDApp>();
     bool initialized = false, minhook = false;
     // 外层持有 observer，保证异常清理触发真实转发时，回调上下文仍然存活。
@@ -544,5 +538,4 @@ int wmain(int argc, wchar_t** argv) {
         if (initialized) ShutdownCleanup(app.get());
         g_Block = nullptr; if (minhook) MH_Uninitialize(); Observers::active = nullptr; observer.reset(); return 1;
     }
-#endif
 }

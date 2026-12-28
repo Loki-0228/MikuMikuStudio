@@ -14,10 +14,8 @@
 #include "mikumikustudio/undo_storage.hpp"
 #include "mikumikustudio/physics_scale.hpp"
 #include "mikumikustudio/model_physics_resource_owner.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/physics_backend.hpp"
 #include "../physics/mesh_hull_source.hpp"
-#endif
 // ===========================================================================
 // VA 0x0048F830 - ModelDispose  (original: sub_48F830, 2099 bytes)
 // ===========================================================================
@@ -145,11 +143,9 @@ void ReleasePhysRigid(void* scene, void* bodyPointer) {
 
 // VA 0x0048F830
 static void DisposeModelResources(unsigned char* m, bool published) {
-#if !MMD_ORIGINAL_PROFILE
     // Undoable removals retain the model until its last history reference is gone.
     physics_backend::SetModelSolver(mdl::KeyPoolIdentity(mdl::DisplayKeys(m)),
                                     physics_backend::kModelSolverFollowGlobal);
-#endif
     legacy_undo::Forget(*mdl::Mdl(m));
     pmx21::Forget(m);
     ForgetBoneHudPreview(m);
@@ -185,9 +181,7 @@ static void DisposeModelResources(unsigned char* m, bool published) {
     FreeOwned(model.jointTable);
 
     // ---- rigid bodies -----------------------------------------------------
-#if !MMD_ORIGINAL_PROFILE
     mesh_hull_source::InvalidateModel(&model);
-#endif
     if (model.rigidTable && model.rigidCount > 0) {
         for (std::uint32_t i = 0; i < model.rigidCount; ++i) {
             mdl::RigidRecord* rb = &model.rigidTable[i];
@@ -314,9 +308,7 @@ static void DisposeModelResources(unsigned char* m, bool published) {
 }
 
 void ModelDispose(unsigned char* m) { DisposeModelResources(m, true); }
-#if !MMD_ORIGINAL_PROFILE
 void model_import::DisposePrivate(unsigned char* m) noexcept { DisposeModelResources(m, false); }
-#endif
 
 // ---------------------------------------------------------------------------
 // VA 0x0040A710 - DeleteModel (was Sub40A710)(model, freeFlag): the

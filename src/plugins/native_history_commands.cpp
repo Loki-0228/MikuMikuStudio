@@ -1,6 +1,5 @@
 #include "native_history_commands.hpp"
 #include "local_pose_host.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_audio_history.hpp"
 #include "native_pose_scope.hpp"
 #include "native_pose_axis.hpp"
@@ -427,4 +426,3 @@ bool TryOrdinaryLegacySceneHistory(MMDApp* app, bool redo) noexcept {
     return true;
 }
 }
-#endif

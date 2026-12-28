@@ -1,5 +1,4 @@
 #include "native_audio_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
 #include "history_runtime.hpp"
@@ -310,4 +309,3 @@ bool TryCommitAudioStartFrame(MMDApp* app, std::int32_t targetFrame) noexcept {
     return ApplyAudioStartFrame(*app, targetFrame, changed) == MMS_OK;
 }
 }
-#endif

@@ -1,7 +1,6 @@
 #include "native_pose_scope.hpp"
 #include "native_viewport_history.hpp"
 #include "mikumikustudio/negative_frames.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
@@ -174,4 +173,3 @@ NativePoseTestBinding::~NativePoseTestBinding(){negative_frames::CancelDrag(app_
 SharedHistory* BoundNativePoseHistory(MMDApp* app) noexcept { return binding&&binding->app_==app?binding->history_:nullptr; }
 std::uint64_t BoundNativePoseGeneration(MMDApp* app) noexcept {return BoundNativePoseHistory(app)?bindingGeneration:0;}
 }
-#endif

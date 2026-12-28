@@ -107,7 +107,6 @@ void AutomaticOverwrite(){
     for(unsigned cycle=0;cycle<2;++cycle){UndoModelEdit(f.Raw(),&frame,0);Check(SameKeys(f.Keys(),before),"ordinary Undo restores every native record and neighbour handle byte");
         RedoModelEdit(f.Raw(),&frame,0);Check(SameKeys(f.Keys(),after),"ordinary Redo restores the complete automatically rebuilt intervals");}
 }
-#if !MMD_ORIGINAL_PROFILE
 std::vector<std::uint8_t> Encoded(const bone_curve::Tracks& tracks){std::vector<ac::NamedTrack> rows;
     for(unsigned lane=0;lane<9;++lane)rows.push_back({std::to_string(lane),tracks[lane]});std::vector<std::uint8_t> result;std::string error;
     Check(ac::Encode(rows,result,error),"encode exact sparse Free tracks");return result;}
@@ -213,10 +212,7 @@ void CompletionAllocationFailure(){bool observed=false;
     }
     Check(observed,"allocation budget scan reaches a real failure after final native range key publication");
 }
-#endif
 }
 int main(){std::setvbuf(stdout,nullptr,_IONBF,0);AutomaticOverwrite();
-#if !MMD_ORIGINAL_PROFILE
     FreeRangeStretch();FreeRangeCollision();EmptyAndPreparationFailure();UntouchedAutomaticLanes();CompletionAllocationFailure();
-#endif
     std::printf("PASS ordinary bone curve/ring history: %u checks\n",checks);return 0;}

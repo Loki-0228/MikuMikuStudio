@@ -2,18 +2,15 @@
 // visible thumb flicker; it detects redundant host messages in that chain.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/native_pose_scope.hpp"
 #include "../src/plugins/native_global_commands.hpp"
 #include "../src/plugins/storage_store.hpp"
-#endif
 #include <CommCtrl.h>
 #include <array>
 #include <cstdio>
@@ -373,7 +370,6 @@ void PlaybackParameterReadouts() {
     Check(HasText(fov, "41.375") && SendMessageW(mode, BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
         SendMessageW(controls[6], BM_GETCHECK, 0, 0) == BST_CHECKED,
         "fractional angle and mode changes refresh even with a stable thumb");
-#if !MMD_ORIGINAL_PROFILE
     plugins::StorageStore storage; plugins::SharedHistory history(storage);
     plugins::NativePoseTestBinding binding(*f.app, history);
     refresh();
@@ -388,7 +384,6 @@ void PlaybackParameterReadouts() {
     refresh();
     Check(HasText(fov, "41.375") && HasText(number, "22500") && !history.UndoCount() && !history.RedoCount(),
         "clearing pending edits restores evaluated values without history");
-#endif
     refresh();
     DestroyWindow(number);
     refresh();
@@ -661,7 +656,6 @@ void LargeStableParentTiming() {
     std::printf("MEASURE stable accessory parent: bones=4000 refreshes=100 total_ms=%.3f per_refresh_ms=%.6f cpp_allocation_attempts=%llu (no machine-specific performance gate)\n",
         milliseconds, milliseconds / 100.0, allocations);
 }
-#if !MMD_ORIGINAL_PROFILE
 void BoundAllocationFailureReadout() {
     Fixture f; plugins::StorageStore storage; plugins::SharedHistory history(storage);
     plugins::NativePoseTestBinding binding(*f.app, history);
@@ -697,7 +691,6 @@ void BoundDrafts() {
     Check(!history.UndoCount() && !history.RedoCount() && !f.app->SceneModified() && f.app->CurrentFrame() == 17,
         "bound refresh writes no common history, project dirty state or playhead");
 }
-#endif
 }
 int main() {
     // ICC_STANDARD_CLASSES requires common-controls v6; these fixtures have
@@ -710,9 +703,7 @@ int main() {
     AllocationFailureReadout(false); AllocationFailureReadout(true);
     NativeListPublicationFailure(); CachedSourceAndNativeMutations();
     CachedListReentryAndLifetime(); LargeStableParentTiming();
-#if !MMD_ORIGINAL_PROFILE
     BoundDrafts(); BoundAllocationFailureReadout();
-#endif
     std::printf("PASS production slider refresh chain: %u checks (visual flicker not assessed)\n", checks);
     return 0;
 }

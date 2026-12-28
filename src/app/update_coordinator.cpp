@@ -2,7 +2,6 @@
 #include "mikumikustudio/ui_metrics.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/viewport_resize_preview.hpp"
@@ -216,7 +215,6 @@ LRESULT CALLBACK WakeProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
 }
 
 bool Initialize(MMDApp* app) {
-    if (build_profile::original) return true;
     if (!app || state.app) return state.app == app;
     WNDCLASSW wc{}; wc.lpfnWndProc = WakeProc; wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"MMS.UpdateCoordinator.V1";
@@ -292,7 +290,7 @@ FrameScope::FrameScope() : entered_(!state.frame) { if (entered_) state.frame = 
 FrameScope::~FrameScope() { if (entered_) state.frame = false; }
 
 void RequestViewport(MMDApp* app, bool geometryChanged) {
-    if (build_profile::original || !app || state.app != app) return;
+    if (!app || state.app != app) return;
     if (ActiveDeleteConfirmation(app)) {
         state.deletePromptRepaint = true;
         if (!state.modalTimer) ArmModalTimer(16);
@@ -327,7 +325,7 @@ void Exposed(MMDApp* app, HWND window, const RECT& damaged) {
     }
 }
 void ObserveMessage(MMDApp* app, UINT message, WPARAM wp, LPARAM lp) {
-    if (build_profile::original || !app) return;
+    if (!app) return;
     if (message == WM_ENTERSIZEMOVE) {
         state.sizeMove = true;
         BeginModalTimer();
@@ -397,9 +395,7 @@ bool MessageBatch::ShouldYield(MMDApp* app) noexcept {
 
 void SafePoint(MMDApp* app) {
     if (!app) return;
-#if !MMD_ORIGINAL_PROFILE
     RetryDeferredSceneCloses(*app);
-#endif
     if (state.app != app) return;
     // Keep WM_TIMER as the independent fallback if a precise timer, wait
     // or post fails. Both wake paths must pass the same frame deadline.

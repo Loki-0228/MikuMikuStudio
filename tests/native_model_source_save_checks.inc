@@ -20,7 +20,6 @@
 #include <string>
 #include <vector>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace model_source_save_checks {
 using namespace plugins;
 namespace fs = std::filesystem;
@@ -449,6 +448,3 @@ static void NativeModelSourceSaveChecks() {
     model_source_save_checks::WrittenFileButFinalCommitRefused();
     model_source_save_checks::DeferredClose();
 }
-#else
-static void NativeModelSourceSaveChecks() { std::puts("SKIP 263 full source-history bridge in original profile"); }
-#endif

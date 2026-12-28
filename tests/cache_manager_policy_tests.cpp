@@ -15,9 +15,6 @@
 #include <stdexcept>
 #include <utility>
 
-#ifndef MMD_ORIGINAL_PROFILE
-#error Pass the same MMD_ORIGINAL_PROFILE as mms_cache_policy.
-#endif
 
 // Same ordinary new/new[] seam as the repository's CPU history tests. The
 // injected failure is current-thread-only and armed only around the API call.
@@ -521,12 +518,6 @@ void Installation(const fs::path& output) {
         environment.Set(name, decoy);
     Check(SetCurrentDirectoryW(cwd.c_str()) != FALSE, "change cwd to own decoy");
     cache::Snapshot snapshot;
-#if MMD_ORIGINAL_PROFILE
-    Check(cache::Root().empty(), "original production root is disabled");
-    Check(cache::ReadCurrent(snapshot) == Result::Disabled && !snapshot.IsValid(), "original ReadCurrent disabled");
-    Check(cache::Configure(snapshot, {}, snapshot) == Result::Disabled && !snapshot.IsValid(), "original Configure disabled");
-    Check(!cache::Enabled() && !fs::exists(installation / L"data"), "original wrappers do not write data");
-#else
     const auto expectedRoot = installation / L"cache";
     const auto expectedSettings = installation / L"data" / L"settings.json";
     Check(cache::Root() == expectedRoot, "production root uses own EXE directory despite env and cwd");
@@ -595,7 +586,6 @@ void Installation(const fs::path& output) {
     Check(cache::Enabled(), "production policy recovers after valid settings restoration");
     Check(Bytes(expectedSettings) == fileBefore && Bytes(expectedRoot / L"cache-sentinel.bin") == "do not scan or evict\n",
         "policy changes and failures do not alter cache sentinel");
-#endif
     Check(Bytes(decoy / L"settings.json") == decoyBytes && Bytes(decoy / L"cache.ini") == "legacy decoy must not be used\n" &&
         Bytes(cwd / L"settings.json") == "cwd must not be used\n", "environment and cwd decoys unchanged");
     Check(std::distance(fs::directory_iterator(decoy), fs::directory_iterator()) == 2 &&
@@ -603,7 +593,7 @@ void Installation(const fs::path& output) {
     Check(!fs::exists(installation / L"data" / L"cache") && !fs::exists(installation / L"cache.ini"), "no legacy data/cache root or ini written");
     Check(Bytes(output / L"project.pmm") == "project sentinel\n" && Bytes(output / L"history.bin") == "history sentinel\n",
         "configuration leaves project and history untouched");
-    NewFile(output / L"installation-result.txt", "profile=" + std::string(MMD_ORIGINAL_PROFILE ? "original" : "full") +
+    NewFile(output / L"installation-result.txt", "profile=" + std::string"full" +
         "\nexe=" + mikumikustudio::plugins::Utf8(Executable().wstring()) + "\nchecks=" + std::to_string(checks) + "\n");
 }
 }

@@ -34,12 +34,10 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/model_alpha_pass.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/transparent_triangles.hpp"
 #include "mikumikustudio/transparent_geometry.hpp"
 #include "mikumikustudio/transparent_peeling.hpp"
 #include "mikumikustudio/transparent_material_order.hpp"
-#endif
 #include <limits>
 #include <new>
 #include <numeric>
@@ -47,19 +45,14 @@
 
 #include "mikumikustudio/texture_lookup.hpp"
 #include "mikumikustudio/shared_toon.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/model_toon_path.hpp"
-#endif
 #include "mikumikustudio/draw_order.hpp"
 #include "model_toon.hpp"
 #include "sampler_state_snapshot.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/native_shadow_projection.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include <mms/dx9_material.h>
-#endif
 
 namespace mikumikustudio {
 namespace {
@@ -327,17 +320,12 @@ void CachedTextureColor(D3DRenderer* sub, const wchar_t* path, float out[4]) {
 }
 
 bool ExternalAlphaPass(MMDApp* app) {
-#if MMD_ORIGINAL_PROFILE
-    return false;
-#else
     // A native material recorder can replace the host shader on every sorted
     // run, just like a proxy. Leave its sorting-off coverage policy unchanged.
     return LegacyMmeLoaded() || (app->AutoTransparentMaterialSortingEnabled() &&
         plugins::HasDx9MaterialRecorder(app, app->Renderer()->device));
-#endif
 }
 
-#if !MMD_ORIGINAL_PROFILE
 bool CachedTextureUsesAlpha(D3DRenderer* sub, const wchar_t* path, bool external) {
     bool usesAlpha = false;
     if (native_mesh::TextureProperties(path, nullptr, &usesAlpha)) return usesAlpha;
@@ -362,12 +350,10 @@ bool ModelMaterialUsesAlpha(D3DRenderer* sub, const mdl::ModelRecord& state,
     // to the opaque pass could change its visible result.
     if (!MaterialAlphaVisible(alpha) && !external)
         return false;
-#if !MMD_ORIGINAL_PROFILE
     // Additional UV1 is RGBA for the PMX vertex-color flag. Its alpha can
     // also be animated by UV morphs, so include it in both coverage passes.
     if (state.physicsMode == 2 && state.pmxAdditionalUvCount && (material.flags & 0x20))
         return true;
-#endif
     return alpha < 1.0f ||
         CachedTextureUsesAlpha(sub, material.texturePath, external) ||
         ((state.physicsMode != 2 || material.sphereMode != 0) &&
@@ -506,7 +492,6 @@ bool RestoreModelIndexOrder(MMDApp* app) {
     }
     return restored;
 }
-#endif
 
 // A D3D9 object handed to a vtable method must be a committed user-mode
 // address whose first qword - the vtable - points into an image's executable
@@ -573,13 +558,6 @@ void ModelVertexFormat(unsigned char* model, DWORD* fvf, UINT* stride) {
     }
 }
 
-#if MMD_ORIGINAL_PROFILE
-bool ModelToonTablePath(const mdl::ModelRecord& model, int index, wchar_t (&path)[512]) {
-    wchar_t converted[256]{};
-    ConvertAnsiToWide(nullptr, model.pmdToonFileNames[index], converted, 0x100);
-    return swprintf_s(path, 0x200, L"%s%s", model.modelDirectory, converted) >= 0;
-}
-#endif
 } // namespace
 IDirect3DTexture9* ResolveModelToonTexture(MMDApp* app, D3DRenderer* sub,
                                const mdl::ModelRecord& model,
@@ -598,9 +576,7 @@ IDirect3DTexture9* ResolveModelToonTexture(MMDApp* app, D3DRenderer* sub,
             return app->ToonTexture(shared);
     }
     if (model.physicsMode == 2
-#if !MMD_ORIGINAL_PROFILE
         && index < 0
-#endif
     ) {
         // PMX custom toon (0x4920D7): cached texture for material+0x4C0.
         return FindCachedTexture(sub,
@@ -625,9 +601,7 @@ void ResolveModelToonColor(MMDApp* app, D3DRenderer* sub, const mdl::ModelRecord
         }
     }
     if (model.physicsMode == 2
-#if !MMD_ORIGINAL_PROFILE
         && index < 0
-#endif
     ) CachedTextureColor(sub, material.toonPath, out);
     else if (index >= 0 && index < 10) {
         wchar_t path[512]{};
@@ -1054,10 +1028,8 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* sub,
                              unsigned char* model,
                              unsigned char* material, UINT materialIndex) {
     const mdl::ModelMaterialRecord& record = mdl::Material(material);
-#if !MMD_ORIGINAL_PROFILE
     shadow_filter::ConfigureDetailReceiver(app, effect,
         mdl::Mdl(model)->physicsMode != 2 || (record.flags & 8) != 0, model);
-#endif
     const float alpha = record.diffuse[3];
     const float diffuse[4] = {record.diffuse[0], record.diffuse[1],
                               record.diffuse[2], alpha};
@@ -1128,11 +1100,9 @@ struct MaterialSelection {
     IDirect3DVertexBuffer9* vertices = nullptr;
     UINT vertexCount = 0;
     UINT vertexStride = 0;
-#if !MMD_ORIGINAL_PROFILE
     TransparentPeeling* peel = nullptr;
     bool probe = false;
     bool* valid = nullptr;
-#endif
 };
 
 void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
@@ -1172,16 +1142,13 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
     UINT stride;
     ModelVertexFormat(model, &fvf, &stride);
     if (selection && selection->vertexStride) stride = selection->vertexStride;
-#if !MMD_ORIGINAL_PROFILE
     if (selection && selection->peel && !selection->probe)
         fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX6 |
             D3DFVF_TEXCOORDSIZE4(1) | D3DFVF_TEXCOORDSIZE4(2) |
             D3DFVF_TEXCOORDSIZE4(3) | D3DFVF_TEXCOORDSIZE4(4) | D3DFVF_TEXCOORDSIZE1(5);
-#endif
     const UINT vertexCount = selection && selection->vertices
         ? selection->indexCount : state.vertexCount;
     const UINT minVertex = selection && selection->vertices ? selection->firstIndex : 0;
-#if !MMD_ORIGINAL_PROFILE
     // Prepare native indices before opaque materials submit this model's
     // buffers. Keep the original timing when an MME proxy is present: its
     // callbacks may mutate material state between the two material passes.
@@ -1195,9 +1162,6 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
         indexOrderDirty = true;
         SortTransparentModelMaterials(sub, model, vertices, indices, stride, mmeProxy);
     }
-#else
-    alphaPass = ModelAlphaPass::Original;
-#endif
     UINT firstIndex = selection ? selection->firstIndex : 0;
     const UINT firstMaterial = selection ? selection->material : 0;
     const UINT lastMaterial = selection ? firstMaterial + 1 : state.materialCount;
@@ -1217,7 +1181,6 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
         // semi-transparent pixel in front of it left in the buffer. The
         // translucent pass still blends the soft edge and still writes the
         // depth that keeps inverted-hull outlines behind this material.
-#if !MMD_ORIGINAL_PROFILE
         const bool usesAlpha = !shadowOnly &&
             alphaPass != ModelAlphaPass::Original &&
             ModelMaterialUsesAlpha(sub, state, record, mmeProxy);
@@ -1225,10 +1188,6 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
             alphaPass == ModelAlphaPass::Opaque && usesAlpha &&
             record.diffuse[3] >= 1.0f && state.postLoadFlag2 == 0 &&
             state.displayState == 0;
-#else
-        constexpr bool usesAlpha = false;
-        constexpr bool solidFirst = false;
-#endif
         bool draw = true;
         if (!shadowOnly && alphaPass != ModelAlphaPass::Original) {
             draw = solidFirst || ModelMaterialMatchesPass(alphaPass, usesAlpha);
@@ -1242,7 +1201,6 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
             if (mdl::Mdl(model)->physicsMode == 2 && (record.flags >> 2 & 1) == 0)
                 draw = false;
         }
-#if !MMD_ORIGINAL_PROFILE
         const bool vertexColor = !shadowOnly && state.physicsMode == 2 &&
             state.pmxAdditionalUvCount > 0 && (record.flags & 0x20) != 0;
         const bool materialEffect = effectPass || (vertexColor && effect && !mmeProxy);
@@ -1264,12 +1222,7 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
             }
             return result;
         };
-#else
-        const bool materialEffect = effectPass;
-        const auto submit = [&]() { return legacy_mmd_plugin::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, minVertex, vertexCount, firstIndex, indexCount / 3); };
-#endif
         if (draw) {
-#if !MMD_ORIGINAL_PROFILE
             if (materialEffect && effect && !shadowOnly) {
                 FxSetInt(effect, "MdsPmxVertexColor", vertexColor);
                 FxSetInt(effect, "MdsPmxUnshadowed", !effectPass);
@@ -1290,12 +1243,9 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
                     FxSetMatrix(effect, "matRotate", reinterpret_cast<const Matrix*>(&app->ViewRotationTransform()));
                 }
             }
-#endif
-#if !MMD_ORIGINAL_PROFILE
             const bool opaqueCoverage=!mmeProxy&&!materialEffect&&!shadowOnly&&
                 state.displayState==0&&record.diffuse[3]>=1.f&&!ModelMaterialUsesAlpha(sub,state,record,false);
             deformed_mesh_capture::MaterialScope exportMaterial(model, i, !shadowOnly && !(selection && selection->probe),opaqueCoverage);
-#endif
             D3DMATERIAL9 d3dMaterial{};
             std::memcpy(&d3dMaterial, material, sizeof(d3dMaterial));
             if (state.displayState != 0)
@@ -1308,14 +1258,12 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
             // first, because FxBeginPass installs the pass state block.
             DWORD savedAlphaRef = 1;
             DWORD alphaRef = solidFirst ? 255 : 0;
-#if !MMD_ORIGINAL_PROFILE
             if (!solidFirst && !mmeProxy && !shadowOnly && usesAlpha &&
                 app->antialiasing.silhouetteHullEnabled &&
                 outline::IsOverlay(state, record) && !app->WireframeRenderingEnabled() &&
                 (app->PlaybackActive() || app->UsesViewportTool()) &&
                 !(effectPass && app->ModelNonDisplayMode()))
                 alphaRef = outline::kOverlayAlphaRef;
-#endif
             const auto applyAlphaRef = [&] {
                 if (!alphaRef || FAILED(device->GetRenderState(D3DRS_ALPHAREF, &savedAlphaRef))) {
                     alphaRef = 0;
@@ -1440,7 +1388,6 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
                 if(shadowSucceeded&&(FAILED(fvfResult)||FAILED(streamResult)||FAILED(indicesResult)))
                     *shadowSucceeded=false;
                 bool issue = true;
-#if !MMD_ORIGINAL_PROFILE
                 if (selection && selection->peel) {
                     if (selection->probe) legacy_mmd_plugin::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, minVertex, vertexCount, firstIndex, 0);
                     const bool accepted = selection->probe ? selection->peel->NativePass()
@@ -1448,14 +1395,11 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
                     if (selection->valid) *selection->valid &= accepted;
                     issue = accepted && !selection->probe;
                 }
-#endif
                 if (issue) {
                     const HRESULT drawn=submit();
                     if(shadowSucceeded&&FAILED(drawn))*shadowSucceeded=false;
                 }
-#if !MMD_ORIGINAL_PROFILE
                 if (selection && selection->peel && !selection->probe) selection->peel->EndMaterial();
-#endif
                 if (materialEffect && effect != nullptr) {
                     if (alphaRef)
                         device->SetRenderState(D3DRS_ALPHAREF, savedAlphaRef);
@@ -1470,12 +1414,10 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
                 }
             }
         }
-#if !MMD_ORIGINAL_PROFILE
         if (effect && !shadowOnly) {
             FxSetInt(effect, "MdsPmxVertexColor", 0);
             FxSetInt(effect, "MdsPmxUnshadowed", 0);
         }
-#endif
         firstIndex += indexCount;
     }
     state.toonShared = static_cast<std::uint32_t>(-1);
@@ -1485,7 +1427,6 @@ void DrawModelMaterials(MMDApp* app, unsigned char* model, bool effectPass,
 }
 
 
-#if !MMD_ORIGINAL_PROFILE
 // Keep large or special materials as ordering barriers. Reordering is confined
 // to contiguous, bounded runs of alpha materials; interleaving can split draws.
 struct NativeAlphaDraw {
@@ -2424,7 +2365,6 @@ bool RenderSplitOrderedAlpha(MMDApp* app, bool effectFrame, bool mmeProxy) {
         return false;
     }
 }
-#endif
 
 void DrawModelEdgeGeometry(MMDApp* app, unsigned char* model,
                            bool projectedShadow, bool effectEdge) {
@@ -2454,9 +2394,7 @@ void DrawModelEdgeGeometry(MMDApp* app, unsigned char* model,
         if (!projectedShadow && record.doubleSided == 0)
             draw = false;
         const bool pmx = mdl::Mdl(model)->physicsMode == 2;
-#if !MMD_ORIGINAL_PROFILE
         if (pmx && (record.flags & 0xC0)) draw = false;
-#endif
         if (pmx && projectedShadow && (record.flags & 2) == 0)
             draw = false;
         if (pmx && projectedShadow && sub->postProcessEnabled != 0 &&
@@ -2664,12 +2602,8 @@ void DrawModelOutlines(MMDApp* app, bool effectEdge) {
 }
 
 void DrawBackgroundQuad(MMDApp* app, IDirect3DDevice9* device) {
-#if !MMD_ORIGINAL_PROFILE
     const MmsDx9GeometryV1 geometry{nullptr, 0, D3DPT_TRIANGLELIST, 0, 0, 0, 0, 2};
     if (plugins::RecordDx9Background(app, device, geometry, false)) return;
-#else
-    (void)app;
-#endif
     device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, 2);
 }
 
@@ -2684,10 +2618,8 @@ void DrawGroundGeometry(MMDApp* app, IDirect3DDevice9* device) {
         device->SetFVF(66);
         device->SetStreamSource(0, vb, 0, 16);
         device->SetIndices(ib);
-#if !MMD_ORIGINAL_PROFILE
         const MmsDx9GeometryV1 geometry{nullptr, 0, D3DPT_LINELIST, 0, 0, 90, 0, 45};
         if (!plugins::RecordDx9Background(app, device, geometry, true))
-#endif
             legacy_mmd_plugin::DrawIndexedPrimitive(device, D3DPT_LINELIST, 0, 0, 90, 0, 45);
     }
 
@@ -2800,13 +2732,12 @@ void RenderModelsFixed(MMDApp* app, bool drawBackground) {    // 0x425D20
     const auto orderedModels = BuildModelDrawOrder(
         app, [](unsigned char* object) { return native_mesh::RenderModel(object); });
     const bool mmeProxy = ExternalAlphaPass(app);
-    const bool authoredOrder = MMD_ORIGINAL_PROFILE ||
+    const bool authoredOrder = 
         (mmeProxy && !app->AutoTransparentMaterialSortingEnabled());
     // x64 twin sub_7FF7CB4BFB20+0x4C0710..0x4C077A: order and slot both run
     // to 0xFF (cmp edi,0FFh @0x4C0774 / cmp edx,0FFh @0x4C073C).
     for (auto alphaPass : {ModelAlphaPass::Opaque, ModelAlphaPass::Translucent}) {
         if (authoredOrder && alphaPass == ModelAlphaPass::Translucent) break;
-#if !MMD_ORIGINAL_PROFILE
         if (alphaPass == ModelAlphaPass::Translucent &&
             app->AutoTransparentMaterialSortingEnabled()) {
             if (RenderSplitOrderedAlpha(app, false, mmeProxy)) continue;
@@ -2817,7 +2748,6 @@ void RenderModelsFixed(MMDApp* app, bool drawBackground) {    // 0x425D20
                 app->TransparentSortCrossObjects() &&
                 RenderNativeOrderedAlpha(app, false)) continue;
         }
-#endif
         for (int order = 0; order <= kModelSlotCount; ++order) {
             const auto& entry = orderedModels[order];
             auto* model = entry.model;
@@ -2933,11 +2863,9 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16], bool drawBackg
     d3dx::Get().vec3Transform(place, target, &inverse);
     FxSetFloatArray(effect, "LightDir", light, 4);
     FxSetFloatArray(effect, "Place", place, 4);
-#if !MMD_ORIGINAL_PROFILE
     // Spline reconstruction needs the actual allocation, including adaptive
     // resizing. The default branch retains the native linear-depth ramp.
     shadow_filter::ConfigureEffect(app, effect);
-#endif
     FxSetMatrix(effect, "matWorldViewProj",
                 reinterpret_cast<const Matrix*>(&app->WorldViewProjection()));
     FxSetMatrix(effect, "matLightViewProj",
@@ -2989,11 +2917,10 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16], bool drawBackg
     const auto orderedModels = BuildModelDrawOrder(
         app, [](unsigned char* object) { return native_mesh::RenderModel(object); });
     const bool mmeProxy = ExternalAlphaPass(app);
-    const bool authoredOrder = MMD_ORIGINAL_PROFILE ||
+    const bool authoredOrder = 
         (mmeProxy && !app->AutoTransparentMaterialSortingEnabled());
     for (auto alphaPass : {ModelAlphaPass::Opaque, ModelAlphaPass::Translucent}) {
         if (authoredOrder && alphaPass == ModelAlphaPass::Translucent) break;
-#if !MMD_ORIGINAL_PROFILE
         if (alphaPass == ModelAlphaPass::Translucent &&
             app->AutoTransparentMaterialSortingEnabled()) {
             if (RenderSplitOrderedAlpha(app, true, mmeProxy)) continue;
@@ -3003,7 +2930,6 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16], bool drawBackg
                 app->TransparentSortCrossObjects() &&
                 RenderNativeOrderedAlpha(app, true)) continue;
         }
-#endif
         for (int order = 0; order <= kModelSlotCount; ++order) {
             const auto& entry = orderedModels[order];
             auto* model = entry.model;
@@ -3094,9 +3020,7 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
     if (device == nullptr || effect == nullptr || !api.Load())
         return false;
 
-#if !MMD_ORIGINAL_PROFILE
     const auto lightProjection = UpdateAdaptiveShadowMap(app, frameMatrix);
-#endif
     auto*& texture = sub->hdrTexture;
     auto*& surface = sub->shadowSurface;
     auto*& depth = sub->shadowDepthSurface;
@@ -3166,11 +3090,7 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
     const HRESULT depthSet=device->SetDepthStencilSurface(depth);
     if(FAILED(targetSet)||FAILED(depthSet))return false;
     constexpr DWORD shadowClearFlags = D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER;
-#if !MMD_ORIGINAL_PROFILE
     const auto clearResult = plugins::ClearDx9Offscreen(app, device, 0, nullptr, shadowClearFlags, 0xFFFFFFFFu, 1.0f, 0);
-#else
-    const auto clearResult = device->Clear(0, nullptr, shadowClearFlags, 0xFFFFFFFFu, 1.0f, 0);
-#endif
     if (FAILED(clearResult))
         return false;
     device->SetTexture(0, nullptr);
@@ -3178,104 +3098,12 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
     const HRESULT viewportSet=device->SetViewport(&shadowViewport);
     if(FAILED(viewportSet))return false;
 
-#if MMD_ORIGINAL_PROFILE
-    // MMD v9.32 projection, retained from the pre-refactor renderer.
-    // Its mode-dependent warp is paired with the original effect resources.
-    float target[3] = {app->ViewOffsetX(), app->ViewOffsetY(),
-                       app->CameraDistance()};
-    const D3DVECTOR& lightDirection = app->SceneLight().Direction;
-    float eye[3] = {
-        target[0] - lightDirection.x * 50.0f,
-        target[1] - lightDirection.y * 50.0f,
-        target[2] - lightDirection.z * 50.0f};
-    const float up[3] = {0.0f, 0.0f, 1.0f};
-    Matrix lightView;
-    api.lookAtLH(&lightView, eye, target, up);
-
-    float direction[3] = {lightDirection.x, lightDirection.y,
-                          lightDirection.z};
-    api.vec3Normalize(direction, direction);
-    const float slope = -direction[2];
-    const float edge = 1.0f - std::fabs(slope);
-    const float base = app->ShadowDistance();
-    const bool modeOne = app->ShadowMode() == 1;
-    float scale;
-    int part;
-    if (modeOne) {
-        part = 0;
-        if (slope < -0.9f || slope > 0.9f)
-            scale = base;
-        else if (slope < -0.8f)
-            scale = ((slope - 0.1f) * 10.0f + 10.0f) * base + base;
-        else if (slope > 0.8f)
-            scale = (10.0f - (slope + 0.1f) * 10.0f) * base + base;
-        else
-            scale = base + base;
-    } else {
-        part = 1;
-        if (slope < -0.9f || slope > 0.9f)
-            scale = base;
-        else if (slope < -0.8f)
-            scale = (slope * 20.0f + 19.0f) * base;
-        else if (slope > 0.8f)
-            scale = (19.0f - slope * 20.0f) * base;
-        else
-            scale = base * 3.0f;
-    }
-    FxSetInt(effect, "parthf", part);
-
-    Matrix shadowProjection{};
-    shadowProjection.m[0][0] = scale;
-    shadowProjection.m[1][1] = scale;
-    shadowProjection.m[2][2] = base * 0.1500000059604645f;
-    shadowProjection.m[3][3] = 1.0f;
-    Matrix shadowMatrix;
-    Matrix temp;
-    Multiply(&temp, reinterpret_cast<const Matrix*>(frameMatrix), &lightView);
-    Multiply(&shadowMatrix, &temp, &shadowProjection);
-    Matrix transform;
-    api.scaling(&transform, 1.0f, 1.0f, 2.0f);
-    Multiply(&shadowMatrix, &shadowMatrix, &transform);
-    api.translation(&transform, 0.0f, 0.0f, -1.0f);
-    Multiply(&shadowMatrix, &shadowMatrix, &transform);
-
-    Matrix orientation;
-    Identity(&orientation);
-    float positive;
-    float negative;
-    if (slope < -0.9f || slope > 0.9f) {
-        positive = edge;
-        negative = -edge;
-    } else if (slope < -0.8f) {
-        positive = modeOne ? 4.0f * slope + 3.7f
-                           : 9.0f * slope + 8.2f;
-        negative = -9.0f * slope - 8.2f;
-    } else if (slope > 0.8f) {
-        positive = modeOne ? 3.7f - 4.0f * slope
-                           : 8.2f - 9.0f * slope;
-        negative = 9.0f * slope - 8.2f;
-    } else {
-        positive = modeOne ? 0.5f : 1.0f;
-        negative = -1.0f;
-    }
-    orientation.m[1][3] = positive;
-    orientation.m[3][1] = negative;
-    Multiply(&shadowMatrix, &shadowMatrix, &orientation);
-    api.translation(&transform, 0.0f, 0.0f, 1.0f);
-    Multiply(&shadowMatrix, &shadowMatrix, &transform);
-    api.scaling(&transform, 1.0f, 1.0f, 0.5f);
-    Multiply(&shadowMatrix, &shadowMatrix, &transform);
-    std::memcpy(&app->LightViewProjection(), &shadowMatrix,
-                sizeof(shadowMatrix));
-
-#else
     Matrix shadowMatrix;
     std::memcpy(&shadowMatrix, lightProjection.data(), sizeof(shadowMatrix));
     FxSetInt(effect, "parthf", app->ShadowMode() == 1 ? 0 : 1);
     std::memcpy(&app->LightViewProjection(), &shadowMatrix,
                 sizeof(shadowMatrix));
 
-#endif
 
     UINT passes = 0;
     app->ActiveRenderPass() = AccessoryRenderPass::ShadowDepth;
@@ -3310,7 +3138,6 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
         }
         if(FAILED(FxEnd(effect)))succeeded=false;
     }
-#if !MMD_ORIGINAL_PROFILE
     // Preserve the raw native map for fallback. The finer map uses the same
     // projection and casters; its filtered result is shared by all receivers.
     if (auto* fine = shadow_filter::Prepare(app, succeeded)) {
@@ -3394,7 +3221,6 @@ static bool RenderShadowMapImpl(MMDApp* app, const float frameMatrix[16], bool c
         if(auto* target=shadow_filter::PrepareModel(app,model,succeeded,projection))
             shadow_filter::MarkModelRendered(app,model,renderDetail(target,projection));
     }
-#endif
     app->ActiveRenderPass() = AccessoryRenderPass::None;
     device->SetVertexShader(nullptr);
     device->SetPixelShader(nullptr);
@@ -3457,24 +3283,16 @@ bool RenderShadowMapChecked(MMDApp* app,const float frameMatrix[16]) {
 
 namespace transparent_sort_cache {
 Statistics GetStatistics() noexcept {
-#if !MMD_ORIGINAL_PROFILE
     return alphaCacheStats;
-#else
-    return {};
-#endif
 }
 void Release(MMDApp* app) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     if(!app || alphaPlan.app==app) {
         alphaPlan=AlphaPlan{};
         alphaCacheStats.sourceBytes=alphaCacheStats.gpuBytes=0;
     }
-#endif
 }
 void SetEnabledForTests(bool enabled) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     Release(nullptr);alphaCacheOverride=enabled ? 1 : 0;
-#endif
 }
 }
 

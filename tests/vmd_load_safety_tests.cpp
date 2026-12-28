@@ -2,7 +2,6 @@
 #include "mikumikustudio/extended_names.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/animation_curve_motion.hpp"
-#include "mikumikustudio/build_profile.hpp"
 // Exercise the real LoadVmdMotion entry, key registrars, and extension loaders.
 // The dialog-enter case uses an inactive private desktop for real modal dialogs;
 // the other cases create no windows. No case creates a D3D device.
@@ -474,7 +473,6 @@ void MorphImportUndo() {
                   (f.displayKeys[0].next != 0) == mixed, "redo restores companion bone and display changes");
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     for (const bool hadAuthoring : {false, true}) {
         Fixture f;
         namespace curve = animation_curve;
@@ -512,7 +510,6 @@ void MorphImportUndo() {
                   "redo restores exact imported authoring");
         }
     }
-#endif
 }
 
 void StandardModelExchange(const std::filesystem::path& input, const std::filesystem::path& output) {
@@ -1762,7 +1759,6 @@ void Tails() {
         auto bytes = motion.bytes; bytes.insert(bytes.end(), tail.begin(), tail.end());
         Fixture fixture; fixture.Imported(bytes);
     }
-#if !MMD_ORIGINAL_PROFILE
     // The scale prefix must include the name, morph-curve and bone-curve
     // blocks in writer order, as well as the standard records.
     auto prefix = motion.bytes;
@@ -1807,7 +1803,6 @@ void Tails() {
               stale ? "a stale scale prefix does not affect standard keys" :
                       "scale matrix and interpolation follow all preceding optional blocks");
     }
-#endif
 }
 void Camera() {
     for (int version : {1, 2}) {
@@ -2057,7 +2052,6 @@ void UnicodeIdentity() {
     std::free(fixture.bones[1].jpText);fixture.bones[1].jpText=nullptr;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 #include "vmd_curve_compat_checks.inc"
 
 namespace {
@@ -2358,7 +2352,6 @@ void DuplicateMorphIdentity() {
     }
 }
 } // namespace
-#endif
 
 int main(int argc, char** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
@@ -2381,15 +2374,11 @@ int main(int argc, char** argv) {
     }
     struct Case { const char* name; void (*run)(); };
     const Case cases[]{
-#if !MMD_ORIGINAL_PROFILE
         {"duplicate-bones", DuplicateBoneIdentity},
         {"duplicate-morphs", DuplicateMorphIdentity},
-#endif
         {"parallel", ParallelMotion},
         {"morph-undo", MorphImportUndo},
-#if !MMD_ORIGINAL_PROFILE
         {"path-motion", UnicodeMotionPaths}, {"path-camera", UnicodeCameraPaths}, {"unicode", UnicodeIdentity}, {"overflow", Overflow}, {"short", ShortReads}, {"counts", Counts}, {"valid", Valid}, {"dialog-enter", SelectionAfterModelConfirmation}, {"sampler-focus", SamplerFocusRegression}, {"tails", Tails}, {"camera", Camera}, {"curve-compat", NativeCameraCurveCompatibility}, {"ik", Ik}, {"twist", FixedAxisRotations}, {"force-morph", ForceMorphPaste},
-#endif
     };
     if (argc == 3 && std::strcmp(argv[1], "--case") == 0) {
         for (const auto& test : cases) if (std::strcmp(argv[2], test.name) == 0) { test.run(); std::printf("VMD %s: passed\n", test.name); return 0; }

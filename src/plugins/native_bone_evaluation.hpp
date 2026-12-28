@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include <array>
@@ -71,4 +69,3 @@ MmsResult PrepareBoneEvaluation(MMDApp&, unsigned modelSlot,
     std::unique_ptr<PreparedHistoryChange>&, const BoneEvaluationView* frameLineSource = nullptr,
     const BoneEvaluationView* physicsSource = nullptr) noexcept;
 }
-#endif

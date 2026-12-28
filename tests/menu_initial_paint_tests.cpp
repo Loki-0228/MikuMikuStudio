@@ -5,7 +5,6 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <commctrl.h>
-#include "mikumikustudio/build_profile.hpp"
 #include "../src/window/menu_initial_paint_detail.hpp"
 #include <array>
 #include <atomic>
@@ -649,8 +648,7 @@ int main() {
     WNDCLASSEXW wc{sizeof wc}; wc.lpfnWndProc = Fixture::Original; wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"MMSMenuPaintHiddenTests";
     Check(RegisterClassExW(&wc) != 0, "register owned hidden test window class");
-    if (mikumikustudio::build_profile::original) OriginalProfileChecks();
-    else {
+    {
         std::puts("RUN menu timing"); TimingChecks();
         std::puts("RUN menu filtering"); FilteringChecks();
         std::puts("RUN menu isolation"); IsolationChecks();
@@ -664,6 +662,6 @@ int main() {
     }
     Check(UnregisterClassW(wc.lpszClassName, wc.hInstance) != FALSE, "all real windows release their class");
     std::printf("PASS menu initial paint checks=%u profile=%s (simulated popup discovery/paint; no visible-menu assertion)\n",
-        checks.load(), mikumikustudio::build_profile::original ? "original" : "enhanced");
+        checks.load(), "enhanced");
     return 0;
 }

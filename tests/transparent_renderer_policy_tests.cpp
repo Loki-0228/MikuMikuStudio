@@ -29,9 +29,6 @@
 #include "mikumikustudio/transparent_peeling.hpp"
 #include "mikumikustudio/transparent_sort_cache.hpp"
 
-#if MMD_ORIGINAL_PROFILE
-#error This real draw-observer test must only be built in the full profile.
-#endif
 
 using namespace mikumikustudio;
 namespace {

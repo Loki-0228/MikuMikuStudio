@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/morph_definition_snapshot.hpp"
 #include "mikumikustudio/pmx21_morph.hpp"
 #include <array>
@@ -66,4 +64,3 @@ public:
     // untouched. Evaluation itself is independent across concurrent callers.
 };
 }
-#endif

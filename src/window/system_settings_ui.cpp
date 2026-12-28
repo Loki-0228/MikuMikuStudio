@@ -6,10 +6,8 @@
 #include "../plugins/json.hpp"
 #include "../plugins/shared_history.hpp"
 #include "../plugins/localization_service.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/background_picture_policy.hpp"
 #include "mikumikustudio/background_picture_source.hpp"
-#endif
 #include <Windows.h>
 #include <shellapi.h>
 #include <algorithm>
@@ -40,11 +38,9 @@ using Mode=plugins::SharedHistory::RecordingMode;
 struct State {
     MMDApp* app;
     HistoryPreferences preference;
-#if !MMD_ORIGINAL_PROFILE
     // Zero displays an empty field: an unreadable preference must not be
     // silently replaced by a seemingly valid default when the dialog saves.
     unsigned pictureSourcesMiB = 0;
-#endif
 };
 bool Number(HWND dialog,int id,unsigned maximum,unsigned& result) {
     wchar_t text[16]{};const int length=GetWindowTextLengthW(GetDlgItem(dialog,id));
@@ -84,7 +80,6 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
         Control(dialog,L"BUTTON",Text(app,L"按本机计算建议值",L"Suggest limits for this PC",L"このPCの推奨値を計算"),BS_PUSHBUTTON|WS_TABSTOP,105,16,120,132,15);
         Control(dialog,L"STATIC",Text(app,L"达到上限时回收最旧记录。预算不代表程序总内存。",L"Oldest records are retired at the limit. Not a total process cap.",L"上限に達すると古い履歴を破棄します。全体メモリ上限ではありません。"),0,-1,16,138,252,18);
         int buttonY = 164;
-#if !MMD_ORIGINAL_PROFILE
         Control(dialog,L"BUTTON",Text(app,L"资源预算",L"Resource budget",L"リソース上限"),BS_GROUPBOX,-1,8,162,268,48);
         Control(dialog,L"STATIC",Text(app,L"图片源数据预算（MiB）",L"Picture sources (MiB)",L"画像元データ上限（MiB）"),0,-1,16,174,118,12);
         Control(dialog,L"EDIT",state->pictureSourcesMiB?std::to_wstring(state->pictureSourcesMiB).c_str():L"",
@@ -93,7 +88,6 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
             L"16–4096. Replacing counts both sources. Lower limits keep existing pictures.",
             L"16～4096。置換中は新旧を合算します。上限を下げても既存画像は保持します。"),0,-1,16,190,252,18);
         buttonY = 216;
-#endif
         Control(dialog,L"BUTTON",Text(app,L"进度条与缓存",L"Progress & Cache",L"進捗とキャッシュ"),BS_GROUPBOX,-1,8,buttonY-2,268,42);
         Control(dialog,L"BUTTON",Text(app,L"进度条置顶悬浮（显示在所有窗口上方）",L"Float progress bar above all windows",L"進捗ウィンドウを常に手前に表示"),
             BS_AUTOCHECKBOX|WS_TABSTOP,107,16,buttonY+10,252,12);
@@ -124,20 +118,17 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
         if(!Number(dialog,103,100000,steps)||!Number(dialog,104,16384,memoryMiB)||memoryMiB<16) {
             MessageBoxW(dialog,Text(state->app,L"步数范围为 1 至 100000，内存预算范围为 16 至 16384 MB。",L"Steps: 1–100000. Memory budget: 16–16384 MB.",L"履歴数は1～100000、メモリ上限は16～16384 MBです。"),L"MMS",MB_OK|MB_ICONINFORMATION);return TRUE;
         }
-#if !MMD_ORIGINAL_PROFILE
         unsigned pictureMiB = 0;
         if(!Number(dialog,106,4096,pictureMiB)||pictureMiB<16) {
             MessageBoxW(dialog,Text(state->app,L"图片源数据预算范围为 16 至 4096 MiB。",L"Picture source budget: 16–4096 MiB.",
                 L"画像元データの上限は16～4096 MiBです。"),L"MMS",MB_OK|MB_ICONINFORMATION);return TRUE;
         }
-#endif
         auto* history=plugins::NativeHistory(state->app);
         const auto next=record?Mode::AllOperations:Mode::ExplicitOnly;
         MmsResult saved=MMS_E_FAILED;
         try {
             const std::string body=std::string("{\"recordAdjustments\":")+(record?"true":"false")+",\"steps\":"+
                 std::to_string(steps)+",\"memoryMiB\":"+std::to_string(memoryMiB)+"}";
-#if !MMD_ORIGINAL_PROFILE
             // Obtain all potentially allocating state before persistence. Both
             // sections share one lock and file replacement; no half-save.
             auto& budget=media::GlobalPictureSourceBudget();
@@ -153,9 +144,6 @@ INT_PTR ProcedureImpl(HWND dialog,UINT message,WPARAM wp,LPARAM lp) {
                 ApplyCacheEnvVar(IsDlgButtonChecked(dialog,108)==BST_CHECKED);
                 return MMS_OK;
             };
-#else
-            const auto persist=[&]()->MmsResult{return system_settings::WriteSection("history",body)==system_settings::Result::Ok?MMS_OK:MMS_E_FAILED;};
-#endif
             saved=history?history->Configure(next,steps,std::uint64_t(memoryMiB)*1024*1024,persist):persist();
         } catch(...) { /* Keep the dialog and old runtime settings on failure. */ }
         if(saved!=MMS_OK) {
@@ -219,35 +207,27 @@ void EnsureItem(MMDApp* app) {
         const auto label=Text(app,L"系统设置…",L"System settings…",L"システム設定…");
         if(GetMenuState(popup,kCommand,MF_BYCOMMAND)==UINT(-1))InsertMenuW(popup,201,MF_BYCOMMAND|MF_STRING,kCommand,label);
         else ModifyMenuW(popup,kCommand,MF_BYCOMMAND|MF_STRING,kCommand,label);
-#if !MMD_ORIGINAL_PROFILE
         const auto center = Text(app,L"设置…",L"Settings…",L"設定…");
         if(GetMenuState(popup,kCenterCommand,MF_BYCOMMAND)==UINT(-1)) InsertMenuW(popup,201,MF_BYCOMMAND|MF_STRING,kCenterCommand,center);
         else ModifyMenuW(popup,kCenterCommand,MF_BYCOMMAND|MF_STRING,kCenterCommand,center);
-#endif
         break;
     }
 }
 bool HandleCommand(MMDApp* app,unsigned command) {
-#if !MMD_ORIGINAL_PROFILE
     if (command == kCenterCommand && app) {
         if (!GetCapture()) ShowSettingsCenter(app);
         return true;
     }
-#endif
     if(command!=kCommand||!app)return false;
     if(GetCapture())return true;
     State state{app,HistoryPreference()};
-#if !MMD_ORIGINAL_PROFILE
     std::uint64_t sourceLimit=0;
     if(media::ReadBackgroundPictureSourceLimit(sourceLimit)==system_settings::Result::Ok)
         state.pictureSourcesMiB=static_cast<unsigned>(sourceLimit/(1024*1024));
-#endif
     DLGTEMPLATE layout{};
     layout.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_SETFONT|DS_CENTER;
     layout.dwExtendedStyle=WS_EX_DLGMODALFRAME;layout.cx=284;layout.cy=186;
-#if !MMD_ORIGINAL_PROFILE
     layout.cy=238;
-#endif
     std::vector<WORD> data((sizeof(layout)+1)/2,0);
     std::memcpy(data.data(),&layout,sizeof(layout));
     data.insert(data.end(),{0,0,0,9});

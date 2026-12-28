@@ -109,7 +109,6 @@ void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x004162
     const int selected = static_cast<int>(SendMessageA(
         GetDlgItem(window, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0));
     const bool link = curve_host::LinkAdjacent(*app);
-#if !MMD_ORIGINAL_PROFILE
     // A compatibility drag must not switch to a positive-only write after
     // a callback changes the selection or retires the shared draft.
     if (negative_frames::HasSelectedInterpolationKey(*app, app->CameraMode() ? nullptr : app->SelectedModel())) {
@@ -118,7 +117,6 @@ void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x004162
         CurvePanelRepaint(app);
         return;
     }
-#endif
     const auto adjacentIndex = [&](const auto* records,std::size_t capacity,std::size_t index,int mode) -> int {
         const auto next=mode==1?records[index].previous:records[index].next;
         if(next>=capacity||next==index)return -1;
@@ -167,7 +165,7 @@ void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x004162
             // scale curve).  The scale curve lives in bone_scale's side table,
             // keyed by the key slot, so it is written through that API.
             const bool allChannels = selected >= bone_scale::kInterpBoneAll;
-            const bool scaleOnly = !MMD_ORIGINAL_PROFILE && selected == bone_scale::kInterpScaleChannel;
+            const bool scaleOnly = selected == bone_scale::kInterpScaleChannel;
             for (int index = 0; index < boneKeyCapacity; ++index) {
                 mdl::BoneKey& record = records[index];
                 if (record.allocated == 0)
@@ -194,7 +192,7 @@ void DragInterpolationControlPoint(MMDApp* app) {  // was Sub416280, VA 0x004162
                     }
                 }
                 const int channel = allChannels ? 0 : selected;
-                if (!MMD_ORIGINAL_PROFILE && (scaleOnly || allChannels)) {
+                if ((scaleOnly || allChannels)) {
                     bone_scale::Curve curve = bone_scale::KeyCurve(model, index);
                     if (curve[group] != x || curve[group + 1] != y) {
                         curve[group] = static_cast<std::uint8_t>(x);

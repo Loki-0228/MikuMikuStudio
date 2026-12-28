@@ -1,5 +1,4 @@
 #include "native_camera_multiply.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
@@ -327,4 +326,3 @@ MmsResult NativeCameraMultiplyPlan::Take(std::shared_ptr<HistoryChange>& out) no
     return MMS_OK;
 }
 }
-#endif

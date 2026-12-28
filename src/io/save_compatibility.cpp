@@ -139,11 +139,7 @@ std::wstring DescribePathEncodingIssue(const Report& report,const char* bytes,co
 }
 void InspectPath(Report& report,const wchar_t* path,const std::wstring& field){
     char bytes[256]{};
-#if MMD_ORIGINAL_PROFILE
-    const bool encoded=original_file_encoding::Fixed(bytes,sizeof bytes,path);
-#else
     const bool encoded=text_encoding::EncodeProjectPath(bytes,sizeof bytes,path);
-#endif
     if(!encoded){
         report.needsNewPmm=true;
         report.canCopyLegacy=false;

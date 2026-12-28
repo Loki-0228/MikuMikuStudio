@@ -12,14 +12,13 @@ namespace {
 bool AppLifecycleRequested() {
     const auto* value = _wgetenv(L"MMS_PMM_APP_LIFECYCLE_ONLY");
     if (!value) return false;
-    Check(!std::wcscmp(value, L"1") && !MMD_ORIGINAL_PROFILE,
+    Check(!std::wcscmp(value, L"1"),
           "app lifecycle requires explicit value 1 and full profile");
     Check(!_wgetenv(L"MMS_PMM_CACHE_SAVE_ONLY") && !_wgetenv(L"MMS_PMM_CACHE_RESET_ONLY"),
           "app lifecycle, private save and real Reset modes are mutually exclusive");
     return true;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace host_app_lifecycle {
 fs::path root, cacheRoot, source, payload;
 std::vector<unsigned char> publishedBytes;
@@ -603,14 +602,7 @@ int Run(int argc) {
     return result;
 }
 } // namespace host_app_lifecycle
-#endif
 
 int RunAppLifecycle(int argc) {
-#if !MMD_ORIGINAL_PROFILE
     return host_app_lifecycle::Run(argc);
-#else
-    (void)argc;
-    Check(false, "actual app cache lifecycle requires the full profile");
-    return 1;
-#endif
 }

@@ -2064,7 +2064,6 @@ int Run(int argc, wchar_t** argv) {
     }
     Check(valid && !(checkInterfaceScale && (require175 || counterexampleSeen)),
           "usage: exe NEW-OUTPUT --dialog-layout-only PRIVATE-DESKTOP [--interface-scale|--require-175|--geometry-counterexample outside|overlap]");
-    Check(!MMD_ORIGINAL_PROFILE, "dialog layout mode requires the new ABI build");
     PrepareEnvironment(argv[1]); desktopName = argv[3]; BootstrapDesktop();
     events.open(root / L"events.txt", std::ios::binary); Check(bool(events), "open dialog evidence journal");
     events << "desktop=" << Utf8(desktopName) << " station=" << Utf8(ObjectName(GetProcessWindowStation()))

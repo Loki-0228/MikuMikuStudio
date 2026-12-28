@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "../model/texture_reload_preparation.hpp"
 namespace mikumikustudio { class MMDApp; }
@@ -28,4 +26,3 @@ public:
 // A handled failure never falls through to destructive legacy reload.
 bool TryReloadNativeTextures(MMDApp*) noexcept;
 }
-#endif

@@ -1,7 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/pmx21.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/physics_scene.hpp"
 #include "mikumikustudio/sequential_file_reader.hpp"
@@ -676,4 +675,3 @@ void WriteSoftVertices(unsigned char* m, void* vertices, std::size_t stride, mdl
     });
 }
 } // namespace mikumikustudio::pmx21
-#endif

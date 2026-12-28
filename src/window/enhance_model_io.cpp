@@ -17,9 +17,7 @@
 #include "mikumikustudio/system_settings_ui.hpp"
 #include "mikumikustudio/ui_scale.hpp"
 #include "enhanced_model_save.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_object_commands.hpp"
-#endif
 // ===========================================================================
 // Enhance-model IO: toon collect (0x41EA20), save model (0x41EC10), model colour (0x4A4850)
 // ===========================================================================
@@ -69,10 +67,6 @@
 #include "mikumikustudio/ui_language.hpp"
 
 #include "mikumikustudio/texture_lookup.hpp"
-#if MMD_ORIGINAL_PROFILE
-#include "mikumikustudio/original_file_encoding.hpp"
-#include <set>
-#endif
 
 #include "mikumikustudio/d3d9_resource_pool.hpp"
 
@@ -174,169 +168,14 @@ public:
 // The shared writer emits the narrow fields verbatim. Original MMD consumes
 // these as C strings (and forces the final English byte to zero), so reserve a
 // terminator and validate complete CP932 identities against authoritative text.
-#if MMD_ORIGINAL_PROFILE
-bool OriginalPmdName(const char* raw, std::size_t capacity, const wchar_t* wide = nullptr) {
-    std::string encoded;
-    return capacity && original_file_encoding::Name(raw, capacity, wide, capacity - 1, encoded) &&
-        encoded == std::string(raw, strnlen_s(raw, capacity));
-}
-
-bool PrepareOriginalPmd(mdl::ModelRecord& model,
-                        std::vector<std::array<char, 20>>& textures) {
-    if (model.physicsMode == 2 || model.pmxVertices ||
-        model.boneCount == 0 || model.boneCount > 65535 ||
-        model.morphCount > 65535 || model.ikChainCount > 65535 ||
-        !model.boneTable || (model.vertexCount && !model.rawVertices) ||
-        (model.indexCount && !model.indices) || (model.materialCount && !model.materials) ||
-        (model.ikChainCount && !model.ikChains) || (model.morphCount && !model.morphs) ||
-        (model.morph0Count && !model.morph0Table) ||
-        (model.facialFrameCount && !model.displayFrames) ||
-        (model.rigidBodyCount && !model.rbGroups) ||
-        (model.rigidCount && !model.rigidTable) || (model.jointCount && !model.jointTable)) return false;
-    if (!OriginalPmdName(model.name, sizeof model.name, model.pmxTextBuffers[0]) ||
-        !OriginalPmdName(model.nameEn, sizeof model.nameEn, model.pmxTextBuffers[1]) ||
-        !OriginalPmdName(model.comment, sizeof model.comment, model.pmxTextBuffers[2]) ||
-        !OriginalPmdName(model.commentEn, sizeof model.commentEn, model.pmxTextBuffers[3])) return false;
-    const auto signedBoneIndex = [&](int index, bool allowNone = false) {
-        return (allowNone && index == -1) ||
-            (index >= 0 && index <= 32767 && static_cast<unsigned>(index) < model.boneCount);
-    };
-    // IK and display references are zero-extended WORDs in the PMD loader,
-    // unlike parent/tail, vertex skinning and rigid-body bone references.
-    const auto unsignedBoneIndex = [&](int index) {
-        return index >= 0 && index <= 65535 && static_cast<unsigned>(index) < model.boneCount;
-    };
-    for (unsigned i = 0; i < model.boneCount; ++i) {
-        const auto& bone = model.boneTable[i];
-        if (!OriginalPmdName(bone.name, sizeof bone.name, bone.jpText) ||
-            !OriginalPmdName(bone.nameEn, sizeof bone.nameEn, bone.enText) ||
-            !signedBoneIndex(bone.parent, true) || !signedBoneIndex(bone.tailBone, true) ||
-            bone.tailIdx < -32768 || bone.tailIdx > 32767 ||
-            static_cast<unsigned>(bone.type) > 9) return false;
-        // CoRotate uses tailIdx as a percentage, not a bone reference.
-        if ((bone.type == mdl::BoneType::UnderIk || bone.type == mdl::BoneType::RotateGrant) &&
-            !signedBoneIndex(bone.tailIdx)) return false;
-    }
-    for (unsigned i = 0; i < model.vertexCount; ++i) {
-        const auto& vertex = model.rawVertices[i];
-        if (vertex.weightPercent < 0 || vertex.weightPercent > 100 ||
-            !signedBoneIndex(vertex.bone[0], vertex.weightPercent == 0) ||
-            !signedBoneIndex(vertex.bone[1], vertex.weightPercent == 100)) return false;
-    }
-    const auto* indices = mdl::Indices(reinterpret_cast<unsigned char*>(&model));
-    if (model.indexCount % 3) return false;
-    for (unsigned i = 0; i < model.indexCount; ++i)
-        if (indices[2 * static_cast<std::size_t>(i)] >= model.vertexCount) return false;
-    for (unsigned i = 0; i < model.ikChainCount; ++i) {
-        const auto& ik = model.ikChains[i];
-        if (!unsignedBoneIndex(ik.boneIndex) || !unsignedBoneIndex(ik.targetBone) || (ik.linkCount && !ik.links)) return false;
-        for (unsigned j = 0; j < ik.linkCount; ++j) if (!unsignedBoneIndex(ik.links[j])) return false;
-    }
-    std::set<std::uint32_t> baseVertices;
-    for (unsigned i = 0; i < model.morphCount; ++i) {
-        const auto& morph = model.morphs[i];
-        if (!OriginalPmdName(morph.name, sizeof morph.name, morph.jpText) ||
-            (i && !OriginalPmdName(morph.nameEn, sizeof morph.nameEn, morph.enText)) ||
-            morph.offsetCount < 0 || (morph.offsetCount && !morph.vertexEntries) ||
-            static_cast<unsigned>(morph.panel) > 4) return false;
-        for (int j = 0; j < morph.offsetCount; ++j) {
-            const auto vertex = morph.vertexEntries[j].vertexIndex;
-            if (vertex >= model.vertexCount) return false;
-            if (i == 0) { if (!baseVertices.insert(vertex).second) return false; }
-            else if (!baseVertices.count(vertex)) return false;
-        }
-    }
-    for (unsigned i = 0; i < model.morph0Count; ++i)
-        if (model.morph0Table[i].vertexIndex >= model.vertexCount) return false;
-    for (unsigned i = 0; i < model.facialFrameCount; ++i)
-        if (model.displayFrames[i].targetIndex >= model.morphCount) return false;
-    const unsigned fixedGroups = model.facialFrameCount ? 3 : 2;
-    if (model.groupCount < fixedGroups || (model.groupCount > fixedGroups && !model.groupNames)) return false;
-    auto* groups = mdl::DisplayGroups(reinterpret_cast<unsigned char*>(&model));
-    for (unsigned i = fixedGroups; i < model.groupCount; ++i)
-        if (!OriginalPmdName(groups[i].name, sizeof groups[i].name) ||
-            !OriginalPmdName(groups[i].nameEn, sizeof groups[i].nameEn)) return false;
-    auto* rows = mdl::RigidGroups(reinterpret_cast<unsigned char*>(&model));
-    for (unsigned i = 0; i < model.rigidBodyCount; ++i)
-        if (!unsignedBoneIndex(rows[i].targetIndex) || rows[i].groupIndex < fixedGroups ||
-            rows[i].groupIndex >= model.groupCount) return false;
-    for (const auto& toon : model.pmdToonFileNames)
-        if (!OriginalPmdName(toon, sizeof toon)) return false;
-    for (unsigned i = 0; i < model.rigidCount; ++i) {
-        const auto& rigid = model.rigidTable[i];
-        if (!OriginalPmdName(rigid.name, sizeof rigid.name, rigid.jpText) ||
-            !signedBoneIndex(rigid.boneIndex, true) || rigid.group > 15 ||
-            rigid.shape > 2 || rigid.mode > 2) return false;
-    }
-    for (unsigned i = 0; i < model.jointCount; ++i) {
-        const auto& joint = model.jointTable[i];
-        if (!OriginalPmdName(joint.name, sizeof joint.name, joint.jpText) ||
-            joint.rigidA < 0 || joint.rigidB < 0 ||
-            static_cast<unsigned>(joint.rigidA) >= model.rigidCount ||
-            static_cast<unsigned>(joint.rigidB) >= model.rigidCount) return false;
-    }
-    const std::size_t directoryLength = wcsnlen_s(model.modelDirectory, 256);
-    if (directoryLength == 256) return false;
-    const auto relativePath = [&](const wchar_t* path, std::wstring& relative) {
-        const std::size_t length = wcsnlen_s(path, 280);
-        if (length == 280) return false;
-        if (!length) { relative.clear(); return true; }
-        if (length < directoryLength || _wcsnicmp(path, model.modelDirectory, directoryLength)) return false;
-        relative.assign(path + directoryLength, length - directoryLength);
-        return relative.find_first_of(L":*") == std::wstring::npos &&
-            (relative.empty() || (relative[0] != L'\\' && relative[0] != L'/'));
-    };
-    auto* materials = mdl::Materials(reinterpret_cast<unsigned char*>(&model));
-    std::uint64_t materialIndices = 0;
-    textures.resize(model.materialCount);
-    for (unsigned i = 0; i < model.materialCount; ++i) {
-        const auto& material = materials[i];
-        std::wstring texture, sphere;
-        std::string encoded;
-        if (material.faceVertexCount < 0 || material.faceVertexCount % 3 ||
-            (material.toonReference > 9 && material.toonReference != 255) ||
-            !relativePath(material.texturePath, texture) || !relativePath(material.spherePath, sphere) ||
-            !original_file_encoding::Encode((texture + (sphere.empty() ? L"" : L"*" + sphere)).c_str(), 20, encoded)) return false;
-        materialIndices += static_cast<unsigned>(material.faceVertexCount);
-        std::memcpy(textures[i].data(), encoded.data(), encoded.size());
-    }
-    return materialIndices == model.indexCount;
-}
-#endif
 
 }  // namespace
 
 bool original_import::CanEdit(mdl::ModelRecord& model) {
-#if MMD_ORIGINAL_PROFILE
-    std::vector<std::array<char, 20>> textures;
-    return mdl::DisplayGroupCount(model) <= 255 && mdl::FacialFrameCount(model) <= 255 &&
-        PrepareOriginalPmd(model, textures);
-#else
     return true;
-#endif
 }
 
 bool original_import::Model(mdl::ModelRecord& model) {
-#if MMD_ORIGINAL_PROFILE
-    if (!ModelNames(model)) return false;
-    if (model.physicsMode != 2) return CanEdit(model);
-    // PMX remains available for scenes, but its full names must fit the
-    // standard PMM/VMD identities. It is never converted by the PMD editor.
-    for (unsigned i = 0; i < model.materialCount; ++i) {
-        const auto& material = mdl::Materials(reinterpret_cast<unsigned char*>(&model))[i];
-        if (!Text(material.texturePath) || !Text(material.spherePath) ||
-            !Text(text_encoding::MaterialName(model, i, false).c_str()) ||
-            !Text(text_encoding::MaterialName(model, i, true).c_str())) return false;
-    }
-    const auto* groups = static_cast<const mdl::DisplayGroup*>(model.groupNames);
-    for (unsigned i = 0; groups && i < mdl::DisplayGroupCount(model); ++i)
-        if (!Text(text_encoding::DisplayGroupName(groups[i], false).c_str(), 49) ||
-            !Text(text_encoding::DisplayGroupName(groups[i], true).c_str(), 49)) return false;
-    for (unsigned i = 0; i < model.rigidCount; ++i)
-        if (!Text(model.rigidTable[i].jpText, 19) || !Text(model.rigidTable[i].enText)) return false;
-    for (unsigned i = 0; i < model.jointCount; ++i)
-        if (!Text(model.jointTable[i].jpText, 19) || !Text(model.jointTable[i].enText)) return false;
-#endif
     return true;
 }
 
@@ -467,11 +306,6 @@ EnhancedPmdWriteResult WriteEnhancedModelPmd(MMDApp* app, unsigned char* object,
         return EnhancedPmdWriteResult::Refused;
     }
     mdl::ModelRecord& model = *mdl::Mdl(object);
-#if MMD_ORIGINAL_PROFILE
-    if (mdl::DisplayGroupCount(model)>255 || mdl::FacialFrameCount(model)>255) {
-        refuse(PmdRefusal::Representation);return EnhancedPmdWriteResult::Refused;
-    }
-#else
     if (!save_compatibility::CanSavePmd(model)) {
         const wchar_t* message = UiText3(app,
             L"これらの名前または表示枠は PMD 形式で無損失保存できないため、操作を中止しました。元のモデルを保持し、PMM プロジェクトを保存してください。",
@@ -480,16 +314,8 @@ EnhancedPmdWriteResult WriteEnhancedModelPmd(MMDApp* app, unsigned char* object,
         if(!check.deferErrors && app->MainWindow())MessageBoxW(app->MainWindow(), message, L"PMD", MB_OK | MB_ICONWARNING);
         SetLastError(ERROR_INVALID_DATA);return EnhancedPmdWriteResult::Refused;
     }
-#endif
     D3DRenderer* renderer = app->Renderer();
 
-#if MMD_ORIGINAL_PROFILE
-    std::vector<std::array<char, 20>> textureNames;
-    if (!PrepareOriginalPmd(model, textureNames)) {
-        refuse(PmdRefusal::Representation);
-        return EnhancedPmdWriteResult::Refused;
-    }
-#else
     // Full profile: collect the positions the original profile would have
     // written into rawVertices, but keep them in private storage so the
     // source vertices and their cache stay untouched. The caller switches
@@ -526,7 +352,6 @@ EnhancedPmdWriteResult WriteEnhancedModelPmd(MMDApp* app, unsigned char* object,
                         sizeof exportPositions[entry.vertexIndex]);
         }
     }
-#endif
     // Write beside the destination, then publish only a complete PMD. A bad
     // name, short write, or failed replacement must leave the old file intact.
     PmdOutput output;
@@ -546,33 +371,15 @@ EnhancedPmdWriteResult WriteEnhancedModelPmd(MMDApp* app, unsigned char* object,
     _write(fh, model.name, 0x14);
     _write(fh, model.comment, 0x100);
 
-#if MMD_ORIGINAL_PROFILE
-    // ---- morph-0 pre-pass (positions overwritten, see note above) --------
-    // Original profile only: the full profile keeps these positions in its
-    // private export copy instead of touching the source vertices or cache.
-    model_vertex_cache::Invalidate(reinterpret_cast<unsigned char*>(&model));
-    if (model.morphs != nullptr && model.morph0Count != 0) {
-        for (std::uint32_t k = 0; k < model.morph0Count; ++k) {
-            const mdl::PmdVertexMorphEntry& e = model.morph0Table[k];
-            std::memcpy(model.rawVertices[e.vertexIndex].position, e.offset,
-                        12);
-        }
-    }
-#endif
 
     // ---- vertices --------------------------------------------------------
     _write(fh, &model.vertexCount, 4);
     for (std::uint32_t i = 0; i < model.vertexCount; ++i) {
         const mdl::PmdVertex& v = model.rawVertices[i];
-#if MMD_ORIGINAL_PROFILE
-        // Positions were overwritten in place by the pre-pass above.
-        _write(fh, v.position, 12);
-#else
         // Full profile: read the private export copy; the source raw
         // vertices are unchanged.
         _write(fh, exportPositions.empty() ? v.position
                                            : exportPositions[i].data(), 12);
-#endif
         _write(fh, v.normal, 12);
         _write(fh, v.uv, 8);
         _write(fh, &v.bone[0], 2);
@@ -606,9 +413,6 @@ EnhancedPmdWriteResult WriteEnhancedModelPmd(MMDApp* app, unsigned char* object,
         const std::uint8_t sphereFlag = mat.doubleSided != 0 ? 1 : 0;
         _write(fh, &sphereFlag, 1);
         _write(fh, &mat.faceVertexCount, 4);
-#if MMD_ORIGINAL_PROFILE
-        _write(fh, textureNames[i].data(), 20);
-#else
         // combined texture[*sphere] name, stripped of the directory prefix
         wchar_t combined[20];
         const wchar_t* name;
@@ -624,7 +428,6 @@ EnhancedPmdWriteResult WriteEnhancedModelPmd(MMDApp* app, unsigned char* object,
         char sjis[0x100] = "";
         WideToSjis(renderer, sjis, name, 0x100);
         _write(fh, sjis, 0x14);
-#endif
     }
 
     // ---- bones -----------------------------------------------------------
@@ -786,9 +589,7 @@ EnhancedPmdWriteResult WriteEnhancedModelPmd(MMDApp* app, unsigned char* object,
 }
 
 void SaveEnhancedModel(MMDApp* app, const wchar_t* path) {  // was Sub41EC10, 0x41EC10
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TrySaveBoundEnhancedModel(app, path)) return;
-#endif
     auto* const object = app ? app->SelectedModel() : nullptr;
     if (WriteEnhancedModelPmd(app, object, path) == EnhancedPmdWriteResult::Written) {
         wcscpy_s(mdl::Mdl(object)->path, 0x100, path);
@@ -1381,18 +1182,6 @@ static_assert(static_cast<UINT>(TransparentSortPrecision::Off) ==
 void RefreshTransparentSortPrecisionMenu(MMDApp* app) {
     if (app == nullptr)
         return;
-#if MMD_ORIGINAL_PROFILE
-    app->TransparentMaterialSortPrecision() = TransparentSortPrecision::Off;
-    app->TransparentSortCrossObjects() = false;
-    if (HMENU menu = GetMenu(app->state.hwnd)) {
-        if (HMENU view = GetSubMenu(menu, 2)) {
-            DeleteMenu(view, kAutoTransparentMaterialSortingMenuId, MF_BYCOMMAND);
-            DeleteMenu(view, kTransparentSortPrecisionMenuId, MF_BYCOMMAND);
-            DeleteMenu(view, kTransparentSortCrossObjectsMenuId, MF_BYCOMMAND);
-        }
-    }
-    return;
-#else
     HWND hwnd = app->state.hwnd;
     HMENU menu = GetMenu(hwnd);
     if (menu == nullptr)
@@ -1488,7 +1277,6 @@ void RefreshTransparentSortPrecisionMenu(MMDApp* app) {
     SetMenuItemInfoW(popup, kTransparentSortCrossObjectsMenuId, FALSE, &miiw);
     CheckMenuItem(popup, kTransparentSortCrossObjectsMenuId, MF_BYCOMMAND |
         (app->TransparentSortCrossObjects() ? MF_CHECKED : MF_UNCHECKED));
-#endif
 }
 
 void RefreshMenuLanguage(MMDApp* app) {  // was Sub40B5A0, VA 0x0040B5A0

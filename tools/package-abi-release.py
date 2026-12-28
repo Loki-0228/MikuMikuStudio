@@ -195,12 +195,9 @@ def stage_package(repo: Path, build: Path, release: Path,
     require_file(cache_path)
     cache = cache_path.read_text(encoding="utf-8")
     source = cache_value(cache, "CMAKE_HOME_DIRECTORY")
-    profile = cache_value(cache, "MIKUMIKUSTUDIO_PROFILE")
     platform = cache_value(cache, "CMAKE_GENERATOR_PLATFORM")
     if not Path(source).is_absolute() or Path(source).resolve() != repo:
         raise ValueError(f"构建目录不属于当前源码：{build}")
-    if profile != "full":
-        raise ValueError(f"发布目录要求完整档构建，当前 MIKUMIKUSTUDIO_PROFILE 为 '{profile}'：{build}")
     if platform != "x64":
         raise ValueError(f"发布目录要求 x64 构建：{build}")
 

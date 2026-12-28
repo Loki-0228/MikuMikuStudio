@@ -307,7 +307,6 @@ std::unique_ptr<Snapshot> AccessorySnapshot(mdl::AccessoryRecord* a,uint32_t ins
 #include "lifecycle.inl"
 }
 #include "menu.inl"
-#if !MMD_ORIGINAL_PROFILE
 void MeasureResources(const void* object, plugins::resource_budget::Collector& out) {
     const auto generation = generations.find(object);
     if (generation != generations.end()) {
@@ -327,6 +326,5 @@ void MeasureResources(const void* object, plugins::resource_budget::Collector& o
         }
     }
 }
-#endif
 #include "renderer.inl"
 }

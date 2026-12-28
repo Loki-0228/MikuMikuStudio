@@ -96,21 +96,17 @@ class PhysicsSamples {
         std::vector<unsigned char> boneActive, morphActive;
         unsigned displayCursor = 0;
         unsigned char displayActive = 0, visible = 0;
-#if !MMD_ORIGINAL_PROFILE
         std::shared_ptr<pmx21::SoftPose> cloth;
         mutable std::shared_ptr<pmx21::SoftPose> blendedCloth;
         const unsigned char* Raw() const noexcept { return reinterpret_cast<const unsigned char*>(model); }
         bool ClothMatches() const noexcept {
             return pmx21::SoftTopologyGeneration(Raw()) == (cloth ? cloth->topology : 0);
         }
-#endif
 
         void CaptureFrom(int index, mdl::ModelRecord& m) {
             slot = index; model = &m; boneTable = m.boneTable; boneKeys = m.boneKeys;
-#if !MMD_ORIGINAL_PROFILE
             pmx21::CaptureSoftPose(Raw(), cloth);
             if (!cloth) blendedCloth.reset();
-#endif
             morphTable = m.morphs; boneMorphTable = m.boneMorphTable; ikTable = m.ikChains;
             boneOrderTable = m.boneOrderTable; boneOrderCount = m.boneOrderCount;
             Capture(selectors, static_cast<const mdl::BoneOrderEntry*>(boneOrderTable), boneOrderCount);
@@ -158,9 +154,7 @@ class PhysicsSamples {
         }
         bool Matches(MMDApp& app) const {
             const auto* m = mdl::Mdl(app.ModelSlot(slot));
-#if !MMD_ORIGINAL_PROFILE
             if (m != model || !ClothMatches()) return false;
-#endif
             return m == model && m && m->boneTable == boneTable && m->boneKeys == boneKeys &&
                 m->boneCount == bones.size() && m->morphs == morphTable && m->morphCount == morphs.size() &&
                 m->boneMorphTable == boneMorphTable && m->boneMorphCount >= 0 &&
@@ -181,12 +175,10 @@ class PhysicsSamples {
                 differs(boneActive, model->boneTrackActive) || differs(morphActive, model->morphTrackActive);
         }
         void RestoreTo(RestoreKind kind) const {
-#if !MMD_ORIGINAL_PROFILE
             if (cloth) {
                 if (kind == RestoreKind::Solver) pmx21::SetSoftDisplay(Raw(), {});
                 else pmx21::SetSoftDisplay(Raw(), kind == RestoreKind::Blend ? blendedCloth : cloth);
             }
-#endif
             auto& m = *model;
             if (m.boneTable) {
                 for (std::size_t i = 0; i < bones.size(); ++i) bones[i].RestoreTo(m.boneTable[i]);
@@ -221,17 +213,13 @@ class PhysicsSamples {
             return true;
         }
         void RestoreTo(MMDApp& app, RestoreKind kind = RestoreKind::Endpoint) const {
-#if !MMD_ORIGINAL_PROFILE
             // Restoring an endpoint can bypass the track walker entirely.
             // Only compare while a worker consumes timeline snapshots.
             const bool changed = plugins::TrackingTimelineSnapshots(&app) &&
                 std::any_of(models.begin(), models.end(),
                             [](const auto& model) { return model.ChangesPlaybackTracks(); });
-#endif
             for (const auto& model : models) model.RestoreTo(kind);
-#if !MMD_ORIGINAL_PROFILE
             if (changed) plugins::InvalidateTimelineSnapshot(&app);
-#endif
         }
     } lower_, upper_;
     enum class LastDisplayKind : std::uint8_t { None, Upper, Lower, Blended, PreviousBlend, Materialized };
@@ -275,24 +263,20 @@ class PhysicsSamples {
     bool ApplyBlendedToApp(MMDApp& app, float alpha, int mode) const {
         for (std::size_t m = 0; m < lower_.models.size(); ++m) {
             const auto& a = lower_.models[m]; const auto& b = upper_.models[m];
-#if !MMD_ORIGINAL_PROFILE
             if (a.cloth && (!b.cloth || !pmx21::PrepareSoftBlend(*a.cloth, *b.cloth, a.blendedCloth)))
                 return false;
-#endif
             for (const std::size_t i : a.dynamicBoneIndices) {
                 const auto& from = a.bones[i]; const auto& to = b.bones[i];
                 if (mode != 1 && (from.physicsDisabled || to.physicsDisabled)) continue;
                 if (!a.PartsForBone(i) || !b.PartsForBone(i)) return false;
             }
         }
-#if !MMD_ORIGINAL_PROFILE
         // Another model can reject the candidate. Keep the last published
         // buffer intact until all decompositions and cloth mappings passed.
         for (std::size_t m = 0; m < lower_.models.size(); ++m) {
             const auto& a = lower_.models[m];
             if (a.cloth) pmx21::BlendSoftPose(*a.cloth, *upper_.models[m].cloth, alpha, *a.blendedCloth);
         }
-#endif
         lower_.RestoreTo(app, RestoreKind::Blend);
         for (std::size_t m = 0; m < lower_.models.size(); ++m) {
             const auto& a = lower_.models[m]; const auto& b = upper_.models[m];
@@ -317,11 +301,9 @@ class PhysicsSamples {
         for (std::size_t m = 0; m < lastDisplayed_.models.size(); ++m) {
             auto& a = lastDisplayed_.models[m];
             const auto& b = right.models[m];
-#if !MMD_ORIGINAL_PROFILE
             // Retain the accepted display data when recycling either endpoint.
             // No extra interpolation or node copy is needed on a catch-up miss.
             if (a.cloth) a.cloth.swap(a.blendedCloth);
-#endif
             for (const std::size_t i : a.dynamicBoneIndices) {
                 auto& from = a.bones[i];
                 const auto& to = b.bones[i];

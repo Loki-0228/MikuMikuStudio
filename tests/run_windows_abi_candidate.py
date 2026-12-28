@@ -69,14 +69,14 @@ def verify_combined_facade(path):
 def cache_values(build, repo):
     cache = require_file(build / "CMakeCache.txt").read_text(encoding="utf-8-sig")
     keys = ("CMAKE_HOME_DIRECTORY", "CMAKE_GENERATOR", "CMAKE_GENERATOR_PLATFORM", "CMAKE_INSTALL_PREFIX",
-            "MIKUMIKUSTUDIO_PROFILE", "MIKUMIKUSTUDIO_BUILD_UI_TESTS", "MIKUMIKUSTUDIO_WIN7_BASELINE",
+            "MIKUMIKUSTUDIO_BUILD_UI_TESTS", "MIKUMIKUSTUDIO_WIN7_BASELINE",
             "MIKUMIKUSTUDIO_DEPLOYMENT_INSTALL", "MIKUMIKUSTUDIO_ENABLE_DX12")
     values = {key: re.search(rf"(?m)^{key}:[^=\r\n]+=(.*)$", cache) for key in keys}
     values = {key: match[1].strip() if match else None for key, match in values.items()}
     source = values["CMAKE_HOME_DIRECTORY"]
     require(source and Path(source).resolve() == repo, "Build CMakeCache.txt is for a different checkout")
-    require(values["CMAKE_GENERATOR_PLATFORM"] == "x64" and values["MIKUMIKUSTUDIO_PROFILE"] == "full",
-            "Build must be the complete x64 profile")
+    require(values["CMAKE_GENERATOR_PLATFORM"] == "x64",
+            "Build must be x64")
     require(values["MIKUMIKUSTUDIO_BUILD_UI_TESTS"] in {"1", "ON", "TRUE", "YES"}, "Enable MIKUMIKUSTUDIO_BUILD_UI_TESTS")
     return values
 

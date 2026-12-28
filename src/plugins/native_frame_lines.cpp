@@ -1,5 +1,4 @@
 #include "native_frame_lines.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "legacy_scene_history.hpp"
 #include "native_bone_registration.hpp"
@@ -431,4 +430,3 @@ bool TryTimelineFrameLineCommand(MMDApp* app, unsigned command, int& affected) n
     return true;
 }
 }
-#endif

@@ -197,7 +197,6 @@ void ClearCameraKeyRecord(mdl::CameraKey& key) {
     key.selected = 0;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // Headless callers can retime a free curve without a journal. Use the same
 // detached plan so an allocation failure leaves both layers unchanged.
 bool TryShiftAuthoredGlobalFrameLine(MMDApp& app, bool camera, bool insert, int& affected) noexcept {
@@ -232,7 +231,6 @@ bool TryShiftAuthoredGlobalFrameLine(MMDApp& app, bool camera, bool insert, int&
     }
     return true;
 }
-#endif
 
 }  // namespace
 
@@ -268,10 +266,8 @@ void RefreshFrameLineViews(MMDApp* app) {
 // outside this function.
 int ShiftGlobalKeysForFrameLine(MMDApp* app, bool camera, bool insert) {
     if (!app) return 0;
-#if !MMD_ORIGINAL_PROFILE
     int authoredAffected = 0;
     if (TryShiftAuthoredGlobalFrameLine(*app, camera, insert, authoredAffected)) return authoredAffected;
-#endif
     const auto cur = static_cast<std::uint32_t>(app->CurrentFrame());
     if (camera && insert) {
         auto* keys = app->CameraKeys();
@@ -517,11 +513,9 @@ int ShiftBoneKeysForFrameLineInsert(MMDApp* app, std::uint32_t cur) {
 }
 
 int InsertBoneCameraFrameLine(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (!app || app->CurrentFrame() < 0) return 0;
     int affected = 0;
     if (plugins::TryTimelineFrameLineCommand(app, 255, affected)) return affected;
-#endif
     const std::uint32_t cur = static_cast<std::uint32_t>(app->CurrentFrame());
 
     if (app->state.optflag[0] == 0) {
@@ -544,9 +538,7 @@ int InsertBoneCameraFrameLine(MMDApp* app) {
     // (0x439FBB..0x439FAA; only the 0x374 table moves)
     if(!CanInsertFrame(app->CameraKeys(),mdl::KeyPoolCapacity(app->CameraKeys()),1,cur))return 0;
     const int moved = ShiftGlobalKeysForFrameLine(app, true, true);
-#if !MMD_ORIGINAL_PROFILE
     if (!moved) return 0;
-#endif
     ReloadModels(app);   // VA 0x0042E640 (camera key seek/evaluate)
     PanelPaint(app);
     app->SceneModified() = 1;
@@ -672,11 +664,9 @@ int ShiftBoneKeysForFrameLineDelete(MMDApp* app, std::uint32_t cur,
 }
 
 int DeleteBoneCameraFrameLine(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (!app || app->CurrentFrame() < 0) return 0;
     int affected = 0;
     if (plugins::TryTimelineFrameLineCommand(app, 256, affected)) return affected;
-#endif
     const std::uint32_t cur = static_cast<std::uint32_t>(app->CurrentFrame());
 
     if (app->state.optflag[0] == 0) {
@@ -699,9 +689,7 @@ int DeleteBoneCameraFrameLine(MMDApp* app) {
 
     // ---- camera mode (0x43A905..0x43A9B6)
     const int changed = ShiftGlobalKeysForFrameLine(app, true, false);
-#if !MMD_ORIGINAL_PROFILE
     if (!changed) return 0;
-#endif
     ReloadModels(app);
     PanelPaint(app);
     app->SceneModified() = 1;
@@ -712,11 +700,9 @@ int DeleteBoneCameraFrameLine(MMDApp* app) {
 // ---- VA 0x0043B720 (was Sub43B720): insert frame line (facial / light) ---
 // Returns the number of morph/light key records moved right by one frame.
 int InsertFacialLightFrameLine(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (!app || app->CurrentFrame() < 0) return 0;
     int affected = 0;
     if (plugins::TryTimelineFrameLineCommand(app, 257, affected)) return affected;
-#endif
     const std::uint32_t cur = static_cast<std::uint32_t>(app->CurrentFrame());
     int changed = 0;
 
@@ -725,9 +711,7 @@ int InsertFacialLightFrameLine(MMDApp* app) {
         // (0x43B72D..0x43B878; only the 0x378 table moves; no undo)
         if(!CanInsertFrame(app->LightKeys(),mdl::KeyPoolCapacity(app->LightKeys()),1,cur))return 0;
         changed = ShiftGlobalKeysForFrameLine(app, false, true);
-#if !MMD_ORIGINAL_PROFILE
         if (!changed) return 0;
-#endif
         RefreshLightPanel(app);
         PanelPaint(app);
         app->SceneModified() = 1;
@@ -739,9 +723,7 @@ int InsertFacialLightFrameLine(MMDApp* app) {
     unsigned char* model = ActiveModel(app);
     if(!CanInsertFrame(mdl::MorphKeys(model),mdl::MorphKeyCapacity(mdl::MorphKeys(model)),mdl::Mdl(model)->morphCount,cur))return 0;
     changed = ShiftMorphKeysForFrameLine(app, true);
-#if !MMD_ORIGINAL_PROFILE
     if (!changed) return 0;
-#endif
     SeekModelFrame(model, static_cast<int>(cur),
               app->PlaybackPhysicsMode());
     PanelPaint(app);
@@ -755,11 +737,9 @@ int InsertFacialLightFrameLine(MMDApp* app) {
 // Returns the number of morph/light key records the command changed (removed
 // from the frame line, or pulled down by one frame).
 int DeleteFacialLightFrameLine(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if (!app || app->CurrentFrame() < 0) return 0;
     int affected = 0;
     if (plugins::TryTimelineFrameLineCommand(app, 258, affected)) return affected;
-#endif
     const std::uint32_t cur = static_cast<std::uint32_t>(app->CurrentFrame());
     int changed = 0;
 
@@ -767,9 +747,7 @@ int DeleteFacialLightFrameLine(MMDApp* app) {
         // ---- facial mode: morph keys, 0x14 stride x 20000
         unsigned char* model = ActiveModel(app);
         changed = ShiftMorphKeysForFrameLine(app, false);
-#if !MMD_ORIGINAL_PROFILE
         if (!changed) return 0;
-#endif
         SeekModelFrame(model, static_cast<int>(cur),
                   app->PlaybackPhysicsMode());
         PanelPaint(app);
@@ -781,9 +759,7 @@ int DeleteFacialLightFrameLine(MMDApp* app) {
 
     // ---- light mode: 40B records x 10000 (0x43BC64..0x43BC88)
     changed = ShiftGlobalKeysForFrameLine(app, false, false);
-#if !MMD_ORIGINAL_PROFILE
     if (!changed) return 0;
-#endif
     RefreshLightPanel(app);
     PanelPaint(app);
     app->SceneModified() = 1;
@@ -824,10 +800,8 @@ void SelectFrameGroup(MMDApp* app, int group) {
             key.allocated = i < morphCount || key.frame != 0;
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     negative_frames::SelectTimelineFamily(*app, group == 0 ? MMS_TIMELINE_BONE :
         group == 1 ? MMS_TIMELINE_DISPLAY : MMS_TIMELINE_MORPH);
-#endif
     plugins::NotifyTimelineSelectionChanged(app);
     PanelPaint(app);
     SelectionReeval(app);

@@ -318,9 +318,7 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
         if (app->MouseX() != X || app->MouseY() != Y) {
             app->MouseX() = X;
             app->MouseY() = Y;
-#if !MMD_ORIGINAL_PROFILE
             if (interpolation_ui::MoveRateDraft(*app, {X, Y})) return;
-#endif
             DragInterpolationControlPoint(app);
         }
         return;
@@ -336,7 +334,6 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
         UpdateSidebarResize(app);
         return;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (app->timelineNameResizeDragging) {
         RECT client{};
         GetClientRect(app->MainWindow(), &client);
@@ -369,7 +366,6 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
             SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZEWE)));
         }
     }
-#endif
 
     // --- 1. hide-rect gates (0x444CC6) -------------------------------------
     if (app->state.a06B5 != 0) {
@@ -397,7 +393,7 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
     // Frame polling may already have updated the keyboard state. Compare
     // with the last applied range, not the previous keyboard poll.
     const auto& prior = timeline_press::marqueeInput;
-    const bool modifierChange = !build_profile::original && app->SelectionBoxDragging() &&
+    const bool modifierChange = app->SelectionBoxDragging() &&
         !app->TimelineSelectionChanged() && prior.sampled &&
         (prior.ctrl != app->CtrlModifierActive() || prior.shift != app->ShiftModifierActive());
     if (app->MouseY() != Y || app->MouseX() != X || modifierChange) {

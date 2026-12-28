@@ -154,7 +154,6 @@
 #include <utility>
 
 #include "mikumikustudio/text_encoding.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/original_file_encoding.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/global_key_layout.hpp"
@@ -195,123 +194,26 @@ inline void W(int fd, const void* buf, unsigned int count) {
 }
 
 bool EncodePmmPath(char* out, std::size_t capacity, const wchar_t* value) {
-#if MMD_ORIGINAL_PROFILE
-    const bool encoded = original_file_encoding::Fixed(out, capacity, value);
-#else
     const bool encoded = text_encoding::EncodeProjectPath(out, capacity, value);
     // A competing path can appear after preflight. Judge a compatible copy
     // from the actual frozen wire bytes, not just the earlier report.
     if (encoded && pmmSnapshotSink && pmmSnapshotSink->canCopyLegacy &&
         !text_encoding::IsLegacyPathEncoding(out, value))
         pmmSnapshotSink->canCopyLegacy = false;
-#endif
     if (!encoded) pmmWriteFailed = true;
     return encoded;
 }
 
 bool EncodePmmResourcePath(char* out, std::size_t capacity, const wchar_t* value,
                            const std::filesystem::path& projectDirectory) {
-#if MMD_ORIGINAL_PROFILE
-    return EncodePmmPath(out, capacity, value);
-#else
     const bool encoded = pmm_path_encoding::EncodeResource(out, capacity, value ? value : L"", projectDirectory);
     if (encoded && pmmSnapshotSink && pmmSnapshotSink->canCopyLegacy &&
         !text_encoding::IsLegacyPathEncoding(out, value))
         pmmSnapshotSink->canCopyLegacy = false;
     if (!encoded) pmmWriteFailed = true;
     return encoded;
-#endif
 }
 
-#if MMD_ORIGINAL_PROFILE
-template<class Key>
-bool OriginalPmmTrack(const Key* keys, std::size_t denseCount,
-                      std::size_t capacity, std::size_t originalSlots) {
-    if (denseCount > originalSlots || denseCount > capacity) return false;
-    for (std::size_t i = 0; i < capacity; ++i) {
-        if (i >= denseCount && keys[i].frame == 0) continue;
-        // PMM stores absolute slot indices and links, not merely a count.
-        // The original loader uses them directly in its fixed-size pools.
-        // An expanded but unused tail is harmless; one live high slot is not.
-        const bool initial = i < denseCount && keys[i].frame == 0;
-        if (i >= originalSlots || (!initial && keys[i].previous >= originalSlots) || keys[i].next >= originalSlots)
-            return false;
-    }
-    return true;
-}
-
-bool OriginalPmmKeys(const MMDApp& app) {
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        const auto* raw = app.ModelSlot(slot);
-        if (!raw) continue;
-        const auto& model = *mdl::Mdl(raw);
-        if (!OriginalPmmTrack(model.boneKeys, model.boneCount, mdl::BoneKeyCapacity(model), mdl::kBoneKeyCapacity) ||
-            !OriginalPmmTrack(model.morphKeys, model.morphCount, mdl::MorphKeyCapacity(model), mdl::kMorphKeyCapacity))
-            return false;
-    }
-    return true;
-}
-
-std::wstring AccessoryName(const mdl::AccessoryRecord& accessory) {
-    const std::string bounded(accessory.name, strnlen_s(accessory.name, sizeof accessory.name));
-    return text_encoding::Display(bounded.c_str());
-}
-
-bool OriginalPmmNames(MMDApp& app, bool& identityMismatch) {
-    identityMismatch = false;
-    std::string encoded;
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        const auto* raw = app.ModelSlot(slot);
-        if (!raw) continue;
-        const auto& model = *mdl::Mdl(raw);
-        for (int language = 0; language != 2; ++language)
-            if (!original_file_encoding::Name(language ? model.nameEn : model.name, 20,
-                    model.pmxTextBuffers[language], 255, encoded)) return false;
-        for (unsigned i = 0; i < model.boneCount; ++i) {
-            if (!original_file_encoding::Name(model.boneTable[i].name, 20,
-                    model.boneTable[i].jpText, 20, encoded)) return false;
-            if (encoded != std::string(model.boneTable[i].name, strnlen_s(model.boneTable[i].name, 20))) {
-                identityMismatch = true; return false;
-            }
-        }
-        for (unsigned i = 0; i < model.morphCount; ++i) {
-            if (!original_file_encoding::Name(model.morphs[i].name, 20,
-                    model.morphs[i].jpText, 20, encoded)) return false;
-            if (encoded != std::string(model.morphs[i].name, strnlen_s(model.morphs[i].name, 20))) {
-                identityMismatch = true; return false;
-            }
-        }
-    }
-    for (int slot = 0; slot < 255; ++slot)
-        if (const auto* accessory = app.AccessorySlot(slot)) {
-            const auto label = AccessoryName(*accessory);
-            if (accessory->name[0] && label.empty()) return false;
-            if (!original_file_encoding::Encode(label.c_str(), sizeof accessory->name - 1, encoded)) return false;
-        }
-    const HWND combo = GetDlgItem(app.MainWindow(), panel::kAccessoryCombo);
-    const auto count = SendMessageW(combo, CB_GETCOUNT, 0, 0);
-    for (LRESULT i = 0; i < count; ++i) {
-        const auto length = SendMessageW(combo, CB_GETLBTEXTLEN, i, 0);
-        if (length < 0 || length > 255) return false;
-        wchar_t label[256]{};
-        SendMessageW(combo, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(label));
-        if (!original_file_encoding::Encode(label, 99, encoded)) return false;
-    }
-    return true;
-}
-
-void WriteOriginalName(int fd, const char* raw, std::size_t capacity,
-                       const wchar_t* unicode, std::size_t maximum) {
-    std::string bytes;
-    if (!original_file_encoding::Name(raw, capacity, unicode, maximum, bytes)) {
-        pmmWriteFailed = true;
-        return;
-    }
-    const auto length = static_cast<unsigned char>(bytes.size());
-    W(fd, &length, 1);
-    W(fd, bytes.data(), length);
-}
-#endif
 
 void WritePmmBoneKey(int fd, const mdl::BoneKey& key) {
     W(fd, &key.frame, 4); W(fd, &key.previous, 4); W(fd, &key.next, 4);
@@ -554,11 +456,6 @@ void WritePmmModelBlocks(int fd, unsigned char** const slots,
         unsigned char* const model = slots[slot];
 
         for (int language = 0; language < 2; ++language) {
-#if MMD_ORIGINAL_PROFILE
-            const auto& record = *mdl::Mdl(model);
-            WriteOriginalName(fd, language ? record.nameEn : record.name, 20,
-                              record.pmxTextBuffers[language], 255);
-#else
             const char* name = language ? mdl::Mdl(model)->nameEn : mdl::Mdl(model)->name;
             char exact[256]{};
             const auto wide = text_encoding::ModelName(*mdl::Mdl(model), language != 0);
@@ -566,7 +463,6 @@ void WritePmmModelBlocks(int fd, unsigned char** const slots,
             const auto len = static_cast<unsigned char>(std::strlen(name));
             W(fd, &len, 1);
             W(fd, name, len);
-#endif
         }
 
         EncodePmmResourcePath(text, 0x100, mdl::Mdl(model)->path, projectDirectory);
@@ -602,27 +498,19 @@ void WritePmmModelBlocks(int fd, unsigned char** const slots,
         W(fd, &record->boneCount, sizeof(record->boneCount));  // 0x41B4AC
         if (dispCount != 0 && dispCount > 0) {
             for (std::int32_t i = 0; i < dispCount; ++i) {
-#if MMD_ORIGINAL_PROFILE
-                WriteOriginalName(fd, bones[i].name, 20, bones[i].jpText, 20);
-#else
                 const unsigned char len = static_cast<unsigned char>(
                     pmm_io::IdentityLength(bones[i].name));
                 W(fd, &len, 1);                                // 0x41B4FF
                 W(fd, bones[i].name, len);                     // 0x41B524
-#endif
             }
         }
         W(fd, &record->morphCount, sizeof(record->morphCount)); // 0x41B562
         if (morphCount != 0 && morphCount > 0) {
             for (std::int32_t i = 0; i < morphCount; ++i) {
-#if MMD_ORIGINAL_PROFILE
-                WriteOriginalName(fd, morphs[i].name, 20, morphs[i].jpText, 20);
-#else
                 const unsigned char len = static_cast<unsigned char>(
                     pmm_io::IdentityLength(morphs[i].name));
                 W(fd, &len, 1);                                // 0x41B5AF
                 W(fd, morphs[i].name, len);                    // 0x41B5D4
-#endif
             }
         }
         W(fd, &record->ikChainCount, sizeof(record->ikChainCount)); // 0x41B612
@@ -878,11 +766,7 @@ void WritePmmAccessoryShadowList(int fd, HWND main, char* text) {
             wchar_t label[256]{};
             SendMessageW(GetDlgItem(main, panel::kAccessoryCombo), CB_GETLBTEXT, i,
                          reinterpret_cast<LPARAM>(label));
-#if MMD_ORIGINAL_PROFILE
-            if (!original_file_encoding::Fixed(text, 100, label)) pmmWriteFailed = true;
-#else
             text_encoding::EncodeDisplay(text, 100, label);
-#endif
             W(fd, text, 100);                                  // 0x41D310
         }
     }
@@ -902,13 +786,7 @@ void WritePmmAccessoryBlocks(
         const auto* const track = reinterpret_cast<const mdl::AccessoryKey*>(
             accTracks[slot]);
 
-#if MMD_ORIGINAL_PROFILE
-        const auto label = AccessoryName(accessory);
-        if (!original_file_encoding::Fixed(text, sizeof accessory.name, label.c_str())) pmmWriteFailed = true;
-        W(fd, text, sizeof accessory.name);
-#else
         W(fd, accessory.name, sizeof accessory.name);          // 0x41D370
-#endif
         EncodePmmResourcePath(text, 0x100, accessory.sourcePath, projectDirectory);
         W(fd, text, 0x100);                                    // 0x41D3AF
         W(fd, &accessory.order, 1);                             // 0x41D3CD
@@ -1158,15 +1036,12 @@ public:
     enum class End { KeepOpen, ReplayClose, WorkerQueued };
 
     explicit SaveEditScope(MMDApp* app) : app_(app) {
-#if !MMD_ORIGINAL_PROFILE
         hadSceneClose_ = app && (app->deferredSceneMainClose || app->sceneMainClosePosted);
-#endif
         saveBlocksEdits.store(true);
     }
 
     ~SaveEditScope() {
         bool requested = std::exchange(closePending, false);
-#if !MMD_ORIGINAL_PROFILE
         // Main-window and plugin close guards may defer into the scene queue
         // while the save owns this edit block. Leave earlier requests there.
         if (!hadSceneClose_ && app_ && app_->deferredSceneMainClose &&
@@ -1174,7 +1049,6 @@ public:
             app_->deferredSceneMainClose = nullptr;
             requested = true;
         }
-#endif
         if (end == End::WorkerQueued) closePending = requested;
         saveBlocksEdits.store(false);
         if (end == End::WorkerQueued) return;
@@ -1189,29 +1063,23 @@ public:
 
 private:
     MMDApp* app_;
-#if !MMD_ORIGINAL_PROFILE
     bool hadSceneClose_;
-#endif
 };
 }
 bool SceneSaveBlocksEdits() noexcept { return saveBlocksEdits.load(); }
 bool SceneSaveInProgress() noexcept { return saveInProgress.load(); }
-#if !MMD_ORIGINAL_PROFILE
 static plugins::SharedHistory* SaveHistory(MMDApp* app) {
     if (auto* bound = plugins::BoundNativePoseHistory(app)) return bound;
     return plugins::NativeHistory(app);
 }
-#endif
 // A done worker can wait for a gesture/transaction to finish. It must not
 // publish UI state into a cancellable live preview or a serializer callback.
 static bool SceneBoundaryReady(MMDApp* app) {
     if (!app || app->SceneMutationInProgress() || plugins::InCallback() ||
         bake::UiLocked() || GetCapture()) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::NativeObjectOperationActive(app) || plugins::NativeObjectUiPending(app)) return false;
     if (auto* history = SaveHistory(app))
         if (history->CheckNativeNavigation() != MMS_OK) return false;
-#endif
     return true;
 }
 struct PmmStage {
@@ -1243,10 +1111,8 @@ struct SceneSnapshot {
     std::wstring compatibleCopy;
     std::uint64_t revision = 0, generation = 0;
     cache_manager::SceneToken cacheScene;
-#if !MMD_ORIGINAL_PROFILE
     plugins::SharedHistory* history = nullptr;
     std::uint64_t historyBinding = 0, historyRevision = 0;
-#endif
 };
 static bool RouteProjectOutput(SceneSnapshot& snapshot);
 static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, SceneSnapshot& snapshot,
@@ -1296,13 +1162,11 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
     }
 
     std::filesystem::path resourceDirectory;
-#if !MMD_ORIGINAL_PROFILE
     // Freeze before extension/provider callbacks can change process CWD.
     const auto requestedTarget = std::filesystem::absolute(target).lexically_normal();
     resourceDirectory = requestedTarget.parent_path();
     const auto frozenRequestedTarget = requestedTarget.wstring();
     target = frozenRequestedTarget.c_str();
-#endif
 
     // Check fixed-width fields BEFORE opening/truncating the destination.
     // Neither a substitution character nor a partial multibyte path is usable.
@@ -1322,33 +1186,6 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
     checkPath(s->WavePath());
     checkPath(s->AviBackgroundPath());
     checkPath(s->PictureBackgroundPath());
-#if MMD_ORIGINAL_PROFILE
-    bool identityMismatch = false;
-    if (!OriginalPmmKeys(*s)) {
-        if (backup) return false;
-        runtime_log::Write("ORIGINAL_PROFILE PMM save refused: serialized key slot/link exceeds original bone/morph pool");
-        const wchar_t* messages[] = {
-            L"保存するキーフレームの番号またはリンクが、元の MMD のボーン・モーフ容量を超えています。PMM を保存できません。既存のファイルは変更していません。",
-            L"A saved keyframe slot or link exceeds original MMD's bone/morph capacity. PMM was not saved. The existing file was not changed.",
-            L"将保存的关键帧槽位或链索引超出原版 MMD 的骨骼/表情容量，无法兼容保存 PMM。已有文件未改动。"};
-        if (main) MessageBoxW(main, messages[s->EnglishUI() <= 2 ? s->EnglishUI() : 1], L"PMM", MB_OK | MB_ICONERROR);
-        SetLastError(ERROR_BUFFER_OVERFLOW);
-        return false;
-    }
-    if (invalidPath || !OriginalPmmNames(*s, identityMismatch)) {
-        if (backup) return false;
-        if (identityMismatch) {
-            runtime_log::Write("ORIGINAL_PROFILE PMM save refused: full bone/morph name differs from original raw identity");
-            const wchar_t* messages[] = {
-                L"ボーンまたはモーフの完全な名前が、元の MMD が照合する短い名前と一致しません。PMM を保存できません。既存のファイルは変更していません。",
-                L"A complete bone or morph name differs from the legacy name used by original MMD to identify it. PMM was not saved. The existing file was not changed.",
-                L"骨骼或表情的完整名称与原版 MMD 用于匹配的旧名称不同，无法兼容保存 PMM。已有文件未改动。"};
-            if (main) MessageBoxW(main, messages[s->EnglishUI() <= 2 ? s->EnglishUI() : 1], L"PMM", MB_OK | MB_ICONERROR);
-            SetLastError(ERROR_NO_UNICODE_TRANSLATION);
-        } else original_file_encoding::Refuse(main, s->EnglishUI(), L"PMM");
-        return false;
-    }
-#else
     if (invalidPath) {
         if (backup) return false;
         std::wstring message = UiText3(s,
@@ -1359,7 +1196,6 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
         MessageBoxW(main, message.c_str(), UiText3(s, L"保存", L"Save", L"保存"), MB_OK | MB_ICONERROR);
         return false;
     }
-#endif
 
     const auto compatibility = save_compatibility::InspectPmm(*s);
     if(compatibility.invalidData) {
@@ -1374,14 +1210,7 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
         if(main)MessageBoxW(main,messages[s->EnglishUI()<=2?s->EnglishUI():1],L"PMM",MB_OK|MB_ICONERROR);
         return false;
     }
-#if MMD_ORIGINAL_PROFILE
-    if (compatibility.needsNewPmm) {
-        if (!backup) original_file_encoding::Refuse(main, s->EnglishUI(), L"PMM");
-        return false;
-    }
-#endif
     pmm_extension::Document extensions;
-#if !MMD_ORIGINAL_PROFILE
     try { extensions = pmm_settings::Capture(*s); }
     catch(const std::exception& error) {
         if (backup) return false;
@@ -1412,7 +1241,6 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
                     L"PMM", MB_OK | MB_ICONERROR);
         return false;
     }
-#endif
     // Persist the original naming stem only for the generated file it belongs to.
     // Save As to a different name starts a fresh series; reopening an increment
     // continues the same series without nesting suffixes.
@@ -1447,11 +1275,8 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
     pmmWriteFailed = false;
     snapshot.target = std::filesystem::absolute(target).lexically_normal().wstring();
     if (snapshot.target.size() >= kPathFieldCapacity) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (!pmm_path_encoding::SameSpelling(std::filesystem::path(snapshot.target).parent_path().native(),
                                         resourceDirectory.native())) return false;
-#endif
-#if !MMD_ORIGINAL_PROFILE
     if (snapshot.numberedManualVersions) kind = MMS_PROJECT_SAVE_NUMBERED;
     else if (kind == MMS_PROJECT_SAVE_MANUAL && (!*app->EnvFileName() ||
         _wcsicmp(snapshot.target.c_str(), std::filesystem::absolute(app->EnvFileName()).lexically_normal().c_str())))
@@ -1465,7 +1290,6 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
             ShowUiMessage(app,main,UiMessage::SaveWithoutPluginSidecar,MB_OK|MB_ICONWARNING,snapshot.target.c_str());
         return false;
     }
-#endif
     snapshot.backup = backup;
     snapshot.keepPrevious = !backup && pmm_paths::IsProject(snapshot.target) && autosave::Current().keepPrevious;
     snapshot.compatibility = compatibility;
@@ -1490,25 +1314,20 @@ static bool CaptureScene(MMDApp* app, const wchar_t* target, uint32_t kind, Scen
     WritePmmModelTail(fd, slots);
 
     snapshot.extensions = std::move(extensions);
-#if !MMD_ORIGINAL_PROFILE
     snapshot.history = SaveHistory(s);
     snapshot.historyBinding = plugins::BoundNativePoseGeneration(s);
     if (snapshot.history && snapshot.history->Revision(snapshot.historyRevision) != MMS_OK) return false;
-#endif
     snapshot.revision = s->SceneRevision();
     snapshot.generation = s->SceneGeneration();
     if (captureGeneration == snapshot.generation) snapshot.cacheScene = cacheScene;
-#if !MMD_ORIGINAL_PROFILE
     if (!pmmWriteFailed && !snapshot.plugins->CaptureEffects(snapshot.target.c_str(), backup,
         snapshot.numberedManualVersions, captureLegacyBackupEffects)) {
         snapshot.effectCaptureFailed = true;
         return false;
     }
-#endif
     return !pmmWriteFailed && (backup || RouteProjectOutput(snapshot));
 }
 
-#if !MMD_ORIGINAL_PROFILE
 static int OpenFrozenPmmStage(const wchar_t* directory) {
     GUID id{};
     wchar_t name[39]{};
@@ -1523,7 +1342,6 @@ static int OpenFrozenPmmStage(const wchar_t* directory) {
     if (fd < 0) CloseHandle(file);
     return fd;
 }
-#endif
 
 bool PmmStage::Open(const wchar_t* target, bool frozen) {
     wchar_t directory[MAX_PATH]{};
@@ -1531,12 +1349,10 @@ bool PmmStage::Open(const wchar_t* target, bool frozen) {
     const DWORD length = GetFullPathNameW(target, MAX_PATH, destination, &filename);
     if (!length || length >= MAX_PATH || !filename) return false;
     wcscpy_s(directory, destination); directory[filename - destination] = L'\0';
-#if !MMD_ORIGINAL_PROFILE
     if (frozen) {
         fd = OpenFrozenPmmStage(directory);
         return fd >= 0;
     }
-#endif
     // On failure Windows may put the existing parent path in the output
     // buffer. Only let the destructor remove a file we actually created.
     wchar_t created[MAX_PATH]{};
@@ -1548,7 +1364,6 @@ bool PmmStage::Open(const wchar_t* target, bool frozen) {
 // Legacy SDK code can only run on its owning thread. Never expose the live
 // document, the MMS extension tail or the publication step to these callbacks.
 static bool RouteProjectOutput(SceneSnapshot& snapshot) {
-#if !MMD_ORIGINAL_PROFILE
     namespace files = legacy_mmd_plugin::files;
     const auto result = files::WriteProject(snapshot.target.c_str(), snapshot.bytes.data(), snapshot.bytes.size(), [&] {
         snapshot.routed = std::make_unique<PmmStage>();
@@ -1560,7 +1375,6 @@ static bool RouteProjectOutput(SceneSnapshot& snapshot) {
         runtime_log::Write(snapshot.diverted ? "SAVE legacy client consumed PMM" : "SAVE legacy output failed");
         return false;
     }
-#endif
     return true;
 }
 
@@ -1576,11 +1390,7 @@ static bool WriteSnapshot(SceneSnapshot& snapshot) {
             return false;
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     const bool frozen = snapshot.plugins->HasCapturedEffects();
-#else
-    constexpr bool frozen = false;
-#endif
     auto routed = std::move(snapshot.routed);
     PmmStage local;
     auto& stage = routed ? *routed : local;
@@ -1597,11 +1407,7 @@ static bool WriteSnapshot(SceneSnapshot& snapshot) {
     }
     const auto standardBytes = snapshot.bytes.size();
     const bool written =
-#if !MMD_ORIGINAL_PROFILE
         pmm_extension::Append(fd, extensions) &&
-#else
-        (!backup || pmm_extension::Append(fd, extensions)) &&
-#endif
         _commit(fd) == 0;
     if (!frozen) {
         const bool closed = _close(fd) == 0; fd = -1;
@@ -1612,23 +1418,14 @@ static bool WriteSnapshot(SceneSnapshot& snapshot) {
     // the pattern expansion already avoids it, this guards the race.
     if (snapshot.numberedManualVersions &&
         GetFileAttributesW(pmm_paths::Effect(snapshot.target).c_str()) != INVALID_FILE_ATTRIBUTES) return false;
-#if !MMD_ORIGINAL_PROFILE
     const bool published = frozen ?
         snapshot.plugins->PublishFrozenDisk(fd, target, backup, snapshot.keepPrevious) :
         snapshot.plugins->PublishDisk(temporary, target, backup, snapshot.keepPrevious, snapshot.numberedManualVersions);
     if (!published) return false;
-#else
-    if (snapshot.keepPrevious && !snapshot.numberedManualVersions) {
-        if (!pmm_versions::Publish(temporary, stage.destination)) return false;
-    } else if (!MoveFileExW(temporary, stage.destination,
-        ((backup || snapshot.numberedManualVersions) ? 0 : MOVEFILE_REPLACE_EXISTING) | MOVEFILE_WRITE_THROUGH)) return false;
-#endif
-#if !MMD_ORIGINAL_PROFILE
     if (!backup && snapshot.compatibility.namesNeedExtension && snapshot.compatibility.canCopyLegacy) {
         try { save_compatibility::CopyPrefix(target, standardBytes, snapshot.compatibleCopy); }
         catch (...) { runtime_log::Write("SAVE compatibility copy failed; complete PMM already saved"); }
     }
-#endif
     return true;
 }
 
@@ -1658,21 +1455,16 @@ static bool NotifySavedEffects(MMDApp* app, const wchar_t* target, bool unchange
 
 static bool SceneMatchesSnapshot(MMDApp* app, const SceneSnapshot& snapshot) {
     if (app->SceneRevision() != snapshot.revision) return false;
-#if !MMD_ORIGINAL_PROFILE
     auto* history = SaveHistory(app);
     std::uint64_t revision = 0;
     return history == snapshot.history && plugins::BoundNativePoseGeneration(app) == snapshot.historyBinding &&
         (!history || (history->Revision(revision) == MMS_OK && revision == snapshot.historyRevision));
-#else
-    return true;
-#endif
 }
 
 enum class SaveCompletion { Saved, EffectsSkipped, EffectsPending, NewerEdits, BackupEffectsPending, BackupEffectsSkipped };
 
 static SaveCompletion CompleteSave(MMDApp* s, SceneSnapshot& snapshot) {
     const wchar_t* target = snapshot.target.c_str();
-#if !MMD_ORIGINAL_PROFILE
     bool pluginCompletionAccepted = true;
     if (!snapshot.backup && snapshot.plugins) {
         if (s->SceneGeneration() == snapshot.generation)
@@ -1681,7 +1473,6 @@ static SaveCompletion CompleteSave(MMDApp* s, SceneSnapshot& snapshot) {
         // project now owns readSaved. Publish the eligible baseline first.
         snapshot.plugins->FinishSerializers(true);
     }
-#endif
     // A snapshot may outlive its scene. Never change the replacement scene's
     // filename, dirty flag, settings, or effect assignments on its completion.
     if (s->SceneGeneration() != snapshot.generation) return SaveCompletion::Saved;
@@ -1689,7 +1480,6 @@ static SaveCompletion CompleteSave(MMDApp* s, SceneSnapshot& snapshot) {
         return NotifySavedEffects(s, target, SceneMatchesSnapshot(s, snapshot)) ?
             SaveCompletion::BackupEffectsSkipped : SaveCompletion::Saved;
     }
-#if !MMD_ORIGINAL_PROFILE
     const bool frozen = snapshot.plugins && snapshot.plugins->HasCapturedEffects();
     if (snapshot.backup) {
         if (!snapshot.plugins->Complete(target, true)) {
@@ -1704,33 +1494,16 @@ static SaveCompletion CompleteSave(MMDApp* s, SceneSnapshot& snapshot) {
         s->SceneModified() = 1;
         return SaveCompletion::EffectsPending;
     }
-#else
-    constexpr bool frozen = false;
-#endif
     wcscpy_s(s->EnvFileName(), kPathFieldCapacity, target);
     // The file has been published and accepted. Edits during the write can
     // keep it dirty, but its live cache now belongs to this saved path.
     if (snapshot.cacheScene && s == g_Block)
         cache_manager::BindSavedScene(snapshot.cacheScene, target);
     bool unchanged = SceneMatchesSnapshot(s, snapshot);
-#if !MMD_ORIGINAL_PROFILE
     unchanged = unchanged && pluginCompletionAccepted &&
         (!frozen || snapshot.plugins->CapturedEffectsCurrent());
-#endif
     if (unchanged) {
-#if MMD_ORIGINAL_PROFILE
-        // The original profile deliberately ignores project extension records
-        // when loading. Keep only the naming series keys in memory so repeated
-        // incremental saves in this session do not nest suffixes; a reopened
-        // project starts a fresh series instead of guessing from its filename.
-        s->PmmProjectSettings().document = {};
-        for (const char* key : {save_naming::BaseKey, save_naming::FileKey}) {
-            if (const auto* record = pmm_extension::Find(snapshot.extensions, key))
-                pmm_extension::Set(s->PmmProjectSettings().document, key, record->value);
-        }
-#else
         s->PmmProjectSettings().document = std::move(snapshot.extensions);
-#endif
         s->PmmProjectSettings().processorEdited = false;
         s->PmmProjectSettings().sortingPrecisionEdited = false;
         s->PmmProjectSettings().sortingCrossObjectsEdited = false;
@@ -1755,13 +1528,9 @@ static SaveCompletion CompleteSave(MMDApp* s, SceneSnapshot& snapshot) {
     try { recent_projects::Record(s, target); }
     catch (const std::exception&) { runtime_log::Write("PMM saved; could not update recent projects"); }
     MessageBeep(0x40);
-#if !MMD_ORIGINAL_PROFILE
     if (pluginCompletionAccepted) plugins::PluginProjectSaved(s, target);
-#endif
-#if !MMD_ORIGINAL_PROFILE
     save_compatibility::Notify(*s, snapshot.compatibility, snapshot.compatibleCopy,
         snapshot.compatibility.namesNeedExtension && snapshot.compatibility.canCopyLegacy);
-#endif
     if (effectSaveSkipped) return SaveCompletion::EffectsSkipped;
     return frozen && !unchanged ? SaveCompletion::NewerEdits : SaveCompletion::Saved;
 }

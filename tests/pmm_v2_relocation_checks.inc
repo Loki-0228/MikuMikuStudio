@@ -41,14 +41,10 @@ void V2RelocationCases(const fs::path& emptyV1, const fs::path& emptyV2,
     app->EnglishUI() = 1;
     Normal(seed, camera, light);
     Check(fs::create_directory(projectDir), "own V2 fixture projects directory");
-#if !MMD_ORIGINAL_PROFILE
     constexpr char projectMarker[] = "test.mms.v2_relocation.project_setting";
-#endif
     for (const auto& path : {first, second}) {
-#if !MMD_ORIGINAL_PROFILE
         pmm_extension::Set(app->PmmProjectSettings().document, projectMarker,
                            {static_cast<std::uint8_t>(path == first ? 0x41 : 0x42)});
-#endif
         Check(SaveSceneCopy(app, path.c_str()), "real writer saves four source records for V2 recovery");
         const auto bytes = Bytes(path);
         Check(bytes.size() > 30 && !std::memcmp(bytes.data(), "Polygon Movie maker 0002", 24),
@@ -138,13 +134,11 @@ void V2RelocationCases(const fs::path& emptyV1, const fs::path& emptyV2,
             "the V2 model recovery leaves the actual PMM resource root intact");
         Check(!std::wcscmp(app->DirModel(), acceptedDirectory.c_str()),
             "only the accepted replacement changes the model picker folder");
-#if !MMD_ORIGINAL_PROFILE
         const auto* marker = pmm_extension::Find(app->PmmProjectSettings().document, projectMarker);
         const auto expected = static_cast<std::uint8_t>(path == first ? 0x41 : 0x42);
         Check(accepted.empty() ? marker == nullptr
                               : marker && marker->value.size() == 1 && marker->value.front() == expected,
               "reselection neither loses this project's settings nor publishes settings for an aborted open");
-#endif
     };
     constexpr auto missing = ProjectModelIssue::MissingFile;
     constexpr auto mismatch = ProjectModelIssue::StructureMismatch;

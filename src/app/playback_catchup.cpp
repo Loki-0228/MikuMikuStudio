@@ -115,11 +115,9 @@
 #include "playback_sample_time.hpp"
 #include "../render/playback_frame_audit.hpp"
 #include "mikumikustudio/panel_controls.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/update_coordinator.hpp"
 #include "../physics/mesh_hull_source.hpp"
 #include "../plugins/physics_solver_registry.hpp"
-#endif
 
 namespace mikumikustudio {
 namespace {
@@ -136,10 +134,8 @@ double PlaybackTargetSeconds(MMDApp& s, std::uint64_t now, bool scheduled = fals
     if (now < t0)
         elapsed += static_cast<std::int64_t>(1) << 32;
     double seconds = double(elapsed) * .001;
-#if !MMD_ORIGINAL_PROFILE
     if (scheduled && now >= t0)
         seconds = updates::PlaybackElapsedSeconds(&s, now, static_cast<std::uint64_t>(elapsed));
-#endif
     return s.PlaybackStartSeconds() + seconds * playback_timing::Speed(s.PlaybackTiming());
 }
 
@@ -212,13 +208,11 @@ void PlayingBeyondEnd(MMDApp* app) {
                 s.FrameNormalization());
             WaveSeekAndFeed(audio, s.PlaybackStartSeconds() / playback_timing::Speed(s.PlaybackTiming()));
         }
-#if !MMD_ORIGINAL_PROFILE
         if (updates::IsActive(app)) {
             const std::uint64_t now = updates::CurrentTickMilliseconds();
             s.TimeNowLow() = static_cast<std::uint32_t>(now);
             s.TimeNowHigh() = static_cast<std::uint32_t>(now >> 32);
         }
-#endif
         s.PlaybackClockAnchorLow() =
             s.TimeNowLow();
         s.PlaybackClockAnchorHigh() = s.TimeNowHigh();
@@ -241,7 +235,7 @@ void playback_timing::RestartLoop(MMDApp& app, int firstFrame) {
     app.PlaybackCursorSeconds() = app.PlaybackStartSeconds();
     // The editor playhead may still be at the loop start while the live
     // bodies have reached its end. Only a real pause can resume that pose.
-    if (!MMD_ORIGINAL_PROFILE && app.NativePhysicsMode() > 0) app.PhysicsResetPending() = 1;
+    if (app.NativePhysicsMode() > 0) app.PhysicsResetPending() = 1;
     UpdateBoneFrames(&app);
     PreparePlaybackPhysics(&app, 0);
 }
@@ -251,7 +245,6 @@ void PreparePlaybackPhysics(MMDApp* app, unsigned char selActive) {
     auto* world = PlayWorld(app);
     if (app->NativePhysicsMode() <= 0 || !world) return;
     if (!clock.initialPosePending) {
-#if !MMD_ORIGINAL_PROFILE
         // Same-frame resume may follow a load or undo with no attached
         // soft body yet. Prepare its first endpoint before caching the pose.
         for (int i = 0; i < kModelSlotCount; ++i) {
@@ -273,7 +266,6 @@ void PreparePlaybackPhysics(MMDApp* app, unsigned char selActive) {
         } else {
             physics_backend::PrepareWorld(*world);
         }
-#endif
         return;
     }
     const double target = Cursor(app);
@@ -344,11 +336,7 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
     const double epsilon = 4 * std::numeric_limits<double>::epsilon() * (std::max)(1.0, std::abs(target));
     clock.visualSampleReady = true;
     const bool renderDeferred =
-#if !MMD_ORIGINAL_PROFILE
         updates::RenderDeferredByGpu();
-#else
-        false;
-#endif
     if (cached) {
         if (!clock.samples || !clock.samples->Matches(*app, rate)) {
             clock.samples = std::make_shared<playback_timing::PhysicsSamples>();
@@ -463,7 +451,6 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
                 std::ceil((target - completed) * rate - epsilon * rate));
             const double plannedTarget = target;
             double liveTarget = target;
-#if !MMD_ORIGINAL_PROFILE
             if (updates::IsActive(app)) {
                 const std::uint64_t liveNow = updates::CurrentTickMilliseconds();
                 liveTarget = (std::max)(target, (std::min)(maxTarget, PlaybackTargetSeconds(*app, liveNow)));
@@ -477,7 +464,6 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
                     app->TimeNowHigh() = static_cast<std::uint32_t>(liveNow >> 32);
                 }
             }
-#endif
             // Real-time playback follows the wall clock. When the solver cannot
             // finish the due fixed steps inside one catch-up budget, drop them
             // so the timeline stays on time, re-anchor the simulation state, and
@@ -692,13 +678,11 @@ void PlaybackCatchup(MMDApp* app, unsigned char selActive) {
 #endif
 
     double last = (std::min)(target, end);
-#if !MMD_ORIGINAL_PROFILE
     if (!selActive && !s.state.depthDeviceEnabled && target < end) {
         const double sample = PlaybackTargetSeconds(s, now, true);
         // A prior over-budget pass may already have caught up to live time.
         if (sample >= Cursor(app)) last = (std::min)(sample, end);
     }
-#endif
     auto* audit = frame_rate::audit::Pending();
     if (audit) {
         audit->wallTarget = target;

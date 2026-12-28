@@ -37,7 +37,6 @@
 #include "mikumikustudio/bone_motion_snapshot.hpp"
 #include "../src/plugins/native_bone_registration.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
@@ -644,7 +643,6 @@ struct NativeMenu {
     }
 };
 
-#if !MMD_ORIGINAL_PROFILE
 using GeometryPair=std::array<MmsUiGeometrySnapshotV1,2>;
 constexpr const char* geometryIds[]={"mms.catalog.main.hotspot.timeline.grid","mms.catalog.main.hotspot.interpolation.curve"};
 bool SameTarget(const MmsUiTargetRefV1& a,const MmsUiTargetRefV1& b){
@@ -3167,7 +3165,6 @@ void CaptureAtStop(MMDApp& app){
     Require(probe.Trace(1).capture==MMS_OK&&GetCapture()==app.MainWindow(),"active input at plugin shutdown");
     f.ExpectPixel(7,6,kPreview);
 }
-#endif
 }
 
 int wmain(int argc,wchar_t** argv){
@@ -3186,9 +3183,6 @@ int wmain(int argc,wchar_t** argv){
         --argc;++argv;
     }
     if(!VerifyHostFixtureDesktop(argc-policyArgs,argv)){std::fprintf(stderr,"usage: ui_catalog_host_tests <absolute-ui_catalog_probe.dll> [--test-ui=isolated --test-desktop=NAME] [--safe-ui|--workspace-disabled]\n");return 2;}
-#if MMD_ORIGINAL_PROFILE
-    std::puts("SKIP actual UI catalog host: original product deliberately closes plugin runtime");return 0;
-#else
     SetProcessDPIAware();auto app=std::make_unique<MMDApp>();bool initialized=false,hooks=false;
     try{
         CurveAccess access=CurveAccess::Full;
@@ -3264,5 +3258,4 @@ int wmain(int argc,wchar_t** argv){
         std::fprintf(stderr,"FAIL actual UI catalog host [%s]: %s\n",stage,error.what());
         if(initialized)ShutdownCleanup(app.get());g_Block=nullptr;if(hooks)MH_Uninitialize();return 1;
     }
-#endif
 }

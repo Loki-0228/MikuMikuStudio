@@ -1,6 +1,5 @@
 #pragma once
 
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/physics_bake_settings.hpp"
 
 #include <algorithm>
@@ -96,9 +95,7 @@ struct PhysicsClock {
     void Reset(double canonicalSeconds) noexcept {
         *this = {};
         origin = canonicalSeconds;
-#if !MMD_ORIGINAL_PROFILE
         InvalidateVisualBridge(canonicalSeconds);
-#endif
     }
 
     double Next(double rate) const noexcept { return origin + double(step + 1) / rate; }
@@ -113,7 +110,6 @@ struct PhysicsClock {
         return Next(rate) <= target + tolerance;
     }
 
-#if !MMD_ORIGINAL_PROFILE
     void InvalidateVisualBridge(double resetSeconds) noexcept {
         lastBridgeResetSeconds_ = resetSeconds;
     }
@@ -123,17 +119,14 @@ struct PhysicsClock {
         return {TimelineFrame(lastBridgeResetSeconds_), TimelineFrame(origin + double(step) / rate)};
     }
 
-#endif
 
     int NextWindRandom() noexcept {
         windSeed = windSeed * 214013u + 2531011u;
         return (windSeed >> 16) & 32767u;
     }
 
-#if !MMD_ORIGINAL_PROFILE
 private:
     double lastBridgeResetSeconds_ = 0;
-#endif
 };
 
 }  // namespace mikumikustudio::playback_timing

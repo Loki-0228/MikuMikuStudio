@@ -1,5 +1,4 @@
 #include "project_storage.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "../io/project_recovery_journal.hpp"
@@ -1205,7 +1204,7 @@ BackupRemoval DeletePluginBackup(const fs::path& target, bool (*isOwned)(const f
     };
     rewind(members[kBackupMain].value);
     const auto mainHash = HashOpenFile(members[kBackupMain].value);
-    if (!build_profile::original && PinBackupMember(members[kBackupSidecar], paths.original[kBackupSidecar],
+    if (PinBackupMember(members[kBackupSidecar], paths.original[kBackupSidecar],
         identities[kBackupSidecar])) {
         const auto side = members[kBackupSidecar].value;
         LARGE_INTEGER size{};

@@ -10,7 +10,7 @@ ABI 分支通过 `MMDFacade.dll` 转接旧宿主的 37 个 `Exp*` 导出，保�
 
 将同一构建的 `MMDFacade.dll` 和主程序放在同一个目录。MMS 兼容层由 Facade 单独提供。第三方插件自带的 `MMDPlugin.dll` 可以留在原处，供原版 MMD 使用。详见[窗口观察插件包](abi/legacy.md#mms-窗口观察插件包)。
 
-将可信来源的 x64 `MMEffect.dll` 放入 `plugins/legacy932/MME/` 并重启。整套旧插件需要 9.26 布局时，改用独立安装中的 `plugins/legacy926/MME/`。每进程只启用一套 MME，并按[目录选择统一布局](MMDFACADE.md#可选插件安装)。内置桥可识别具有兼容回调的第三方构建，允许附加导出。无需为默认安装另放启动代理或改主程序名。自动发现的 MME ID 为 `org.mikumikustudio.legacy.mme`，启禁状态保留。
+将可信来源的 x64 `MMEffect.dll` 放入 `plugins/legacy932/MME/`（或 9.26 对应的 `plugins/legacy926/MME/`）并重启。每进程只启用一套 MME，其布局随所在目录确定；旧版 `MMDPlugin` 支持同进程按目录隔离并行，详见[可选插件安装](MMDFACADE.md#可选插件安装)。内置桥可识别具有兼容回调的第三方构建，允许附加导出。无需为默认安装另放启动代理或改主程序名。自动发现的 MME ID 为 `org.mikumikustudio.legacy.mme`，启禁状态保留。
 
 自动发现使用[内置桥的回调清单](../src/legacy_mmhack/effect_callbacks.inc)。需要直接导出 `Initialize`、`Cleanup`、`OnCreateModel`、`OnDeleteModel`、`OnBeginScene`、`OnEndScene`、`OnDrawPrimitive`、`OnDrawIndexedPrimitive`、`OnLostDevice`、`OnResetDevice`、`OnClear`。函数原型须与[桥接声明](../src/legacy_mmhack/callbacks.hpp)匹配。扫描只检查 PE 文件，无法根据导出名验证参数和调用语义。加载后的 DLL 在 MMS 进程内执行。
 

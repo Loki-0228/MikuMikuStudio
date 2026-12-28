@@ -1,9 +1,7 @@
 #include "evaluation_store.hpp"
 #include <mms/bone_motion_curve.h>
 #include "../animation/negative_key_sampling.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "physics_simulation.hpp"
-#endif
 #include "accessory_world_matrix.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/evaluation_time.hpp"
@@ -498,9 +496,7 @@ struct EvaluationStore::MeshJob {
     std::shared_ptr<const ProjectMeshCachePublication> cacheData;
     std::shared_ptr<MeshExportWriter> cacheWriter;
     bool installingCache = false, installedCache = false;
-#if !MMD_ORIGINAL_PROFILE
     std::unique_ptr<physics_simulation::Store::MeshSimulation> simulation;
-#endif
     MmsMeshExportJobInfoV1 info{Header<MmsMeshExportJobInfoV1>(), MMS_MESH_EXPORT_QUEUED, 0, 0, 0, MMS_E_BUSY, 0};
 };
 
@@ -2879,10 +2875,8 @@ MmsMeshExportApiV1 EvaluationStore::MeshExportApi(Client& client) noexcept {
     api.context = &client;
     api.getCapabilities = &MeshExportCapabilities<
         MMS_MESH_EXPORT_JOBS
-#if !MMD_ORIGINAL_PROFILE
         | MMS_MESH_EXPORT_PHYSICS_JOBS | MMS_MESH_EXPORT_PROJECT_CACHE |
         MMS_MESH_EXPORT_ACCESSORY_CACHE | MMS_MESH_EXPORT_PLAYBACK_CACHE
-#endif
     >;
     api.writeAlembic = [](void* context, const MmsAlembicExportV1* query, const MmsMeshExportCallbacksV1* callbacks,
         MmsMeshExportResultV1* out) -> MmsResult {
@@ -2896,13 +2890,11 @@ MmsMeshExportApiV1 EvaluationStore::MeshExportApi(Client& client) noexcept {
     api.queryJob = &MeshJobCall<&EvaluationStore::QueryMeshJob>;
     api.cancelJob = &MeshJobCall<&EvaluationStore::CancelMeshJob>;
     api.releaseJob = &MeshJobCall<&EvaluationStore::ReleaseMeshJob>;
-#if !MMD_ORIGINAL_PROFILE
     api.submitPhysicsAlembic = &MeshJobCall<&EvaluationStore::SubmitPhysicsMeshJob>;
     api.submitProjectCache = &MeshJobCall<&EvaluationStore::SubmitProjectMeshCache>;
     api.publishProjectCache = &MeshJobCall<&EvaluationStore::PublishProjectMeshCache>;
     api.submitAccessoryProjectCache = &MeshJobCall<&EvaluationStore::SubmitAccessoryProjectMeshCache>;
     api.preparePlaybackProjectCache = &MeshJobCall<&EvaluationStore::PreparePlaybackProjectMeshCache>;
-#endif
     return api;
 }
 
@@ -2919,7 +2911,6 @@ MmsResult EvaluationStore::SubmitMeshJob(Client& client, const MmsAlembicExportV
     return EnqueueMeshJob(client, query, out, nullptr);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 MmsResult EvaluationStore::SubmitPhysicsMeshJob(Client& client, const MmsSimulatedAlembicExportV1* query, MmsHandle* out) {
     if (GetCurrentThreadId() != thread_) return MMS_E_THREAD;
     if (!Valid(query)) return MMS_E_ARGUMENT;
@@ -3100,7 +3091,6 @@ MmsResult EvaluationStore::PublishProjectMeshCache(Client& client, MmsHandle han
     }
     return result;
 }
-#endif
 
 MmsResult EvaluationStore::EnqueueMeshJob(Client& client, const MmsAlembicExportV1* query, MmsHandle* out,
     const MmsSimulatedAlembicExportV1* physics, bool cache) {
@@ -3119,12 +3109,8 @@ MmsResult EvaluationStore::EnqueueMeshJob(Client& client, const MmsAlembicExport
         if (recording_output_path::ReadSelection(destination.c_str(), job->destination) != ERROR_SUCCESS) return MMS_E_FAILED;
         if (job->destination.existing && !(query->flags & MMS_MESH_EXPORT_REPLACE)) return MMS_E_CONFLICT;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (physics) if (auto result = client.simulation->FreezeMeshSimulation(client.simulationOwner, *physics, job->simulation))
         return result;
-#else
-    if (physics) return MMS_E_UNSUPPORTED;
-#endif
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -3134,7 +3120,6 @@ MmsResult EvaluationStore::EnqueueMeshJob(Client& client, const MmsAlembicExport
         const auto& source = found->second.data;
         if (source->kind != Payload::Kind::SceneSource || !source->sceneSource->meshInfo ||
             (query->firstFrame < 0 && !source->signedScene)) return MMS_E_UNSUPPORTED;
-#if !MMD_ORIGINAL_PROFILE
         if (job->simulation) {
             const auto& captured = *source->sceneSource;
             const auto& project = job->simulation->Project();
@@ -3143,7 +3128,6 @@ MmsResult EvaluationStore::EnqueueMeshJob(Client& client, const MmsAlembicExport
             if (captured.sceneGeneration != project.sceneGeneration || captured.sceneRevision != project.sceneRevision)
                 return MMS_E_STALE;
         }
-#endif
         if (publication) {
             if (auto status = ResolveProjectCacheTargets(*source->sceneSource, query->modelIndices, *publication, job->models))
                 return status;
@@ -3228,9 +3212,7 @@ MmsResult EvaluationStore::CancelMeshJob(Client& client, MmsHandle handle) {
         job.info.flags |= MMS_MESH_EXPORT_CANCEL_REQUESTED;
         if (job.info.state == MMS_MESH_EXPORT_QUEUED) {
             pendingSources = std::move(job.leases);
-#if !MMD_ORIGINAL_PROFILE
             job.simulation.reset();
-#endif
             job.info.state = MMS_MESH_EXPORT_CANCELLED;
             job.info.result = MMS_E_CANCELLED;
             client.meshJob = 0;
@@ -3268,16 +3250,12 @@ void EvaluationStore::RunMeshJobs() noexcept {
         }
         MmsMeshExportResultV1 output{};
         auto result = Gateway([&] {
-#if !MMD_ORIGINAL_PROFILE
             if (job->accessoryCache) return ExportAccessoryProjectCache(*job, output);
-#endif
             return ExportAlembic(*job->owner, &job->request, nullptr, &output, job);
         });
         for (auto source : job->leases) Release(*job->owner, source);
         job->leases.clear();
-#if !MMD_ORIGINAL_PROFILE
         job->simulation.reset();
-#endif
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (job->info.state != MMS_MESH_EXPORT_PUBLISHING &&
@@ -3293,7 +3271,6 @@ void EvaluationStore::RunMeshJobs() noexcept {
     }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 MmsResult EvaluationStore::ExportAccessoryProjectCache(MeshJob& job, MmsMeshExportResultV1& output) {
     auto& client = *job.owner;
     auto request = job.request;
@@ -3371,7 +3348,6 @@ MmsResult EvaluationStore::ExportAccessoryProjectCache(MeshJob& job, MmsMeshExpo
     output = {Header<MmsMeshExportResultV1>(), request.sampleCount, meshCount};
     return MMS_OK;
 }
-#endif
 
 MmsResult EvaluationStore::ExportAlembic(Client& client, const MmsAlembicExportV1* query,
     const MmsMeshExportCallbacksV1* callbacks, MmsMeshExportResultV1* out, MeshJob* job) {
@@ -3440,7 +3416,6 @@ MmsResult EvaluationStore::ExportAlembic(Client& client, const MmsAlembicExportV
                     MmsHandle provided = 0;
                     if (auto status = callback.frame(callback.user, at, &provided)) return status;
                     handle.value = provided;
-#if !MMD_ORIGINAL_PROFILE
                 } else if (job && job->simulation) {
                     while (job->simulation->BeforeSample(sample)) {
                         if (auto status = checkProgress(sample)) return status;
@@ -3449,7 +3424,6 @@ MmsResult EvaluationStore::ExportAlembic(Client& client, const MmsAlembicExportV
                     physics_simulation::PoseInputs inputs;
                     if (auto status = job->simulation->CopyPoseInputs(inputs)) return status;
                     if (auto status = EvaluatePhysicsFrame(client, &frameQuery, &handle.value, inputs)) return status;
-#endif
                 } else {
                     if (auto status = EvaluateFrame(client, &frameQuery, &handle.value, source->signedScene)) return status;
                 }
@@ -3669,16 +3643,12 @@ MmsResult EvaluationStore::EvaluateFrame(Client& client, const MmsEvaluationFram
         if (input->kind != Payload::Kind::SceneSource || (signedScene && !input->signedScene))
             return MMS_E_UNSUPPORTED;
         if (physics) {
-#if !MMD_ORIGINAL_PROFILE
             const auto& captured = *input->sceneSource;
             if (!captured.evaluatePhysics) return MMS_E_UNSUPPORTED;
             if (captured.sceneGeneration != physics->sceneGeneration ||
                 captured.sceneRevision != physics->sceneRevision) return MMS_E_STALE;
             if (physics->seeds.capacity() > workspace / sizeof(BoneScenePhysicsSeed)) return MMS_E_MEMORY;
             frameWorkspace -= physics->seeds.capacity() * sizeof(BoneScenePhysicsSeed);
-#else
-            return MMS_E_UNSUPPORTED;
-#endif
         }
         if ((!batch && (client.handles >= kMaxHandlesPerClient || sources_.size() >= kMaxTotalHandles ||
             next_ >= kHandleLimit)) || !captureId_) return MMS_E_BUSY;
@@ -3694,9 +3664,7 @@ MmsResult EvaluationStore::EvaluateFrame(Client& client, const MmsEvaluationFram
     std::shared_ptr<Payload> payload;
     const auto result = Gateway([&]() -> MmsResult {
         const auto evaluated =
-#if !MMD_ORIGINAL_PROFILE
             physics ? source->sceneSource->evaluatePhysics(time, bound, frameWorkspace, data, &physics->seeds) :
-#endif
             source->sceneSource->evaluate(time, bound, workspace, data);
         if (evaluated != MMS_OK) return evaluated;
         if (!data || !data.use_count() || !data->models || !data->models.use_count() || !data->sample) return MMS_E_FAILED;

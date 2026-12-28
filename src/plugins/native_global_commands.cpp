@@ -1,7 +1,6 @@
 #include "native_global_commands.hpp"
 #include "history_runtime.hpp"
 #include "native_camera_follow_ui.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_global_registration.hpp"
 #include "native_physics_mode.hpp"
 #include "native_floor_history.hpp"
@@ -1507,4 +1506,3 @@ void RefreshBoundGlobalReadout(MMDApp& app) noexcept {
     });
 }
 }
-#endif

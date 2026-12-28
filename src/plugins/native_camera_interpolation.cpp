@@ -1,7 +1,6 @@
 #include "native_camera_interpolation.hpp"
 #include "../animation/negative_selection.hpp"
 #include "../animation/negative_rate.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/interpolation_link.hpp"
@@ -286,4 +285,3 @@ MmsResult PlanCameraInterpolationEdit(MMDApp& app, const CameraInterpolationOpti
                                         options.link, options.values.data(), out);
 }
 }
-#endif

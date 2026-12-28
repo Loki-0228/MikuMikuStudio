@@ -1,5 +1,4 @@
 #include "mikumikustudio/cache_policy.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include <Windows.h>
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/system_settings.hpp"
@@ -251,51 +250,35 @@ Result Store::Commit(const Snapshot& expected, const Configuration& desired,
 }
 
 std::filesystem::path Root() noexcept {
-    if constexpr (build_profile::original) {
+    try {
+        return local_data::CacheFile();
+    } catch (...) {
         return {};
-    } else {
-        try {
-            return local_data::CacheFile();
-        } catch (...) {
-            return {};
-        }
     }
 }
 
 Result ReadCurrent(Snapshot& output) noexcept {
-    if constexpr (build_profile::original) {
-        return Result::Disabled;
-    } else {
-        try {
-            return Store(Root(), system_settings::Path()).Read(output);
-        } catch (...) {
-            return Result::Io;
-        }
+    try {
+        return Store(Root(), system_settings::Path()).Read(output);
+    } catch (...) {
+        return Result::Io;
     }
 }
 
 Result Configure(const Snapshot& expected, const Configuration& desired, Snapshot& output) noexcept {
-    if constexpr (build_profile::original) {
-        return Result::Disabled;
-    } else {
-        try {
-            return Store(Root(), system_settings::Path()).Commit(expected, desired, output);
-        } catch (...) {
-            return Result::Io;
-        }
+    try {
+        return Store(Root(), system_settings::Path()).Commit(expected, desired, output);
+    } catch (...) {
+        return Result::Io;
     }
 }
 
 bool Enabled() noexcept {
-    if constexpr (build_profile::original) {
+    try {
+        Snapshot snapshot;
+        return ReadCurrent(snapshot) == Result::Ok && snapshot.Value().enabled;
+    } catch (...) {
         return false;
-    } else {
-        try {
-            Snapshot snapshot;
-            return ReadCurrent(snapshot) == Result::Ok && snapshot.Value().enabled;
-        } catch (...) {
-            return false;
-        }
     }
 }
 }  // namespace mikumikustudio::cache_policy

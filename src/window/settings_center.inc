@@ -12,7 +12,6 @@
 #include "ui_language_settings.hpp"
 
 namespace mikumikustudio::system_settings_ui {
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 enum Page { General, Viewport, Rendering, Keyboard, Backup, PageCount };
 constexpr int navId = 601, headerTitleId = 602, scrollHostId = 607,
@@ -490,7 +489,7 @@ void RefreshPage(HWND dlg, CenterState& state, bool resetScroll = false) {
     }
     if (state.page == Rendering) {
         antialias::Initialize(state.app);
-        AddRow(allRows, state.app, silhouetteHull, {L"轮廓线贴合", L"Fit outlines", L"輪郭線を合わせる"}, 1);
+        AddRow(allRows, state.app, silhouetteHull, {L"新版轮廓线 (Silhouette Hull)", L"New Outline (Silhouette Hull)", L"新型輪郭線 (Silhouette Hull)"}, 1);
         if (state.app->antialiasing.silhouetteHullEnabled)
             allRows.back().flags |= MFS_CHECKED;
     }
@@ -1110,10 +1109,4 @@ void PrepareHelpPopup(MMDApp* app, HMENU popup) {
         if (RemoveMenu(popup,i,MF_BYPOSITION)) parked.push_back(std::move(item));
     }
 }
-#else
-HMENU DisplayedHelpPopup() { return nullptr; }
-bool IsDisplayedHelpSubmenu(HMENU) { return false; }
-void RestoreHelpPopup(HMENU) {}
-void PrepareHelpPopup(MMDApp*, HMENU) {}
-#endif
 } // namespace mikumikustudio::system_settings_ui

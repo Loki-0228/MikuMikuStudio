@@ -67,7 +67,7 @@ void CheckCapturedViews(MMDApp& app, unsigned char* model, const float identity[
         };
         compare(identity, a);
         compare(rotated, b);
-        if (!build_profile::original) compare(identity, ortho);
+        compare(identity, ortho);
     }
     // The posed point (6, 4, 0) maps to the origin in the second view.
     // Neither the editor's current camera nor its current scale may leak in.

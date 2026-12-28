@@ -1,5 +1,4 @@
 #include "native_picture_gesture.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "background_gesture_core.hpp"
 #include "background_identity.hpp"
 #include "history_runtime.hpp"
@@ -283,4 +282,3 @@ MmsResult EndPictureGesture(MMDApp& app, bool& changed) noexcept {
     return result;
 }
 }
-#endif

@@ -1,5 +1,4 @@
 #include "native_accessory_settings.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
@@ -149,4 +148,3 @@ MmsResult AccessorySettingsPlan::Take(std::shared_ptr<HistoryChange>& out) noexc
     return MMS_OK;
 }
 }
-#endif

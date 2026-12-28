@@ -19,7 +19,6 @@
 #include <vector>
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/background_save.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
@@ -255,9 +254,6 @@ void MenuChecks(MMDApp& app,bool productionLanguage) {
         app.EnglishUI()=static_cast<unsigned char>(language);
         if (productionLanguage) RefreshMenuLanguage(&app); else RefreshTransparentSortPrecisionMenu(&app);
         auto popup=Popup(app);
-#if MMD_ORIGINAL_PROFILE
-        Check(!popup && !Scope(app),"original profile exposes neither transparent-sort popup nor cross-object scope");
-#else
         Check(popup && (!stable || stable==popup),"repeated language refresh retains the same real submenu HMENU"); stable=popup;
         HMENU view=GetSubMenu(GetMenu(app.MainWindow()),2); unsigned parents=0;
         for (int i=0;i<GetMenuItemCount(view);++i) {
@@ -283,31 +279,22 @@ void MenuChecks(MMDApp& app,bool productionLanguage) {
         }
         MENUITEMINFOW scope{}; scope.cbSize=sizeof scope; scope.fMask=MIIM_FTYPE;
         Check(GetMenuItemInfoW(popup,309,FALSE,&scope) && !(scope.fType&MFT_RADIOCHECK),"scope uses a separate ordinary checkbox");
-#endif
     }
     for (unsigned tier=0;tier<5;++tier) {
         for (unsigned round=0;round<2;++round) {
             const bool beforeScope=Scope(app); const auto oldTier=app.TransparentMaterialSortPrecision();
             app.SceneModified()=0; const auto frame=app.CurrentFrame();
             Command(app,304+tier);
-#if MMD_ORIGINAL_PROFILE
-            Check(app.TransparentMaterialSortPrecision()==TransparentSortPrecision::Off && !Scope(app) && !app.SceneModified(),"original profile precision commands cannot enable extensions");
-#else
             Check(unsigned(app.TransparentMaterialSortPrecision())==tier && Scope(app)==beforeScope &&
                 bool(app.SceneModified())==(unsigned(oldTier)!=tier),"precision command edits only changed precision and leaves scope independent");
             app.SceneModified()=0; Command(app,304+tier); Check(!app.SceneModified(),"reselecting known precision is a clean no-op");
-#endif
             app.SceneModified()=0; const auto scopeRevision=app.SceneRevision(); Command(app,309);
-#if MMD_ORIGINAL_PROFILE
-            Check(!Scope(app) && !app.SceneModified(),"original profile ignores cross-object toggle");
-#else
             Check(Scope(app)!=beforeScope && unsigned(app.TransparentMaterialSortPrecision())==tier && app.SceneModified(),"scope toggles and marks dirty without changing precision, including Off");
             Check(app.SceneRevision()>scopeRevision && app.PmmProjectSettings().sortingCrossObjectsEdited,
                 "actual scope command advances scene revision and its independent edit marker");
             auto popup=Popup(app);
             for (unsigned value=0;value<5;++value) Check(bool(GetMenuState(popup,304+value,MF_BYCOMMAND)&MF_CHECKED)==(value==tier),"scope change preserves exactly one precision radio check");
             Check(bool(GetMenuState(popup,309,MF_BYCOMMAND)&MF_CHECKED)==Scope(app),"scope menu check follows only scope state");
-#endif
             Check(app.CurrentFrame()==frame,"menu settings never move the playhead");
         }
     }
@@ -356,7 +343,6 @@ void FinishBackground() {
     Check(!SceneSaveInProgress(),"real background save reaches its UI completion within bounded time"); HiddenWindows();
 }
 void AsyncScopeChecks(MMDApp& app,const fs::path& out) {
-#if !MMD_ORIGINAL_PROFILE
     const auto baseline=out/L"async-baseline.pmm",captured=out/L"async-captured.pmm",later=out/L"async-later.pmm";
     Command(app,306); if (Scope(app)) Command(app,309); Save(app,baseline);
     HANDLE entered=CreateEventW(nullptr,TRUE,FALSE,nullptr),release=CreateEventW(nullptr,TRUE,FALSE,nullptr);
@@ -379,15 +365,11 @@ void AsyncScopeChecks(MMDApp& app,const fs::path& out) {
     Has(Read(later),scopeKey,{1}); Has(Read(later),tierKey,{2});
     Check(Scope(app) && !app.PmmProjectSettings().sortingCrossObjectsEdited && !app.PmmProjectSettings().sortingPrecisionEdited && !app.SceneModified(),
         "unchanged follow-up completion clears edit markers only after the new scope has been saved");
-#else
-    (void)app; (void)out;
-#endif
 }
 void ProjectChecks(MMDApp& app,const fs::path& out) {
     const auto source=out/L"source.pmm",fixture=out/L"fixture.pmm",saved=out/L"saved.pmm";
     settings::Reset(app); Save(app,source); std::uint64_t boundary=0;
-    Read(source,&boundary,build_profile::original);
-#if !MMD_ORIGINAL_PROFILE
+    Read(source,&boundary,false);
     for (unsigned tier=0;tier<5;++tier) for (bool scope : {false,true}) {
         Command(app,304+tier); if (Scope(app)!=scope) Command(app,309);
         Save(app,saved); const auto document=Read(saved);
@@ -395,15 +377,9 @@ void ProjectChecks(MMDApp& app,const fs::path& out) {
         Command(app,309); Command(app,304+(tier+1)%5); Load(app,saved);
         Check(unsigned(app.TransparentMaterialSortPrecision())==tier && Scope(app)==scope,"all ten precision/scope combinations survive actual save and reopen independently");
     }
-#endif
     for (const auto& raw : {std::vector<std::uint8_t>{0},{1},{2},{255},{0,1},{}}) {
         ext::Document document; ext::Set(document,scopeKey,raw); ext::Set(document,tierKey,{2}); ext::Set(document,unknownKey,unknownBytes);
         Fixture(source,fixture,boundary,&document); Load(app,fixture);
-#if MMD_ORIGINAL_PROFILE
-        Check(!Scope(app) && app.TransparentMaterialSortPrecision()==TransparentSortPrecision::Off && app.PmmProjectSettings().document.records.empty(),
-            "original reader never applies or retains enhanced scope, tier or unknown extension fields");
-        Save(app,saved); Read(saved,nullptr,true);
-#else
         const bool expected=raw==std::vector<std::uint8_t>{1};
         Check(Scope(app)==expected && app.TransparentMaterialSortPrecision()==TransparentSortPrecision::High,"only exact 0/1 scope bytes apply; invalid scope defaults false without changing precision");
         Save(app,saved); auto preserved=Read(saved); Has(preserved,scopeKey,raw); Has(preserved,unknownKey,unknownBytes);
@@ -413,11 +389,9 @@ void ProjectChecks(MMDApp& app,const fs::path& out) {
         Has(changed,scopeKey,{static_cast<std::uint8_t>(!expected)}); Has(changed,tierKey,{1}); Has(changed,unknownKey,unknownBytes);
         Load(app,saved); Check(Scope(app)==!expected,"explicit scope override survives reopen after unknown-byte preservation");
         Command(app,309); Save(app,saved); Has(Read(saved),scopeKey,{static_cast<std::uint8_t>(expected)});
-#endif
     }
     ext::Document missing; ext::Set(missing,tierKey,{3}); ext::Set(missing,unknownKey,unknownBytes);
     Fixture(source,fixture,boundary,&missing); Load(app,fixture); Check(!Scope(app),"missing scope starts false instead of inheriting previous project");
-#if !MMD_ORIGINAL_PROFILE
     Save(app,saved); Has(Read(saved),scopeKey,{0}); Has(Read(saved),tierKey,{3}); Has(Read(saved),unknownKey,unknownBytes);
     for (const auto& badTier : {std::vector<std::uint8_t>{255},{2,9},{}}) {
         ext::Document doc; ext::Set(doc,scopeKey,{1}); ext::Set(doc,tierKey,badTier); ext::Set(doc,unknownKey,unknownBytes);
@@ -429,7 +403,6 @@ void ProjectChecks(MMDApp& app,const fs::path& out) {
     ext::Document oldNamespace; ext::Set(oldNamespace,"org.mikudancestudio.view.transparent_sort_cross_objects",{1});
     Fixture(source,fixture,boundary,&oldNamespace); Load(app,fixture); Check(!Scope(app),"MDS scope spelling is never consumed as compatibility input");
     Save(app,saved); Has(Read(saved),scopeKey,{0}); Has(Read(saved),"org.mikudancestudio.view.transparent_sort_cross_objects",{1});
-#endif
     // Legacy standard body and broken trailer both use the real project loader.
     Fixture(source,fixture,boundary,nullptr); Load(app,fixture);
     Check(!Scope(app) && app.TransparentMaterialSortPrecision()==TransparentSortPrecision::Off,"standard PMM without trailer resets both settings");
@@ -468,5 +441,5 @@ int wmain(int argc,wchar_t** argv) {
       HiddenWindows(); }
     Check(!GetFocus() && !GetActiveWindow() && !GetCapture(),"owned host cleanup leaves no input ownership");
     std::printf("PASS transparent settings checks=%u profile=%s mode=%ls (no renderer pixels or third-party effects)\n",
-        checks,build_profile::original?"original":"full",argv[1]);
+        checks,"full",argv[1]);
 }

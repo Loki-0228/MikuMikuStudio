@@ -1,5 +1,4 @@
 #include "native_object_commands.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_accessory_settings.hpp"
 #include "native_history_commands.hpp"
 #include "native_camera_follow_ui.hpp"
@@ -1341,4 +1340,3 @@ MmsResult RunBoundObjectHistory(MMDApp& app, SharedHistory& history, bool redo, 
     });
 }
 }
-#endif

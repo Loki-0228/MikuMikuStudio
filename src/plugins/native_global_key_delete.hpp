@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <array>
 #include <cstdint>
@@ -169,4 +167,3 @@ MmsResult PlanPositiveAccessoryMotionRange(MMDApp&,unsigned slot,int first,int l
     const std::vector<AccessoryMotionRangeKey>&,std::uint64_t byteLimit,std::shared_ptr<GlobalKeyDeletion>&) noexcept;
 
 }
-#endif

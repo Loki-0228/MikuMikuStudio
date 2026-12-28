@@ -47,12 +47,10 @@ void CheckModelEditControls(mikumikustudio::MMDApp* app, const wchar_t* director
     const auto language = app->EnglishUI();
     const auto undoEnabled = IsWindowEnabled(GetDlgItem(app->MainWindow(), panel::kUndoButton));
     const auto redoEnabled = IsWindowEnabled(GetDlgItem(app->MainWindow(), panel::kRedoButton));
-#if !MMD_ORIGINAL_PROFILE
     const auto* history = plugins::BoundNativePoseHistory(app);
     const auto historyGeneration = plugins::BoundNativePoseGeneration(app);
     const auto undos = history ? history->UndoCount() : 0;
     const auto redos = history ? history->RedoCount() : 0;
-#endif
     for (const auto nextLanguage : {0, 1, 2, static_cast<int>(language)}) {
         app->EnglishUI() = static_cast<unsigned char>(nextLanguage);
         LocalizeUI(app);
@@ -68,11 +66,9 @@ void CheckModelEditControls(mikumikustudio::MMDApp* app, const wchar_t* director
         Check(IsWindowEnabled(GetDlgItem(app->MainWindow(), panel::kUndoButton)) == undoEnabled &&
               IsWindowEnabled(GetDlgItem(app->MainWindow(), panel::kRedoButton)) == redoEnabled,
             "selector localization preserves actual Undo and Redo availability");
-#if !MMD_ORIGINAL_PROFILE
         Check(plugins::BoundNativePoseHistory(app) == history && plugins::BoundNativePoseGeneration(app) == historyGeneration &&
               (!history || (history->UndoCount() == undos && history->RedoCount() == redos)),
             "selector localization neither changes the common journal nor replaces its binding");
-#endif
     }
     translation = originalTranslation;app->SceneModified() = originalDirty;
     SendMessageW(GetDlgItem(app->MainWindow(), panel::kModelEditToggle), BM_CLICK, 0, 0);

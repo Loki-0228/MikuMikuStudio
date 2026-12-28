@@ -2,14 +2,12 @@
 // These synchronous guard tests use the actual FOV/vertical native HWNDs. They
 // do not replace GWLP_WNDPROC, drive physical input, or prove visible no-flicker.
 #include "../../src/window/light_slider_paint_buffer.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include <array>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace layout_slider_guard_checks {
 namespace buffer=mikumikustudio::ui::light_slider_paint_buffer;
 namespace trace=slider_paint_trace;
@@ -249,4 +247,3 @@ inline void Run(MMDApp& app,const std::filesystem::path& output){
     std::printf("PASS LAYOUT_SLIDER_GUARDS cases=%u actual_ids=447,534 next_query_reentry=1\n",cases);
 }
 } // namespace layout_slider_guard_checks
-#endif

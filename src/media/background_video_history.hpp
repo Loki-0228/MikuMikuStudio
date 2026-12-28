@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/native_media.hpp"
 #include "mikumikustudio/cache_files.hpp"
 #include "../io/cache_source_registry.hpp"
@@ -56,4 +54,3 @@ bool TryCommitBackgroundVideoHistory(
 
 }  // namespace media
 }  // namespace mikumikustudio
-#endif

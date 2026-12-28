@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_global_paste.hpp"
 #include "mikumikustudio/accessory_motion_io.hpp"
 #include <string>
@@ -19,4 +17,3 @@ MmsResult DecodeGlobalVmdSource(const char* ansiPath,const wchar_t* widePath,
 MmsResult PlanGlobalVmdImport(MMDApp&,const char* ansiPath,const wchar_t* widePath,
     std::shared_ptr<HistoryChange>&) noexcept;
 }
-#endif

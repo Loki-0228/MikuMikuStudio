@@ -116,10 +116,8 @@ BoneScaleResult ScaleBoneKeys(MMDApp* app, unsigned char* model, HWND hDlg,
     touched=false;
     if (IsDlgButtonChecked(hDlg, panel::kScaleBoneCheckbox) != BST_CHECKED)
         return BoneScaleResult::Unchanged;
-#if !MMD_ORIGINAL_PROFILE
     bone_curve::RangeRetime authored(model,int(start),int(end),scale);
     if(!authored.Ready())return BoneScaleResult::PreparationFailure;
-#endif
 
     mdl::BoneKey* const keys = mdl::BoneKeys(model);
     mdl::MorphKey* const morphKeys = mdl::MorphKeys(model);
@@ -201,9 +199,7 @@ BoneScaleResult ScaleBoneKeys(MMDApp* app, unsigned char* model, HWND hDlg,
         }
     }
     mdl::Mdl(model)->selectedBone = selected;
-#if !MMD_ORIGINAL_PROFILE
     if(!authored.Complete())return BoneScaleResult::TouchedFailure;
-#endif
     TraceRange("bone.inserted");
     return BoneScaleResult::Applied;
 }
@@ -357,9 +353,7 @@ void ApplyFrameRangeScale(HWND hDlg) {
     MMDApp* const app = g_Block;
     if (app == nullptr)
         return;
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryScaleBoundBoneRange(app, hDlg)) return;
-#endif
     unsigned char* const model = app->SelectedModel();
     if (model == nullptr)
         return;

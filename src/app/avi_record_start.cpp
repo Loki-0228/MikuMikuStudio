@@ -444,11 +444,7 @@ bool StartRecordGraphImpl(MMDApp* app, std::int32_t outW, std::int32_t outH,
         // Match editor playback at the first authored frame, including any
         // timeline audio offset (AudioStartFrame). The output FPS determines
         // the duration of the encoded frames, including the last one.
-#if MMD_ORIGINAL_PROFILE
-        const std::int32_t audioStartFrame = 0;
-#else
         const std::int32_t audioStartFrame = s.AudioStartFrame();
-#endif
         const std::int64_t relFrame = static_cast<std::int64_t>(frameStart) -
                                       static_cast<std::int64_t>(audioStartFrame);
         const auto samples = static_cast<std::uint64_t>(wave->dataSize) / blockAlign;

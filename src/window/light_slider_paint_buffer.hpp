@@ -1,6 +1,5 @@
 #pragma once
 // Private, optional native-trackbar paint route. This is not a plugin ABI.
-#include "mikumikustudio/build_profile.hpp"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -11,7 +10,6 @@
 #include <CommCtrl.h>
 #include <cstdint>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace mikumikustudio::ui::light_slider_paint_buffer {
 // Synchronous UI-thread reader. It must only read the host's current divider
 // flags, must not dispatch messages or edit state, and must outlive Forward.
@@ -243,4 +241,3 @@ inline LRESULT Forward(WNDPROC native,HWND window,UINT message,WPARAM wp,LPARAM 
     },window,message,wp,lp,layout);
 }
 } // namespace mikumikustudio::ui::light_slider_paint_buffer
-#endif

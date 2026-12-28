@@ -119,7 +119,6 @@
 #include <vector>
 
 #include "mikumikustudio/deformed_mesh_capture.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 
 namespace mikumikustudio {
@@ -141,14 +140,12 @@ public:
 using LiveSampler = std::shared_ptr<LiveSource>;
 bool InstallLive(MMDApp& app, int accessorySlot, int lastFrame,
                  LiveSampler sampler, std::string& error);
-#if !MMD_ORIGINAL_PROFILE
 // Stage an unpublished accessory binding. Its owner must forget the binding
 // on failure or publish it with SetObjectPresent as part of scene history.
 bool StageImportedAccessory(const void* object, int slot, int lastFrame,
                             LiveSampler sampler, std::string& error);
 bool StageImportedAccessory(const void* object, int slot,
                             const std::filesystem::path& archive, std::string& error);
-#endif
 bool RestoreLiveTiming(MMDApp& app, const pmm_extension::Document& document,
                        std::string& error);
 

@@ -89,7 +89,6 @@ public:
     ~DesktopScope() { if (!Close()) std::_Exit(1); }
 };
 
-#if !MMD_ORIGINAL_PROFILE
 void EmptySceneBoundary() {
     Check(!app->Renderer() && !app->Physics(), "empty save fixture has neither renderer nor physics world");
     for (unsigned slot = 0; slot < 255; ++slot)
@@ -596,7 +595,6 @@ BOOL CancelPicker(LPOPENFILENAMEW picker) {
     ++cancelledPickers;
     return FALSE; // Only cancellation is injected; never fabricate a selection.
 }
-#endif
 } // namespace host_cache_save
 
 bool CacheSaveFailureMessage(HWND window, LPCWSTR text, LPCWSTR caption, UINT flags) {
@@ -613,21 +611,19 @@ bool CacheSaveRequested() {
     const auto* value = _wgetenv(L"MMS_PMM_CACHE_SAVE_ONLY");
     if (!value) return false;
     Check(!std::wcscmp(value, L"1"), "cache save mode is explicitly enabled with value 1");
-    Check(!MMD_ORIGINAL_PROFILE, "cache save ownership requires the full profile");
     return true;
 }
 
 bool CacheResetRequested() {
     const auto* value = _wgetenv(L"MMS_PMM_CACHE_RESET_ONLY");
     if (!value) return false;
-    Check(!std::wcscmp(value, L"1") && !MMD_ORIGINAL_PROFILE,
+    Check(!std::wcscmp(value, L"1"),
           "real Reset mode requires explicit value 1 and full profile");
     Check(!_wgetenv(L"MMS_PMM_CACHE_SAVE_ONLY"), "real Reset and private-desktop save modes are mutually exclusive");
     return true;
 }
 
 void PrepareCacheResetHost(const fs::path& executable) {
-#if !MMD_ORIGINAL_PROFILE
     const auto root = executable.parent_path();
     Check(fs::equivalent(fs::current_path(), root), "real Reset must run in the runner's staged EXE directory");
     // The unchanged runner stages only the EXE and opens result.log before
@@ -649,17 +645,14 @@ void PrepareCacheResetHost(const fs::path& executable) {
     host_cache_save::inheritedDesktop = GetThreadDesktop(GetCurrentThreadId());
     Check(host_cache_save::inheritedDesktop != nullptr, "capture inherited desktop without switching it");
     std::puts("STAGE CACHE_RESET inherited-desktop real-D3D hidden-host; initialization failure is fatal, no CPU fallback");
-#endif
 }
 
 void PrepareCacheSaveHost(const fs::path& executableDirectory) {
     Check(!fs::exists(executableDirectory / L"data"), "cache save mode requires a fresh staged EXE with no data directory");
     Check(!fs::exists(executableDirectory / L"MMV4MMS.dll") && !fs::exists(executableDirectory / L"d3d9.dll"),
           "empty-scene fixture excludes local MMV and MME renderer plugins");
-#if !MMD_ORIGINAL_PROFILE
     Check(system_settings::Path() == executableDirectory / L"data" / L"settings.json",
           "host settings resolve only inside the fresh executable directory");
-#endif
     Check(SetEnvironmentVariableW(L"MMS_CACHE_MEMORY_ONLY", L"0") &&
           SetEnvironmentVariableW(L"MMS_TEXTURE_CACHE_DISABLE", L"1") &&
           SetEnvironmentVariableW(L"MMS_EFFECT_CACHE_DISABLE", L"1"),
@@ -667,7 +660,6 @@ void PrepareCacheSaveHost(const fs::path& executableDirectory) {
 }
 
 void InitCacheSaveEmptyHost() {
-#if !MMD_ORIGINAL_PROFILE
     std::puts("STAGE cache save minimal host: scope=empty-scene no-render-device=1 full-reset=not-covered");
     Check(!app->Renderer() && !app->Physics(), "default initialization did not create a rendering device");
     const auto module = GetModuleHandleW(nullptr);
@@ -699,11 +691,9 @@ void InitCacheSaveEmptyHost() {
     app->SetSelectedModelSlot(0); app->state.optflag[0] = 1;
     Check(wcscpy_s(app->ExeDir(), 256, directory.parent_path().parent_path().c_str()) == 0,
           "minimal host uses its isolated executable directory for picker cancellation");
-#endif
 }
 
 void ShutdownCacheSaveEmptyHost() {
-#if !MMD_ORIGINAL_PROFILE
     background_save::Shutdown(app);
     autosave::Shutdown();
     mmv4mms::Shutdown();
@@ -715,11 +705,9 @@ void ShutdownCacheSaveEmptyHost() {
     app->Hwnd() = nullptr;
     Check(UnregisterClassW(L"MMS-PmmCacheSaveEmptyHost", GetModuleHandleW(nullptr)) != FALSE,
           "release the private empty-save window class after destroying its windows");
-#endif
 }
 
 void CacheSaveHostCases() {
-#if !MMD_ORIGINAL_PROFILE
     using namespace host_cache_save;
     Check(!monitor && !host_cache::touchTail && !host_cache::finishes && !SceneSaveInProgress(),
           "save cases start without parser fault injection or a previous writer");
@@ -830,5 +818,4 @@ void CacheSaveHostCases() {
     EmptySceneBoundary();
     Owner({}, 0);
     ModelSaveCases();
-#endif
 }

@@ -29,7 +29,6 @@
 #include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/antialias_motion.hpp"
 #include "mikumikustudio/antialias.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
 #include "../src/render/antialias_shader.hpp"
@@ -199,7 +198,7 @@ void CheckMmeSelfShadowCycle(MMDApp* app, bool expectMme) {
         captureRequested = true;
         frame();
         Check(!captureRequested && !capturedPixels.empty(), "read the first real Present at the requested mode");
-        Check(build_profile::original || app->frameRate.presentedFrames > presentedBefore,
+        Check(app->frameRate.presentedFrames > presentedBefore,
               "the capture comes from a completed scene and successful Present");
         Check(app->SelfShadowMode() == mode && bool(app->state.selfShadowEnabled) == enabled &&
               app->UsesViewportTool(), "the frame retained the requested native self-shadow mode");
@@ -326,14 +325,14 @@ void CheckAlphaOrder(MMDApp* app) {
             std::printf("DRAW shadow=%d precision=%d:", shadow, int(precision));
             for (auto material : drawnMaterials) std::printf(" %u", material);
             std::puts("");
-            const bool recordOrder = MMD_ORIGINAL_PROFILE ||
+            const bool recordOrder = 
                 (mmeLoaded && precision == TransparentSortPrecision::Off);
             const std::vector<unsigned> expected = recordOrder
                 ? std::vector<unsigned>{0, 1} : std::vector<unsigned>{1, 0};
             Check(drawnMaterials == expected, "MME Off preserves authored material order; native and sorted passes retain their order");
             Check(!captureRequested && !capturedPixels.empty(), "capture came from a real Present");
             if (run == 0) firstOff = capturedPixels;
-            if (run == 1 && mmeLoaded && !MMD_ORIGINAL_PROFILE)
+            if (run == 1 && mmeLoaded)
                 Check(firstOff != capturedPixels, "fixture visibly distinguishes authored and alpha-grouped material order");
             if (run == 2) Check(firstOff == capturedPixels, "On to Off preserves every frame RGB pixel");
             std::uint64_t hash = 14695981039346656037ull;
@@ -1101,7 +1100,6 @@ void RunNativeShadowFilterIdle(MMDApp* app) {
 }
 
 void CheckNativeAaIdle(MMDApp* app, const wchar_t* projectPath, bool shadowFilterOnly) {
-    Check(!build_profile::original, "native AA idle path requires the enhanced ABI build profile");
     Check(GetModuleHandleW(L"MMEffect.dll") == nullptr &&
           GetModuleHandleW(L"MMHack.dll") == nullptr &&
           GetModuleHandleW(L"MMV4MMS.dll") == nullptr,

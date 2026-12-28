@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <Windows.h>
 #include <commctrl.h>
 #include <mms/plugin.h>
@@ -12,4 +10,3 @@ MmsResult ApplyBoundMorphValue(MMDApp&, unsigned modelSlot, unsigned morph, floa
 bool TryCommitBoundMorphSlider(MMDApp*, HWND slider, UINT scrollCode = TB_ENDTRACK) noexcept;
 void RefreshBoundMorphReadout(MMDApp&) noexcept;
 }
-#endif

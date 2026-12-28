@@ -20,15 +20,12 @@
 #include <vector>
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/background_save.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "save_journal_fixture.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/project_storage.hpp"
-#endif
 
 using namespace mikumikustudio;
 namespace fs = std::filesystem;
@@ -204,10 +201,8 @@ void Configure(MMDApp& app, const as::Settings& settings) {
 fs::path SoleBackup(const as::Settings& settings) {
     const auto paths = as::Backups(settings.directory);
     Check(paths.size() == 1, "one owned PMM remains within the requested retention limit");
-#if !MMD_ORIGINAL_PROFILE
     Check(fs::is_regular_file(plugins::PluginSidecar(paths.front())), "native EMM does not replace the ABI plugin sidecar");
     (void)plugins::ReadPluginProject(paths.front());
-#endif
     return paths.front();
 }
 void QueueNames(const fs::path& path, unsigned before) {
@@ -259,9 +254,7 @@ int main() {
         "manual PMM save works unchanged when native MME is absent");
     Text(Emm(manual), "original-user-assignments\n");
     const auto manualBytes = Bytes(manual), manualEmm = Bytes(Emm(manual));
-#if !MMD_ORIGINAL_PROFILE
     const auto manualPlugin = Bytes(plugins::PluginSidecar(manual));
-#endif
     wcscpy_s(app->PathWorkspace().projectDirectory, 256, root.c_str());
     for (auto* directory : {app->DirModel(), app->DirUser(), app->DirAccs(), app->DirMotion(),
             app->DirPose(), app->DirWave(), app->DirBg()}) wcscpy_s(directory, 256, root.c_str());
@@ -294,9 +287,7 @@ int main() {
     Check(retirement.pmmRemoved && retirement.emmRemoved && !fs::exists(first.native() + L".mms-save.json"),
         "rotation discards both committed members and completes the recovery journal");
     Check(!fs::exists(first) && !fs::exists(Emm(first)), "rotation removes both the old owned PMM and its same-name EMM");
-#if !MMD_ORIGINAL_PROFILE
     Check(!fs::exists(plugins::PluginSidecar(first)), "rotation also retains the existing plugin-sidecar cleanup");
-#endif
     consume(); identity.Match(*app);
     Check(Bytes(Emm(second)) == "original-mock-live-assignment\n" && Bytes(orphan) == "unrelated-orphan-emm\n" &&
         Bytes(unrelated) == "ordinary user file\n" && Bytes(Emm(unrelated)) == "unrelated-user-emm\n",
@@ -333,11 +324,9 @@ int main() {
             "withdraw only the new PMM and its plugin data without notifying MME");
         Check(!externalEffect.empty() && Bytes(externalEffect) == "external assignment created while the backup was writing\n",
             "preserve the EMM created by another writer beside an unnotified backup");
-#if !MMD_ORIGINAL_PROFILE
         auto rejected = externalEffect;
         rejected.replace_extension(L".pmm");
         Check(!fs::exists(plugins::PluginSidecar(rejected)), "withdraw the rejected backup's plugin sidecar");
-#endif
     }
     retirement = {};
     failCommit = true; before = notifications;
@@ -366,9 +355,7 @@ int main() {
     identity.Match(*app);
     Check(Bytes(manual) == manualBytes && Bytes(Emm(manual)) == manualEmm,
         "automatic backups never write the manual PMM or its existing EMM");
-#if !MMD_ORIGINAL_PROFILE
     Check(Bytes(plugins::PluginSidecar(manual)) == manualPlugin, "automatic EMM handling never rewrites the manual plugin sidecar");
-#endif
     mockPresent = true; before = notifications;
     SaveSceneFile(app);
     Check(notifications == before + 1 && pending.size() == 1 && pending.front() == manual &&

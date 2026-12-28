@@ -38,7 +38,6 @@ void CheckEncodedModelPair(const std::filesystem::path& directory) {
     const auto resolved = locateSibling();
     Check(!resolved.tryLegacy && resolved.exactPath == sibling.native(),
           "a unique existing CP932 sibling is found after a manual pairing");
-#if !MMD_ORIGINAL_PROFILE
     std::wstring otherName;
     if (text_encoding::Decode(wireName, 936, otherName) && otherName != sibling.filename().native()) {
         const auto other = sibling.parent_path() / otherName;
@@ -51,7 +50,6 @@ void CheckEncodedModelPair(const std::filesystem::path& directory) {
     auto uncertainRoot = project_model::Locate(wire("old\\").append("\\same.pmd").c_str(), directory, roots);
     Check(!uncertainRoot.Confirm(roots, (directory / L"different" / L"same.pmd").native()),
           "matching the filename alone cannot decide between ambiguous original directories");
-#endif
     fs::remove(sibling);
     fs::remove(sibling.parent_path());
     fs::remove(sibling.parent_path().parent_path());
@@ -88,7 +86,6 @@ void CheckCaseOnlyModelAlias(const std::filesystem::path& directory) {
 }
 
 void CheckExplicitProjectRelative(const std::filesystem::path& directory) {
-#if !MMD_ORIGINAL_PROFILE
     namespace fs = std::filesystem;
     const auto project = directory / L"tagged-project-\U0001F642";
     const auto decoys = directory / L"tagged-cwd";
@@ -153,7 +150,6 @@ void CheckExplicitProjectRelative(const std::filesystem::path& directory) {
     fs::current_path(previous);
     for (const auto& file : {decoy, selected, sibling, legacy}) fs::remove(file);
     fs::remove(moved / L"Models"); fs::remove(moved); fs::remove(decoys); fs::remove(project);
-#endif
 }
 
 void ExpectPath(const RootMappings& roots, std::wstring_view original, std::wstring_view expected) {

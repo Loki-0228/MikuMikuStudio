@@ -23,7 +23,6 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/kinematic_bake.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/physics_backend.hpp"
@@ -33,7 +32,6 @@
 #include "../src/physics/mesh_hull_source.hpp"
 #include "../src/plugins/physics_solver_registry.hpp"
 #include "../src/window/physics_settings_controls.hpp"
-#endif
 #include <btBulletDynamicsCommon.h>
 #include <CommCtrl.h>
 #include <array>
@@ -71,7 +69,6 @@ LRESULT CALLBACK WarningProgress(HWND window,UINT message,WPARAM wp,LPARAM lp){
 bool growCapacity=false;bool scenePhysicsDialog=false,scenePhysicsRun=false;
 bool inspectAllChannels=false,selectOnlyBeforePicker=true;
 void Check(bool ok,const char* name){if(!ok){++failures;std::printf("FAIL: %s\n",name);}}
-#if !MMD_ORIGINAL_PROFILE
 #include "physics_selector_wheel_checks.inc"
 const wchar_t* bakeWheelEngine = nullptr;
 int bakeWheelPages = 0;
@@ -95,7 +92,6 @@ void InspectBakeWheel(HWND dialog) {
     }
     EndDialog(dialog, IDCANCEL);
 }
-#endif
 template<class T>bool Equal(const std::vector<T>& a,const T* b){return !std::memcmp(a.data(),b,a.size()*sizeof(T));}
 void Capture(HWND window,const wchar_t* suffix){
     if(images.empty())return;RECT r{};GetClientRect(window,&r);RECT button{};GetWindowRect(GetDlgItem(window,IDOK),&button);MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&button),2);Check(button.bottom<=r.bottom&&button.right<=r.right,"dialog buttons fit client area");HDC source=GetDC(window),dc=CreateCompatibleDC(source);
@@ -149,12 +145,10 @@ LRESULT CALLBACK BakeStepHook(HWND window,UINT message,WPARAM wp,LPARAM lp){
 LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
     if(code>=0){const auto& m=*reinterpret_cast<CWPRETSTRUCT*>(lp);if(m.message==WM_INITDIALOG){
         wchar_t cls[32]{};GetClassNameW(m.hwnd,cls,32);
-#if !MMD_ORIGINAL_PROFILE
         if (bakeWheelEngine && !wcscmp(cls, L"#32770")) {
             InspectBakeWheel(m.hwnd);
             return CallNextHookEx(nullptr,code,wp,lp);
         }
-#endif
         if(loadingRigMotion&&!wcscmp(cls,L"#32770")){
             wchar_t message[512]{};GetDlgItemTextW(m.hwnd,65535,message,512);
             if(wcsstr(message,L"matching")&&wcsstr(message,L"Continue?")){
@@ -356,11 +350,9 @@ LRESULT CALLBACK DialogHook(int code,WPARAM wp,LPARAM lp){
 }
 LRESULT CALLBACK HideHook(int code,WPARAM wp,LPARAM lp){
     if(code==HCBT_CREATEWND){auto* cs=reinterpret_cast<CBT_CREATEWNDW*>(lp)->lpcs;if(!(cs->style&WS_CHILD))cs->style&=~WS_VISIBLE;}
-#if !MMD_ORIGINAL_PROFILE
     // SetFocus on the still-hidden advanced page activates its dialog.
     if (code == HCBT_ACTIVATE && bakeWheelEngine && GetDlgItem(reinterpret_cast<HWND>(wp),3710))
         return CallNextHookEx(nullptr,code,wp,lp);
-#endif
     if(code==HCBT_ACTIVATE)return 1;return CallNextHookEx(nullptr,code,wp,lp);
 }
 struct Fixture {
@@ -375,9 +367,7 @@ struct Fixture {
     ~Fixture(){bone_scale::Forget(raw());for(auto& ring:model->undoRings)for(auto& slot:ring.slots){mikumikustudio::undo_storage::Free(slot.bonePose);mikumikustudio::undo_storage::Free(slot.auxiliaryPose);}}
     unsigned char* raw(){return reinterpret_cast<unsigned char*>(model.get());}
 };
-#if !MMD_ORIGINAL_PROFILE
 #include "offline_pmx_joint_checks.inc"
-#endif
 void TraceFrameStep() {
     Fixture fixture;
     mdl::BoneOrderEntry order{};
@@ -485,7 +475,6 @@ void ScenePhysicsUnit(){
     };
     setup(a,rigidA,bodyA,0);setup(b,rigidB,bodyB,1);
     auto* previous=g_Block;g_Block=app.get();
-#if !MMD_ORIGINAL_PROFILE
     {
         PlaybackSpringConstraint joint(bodyA,bodyB,btTransform::getIdentity(),btTransform::getIdentity(),true);
         joint.enableSpring(0,true);
@@ -681,7 +670,6 @@ void ScenePhysicsUnit(){
         a.model->jointTable=nullptr;a.model->jointCount=0;
         b.model->rigidTable=&rigidB;b.model->rigidCount=1;
     }
-#endif
     const int initialDialogs=dialogs;scenePhysicsDialog=true;bake::HandleCommand(app.get(),bake::kBakePhysicsMenuCommand);scenePhysicsDialog=false;
     Check(dialogs==initialDialogs+1,"camera page opens physics bake without scene tracks");
     const auto beforeA=a.keys,beforeB=b.keys;const auto poseA=bodyA.getWorldTransform(),poseB=bodyB.getWorldTransform();
@@ -1399,7 +1387,6 @@ bool SameResults(const bake::Result& a,const bake::Result& b){
     if(a.error!=b.error||a.changes.size()!=b.changes.size()||a.scales!=b.scales)return false;
     for(size_t i=0;i<a.changes.size();++i)if(a.changes[i].keyIndex!=b.changes[i].keyIndex||std::memcmp(&a.changes[i].key,&b.changes[i].key,sizeof(mdl::BoneKey)))return false;return true;
 }
-#if !MMD_ORIGINAL_PROFILE
 // A native edit may be newer than the stored free-curve author. Offline baking
 // must reconcile only its private model, including when cancelled after copy.
 void FreeCurveCopyBake(){
@@ -1490,7 +1477,6 @@ void FreeCurveCopyBake(){
           std::abs(middle->key.position[1]-4.f)<1e-4f,"50 Hz bake samples the authored curve at frame two");
     unchanged();
 }
-#endif
 // ---- hidden menu regression ------------------------------------------------
 // The keyframe bake command moved out of the Edit popup into a top-level
 // "Baking" popup that sits directly in front of Help.  The fixed indices the rest
@@ -1729,7 +1715,6 @@ void GrowPoolForCapacity(MMDApp* app){
     std::printf("capacity scene: pool grown to %zu slots, key bone=%u frame=%u slot=%zu nameable=%d\n",
                 mdl::BoneKeyCapacity(m),bone,frame,bigSlot,nameable?1:0);
 }
-#if !MMD_ORIGINAL_PROFILE
 void KinematicMotion(const wchar_t* modelPath,const wchar_t* motionPath){
     auto app=std::make_unique<MMDApp>();app->state=MMDAppState{};app->InitDefaults();g_Block=app.get();
     if(!InitMainWindowAndD3D(app.get(),GetModuleHandleW(nullptr),SW_HIDE)){
@@ -1766,7 +1751,6 @@ void KinematicMotion(const wchar_t* modelPath,const wchar_t* motionPath){
     }else Check(false,"load supplied character model");
     ShutdownCleanup(app.get());g_Block=nullptr;
 }
-#endif
 void Scene(const wchar_t* source,const std::filesystem::path& output){
     auto app=std::make_unique<MMDApp>();app->state=MMDAppState{};app->InitDefaults();g_Block=app.get();
     Check(InitMainWindowAndD3D(app.get(),GetModuleHandleW(nullptr),SW_HIDE),"initialize hidden production renderer");ShowWindow(app->MainWindow(),SW_HIDE);
@@ -2053,16 +2037,12 @@ int wmain(int argc,wchar_t** argv){
     else if(argc==2&&!wcscmp(argv[1],L"--trace-frame-step"))TraceFrameStep();
     else if(argc==2&&!wcscmp(argv[1],L"--select-all"))AllChannelPicker();
     else if(argc==2&&!wcscmp(argv[1],L"--scene-physics")){
-#if !MMD_ORIGINAL_PROFILE
         OfflinePmxJointChecks();
         FreeCurveCopyBake();
-#endif
         ScenePhysicsUnit();
     }
     else if(argc==2&&!wcscmp(argv[1],L"--capacity"))CapacityMode();
-#if !MMD_ORIGINAL_PROFILE
     else if(argc==4&&!wcscmp(argv[1],L"--kinematic-motion"))KinematicMotion(argv[2],argv[3]);
-#endif
     else if(argc==2&&!wcscmp(argv[1],L"--warnings"))WarningLogic();
     else if(argc==4&&!wcscmp(argv[1],L"--capacity-scene")){growCapacity=true;Scene(argv[2],argv[3]);}
     else if(argc==3&&!wcscmp(argv[1],L"--ui")){images=argv[2];std::filesystem::create_directories(images);Unit();}

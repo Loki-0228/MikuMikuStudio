@@ -1,6 +1,5 @@
 // Included inside NativeUi::Impl. Manages L2 host-owned floating windows for
 // plugin MMS_UI_PANEL surfaces, including dynamic Per-Monitor V2 DPI scaling.
-#if !MMD_ORIGINAL_PROFILE
     static constexpr UINT kFloatingDpiChangedMsg = 0x02E0; // WM_DPICHANGED
     static constexpr wchar_t kFloatingWindowClass[] = L"MMS.PluginAbi.Floating.V1";
 
@@ -373,12 +372,3 @@
         registry.Input().SetWorkspaceShellPanelHost({});
         registry.Input().SetWorkspaceFloatingHost({});
     }
-#else
-    bool IsPanelFloating(const std::string&) const noexcept { return false; }
-    bool IsPanelShellHosted(const std::string&) const noexcept { return false; }
-    bool IsPanelDetached(const std::string&) const noexcept { return false; }
-    void PruneFloatingPanels() {}
-    void DestroyAllFloatingPanels() noexcept {}
-    void AttachFloatingHost() {}
-    void DetachFloatingHost() noexcept {}
-#endif

@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "BulletDynamics/Dynamics/btDynamicsWorld.h"
 #include <type_traits>
 #include <utility>
@@ -59,4 +57,3 @@ inline bool HasTickCallbacks(const btDynamicsWorld& world) noexcept {
 }
 }
 }
-#endif

@@ -1,5 +1,4 @@
 #include "mikumikustudio/picture_menu.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/mmd_app.hpp"
 #include "../plugins/native_picture_history.hpp"
 namespace mikumikustudio::picture_menu {
@@ -29,4 +28,3 @@ bool HandleCommand(MMDApp* app, unsigned command) noexcept {
     EnsureItem(app); return true;
 }
 }
-#endif

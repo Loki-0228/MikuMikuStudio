@@ -113,11 +113,10 @@ class PackageAbiTest(unittest.TestCase):
         with zipfile.ZipFile(self.template, "w") as archive:
             archive.writestr("README.md", "source-only ABI packaging fixture")
 
-    def write_cache(self, source: Path | None = None, profile: str = "full",
+    def write_cache(self, source: Path | None = None,
                     platform: str = "x64") -> None:
         (self.build / "CMakeCache.txt").write_text(
             f"CMAKE_HOME_DIRECTORY:INTERNAL={source or self.root}\n"
-            f"MIKUMIKUSTUDIO_PROFILE:STRING={profile}\n"
             f"CMAKE_GENERATOR_PLATFORM:STRING={platform}\n",
             encoding="utf-8",
         )
@@ -177,7 +176,7 @@ class PackageAbiTest(unittest.TestCase):
                 path.write_bytes(initial)
 
     def test_cache_must_describe_this_full_x64_source(self) -> None:
-        for fields in ({"source": self.root.parent}, {"profile": "mmd932"}, {"platform": "Win32"}):
+        for fields in ({"source": self.root.parent}, {"platform": "Win32"}):
             with self.subTest(fields=fields):
                 self.write_cache(**fields)
                 self.assertNotEqual(self.run_packager().returncode, 0)

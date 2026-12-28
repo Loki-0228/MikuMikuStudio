@@ -666,7 +666,7 @@ void SelectedBoneMovement() {
     f.selection[3] = 1;
     f.model->selectedBone = f.model->displayRootBone = 3;
     PostLanguageSweep(app.get());
-    constexpr WPARAM toggleName = MMD_ORIGINAL_PROFILE ? MK_SHIFT : MK_CONTROL;
+    constexpr WPARAM toggleName = MK_CONTROL;
     SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON | toggleName, MAKELPARAM(50, 167));
     SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(50, 167));
     Check(f.model->selectedBone == 2 && f.selection[2] && !f.selection[3],
@@ -1211,26 +1211,22 @@ void ViewportOverlappingBoneCycle() {
         app->PlaybackActive() = 1;
         click(); expectOne(0, "playback still disables picking");
         app->PlaybackActive() = 0;
-#if !MMD_ORIGINAL_PROFILE
         f.bones[2].selState = 650;
         f.bones[2].type = mdl::BoneType::Ik;
         f.selection.fill(0);
         f.model->selectedBone = -1;
         click(); expectOne(2, "a new overlap pick prioritizes the IK controller");
         click(); expectOne(2, "repeated overlap picks retain the active IK controller");
-#endif
         // At (1500, 100) the squared distance to a behind-camera marker
         // overflows a signed 32-bit integer and can look like a hit.
         f.bones[0].selState = f.bones[0].selState2 = 393939;
         f.bones[1].selState = 1500;
-#if !MMD_ORIGINAL_PROFILE
         f.bones[2].selState = 1500;
         f.selection.fill(0);
         f.selection[0] = 1;
         f.model->selectedBone = 0;
         click(WM_LBUTTONDOWN, 0, 1500);
         expectOne(2, "a clipped active bone does not suppress IK priority");
-#endif
         f.bones[2].selState = f.bones[2].selState2 = 393939;
         click(WM_LBUTTONDOWN, 0, 1500);
         expectOne(1, "clipped bones do not compete with a visible marker");
@@ -1668,7 +1664,6 @@ void SameModelFramePaste() {
     Check(find(f.keys, 1, 90) >= 0 && find(f.keys, 2, 90) < 0 &&
           find(f.morphKeys, 0, 90) >= 0 && find(f.morphKeys, 1, 90) < 0,
           "new clipboard metadata cannot reuse the previous selection's destination");
-#if !MMD_ORIGINAL_PROFILE
     clearMarks(); f.keys[5].allocated = f.morphKeys[3].allocated = 1;
     CmdControl400(app.get(), nullptr, 420, 0);
     app->CurrentFrame() = -20;
@@ -1682,7 +1677,6 @@ void SameModelFramePaste() {
           f.bones[1].trans[0] == 123.f && morphs[0].value == .125f,
           "negative paste restores the second same-name tracks without touching the first");
     negative_frames::Reset(app.get());
-#endif
     frame_clipboard::Reset(app.get());
     Check(frame_clipboard::BoneTarget(app.get(), f.Raw(), 0) < 0 &&
           frame_clipboard::MorphTarget(app.get(), f.Raw(), 0) < 0,
@@ -1801,7 +1795,6 @@ void AuxiliaryRegistrationUndo() {
     undo(); Check(f.model->maxFrame==20 && f.model->undoState[0]==bulkCursor,
                   "one undo removes the complete all-facial operation");
     redo(); Check(f.model->maxFrame==40 && morphs[3].value==.9f, "all facial redo restores evaluated values");
-#if !MMD_ORIGINAL_PROFILE
     app->CurrentFrame()=-10;morphs[0].value=.8f;
     const auto nativeCursor=f.model->undoState[0];
     CmdControl500(app.get(),nullptr,525,0);
@@ -1812,7 +1805,6 @@ void AuxiliaryRegistrationUndo() {
     Check(negative_frames::Command(app.get(),401) && negative_frames::Count(app.get())==1,
           "negative facial redo still works");
     negative_frames::Reset(app.get());
-#endif
     g_Block = previous;
     std::puts("PASS issue 40: facial lanes, display/IK/OP, overwrite, zero head, mixed history and redo");
 }

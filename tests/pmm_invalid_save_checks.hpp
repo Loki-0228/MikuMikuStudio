@@ -129,7 +129,6 @@ ExpectedInvalidSaveDialog::~ExpectedInvalidSaveDialog() {
     expectedInvalidSaveDialog = nullptr;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // StorageStore::Capture is overloaded. The production save path always calls
 // the batch form (ProjectSave passes its destination batch, or nullptr), and
 // the single-argument form only delegates to it, so the probe observes the
@@ -173,4 +172,3 @@ struct InvalidSaveCaptureProbe {
     unsigned Calls() const { return invalidSaveCaptureCalls; }
     void Reset() { invalidSaveCaptureCalls = 0; }
 };
-#endif

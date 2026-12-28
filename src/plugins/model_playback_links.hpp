@@ -2,7 +2,6 @@
 
 #include "mikumikustudio/model_duplicate.hpp"
 
-#if !MMD_ORIGINAL_PROFILE
 namespace mikumikustudio::model_duplicate {
 
 // Resolve editor identities before the sampling world replaces the model
@@ -26,4 +25,3 @@ public:
 };
 
 }  // namespace mikumikustudio::model_duplicate
-#endif

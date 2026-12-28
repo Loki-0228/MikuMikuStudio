@@ -1,6 +1,5 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "mikumikustudio/build_profile.hpp"
 #include "menu_initial_paint_detail.hpp"
 
 #include <algorithm>
@@ -414,7 +413,6 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
 }  // namespace
 
 bool Attach(HWND owner) noexcept {
-    if (build_profile::original) return false;
     if (owner == nullptr || !IsWindow(owner)) return false;
     if (GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId()) return false;
     try {
@@ -466,7 +464,6 @@ bool Attach(HWND owner) noexcept {
 }
 
 void Detach(HWND owner) noexcept {
-    if (build_profile::original) return;
     if (owner == nullptr || !g_registry) return;
     if (!IsWindow(owner) || GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId()) return;
     try {

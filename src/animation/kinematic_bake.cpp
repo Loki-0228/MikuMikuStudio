@@ -1,5 +1,4 @@
 #include "mikumikustudio/kinematic_bake.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "kinematic_bake_probe.hpp"
 #include "mikumikustudio/bone_scene_evaluation.hpp"
 #include "mikumikustudio/bone_transform_context.hpp"
@@ -271,4 +270,3 @@ Error Sampler::Sample(int frame, std::vector<BoneMotionSample>& out) const {
     catch (const std::exception&) { return Error::InvalidRig; }
 }
 }
-#endif

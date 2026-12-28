@@ -148,7 +148,6 @@ constexpr const wchar_t* kSmaaLicense =
     L"IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN\r\n"
     L"CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
 
-#if !MMD_ORIGINAL_PROFILE
 constexpr const wchar_t* kAlembicLicense =
     L"Alembic 1.8.8\r\n"
     L"TM & (C) 2009-2015 Lucasfilm Entertainment Company Ltd. or Lucasfilm Ltd.\r\n"
@@ -248,18 +247,15 @@ constexpr const wchar_t* kUfbxLicense =
     L"\r\n"
     L"ALTERNATIVE B - Public Domain (www.unlicense.org)\r\n"
     L"This is free and unencumbered software released into the public domain.";
-#endif
 
 constexpr LicenseEntry kLicenses[] = {
     {L"Bullet Physics", kBulletLicense},
     {L"MinHook", kMinHookLicense},
     {L"NVIDIA FXAA", kFxaaLicense},
     {L"SMAA", kSmaaLicense},
-#if !MMD_ORIGINAL_PROFILE
     {L"Alembic", kAlembicLicense},
     {L"Imath", kImathLicense},
     {L"ufbx", kUfbxLicense},
-#endif
 };
 
 struct DialogState {

@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -23,4 +21,3 @@ public:
 // the immediate legacy vertex writer. Unbound and original profiles keep it.
 bool TryEditBoundModelOutlineColor(MMDApp*, void* ownerWindow) noexcept;
 }
-#endif

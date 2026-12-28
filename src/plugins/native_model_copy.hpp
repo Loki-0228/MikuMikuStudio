@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_model_paste.hpp"
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/morph_curve.hpp"
@@ -80,4 +78,3 @@ MmsResult CaptureModelCopySnapshot(MMDApp&, std::uint32_t nativeFirst,
 bool ModelCopySnapshotCurrent(const MMDApp&, const ModelCopySnapshot&) noexcept;
 
 }
-#endif

@@ -35,7 +35,6 @@
 #include <utility>
 #include <vector>
 #include "mikumikustudio/accessory_import.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/background_save.hpp"
 #include "mikumikustudio/cache_manager.hpp"
@@ -65,7 +64,6 @@
 #include "../src/model/model_geometry_cache.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
 #include "model_geometry_reference.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <vfw.h>
 #include "../src/plugins/history_runtime.hpp"
 #include "../src/plugins/project_storage.hpp"
@@ -74,7 +72,6 @@
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "../src/app/settings_json.hpp"
-#endif
 
 using namespace mikumikustudio;
 namespace fs = std::filesystem;
@@ -449,7 +446,6 @@ void DisarmRecoveryGate() {
     recoveryGateNativeMessage = false;
     recoveryGateNoticeExpectedLanguage = -1;
 }
-#if !MMD_ORIGINAL_PROFILE
 bool failDeferredClosePost = false;
 decltype(&PostMessageW) realPostMessageW = nullptr;
 BOOL WINAPI ObservePostMessageW(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -460,7 +456,6 @@ BOOL WINAPI ObservePostMessageW(HWND window, UINT message, WPARAM wparam, LPARAM
     }
     return realPostMessageW(window, message, wparam, lparam);
 }
-#endif
 bool tailObserved = false;
 unsigned viewRefreshCalls = 0, preCloseRefreshCalls = 0, recoveryRefreshCalls = 0;
 int inputDescriptor = -1, sentinelDescriptor = -1;
@@ -479,17 +474,10 @@ pmm_io::ReadStatistics preflightReads{};
 std::uint64_t readsBeforeReplacement = 0;
 unsigned extensionCalls = 0;
 bool insideExtension = false, refuseSync = false;
-#if !MMD_ORIGINAL_PROFILE
 decltype(&pmm_extension::Read) realExtensionRead = nullptr;
-#endif
 decltype(&ShowWindow) realShow = nullptr;
-#if MMD_ORIGINAL_PROFILE
-decltype(&PostViewRefresh) realViewRefresh = nullptr;
-constexpr const char* tailSource = "PostViewRefresh in native SuccessTail";
-#else
 decltype(&native_mesh::ProjectOpened) realProjectOpened = nullptr;
 constexpr const char* tailSource = "native_mesh::ProjectOpened";
-#endif
 decltype(&ResetAppState) realReset = nullptr;
 // Main-window input regressions: the production entries are counted and
 // forwarded, so a live handler cannot move the desktop cursor or load a file
@@ -568,7 +556,6 @@ void Hook(Function function, Replacement replacement, void** original = nullptr)
         "create a passive observer or isolated fault hook");
     Check(MH_EnableHook(address) == MH_OK, "enable an isolated host hook");
 }
-#if !MMD_ORIGINAL_PROFILE
 // Switchable observer of the real plugin frame boundary for the half-loaded
 // scene regression. Unarmed it forwards plugins::PluginFrameBegin; armed it
 // records the hit and throws its own type, so the two explicit FrameDriver
@@ -582,7 +569,6 @@ void ObserveFrameBegin(MMDApp* value) {
     ++frameBoundaryHits;
     throw FrameBoundaryStop{};
 }
-#endif
 // The real entries run after the count; the observers prove the quarantined
 // scene drops the message before them and the recovered scene still reaches
 // them, without synthesizing OS mouse input.
@@ -686,7 +672,6 @@ __int64 __cdecl ObserveSeek(int descriptor, __int64 offset, int origin) {
     if (handoff && result >= 0) ++bodyRewinds;
     return result;
 }
-#if !MMD_ORIGINAL_PROFILE
 pmm_extension::ReadResult ObserveExtensionRead(int descriptor, pmm_extension::Document& document, std::uint64_t& standard) {
     if (!monitor || !inputOpen || descriptor != inputDescriptor) return realExtensionRead(descriptor, document, standard);
     const auto position = _telli64(descriptor);
@@ -702,7 +687,6 @@ pmm_extension::ReadResult ObserveExtensionRead(int descriptor, pmm_extension::Do
         Check(standard == expectedBoundary, "the decoded MMS standard-size field matches the actual parser boundary");
     return result;
 }
-#endif
 enum class MotionDialogAction {
     None, Accept, Cancel, SwitchModel, SwitchFrame, ResetScene, SwitchAtConfirmation,
     DeclineSaveOverwrite, SwitchAtSaveConfirmation, ReplaceDuringSaveConfirmation, ArriveAtSavePublication
@@ -866,7 +850,7 @@ int WINAPI ErrorW(HWND window, LPCWSTR text, LPCWSTR caption, UINT flags) {
     }
     if (v2Accessory && v2Accessory->checkPathCapacity) {
         auto& d = *v2Accessory;
-        Check(build_profile::original && monitor && inputOpen && !d.prompts &&
+        Check(false && monitor && inputOpen && !d.prompts &&
               window == app->MainWindow() && text && caption && !std::wcscmp(caption, L"MMD") &&
               flags == (MB_OK | MB_ICONERROR) &&
               std::wcsstr(text, L"exceeds the CP932 character or field-length limits") &&
@@ -1207,11 +1191,7 @@ void PostCloseTail(MMDApp* value, const wchar_t* path) {
         !inputOpen && inputCloses == 1 && checkedAtClose == checkedBefore && pmm_io::checkedDescriptor == checkedBefore;
     if (!valid) TailDiagnostic("post-close assertion", value, path);
     Check(valid,
-#if MMD_ORIGINAL_PROFILE
-        "the real PMM parser reaches SuccessTail PostViewRefresh after its sole close and TLS read-context release");
-#else
         "the real PMM parser reaches ProjectOpened after its sole close and TLS read-context release");
-#endif
     tailObserved = true;
     CacheHostParserTail();
     if (fault == Fault::Memory || fault == Fault::Runtime) {
@@ -1226,43 +1206,10 @@ void PostCloseTail(MMDApp* value, const wchar_t* path) {
     }
     Check(fault == Fault::None, "a missing-model abort cannot accidentally reach the successful tail");
 }
-#if MMD_ORIGINAL_PROFILE
-void ViewRefresh(MMDApp* value) {
-    // Both original-profile ProjectOpened notifications and recent-project
-    // Record are empty and can share one ICF RET with unrelated stubs. Keep
-    // a real, non-noexcept C++ call boundary with its exact one-argument ABI.
-    realViewRefresh(value);
-    if (!monitor || value != app) return;
-    ++viewRefreshCalls;
-    if (v2Accessory && (v2Accessory->inRealAbortReset || v2Accessory->inAbortLocalize)) {
-        // The explicit cancel/close answers call the real ResetAppState and then
-        // the shell's real LocalizeUI on the replaced scene. Classify a refresh
-        // only while one of those exact production call scopes is active: not
-        // by an empty path, not by global normalAbort state, not by faultThrown,
-        // and never as the parser success tail.
-        if (v2Accessory->inRealAbortReset)
-            ++v2Accessory->abortResetRefreshes;
-        else
-            ++v2Accessory->abortLocalizeRefreshes;
-        Check(!inputOpen && inputCloses == 1 && checkedAtClose == checkedBefore &&
-              pmm_io::checkedDescriptor == checkedBefore,
-            "the normal accessory abort refresh runs only after the real PMM input is closed and the TLS read context is released");
-        Check(!tailObserved,
-            "the normal accessory abort refresh is classified by the exact real ResetAppState or LocalizeUI call scope, never as the parser success tail");
-        return;
-    }
-    // Reset's error-recovery readout is not the parser success tail. The
-    // missing-model case faults Reset itself before this readout can run.
-    if (faultThrown) { ++recoveryRefreshCalls; return; }
-    if (inputOpen || inputCloses != 1) { ++preCloseRefreshCalls; return; }
-    if (!tailObserved) PostCloseTail(value, value->EnvFileName());
-}
-#else
 void ProjectOpened(MMDApp* value, const wchar_t* path) {
     if (monitor) PostCloseTail(value, path);
     realProjectOpened(value, path);
 }
-#endif
 bool Reset(MMDApp* value) {
     if (postloadMode) {
         // The dedicated final-recovery retry action runs before every old Fault
@@ -1894,7 +1841,7 @@ void MotionSaveCases() {
     run(MotionDialogAction::Accept, L"Check the folder and its write permissions", false,
         missingDirectory / L"existing.vmd");
     Check(!fs::exists(missingDirectory), "a vanished output folder stays absent after the failed export");
-    if constexpr (build_profile::original) {
+    if constexpr (false) {
         auto& bone = source.boneTable[0];
         const auto wide = bone.jpText;
         std::array<char, sizeof bone.name> name{};
@@ -2130,13 +2077,11 @@ void Released(const fs::path& path) {
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     Check(pairLock != INVALID_HANDLE_VALUE, "the plugin PMM/sidecar pair recovery lock is not leaked");
     CloseHandle(pairLock);
-#if !MMD_ORIGINAL_PROFILE
     const auto sidecar = plugins::PluginSidecar(path);
     if (fs::exists(sidecar)) {
         const HANDLE side = CreateFileW(sidecar.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         Check(side != INVALID_HANDLE_VALUE, "the real plugin sidecar is also independently accessible"); CloseHandle(side);
     }
-#endif
 }
 HGLOBAL DropFileBlock(const fs::path& path) {
     // A real shell drop allocates one movable global block whose DROPFILES
@@ -2223,7 +2168,6 @@ void Finish(bool loaded, bool success, bool quarantined = false, bool partialMod
                 Check(!app->ModelSlot(slot) && !app->AccessorySlot(slot), "the real error-reset leaves no partially loaded native objects");
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     auto* history = plugins::NativeHistory(app);
     if (quarantined) {
         // The replaced scene is still outside the shared journal until a real
@@ -2236,7 +2180,6 @@ void Finish(bool loaded, bool success, bool quarantined = false, bool partialMod
         Check(history && history->CheckNativeEdit() == MMS_OK && !history->UndoCount() && !history->RedoCount(),
             "the real project transaction releases its plugin/history gates after both outcomes");
     }
-#endif
     Released(candidate);
 }
 void WriteTextureFixture(const fs::path& texture, DWORD rgb) {
@@ -2303,7 +2246,7 @@ void TextureReopenCases() {
         Finish(loaded, true);
         Check(AccessoryTextureColor(texture) == expected, "reopening uses current source pixels instead of the previous scene's texture");
         const auto after = cache::GetStatistics();
-        if (build_profile::original) {
+        if (false) {
             Check(after.hits == before.hits && after.stores == before.stores, "original profile stays on the native texture path");
         } else if (warm) {
             Check(after.hits > before.hits && after.nativeCalls == before.nativeCalls,
@@ -2398,7 +2341,7 @@ void ModelAndTextureReopenCases() {
                     "textureHits=%llu textureDecodes=%llu textureStores=%llu\n",
                     stage, gpuX, static_cast<unsigned long>(expectedRgb), geometryHits, geometryStores,
                     textureHits, textureDecodes, textureStores);
-        if (build_profile::original) {
+        if (false) {
             Check(!geometryHits && !geometryStores && !textureHits && !textureStores,
                   "the original-compatible profile uses uncached source loading");
         } else if (warm) {
@@ -2754,7 +2697,7 @@ void TextureCacheOwnerCases(std::wstring_view step) {
         std::printf("TEXTURE-OWNER inventory projects=%zu bytes=%llu shared=%u current=%ls\n",
             view.projects.size(), view.textureBytes, unsigned(shared), current.filename().c_str());
     };
-    if (cold || build_profile::original) {
+    if (cold) {
         Check(!fs::exists(cache), "cold and original-profile starts have no disk cache");
     } else if (!repair) {
         // Inspect from a fresh process before any PMM load can create or bind the rows again.
@@ -2776,7 +2719,7 @@ void TextureCacheOwnerCases(std::wstring_view step) {
         "cold and warm PMM loads agree on the texture, accessory key, and scene objects");
     std::printf("TEXTURE-OWNER load step=%ls project=%ls rgb=%06lx hits=%llu native=%llu stores=%llu\n",
         std::wstring(step).c_str(), project.filename().c_str(), static_cast<unsigned long>(rgb), hits, native, stores);
-    if (build_profile::original) {
+    if (false) {
         Check(!hits && !native && !stores && manager::Root().empty() && !fs::exists(cache),
             "original-profile output matches with disk caching disabled");
     } else {
@@ -2787,7 +2730,6 @@ void TextureCacheOwnerCases(std::wstring_view step) {
 }
 
 void ExplicitRelativeOwnerCases() {
-#if !MMD_ORIGINAL_PROFILE
     std::puts("STAGE explicit relative references keep their own frozen project directory");
     using Scope = project_relocation::LoadScope;
     const auto root = directory / L"explicit-relative-owner";
@@ -2904,7 +2846,6 @@ void ExplicitRelativeOwnerCases() {
         fs::remove(folder / L"same.pmd"); fs::remove(folder);
     }
     fs::remove(root);
-#endif
 }
 
 void OwnerLifetimeCases(const fs::path& project, const mdl::CameraKey& camera, const mdl::LightKey& light) {
@@ -2962,7 +2903,6 @@ void OwnerLifetimeCases(const fs::path& project, const mdl::CameraKey& camera, c
     const auto healthy = RelocationTicket::Capture(*app);
     std::puts("STAGE relocation accepted and refused reset boundaries");
     Check(WriteThrough(healthy), "fresh completed project owns its own roots after failure");
-#if !MMD_ORIGINAL_PROFILE
     Check(plugins::PrepareProjectLoad(app, project.c_str()), "occupy the real plugin load transaction");
     const auto beforeRefusal = app->SceneGeneration();
     Check(!LoadSceneFile(project.c_str()) && app->SceneGeneration() == beforeRefusal &&
@@ -2977,7 +2917,6 @@ void OwnerLifetimeCases(const fs::path& project, const mdl::CameraKey& camera, c
         Check(!ResetAppState(app) && app->SceneGeneration() == gen && healthy.Infer(ownerRow).path == resolvedOwnerRow &&
               WriteThrough(healthy), "healthy independent reset refusal retains its existing writable owner");
     }
-#endif
     Check(ResetAppState(app), "accept independent reset");
     CheckRetired(healthy);
     CheckRetired(RelocationTicket::Capture(*app));
@@ -3313,7 +3252,6 @@ void V1RelocationCases(const fs::path& emptyV1, const mdl::CameraKey& camera, co
     Released(canceled);
 }
 #include "pmm_v2_relocation_checks.inc"
-#if !MMD_ORIGINAL_PROFILE
 void WritePictureBitmap(const fs::path& path) {
     BITMAPFILEHEADER file{}; BITMAPINFOHEADER info{};
     info.biSize = sizeof(info); info.biWidth = 16; info.biHeight = 8;
@@ -3601,7 +3539,6 @@ void PictureProjectCases(const fs::path& emptyV1, const fs::path& emptyV2,
     Normal(emptyV2, camera, light); Normal(emptyV1, camera, light);
     std::puts("PASS real PMM picture assets: V1/V2 visible hidden empty invalid, retained bytes and actual memory decode");
 }
-#endif
 void TailFailure(const fs::path& path, Fault type, bool reuseNumber) {
     const auto before = Bytes(path); const auto tails = tailCalls; const auto oldMessages = messages;
     Arm(path, type, reuseNumber);
@@ -4071,7 +4008,7 @@ void AccessoryPathCapacityCases() {
             else Finish(loaded, true);
             v2Accessory = nullptr;
             Check(dialogs.prompts == 1 && dialogs.picks == (answer == 1 ? 1u : 0u) &&
-                  dialogs.pathLengthRefusals == (build_profile::original ? 1u : 0u) &&
+                  dialogs.pathLengthRefusals == 0u &&
                   messages == errors, "one recovery prompt, with the original compatibility notice only in that profile");
             const std::vector<std::wstring> expectedPaths = answer == 1
                 ? std::vector<std::wstring>{fitting.native(), following.native()}
@@ -4921,14 +4858,6 @@ void V2AccessoryRecoveryCases(unsigned mode) {
                 "the explicit cancel/close answer runs the production ResetAppState exactly once on the normal abort path");
             Check(dialogs.localizeCalls == 1,
                 "the shell runs its real LocalizeUI exactly once after the normal accessory abort reset");
-#if MMD_ORIGINAL_PROFILE
-            const unsigned abortRefreshes =
-                dialogs.abortResetRefreshes + dialogs.abortLocalizeRefreshes;
-            const unsigned classifiedRefreshes =
-                preCloseRefreshCalls + recoveryRefreshCalls + abortRefreshes;
-            Check(viewRefreshCalls >= 1 && classifiedRefreshes == viewRefreshCalls,
-                "the original profile classifies every normal accessory abort ViewRefresh callback into the exact real ResetAppState/LocalizeUI scope or the unchanged pre-close path");
-#endif
             std::fprintf(stderr,
                 "DIAG v2 accessory abort lang=%u answer=%lld resets=%u localizeCalls=%u resetRefresh=%u localizeRefresh=%u preClose=%u recovery=%u viewRefresh=%u\n",
                 language, static_cast<long long>(abortAnswer),
@@ -5056,11 +4985,9 @@ void CheckNewSceneQuarantine(const char* mode, const fs::path& source,
     }
     Check(stable,
         "a failed new-scene command keeps the quarantined scene, playhead, closed input, restored TLS context, source bytes and save gate");
-#if !MMD_ORIGINAL_PROFILE
     auto* history = plugins::NativeHistory(app);
     Check(history && history->CheckNativeEdit() == MMS_E_BUSY,
         "a failed new-scene command keeps the real shared journal gate closed on the quarantined scene");
-#endif
 }
 
 void EnterNewSceneQuarantine(const fs::path& source, const char* mode) {
@@ -5097,7 +5024,7 @@ int wmain(int argc, wchar_t** argv) {
     argc = kept; argv[kept] = nullptr;
     // The recovered-window paint assertion requires an actual visible
     // update region. Only the verified non-input child may show the window.
-    if (desktop || (!MMD_ORIGINAL_PROFILE && argc == 1)) {
+    if (desktop || (argc == 1)) {
         const auto selected = mikumikustudio::isolated_test_desktop::Start(desktop, argc, argv);
         if (!selected.runHere) return static_cast<int>(selected.exitCode);
         std::printf("PMM_HOST verified private-desktop=%ls isolated-device-backend=1\n", desktop);
@@ -5152,7 +5079,7 @@ int wmain(int argc, wchar_t** argv) {
     if (textureOwnerMode) {
         Check(!cacheSaveMode && !cacheResetMode && (ownerStep == L"prepare" || ownerStep == L"cold" ||
               ownerStep == L"warm" || ownerStep == L"share" || ownerStep == L"verify" ||
-              (!build_profile::original && (ownerStep == L"repair" || ownerStep == L"repaired-warm"))),
+              ((ownerStep == L"repair" || ownerStep == L"repaired-warm"))),
             "the cross-process test accepts only its fixed isolated stages");
     }
     const bool v1AccessoryRecoveryMode = argc == 2 && !std::wcscmp(argv[1], L"--v1-accessory-recovery");
@@ -5164,7 +5091,7 @@ int wmain(int argc, wchar_t** argv) {
     const bool midResetFailureMode = argc == 2 && !std::wcscmp(argv[1], L"--mid-reset-failure");
     const unsigned v2AccessoryRecoveryMode = V2AccessoryRecoveryMode();
     if (v2AccessoryRecoveryMode == 3)
-        Check(MMD_ORIGINAL_PROFILE && argc == 1 && !cacheSaveMode && !cacheResetMode,
+        Check(false && argc == 1 && !cacheSaveMode && !cacheResetMode,
             "the V2 partial acquisition mode requires the original profile and no other fixture modes");
     if (v2AccessoryRecoveryMode == 4)
         Check(argc == 1 && !cacheSaveMode && !cacheResetMode,
@@ -5173,7 +5100,7 @@ int wmain(int argc, wchar_t** argv) {
     const bool v1MaterialRetryMode = GetEnvironmentVariableW(L"MMS_TEST_V1_ACCESSORY_MATERIAL_RETRY",
         v1MaterialRetryValue, 2) == 1 && v1MaterialRetryValue[0] == L'1';
     if (v1MaterialRetryMode) {
-        Check(MMD_ORIGINAL_PROFILE && argc == 1 && !cacheSaveMode && !cacheResetMode && !v2AccessoryRecoveryMode,
+        Check(false && argc == 1 && !cacheSaveMode && !cacheResetMode && !v2AccessoryRecoveryMode,
             "the isolated V1 material retry mode requires the original profile and no other fixture modes");
     }
     host_cache_save::DesktopScope cacheSaveDesktop;
@@ -5188,7 +5115,6 @@ int wmain(int argc, wchar_t** argv) {
         PrepareCacheResetHost(fs::path(executable));
     }
     if (cacheSaveMode || cacheResetMode) PrepareCacheSaveHost(fs::path(executable).parent_path());
-#if !MMD_ORIGINAL_PROFILE
     const bool pictureBudgetMode = argc == 3 && !std::wcscmp(argv[1], L"--picture-assets-isolated");
     Check(argc == 1 || pictureBudgetMode || textureReopenMode || splitRootRelocation || textureOwnerMode || v1AccessoryRecoveryMode || accessoryPathCapacity || recoveryPickerDirectories || vacRelocationMode || v2ModelCancelThrowMode || midResetFailureMode || motionModalMode || motionSaveMode || preflightRefusalMode,
         "known isolated PMM host mode");
@@ -5198,10 +5124,6 @@ int wmain(int argc, wchar_t** argv) {
               system_settings::Path() == parent / L"data" / L"settings.json" && !fs::exists(parent / L"data"),
               "budget settings require the explicit actual EXE directory and a previously absent data directory");
     }
-#else
-    Check(argc == 1 || textureReopenMode || splitRootRelocation || textureOwnerMode || v1AccessoryRecoveryMode || accessoryPathCapacity || recoveryPickerDirectories || vacRelocationMode || v2ModelCancelThrowMode || midResetFailureMode || motionModalMode || motionSaveMode || preflightRefusalMode,
-        "known isolated original-profile PMM host mode");
-#endif
     directory = fs::path(executable).parent_path() / L"data" / L"pmm-input-host";
     fs::create_directories(directory);
     Check(directory.native().size() + 32 < 256, "all real loader fixture paths fit the existing PMM path ABI");
@@ -5220,22 +5142,18 @@ int wmain(int argc, wchar_t** argv) {
     Check(MH_Initialize() == MH_OK, "initialize the isolated real-host observers");
     Hook(&ShowWindow, &Hidden, reinterpret_cast<void**>(&realShow));
     Hook(&SetWindowPos, &HiddenPosition, reinterpret_cast<void**>(&realSetWindowPos));
-#if !MMD_ORIGINAL_PROFILE
     if (cacheResetMode) {
         Hook(&SetForegroundWindow, &host_cache_save::DenyForeground);
         Hook(&SetActiveWindow, &host_cache_save::DenyActivation);
         Hook(&SetWindowPlacement, &host_cache_save::HiddenPlacement,
              reinterpret_cast<void**>(&host_cache_save::realPlacement));
     }
-#endif
     Hook(&PanelPaint, &ObservePanelPaint, reinterpret_cast<void**>(&realPanelPaint));
     Hook(&PostQuitMessage, &ObservePostQuit, reinterpret_cast<void**>(&realPostQuit));
     Hook(&HandlePaletteChanged2, &ObserveFloatingPalette, reinterpret_cast<void**>(&realFloatingPalette));
     Hook(&MessageBoxW, &ErrorW); Hook(&MessageBoxA, &ErrorA);
     Hook(&ShowUiMessage, &ErrorMessage, reinterpret_cast<void**>(&realShowUiMessage));
-#if !MMD_ORIGINAL_PROFILE
     Hook(&PostMessageW, &ObservePostMessageW, reinterpret_cast<void**>(&realPostMessageW));
-#endif
     Hook(&ShowProjectModelDialog, &MissingModel);
     if (splitRootRelocation)
         Hook(&ModelDispose, &ObserveModelDispose, reinterpret_cast<void**>(&realModelDispose));
@@ -5243,16 +5161,8 @@ int wmain(int argc, wchar_t** argv) {
     Hook(&_close, &ObserveClose, reinterpret_cast<void**>(&realClose));
     Hook(&_read, &ObserveRead, reinterpret_cast<void**>(&realRead));
     Hook(&_lseeki64, &ObserveSeek, reinterpret_cast<void**>(&realSeek));
-#if !MMD_ORIGINAL_PROFILE
     Hook(&pmm_extension::Read, &ObserveExtensionRead, reinterpret_cast<void**>(&realExtensionRead));
-#endif
-#if MMD_ORIGINAL_PROFILE
-    // The real SuccessTail calls this after Input::Close in both V1 and V2.
-    // The replacement forwards the complete readout before injecting a fault.
-    Hook(&PostViewRefresh, &ViewRefresh, reinterpret_cast<void**>(&realViewRefresh));
-#else
     Hook(&native_mesh::ProjectOpened, &ProjectOpened, reinterpret_cast<void**>(&realProjectOpened));
-#endif
     if (!cacheResetMode) Hook(&ResetAppState, &Reset, reinterpret_cast<void**>(&realReset));
     Hook(&LocalizeUI, &ObserveLocalize, reinterpret_cast<void**>(&realLocalize));
     Hook(&accessory_import::LoadObject, &ObserveAccessoryLoad, reinterpret_cast<void**>(&realAccessoryLoad));
@@ -5261,11 +5171,9 @@ int wmain(int argc, wchar_t** argv) {
         Hook(&GetUiSaveFileNameW, &ObserveMotionSavePicker);
         Hook(&MoveFileExW, &ObserveMotionMove, reinterpret_cast<void**>(&realMotionMove));
     }
-#if !MMD_ORIGINAL_PROFILE
     // Armed only around the two FrameDriver calls in the quarantine and reopen
     // stages below; every other real frame boundary forwards the host callback.
     Hook(&plugins::PluginFrameBegin, &ObserveFrameBegin, reinterpret_cast<void**>(&realFrameBegin));
-#endif
     Hook(&HandleMouseMove, &ObserveMouseMove, reinterpret_cast<void**>(&realMouseMove));
     Hook(&HandleDropFiles, &ObserveDropFiles, reinterpret_cast<void**>(&realDropFiles));
     Hook(&DragFinish, &ObserveDragFinish, reinterpret_cast<void**>(&realDragFinish));
@@ -5309,7 +5217,6 @@ int wmain(int argc, wchar_t** argv) {
         std::puts("PASS real PMM V1/V2 texture reopen");
         return 0;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (cacheResetMode) {
         host_cache_save::RealResetSaveCases();
         background_save::Shutdown(app);
@@ -5322,7 +5229,6 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("PASS real PMM cache Reset/save host: %u checks; full PMM Load/UI acceptance remains pending\n", checks);
         return 0;
     }
-#endif
     if (cacheSaveMode) {
         CacheSaveHostCases();
         Check(!IsWindowVisible(app->MainWindow()), "cache save host never becomes visible");
@@ -5382,7 +5288,6 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("PASS real %s: %u checks\n", mode, checks);
         return 0;
     }
-#if !MMD_ORIGINAL_PROFILE
     {
         const HWND window = app->MainWindow();
         MSG close{};
@@ -5464,7 +5369,6 @@ int wmain(int argc, wchar_t** argv) {
         Check(closeDialogs == beforeBake + 2, "other window completion releases the pending main close");
         testCloseCancel = false; app->SceneModified() = 0;
     }
-#endif
     const auto v2 = directory / L"native-v2.pmm", v1 = directory / L"native-v1.pmm";
     app->state.optflag[0] = 1; app->SetSelectedModelSlot(0); app->CurrentFrame() = 12;
     const auto camera = CameraRoot(); const auto light = LightRoot();
@@ -5503,9 +5407,7 @@ int wmain(int argc, wchar_t** argv) {
     V1RelocationCases(v1, camera, light);
     V2RelocationCases(v1, v2, camera, light);
     OwnerLifetimeCases(v2, camera, light);
-#if !MMD_ORIGINAL_PROFILE
     PictureProjectCases(v1, v2, camera, light, pictureBudgetMode);
-#endif
     for (const auto& path : {v2, v1}) for (const auto type : {Fault::Memory, Fault::Runtime})
         for (const bool reuseNumber : {false, true}) {
             std::printf("STAGE real PMM tail version=%u fault=%s reuse=%u\n", path == v1 ? 1u : 2u,
@@ -5677,7 +5579,6 @@ int wmain(int argc, wchar_t** argv) {
         app->ModelSlot(0) != nullptr && app->sceneRecoveryPending && !SceneSaveInProgress() &&
         !SceneSaveBlocksEdits() && std::wstring(background_save::StatusText(app)) == statusBefore,
         "refused saves leave the quarantined scene's save identity, dirty flag, playhead, partial model, gate and status unchanged");
-#if !MMD_ORIGINAL_PROFILE
     // The real shared journal is isolated by the same gate: a valid applied
     // reservation is refused before any transaction or handle exists, and
     // its counts and revision do not move. The identical input is retried
@@ -5698,7 +5599,6 @@ int wmain(int argc, wchar_t** argv) {
     std::uint64_t isolatedRevisionAfter = 0;
     Check(quarantineJournal->Revision(isolatedRevisionAfter) == MMS_OK && isolatedRevisionAfter == isolatedRevision,
         "the refused applied reservation leaves the quarantined scene's shared journal revision unchanged");
-#endif
     // The quarantined scene takes no edit from the real main-window input path.
     // These are the messages a menu, accelerator, child control, mouse and a
     // shell drop actually deliver; the observers above count the production
@@ -5759,7 +5659,6 @@ int wmain(int argc, wchar_t** argv) {
         app->CurrentFrame() == kQuarantineResidualFrame &&
         !std::wcscmp(app->EnvFileName(), ordinaryTarget.c_str()),
         "same-id child control notifications cannot execute Exit/New/Open on the quarantined scene");
-#if !MMD_ORIGINAL_PROFILE
     // Window close stays live while the scene is quarantined: both the direct
     // WM_CLOSE and the SC_CLOSE system command reach the existing unsaved
     // confirmation and cancel without destroying the window.
@@ -5773,7 +5672,6 @@ int wmain(int argc, wchar_t** argv) {
         app->sceneRecoveryPending && app->CurrentFrame() == kQuarantineResidualFrame,
         "SC_CLOSE on the quarantined scene reaches the same cancel path once and keeps the window");
     testCloseCancel = false;
-#endif
     app->SceneModified() = dirtyBeforeInput;
     // The pending-recovery gate must refuse while the reset still refuses: a
     // valid candidate fails before the real reset, file read, plugin
@@ -5792,7 +5690,6 @@ int wmain(int argc, wchar_t** argv) {
         app->CurrentFrame() == kQuarantineResidualFrame && app->ModelSlot(0) != nullptr &&
         !std::wcscmp(app->EnvFileName(), ordinaryTarget.c_str()),
         "the pending-recovery gate refuses a valid project before the real reset, file read, success tail or save identity while the reset still refuses");
-#if !MMD_ORIGINAL_PROFILE
     // The same isolation must keep the quarantined scene out of the real frame
     // entry, not only out of saves and inputs. FrameDriver's new
     // sceneRecoveryPending return (frame_driver.cpp:556) sits before FrameScope
@@ -5824,8 +5721,6 @@ int wmain(int argc, wchar_t** argv) {
         quarantineJournal->UndoCount() == quarantineUndo && quarantineJournal->RedoCount() == quarantineRedo &&
         quarantineJournal->CheckNativeEdit() == MMS_E_BUSY,
         "the quarantined scene takes no frame at the real FrameDriver entry: the plugin boundary is never hit and playhead, presentation, modifiers, scene identity and journal stay unchanged");
-#endif
-#if !MMD_ORIGINAL_PROFILE
     // The real WM_PAINT entry must isolate the quarantined scene too. The
     // hidden fixture window keeps no update region and this regression does not
     // observe its BeginPaint/EndPaint pairing (both logged NOT RUN below); the
@@ -5875,9 +5770,6 @@ int wmain(int argc, wchar_t** argv) {
     // Do not let the sentinel SCROLLINFO ranges survive into the real reopen;
     // the recovered stage seeds them again before its own paint.
     writeScrollbar(scrollbarBefore);
-#else
-    std::puts("NOT RUN HandleWindowPaint sceneRecoveryPending isolation: the regression runs in the full configuration only");
-#endif
     // Release the injection: the next real open runs the actual reset through
     // the pending-recovery gate, clears the quarantine, and loads normally
     // through the EnvFileName alias frozen before that reset.
@@ -5905,7 +5797,6 @@ int wmain(int argc, wchar_t** argv) {
     SendMessageA(recoveredFloating, WM_SYSCOMMAND, SC_CLOSE, 0);
     Check(!IsWindow(recoveredFloating) && !app->FloatingWindow() && panelPaints > recoveredPanels,
         "the recovered floating system-close destroys the window and refreshes the normal panel");
-#if !MMD_ORIGINAL_PROFILE
     {
     // The same real entry after the actual reset cleared the quarantine must
     // now run to the scrollbar refresh. Camera display mode keeps the bone-list
@@ -6021,20 +5912,13 @@ int wmain(int argc, wchar_t** argv) {
     // scrollbar fields instead of leaving test-owned values behind.
     writeScrollbar(scrollbarBefore);
     }
-#else
-    std::puts("NOT RUN HandleWindowPaint recovered scrollbar write-back: the regression runs in the full configuration only");
-#endif
     // The recovered modern case verifies update-region consumption only after
     // its nonempty-region precondition and original scrollbar assertions pass.
     // Individual BeginPaint/EndPaint pairing remains unobserved; the
     // post-FrameDriver recheck needs a pump that quarantines mid-paint.
-#if MMD_ORIGINAL_PROFILE
-    std::puts("NOT RUN HandleWindowPaint recovered update-region consumption: the regression runs in the full configuration only");
-#endif
     std::puts("NOT RUN HandleWindowPaint BeginPaint/EndPaint pairing: not observed by this regression");
     std::puts("NOT RUN HandleWindowPaint post-FrameDriver sceneRecoveryPending recheck: the direct call pumps no quarantining message");
     std::puts("NOT RUN HandleWindowPaint visual acceptance: Codex owns pixel review");
-#if !MMD_ORIGINAL_PROFILE
     // The same FrameDriver must reach the boundary after the released injection
     // really reset and reopened the scene. The armed observer records exactly one
     // hit and its dedicated exception stops the frame; only this call site
@@ -6053,14 +5937,12 @@ int wmain(int argc, wchar_t** argv) {
         !app->sceneRecoveryPending && app->CurrentFrame() == 12 &&
         app->frameRate.presentedFrames == reopenedPresented,
         "the recovered scene hits the real plugin frame boundary once and the test exception stops the frame, so the quarantine no-hit is the entry gate and the frame scope is released");
-#endif
     // Scope: only FrameDriver's entry gate above is covered. The second gate
     // re-checks sceneRecoveryPending after device_lost_wait::Resume
     // (frame_driver.cpp:588); it needs a real device-loss pump to quarantine the
     // scene mid-frame, which this hidden host does not induce, so that check is
     // deliberately not run and stays unverified.
     std::puts("NOT RUN FrameDriver post-device-recovery sceneRecoveryPending gate: no device loss is induced by this hidden host");
-#if !MMD_ORIGINAL_PROFILE
     // The real reset cleared the quarantine, so the identical reservation now
     // succeeds. Its handle keeps the journal gate closed until it is released
     // without a commit, after which native editing is admitted again.
@@ -6076,7 +5958,6 @@ int wmain(int argc, wchar_t** argv) {
         !quarantineJournal->UndoCount() && !quarantineJournal->RedoCount() &&
         quarantineJournal->CheckNativeEdit() == MMS_OK,
         "releasing the uncommitted applied handle restores native editing without publishing history");
-#endif
     Check(SaveSceneCopy(app, recoveredTarget.c_str()),
         "the recovered scene saves again through the real writer once the quarantine is cleared");
     const auto recoveredBytes = Bytes(recoveredTarget);
@@ -6311,11 +6192,9 @@ int wmain(int argc, wchar_t** argv) {
         }
         Check(recoveredModels == 0 && recoveredAccessories == 0,
             "the real reset releases every model and accessory slot after the persistent refusal");
-#if !MMD_ORIGINAL_PROFILE
         auto* restoredHistory = plugins::NativeHistory(app);
         Check(restoredHistory && restoredHistory->CheckNativeEdit() == MMS_OK,
             "the real reset restores the shared journal gate after the persistent refusal");
-#endif
         Check(!fs::exists(recoveredAccessoryTarget) &&
             SaveSceneCopy(app, recoveredAccessoryTarget.c_str()) &&
             fs::exists(recoveredAccessoryTarget),
@@ -6801,11 +6680,9 @@ int wmain(int argc, wchar_t** argv) {
             if (app->ModelSlot(slot) || app->AccessorySlot(slot)) ++newSceneSlots;
         Check(newSceneSlots == 0,
             "the completed new-scene reset releases all 255 model and accessory slots");
-#if !MMD_ORIGINAL_PROFILE
         auto* newSceneHistory = plugins::NativeHistory(app);
         Check(newSceneHistory && newSceneHistory->CheckNativeEdit() == MMS_OK,
             "the completed new-scene reset restores the real shared journal gate");
-#endif
         newSceneMode = false;
         // A reset is not a project open; the normal load and its copy are
         // checked separately.
@@ -7449,14 +7326,12 @@ int wmain(int argc, wchar_t** argv) {
             "normal post-quit cleanup releases every partial model and accessory slot");
     instance.reset(); app = nullptr; g_Block = nullptr;
     UnhookWindowsHookEx(hide); MH_DisableHook(MH_ALL_HOOKS); MH_Uninitialize();
-#if !MMD_ORIGINAL_PROFILE
     if (pictureBudgetMode) {
         const auto settings = system_settings::Path();
         Check(DeleteFileW(settings.c_str()) && DeleteFileW((settings.wstring() + L".lock").c_str()),
               "remove only settings and lock created inside this explicitly isolated installation");
         std::puts("PASS real PMM picture asset budget and settings isolation");
     }
-#endif
     std::printf("PASS real PMM input host: %u checks; native tails=%u; errors=%u; missing-model aborts=%u\n",
         checks, tailCalls, messages, missingDialogs);
     return 0;

@@ -17,9 +17,7 @@
 #include "render_image_store.hpp"
 #include "evaluation_store.hpp"
 #include "physics_solver_registry.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "physics_simulation.hpp"
-#endif
 #include <mms/dx12_viewport.h>
 #include <mms/dx12_depth.hpp>
 #include <mms/dx12_depth_transfer.h>
@@ -668,9 +666,7 @@ struct Manager::Impl {
     PropertyNotificationQueue pendingPropertyChanges;
     UiRegistry registry;
     RenderService render;
-#if !MMD_ORIGINAL_PROFILE
     physics_simulation::Capture captureSimulation;
-#endif
     Instance* dx12Pass = nullptr;
     Instance* dx12Preview = nullptr;
     struct VideoExport {
@@ -735,10 +731,8 @@ struct Manager::Impl {
     std::shared_ptr<EvaluationStore> evaluations;
     NativeLoader loader;
     std::vector<std::unique_ptr<Instance>> instances;
-#if !MMD_ORIGINAL_PROFILE
     // The independent bake worker leases evaluation data owned by these clients.
     physics_simulation::Store simulation;
-#endif
     struct EditBridge final : EditHost {
         Impl& manager;
         EditHost& target;
@@ -3445,7 +3439,6 @@ struct Manager::Impl {
         if (client.host->closing || client.stopping) return MMS_E_NOT_READY;
         return MMS_OK;
     }
-#if !MMD_ORIGINAL_PROFILE
     template<auto Method, class... Args>
     static MmsResult MMS_CALL SimulationCall(void* context, Args... args) noexcept {
         return Boundary([&]() -> MmsResult {
@@ -3512,7 +3505,6 @@ struct Manager::Impl {
             return host.simulation.SubmitBake(&client, domain, query, out, *host.evaluations, client.evaluation);
         });
     }
-#endif
     MmsResult SetViewportPass(Instance& client, Instance*& slot, Instance* other,
                               MmsDx12ViewportRecordV1 record, MmsDx12ViewportRetireV1 retire, void* user) {
         if (GetCurrentThreadId() != thread) return MMS_E_THREAD;
@@ -4238,7 +4230,6 @@ struct Manager::Impl {
             if (closing || i.stopping.load()) return MMS_E_NOT_READY;
             return Table(major, minor, bytes, out, images.Api(i.images));
         }
-#if !MMD_ORIGINAL_PROFILE
         if (id == MMS_PHYSICS_SIMULATION_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
             using Store = physics_simulation::Store;
@@ -4291,7 +4282,6 @@ struct Manager::Impl {
                 }};
             return Table(major, 0, bytes, out, api);
         }
-#endif
 #if MMD_ENABLE_DX12
         if (id == MMS_DX12_EXPORT_HISTORY_SERVICE) {
             if (closing || i.stopping) return MMS_E_NOT_READY;
@@ -5148,9 +5138,7 @@ struct Manager::Impl {
         registry.Paint().Retire(i.ui);
         if (!physics_solver::RevokeOwner(&i)) return false;
         i.stopping = true; i.scene.stopping = true; i.storage.stopping = true; i.edit.stopping = true; i.status.stage = "stopping";
-#if !MMD_ORIGINAL_PROFILE
         simulation.DropOwner(&i);
-#endif
         registry.RevokeLayoutPreviews(i.ui);
         // Retire even clients with no callbacks in the dispatch list. Cached
         // service tables must not resurrect callbacks from stop/destroy.
@@ -5332,9 +5320,7 @@ struct Manager::Impl {
             DropOverlays(*i);
 #endif
             registry.Paint().Retire(i->ui);
-#if !MMD_ORIGINAL_PROFILE
             simulation.DropOwner(i.get());
-#endif
             registry.RevokeLayoutPreviews(i->ui);
             images.Retire(i->images);
             if (evaluations) evaluations->Retire(i->evaluation);
@@ -5355,12 +5341,10 @@ struct Manager::Impl {
         i.images.owner = &images;
         i.scene.textureImages = images.SceneTextureApi(i.images);
         i.evaluation.owner = evaluations.get();
-#if !MMD_ORIGINAL_PROFILE
         if (captureSimulation) {
             i.evaluation.simulation = &simulation;
             i.evaluation.simulationOwner = &i;
         }
-#endif
         i.storage.store = &storage; i.storage.id = id;
         i.edit.store = edits.get(); i.edit.id = id;
         i.refresh.queue = &registry.Refresh(); i.refresh.owner = id; i.refresh.ui = &i.ui;
@@ -5629,11 +5613,9 @@ void Manager::SetRefreshGuard(std::function<bool()> guard) {
     if (GetCurrentThreadId() != impl_->thread || ExecutingCallback()) throw std::invalid_argument("refresh configuration boundary");
     impl_->refreshGuard = std::move(guard);
 }
-#if !MMD_ORIGINAL_PROFILE
 void Manager::SetPhysicsProjectCapture(physics_simulation::Capture capture) {
     impl_->captureSimulation = std::move(capture);
 }
-#endif
 void Manager::AdvanceRefreshEpoch() {
     if (GetCurrentThreadId() != impl_->thread) throw std::invalid_argument("refresh epoch thread");
     impl_->dx12Video.previewGeneration = 0;

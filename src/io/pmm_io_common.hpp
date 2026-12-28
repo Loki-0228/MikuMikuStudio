@@ -51,10 +51,6 @@ struct UnsupportedText : std::runtime_error {
 };
 inline int ReadText(int fd, char* buf, unsigned count, unsigned maximum) {
     const int received = Rd(fd, buf, count);
-#if MMD_ORIGINAL_PROFILE
-    if (received != static_cast<int>(count) || !original_import::Legacy(buf, count, maximum))
-        throw UnsupportedText();
-#endif
     return received;
 }
 
@@ -274,20 +270,12 @@ inline const wchar_t kWUserModel[] = L"UserFile\\Model";
 inline const wchar_t kWUserAcc[]   = L"UserFile\\Accessory";
 inline const wchar_t kWFilterModel[] =
     L"All Model files(*.pmd,*.pmx)\0*.pmd;*.pmx\0";              // 0x52DCE0
-#if MMD_ORIGINAL_PROFILE
-inline const wchar_t kWFilterAccJp[] =
-    L"\x8AAD\x8FBC\x53EF\x80FD\x30D5\x30A1\x30A4\x30EB"
-      L"(*.x,*.vac)\0*.x;*.vac\0";                               // 0x52D948
-inline const wchar_t kWFilterAccEn[] =
-    L"accessory file(*.x,*.vac)\0*.x;*.vac\0";
-#else
 inline const wchar_t kWFilterAccJp[] =
     L"アクセサリ (*.x;*.vac;*.obj)\0*.x;*.vac;*.obj\0";
 inline const wchar_t kWFilterAccEn[] =
     L"Accessories (*.x;*.vac;*.obj)\0*.x;*.vac;*.obj\0";
 inline const wchar_t kWFilterAccZh[] =
     L"附件 (*.x;*.vac;*.obj)\0*.x;*.vac;*.obj\0";
-#endif
 inline const char kNon[] = "non";                                       // 0x52D38C
 
 // ---- SJIS box texts shared verbatim by both loader bodies ----------------

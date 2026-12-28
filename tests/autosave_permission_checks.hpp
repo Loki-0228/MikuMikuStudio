@@ -175,7 +175,6 @@ INT_PTR CALLBACK AcceptBackupDirectory(HWND dialog, UINT message, WPARAM wp, LPA
 }
 
 void ReopenRetriedBackup(MMDApp* app, const fs::path& backup) {
-#if !MMD_ORIGINAL_PROFILE
     const auto main = app->MainWindow();
     SendMessageW(main, WM_ENTERMENULOOP, FALSE, 0);
     const auto file = GetSubMenu(GetMenu(main), 0);
@@ -197,9 +196,6 @@ void ReopenRetriedBackup(MMDApp* app, const fs::path& backup) {
     SendMessageW(main, WM_EXITMENULOOP, FALSE, 0);
     Check(command && command != UINT(-1), "find the backup by full path in recent projects");
     SendMessageW(main, WM_COMMAND, command, 0);
-#else
-    Check(LoadSceneFile(backup.c_str()), "reopen the backup through the original profile's project reader");
-#endif
 }
 
 void CheckBackupDirectoryRetry(MMDApp* app) {
@@ -262,10 +258,8 @@ void CheckBackupDirectoryRetry(MMDApp* app) {
     Check(fs::path(app->EnvFileName()) == backup && app->CurrentFrame() == 42 && app->CameraDistance() == -96 &&
           app->ModelSlot(0) && !app->SceneModified() && Bytes(manual) == original && DirectoryContents(heldDir) == oldFiles,
           "the retried project reopens with its edit, model and unchanged source versions");
-#if !MMD_ORIGINAL_PROFILE
     const auto roundtrip = root / L"reopened-copy.pmm";
     Check(SaveSceneCopy(app, roundtrip.c_str()), "serialize the restored live plugin project after reopening from recent projects");
     CheckPluginData(roundtrip);
-#endif
     std::printf("PASS failed backup location, settings change, timed retry and reopen (%u checks)\n", checks);
 }

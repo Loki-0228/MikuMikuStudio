@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_viewport_history.hpp"
 #include <cstdint>
 #include <memory>
@@ -30,4 +28,3 @@ public:
 MmsResult CaptureViewportResetCamera(MMDApp&,
     std::shared_ptr<ViewportResetCameraSource>& out) noexcept;
 }
-#endif

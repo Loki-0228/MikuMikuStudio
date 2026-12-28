@@ -10,15 +10,12 @@
 #include <Windows.h>
 #include <CommCtrl.h>
 #include <CommDlg.h>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/physics_backend.hpp"
 #include "mikumikustudio/physics_bake.hpp"
 #include "mikumikustudio/model_motion_bake.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../physics/physics_engine_settings.hpp"
 #include "../plugins/json.hpp"
 #include "../plugins/physics_solver_registry.hpp"
-#endif
 #include "../io/vmd_save_output.hpp"
 #include "mikumikustudio/alembic_export.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
@@ -58,7 +55,6 @@ struct EngineChoice {
     physics_backend::Engine builtin = physics_backend::Engine::Bullet275;
     std::uint64_t solver = 0;
 };
-#if !MMD_ORIGINAL_PROFILE
 struct EngineSettingControl {
     const physics_engine_settings::Item* item = nullptr;
     HWND label = nullptr;
@@ -66,7 +62,6 @@ struct EngineSettingControl {
     HWND range = nullptr;
     int id = 0;
 };
-#endif
 struct Context {
     MMDApp* app{};Request request;bool advanced=false,details=false,running=false,cancel=false,clear=false,channels=false;
     physics_settings_controls::Editor controls;
@@ -77,13 +72,11 @@ struct Context {
     int shown=-1;
     model_motion_bake::Mode mode=model_motion_bake::Mode::Resample;
     std::vector<EngineChoice> engines;
-#if !MMD_ORIGINAL_PROFILE
     physics_engine_settings::Schema engineSchema;
     std::vector<EngineSettingControl> engineControls;
     HWND solverGroup = nullptr;
     HWND presetGroup = nullptr;
     physics_dialog_layout::ScrollState advancedScroll;
-#endif
 };
 void EnableInputs(HWND d,Context& c,bool enabled);
 bool IsPhysics(const Context& c) { return c.kind==BakeKind::Physics; }
@@ -108,9 +101,7 @@ HWND Control(HWND dlg,const wchar_t* kind,const wchar_t* text,DWORD style,int id
     RECT r{x,y,x+w,y+h};MapDialogRect(dlg,&r);
     auto child=CreateWindowExW(wcscmp(kind,L"EDIT")==0?WS_EX_CLIENTEDGE:0,kind,text,
         WS_CHILD|WS_VISIBLE|style,r.left,r.top,r.right-r.left,r.bottom-r.top,dlg,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
-#if !MMD_ORIGINAL_PROFILE
     if (_wcsicmp(kind, WC_COMBOBOXW) == 0) ui::GuardTrackbarSelector(child, true);
-#endif
     SendMessageW(child,WM_SETFONT,SendMessageW(dlg,WM_GETFONT,0,0),TRUE);return child;
 }
 void Label(HWND d,const wchar_t* t,int x,int y,int w,int h=12){Control(d,L"STATIC",t,0,-1,x,y,w,h);}
@@ -322,11 +313,9 @@ void FillBakeEngines(HWND d, Context& c) {
     const auto activeSolver = c.request.useEngineOverride ? c.request.externalSolver : 0;
     add(L"Bullet 2.75", {physics_backend::Engine::Bullet275, 0},
         activeSolver == 0 && builtin == physics_backend::Engine::Bullet275);
-#if !MMD_ORIGINAL_PROFILE
     for (const auto& solver : physics_solver::BakeChoices())
         add(solver.name.c_str(), {builtin, static_cast<std::uint64_t>(solver.handle)},
             activeSolver == static_cast<std::uint64_t>(solver.handle));
-#endif
     if (selectedIndex < 0 && !c.engines.empty()) selectedIndex = 0;
     if (selectedIndex >= 0) {
         SendMessageW(combo, CB_SETCURSEL, selectedIndex, 0);
@@ -336,7 +325,6 @@ void FillBakeEngines(HWND d, Context& c) {
         c.request.externalSolver = picked.solver;
     }
 }
-#if !MMD_ORIGINAL_PROFILE
 std::wstring NumberText(double value) {
     wchar_t text[64]{};
     swprintf(text, std::size(text), L"%.9g", value);
@@ -591,18 +579,13 @@ bool ReadAdvancedEngineValues(HWND d, Context& c, std::string& valuesJson, std::
     }
     return true;
 }
-#endif
 void InitAdvanced(HWND d,Context& c) {
     SetWindowTextW(d,Text(c,L"烘焙物理设置",L"Bake physics settings",L"ベイク物理設定"));
     HWND sg = Control(d,L"BUTTON",Text(c,L"求解器参数",L"Solver parameters",L"ソルバー設定"),BS_GROUPBOX,-1,8,6,308,126);
     c.controls.Create(d,c.app->EnglishUI(),16,18,292,c.request.settings);
     HWND pg = Control(d,L"BUTTON",Text(c,L"预设",L"Preset",L"プリセット"),BS_GROUPBOX,-1,8,137,308,32);
-#if !MMD_ORIGINAL_PROFILE
     c.solverGroup = sg;
     c.presetGroup = pg;
-#else
-    (void)sg; (void)pg;
-#endif
     Label(d,Text(c,L"名称",L"Name",L"名前"),16,150,42);
     Control(d,L"EDIT",c.request.settings.name.c_str(),WS_TABSTOP|ES_AUTOHSCROLL,Name,60,148,140,14);
     SendDlgItemMessageW(d,Name,EM_SETLIMITTEXT,128,0);
@@ -610,9 +593,7 @@ void InitAdvanced(HWND d,Context& c) {
     Control(d,L"BUTTON",Text(c,L"保存…",L"Save…",L"保存…"),WS_TABSTOP|BS_PUSHBUTTON,Save,258,147,50,16);
     Control(d,L"BUTTON",Text(c,L"确定",L"OK",L"OK"),WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,196,176,56,17);
     Control(d,L"BUTTON",Text(c,L"取消",L"Cancel",L"キャンセル"),WS_TABSTOP|BS_PUSHBUTTON,IDCANCEL,258,176,58,17);
-#if !MMD_ORIGINAL_PROFILE
     BuildAdvancedEngineControls(d, c);
-#endif
 }
 const wchar_t* ScopeNote(const Context& c) {
     if(IsPhysics(c))return IsModel(c)
@@ -883,7 +864,6 @@ void Run(HWND d,Context& c) {
     }
     const bool modelPage=IsModel(c);
     c.request.physics=IsPhysics(c);
-#if !MMD_ORIGINAL_PROFILE
     if (c.request.physics && c.request.useEngineOverride && c.request.externalSolver != 0 &&
         !physics_solver::IsRegistered(static_cast<MmsHandle>(c.request.externalSolver))) {
         c.request.externalSolver = 0;
@@ -895,7 +875,6 @@ void Run(HWND d,Context& c) {
             L"選択した物理エンジンがアンロードされました。選び直してください。"));
         return;
     }
-#endif
     const bool scenePhysics=!modelPage&&c.request.physics;
     c.sceneKeyframes=!modelPage&&(!c.request.physics||IsDlgButtonChecked(d,Keys)==BST_CHECKED);
     const auto* bones=modelPage?BonesGroup(c.groups):nullptr;
@@ -1051,14 +1030,12 @@ INT_PTR CALLBACK Proc(HWND d,UINT msg,WPARAM wp,LPARAM lp) {
         }
     }
     if(msg==WM_CLOSE){if(c->running)c->cancel=true;else EndDialog(d,IDCANCEL);return TRUE;}
-#if !MMD_ORIGINAL_PROFILE
     if(c && c->advanced && physics_dialog_layout::HandleDialogScroll(d, msg, wp, lp, c->advancedScroll))
         return TRUE;
     if(c && c->advanced && msg==WM_DRAWITEM && lp){
         const auto& item=*reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
         if(item.CtlType==ODT_COMBOBOX)return DrawBakeEngineOption(item)?TRUE:FALSE;
     }
-#endif
     if(c && c->advanced && c->controls.Handle(msg,wp,lp))return TRUE;
     if(msg==WM_COMMAND){const int id=LOWORD(wp),code=HIWORD(wp);
         if(id==IDCANCEL){if(c->running)c->cancel=true;else EndDialog(d,IDCANCEL);return TRUE;}
@@ -1119,7 +1096,6 @@ INT_PTR CALLBACK Proc(HWND d,UINT msg,WPARAM wp,LPARAM lp) {
             if(id==IDOK){
                 Settings settings;
                 if(!ReadSettings(d,*c,settings))return TRUE;
-#if !MMD_ORIGINAL_PROFILE
                 std::string engineJson;
                 std::wstring engineError;
                 if(!ReadAdvancedEngineValues(d,*c,engineJson,engineError)){
@@ -1127,7 +1103,6 @@ INT_PTR CALLBACK Proc(HWND d,UINT msg,WPARAM wp,LPARAM lp) {
                     return TRUE;
                 }
                 c->request.engineSettingsJson=std::move(engineJson);
-#endif
                 c->request.settings=settings;
                 EndDialog(d,IDOK);
                 return TRUE;
@@ -1311,13 +1286,9 @@ void ShowBakeDialog(MMDApp* app,BakeKind kind,MotionMode initialMode=MotionMode:
         if(timing.followPlaybackFps) c.request.settings.baseRateHz=timing.playbackFps;
         c.request.useEngineOverride=true;
         c.request.engine=physics_backend::Selected();
-#if !MMD_ORIGINAL_PROFILE
         const auto activeSolver=physics_solver::Active();
         c.request.externalSolver=physics_solver::SupportsOfflineBake(activeSolver)
             ? static_cast<std::uint64_t>(activeSolver) : 0;
-#else
-        c.request.externalSolver=0;
-#endif
     }
     c.request.preview=c.request.physics&&previewEnabled;
     c.request.channelScope=channel_bake::CurrentScope(*app);

@@ -1,5 +1,4 @@
 #include "native_accessory_attachment_edit.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "common.hpp"
 #include "history_runtime.hpp"
 #include "native_accessory_parent_history.hpp"
@@ -116,4 +115,3 @@ MmsResult SetAccessoryAttachmentsFromPlugin(MMDApp& app, const MmsAccessoryAttac
     });
 }
 }
-#endif

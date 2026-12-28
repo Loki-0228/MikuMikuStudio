@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <Windows.h>
 namespace mikumikustudio { class MMDApp; }
@@ -19,4 +17,3 @@ MmsResult EndPictureGesture(MMDApp&, bool& changed) noexcept;
 bool CancelPictureGesture(MMDApp&) noexcept;
 void RefreshPictureGesture(MMDApp&) noexcept;
 }
-#endif

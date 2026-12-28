@@ -277,7 +277,6 @@
 #include "mikumikustudio/pmm_extension.hpp"
 #include "mikumikustudio/pmm_project_settings.hpp"
 #include "mikumikustudio/view_options.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_axis.hpp"
 #include "../plugins/history_runtime.hpp"
 #include "../plugins/native_pose_scope.hpp"
@@ -293,7 +292,6 @@
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_object_commands.hpp"
 #include "mikumikustudio/runtime_log.hpp"
-#endif
 #include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/plugin_storage.hpp"
@@ -480,11 +478,9 @@ LRESULT CALLBACK EdgeThicknessEditSubclassProc(  // was Sub42E270, VA 0x0042E270
     const auto dialog=GetParent(hwnd);
     auto* app=reinterpret_cast<MMDApp*>(GetWindowLongPtrW(dialog,DWLP_USER));
     if(!app)app=g_Block;
-#if !MMD_ORIGINAL_PROFILE
     // The registered controller handles Enter before this legacy procedure.
     // Failed controller initialization must never fall back to a direct write.
     if((plugins::BoundNativePoseHistory(app)||plugins::NativeHistory(app)||plugins::ControlledModelOutlineDialog(dialog))&&msg==WM_KEYDOWN&&wParam==VK_RETURN)return 0;
-#endif
     if (msg == WM_KEYDOWN && wParam == VK_RETURN) {  // 0x100 / 0x0D
         const HWND dlg = app->state.edgeThicknessDialog;
         if (hwnd == GetDlgItem(dlg, panel::kEdgeThicknessEdit /*646*/)) {
@@ -515,9 +511,7 @@ float GetEdgeThickness(MMDApp* app) {  // was Sub41E950, VA 0x0041E950
 // in-dialog and dirty flags, then stores into the active model's thickness
 // float (+0x31C0).
 void SetEdgeThickness(MMDApp* app, float thickness) {  // was Sub41E980, VA 0x0041E980
-#if !MMD_ORIGINAL_PROFILE
     if(plugins::BoundNativePoseHistory(app)||plugins::NativeHistory(app)||plugins::ControlledModelOutlineDialog(app->state.edgeThicknessDialog))return; // No legacy write-through after a controlled refusal.
-#endif
     if (app->state.optflag[0] != 0)
         return;
     app->state.messageSeen = 1;
@@ -581,10 +575,8 @@ struct ModelOrderDialogState {
     bool uiNeedsRepair = false, listNeedsRepair = false, closeRequested = false;
     bool restoreCanUndo = false, restoreCanRedo = false;
     scene_history_ui::Selection restoreSelection{};
-#if !MMD_ORIGINAL_PROFILE
     plugins::NativeModelOrderPlan historyPlan;
     bool bound = false;
-#endif
     void ClearScratch() noexcept {
         if (app.AccessoryOrderArray() == order) app.AccessoryOrderArray() = nullptr;
         std::free(order); order = nullptr;
@@ -605,10 +597,8 @@ struct ModelOrderDialogState {
 
 bool ModelOrderEditReady(MMDApp& app) {
     if (bake::UiLocked() || app.SceneMutationInProgress()) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (auto* history = plugins::BoundNativePoseHistory(&app) ? plugins::BoundNativePoseHistory(&app) : plugins::NativeHistory(&app))
         if (history->CheckNativeNavigation() != MMS_OK) return false;
-#endif
     return true;
 }
 
@@ -691,10 +681,8 @@ bool ApplyModelOrderDialog(ModelOrderDialogState& state) {
         targets[static_cast<std::size_t>(row) - 1] = mdl::Mdl(state.models[slot]);
         changed |= (state.calculate ? state.calculation[slot] : state.draw[slot]) != row;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (state.bound)
         return state.historyPlan.Read(state.order, static_cast<std::size_t>(state.count)) == MMS_OK;
-#endif
     // No callbacks occur between the order-byte writes. Native control reads
     // and refreshes share the guard against synchronous input/close reentry.
     bake::ScopedUiInputGate gate;
@@ -726,7 +714,6 @@ bool ApplyModelOrderDialog(ModelOrderDialogState& state) {
     return true;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 bool BeginBoundModelOrder(ModelOrderDialogState& state) {
     if (!plugins::BoundNativePoseHistory(&state.app) && !plugins::NativeHistory(&state.app)) return true;
     const auto result = state.historyPlan.Begin(state.app,
@@ -748,7 +735,6 @@ void FinishBoundModelOrder(ModelOrderDialogState& state, INT_PTR response) {
     }
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI model order commit refused: %d", result);
 }
-#endif
 
 void EchoGravityDirection(HWND dialog, int axis, float value) {
     const auto edit = GetDlgItem(dialog, panel::kGravityDirXEdit + axis);
@@ -1026,7 +1012,6 @@ static const char kMsgFineShadowJp[] =
 // Extend the existing dialog below its angle rows. The original resource and
 // original-profile window keep their native layout.
 static void AddBoneMultiplyScaleRows(MMDApp* app, HWND dialog) {
-    if (MMD_ORIGINAL_PROFILE) return;
     RECT extra{0, 0, 0, 60}, window{};
     MapDialogRect(dialog, &extra);
     GetWindowRect(dialog, &window);
@@ -1078,7 +1063,6 @@ static void AddBoneMultiplyScaleRows(MMDApp* app, HWND dialog) {
     }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 struct ModelMultiplySession { MMDApp* app; plugins::NativeModelMultiplyPlan* plan; };
 static ModelMultiplySession* MultiplySession(HWND dialog, UINT message, LPARAM parameter) {
     auto* session = message == WM_INITDIALOG ? reinterpret_cast<ModelMultiplySession*>(parameter) :
@@ -1098,15 +1082,12 @@ static void MultiplyRefused(MMDApp* app, HWND dialog, MmsResult result) {
     MessageBoxW(dialog, text, language == kUiChinese ? L"关键帧调整" : language ? L"Keyframe adjustment" : L"フレーム補正",
         MB_OK | MB_ICONWARNING);
 }
-#endif
 INT_PTR CALLBACK BoneFrameMultiplyDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                                           LPARAM lParam) {  // was Sub44D3F0, VA 0x0044D3F0
     (void)lParam;
     MMDApp* app = g_Block;
-#if !MMD_ORIGINAL_PROFILE
     auto* session = MultiplySession(hDlg, msg, lParam);
     if (session) app = session->app;
-#endif
     if (msg == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(app, hDlg);
         LocalizeChineseDialog(app, hDlg);
@@ -1123,11 +1104,9 @@ INT_PTR CALLBACK BoneFrameMultiplyDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     if (msg == WM_COMMAND) {
         const WORD id = LOWORD(wParam);
         if (id == 1) {
-#if !MMD_ORIGINAL_PROFILE
             if (session) {
                 if (const auto result = session->plan->ReadDialog(hDlg)) { MultiplyRefused(app, hDlg, result); return TRUE; }
             } else
-#endif
             if (!ApplyBoneFrameScaleAdd(app, hDlg)) {
                 const int language = app->EnglishUI();
                 MessageBoxW(hDlg, language == kUiChinese ?
@@ -1161,10 +1140,8 @@ INT_PTR CALLBACK FacialMultiplyDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                                        LPARAM lParam) {  // was Sub44D510, VA 0x0044D510
     (void)lParam;
     MMDApp* app = g_Block;
-#if !MMD_ORIGINAL_PROFILE
     auto* session = MultiplySession(hDlg, msg, lParam);
     if (session) app = session->app;
-#endif
     if (msg == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(app, hDlg);
         PrefillEdit(hDlg, panel::kMorphMulScaleEdit, "1.0");
@@ -1175,11 +1152,9 @@ INT_PTR CALLBACK FacialMultiplyDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     if (msg == WM_COMMAND) {
         const WORD id = LOWORD(wParam);
         if (id == 1) {
-#if !MMD_ORIGINAL_PROFILE
             if (session) {
                 if (const auto result = session->plan->ReadDialog(hDlg)) { MultiplyRefused(app, hDlg, result); return TRUE; }
             } else
-#endif
             ApplyMorphScaleAdd(app, hDlg);  // 0x43E680
             EndDialog(hDlg, 1);
             return 0;
@@ -1236,10 +1211,8 @@ INT_PTR CALLBACK EdgeThicknessDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     auto* app=reinterpret_cast<MMDApp*>(GetWindowLongPtrW(hDlg,DWLP_USER));
     if(msg==WM_INITDIALOG){app=lParam?reinterpret_cast<MMDApp*>(lParam):g_Block;SetWindowLongPtrW(hDlg,DWLP_USER,reinterpret_cast<LONG_PTR>(app));app->state.edgeThicknessDialog=hDlg;}
     if(!app)return 0;
-#if !MMD_ORIGINAL_PROFILE
     INT_PTR controlled=0;
     if(plugins::HandleBoundModelOutlineDialog(*app,hDlg,msg,wParam,lParam,controlled))return controlled;
-#endif
     if(msg==WM_DESTROY&&app->state.edgeThicknessDialog==hDlg)app->state.edgeThicknessDialog=nullptr;
     switch (msg) {
     case WM_INITDIALOG: {
@@ -1259,10 +1232,8 @@ INT_PTR CALLBACK EdgeThicknessDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         SendMessageA(GetDlgItem(hDlg, panel::kEdgeThicknessSlider), TBM_SETPOS, 1,
                      std::isfinite(fps)?int((std::clamp)(double(fps)*100.0,0.0,200.0)):0);
         LayoutEdgeThicknessScale(hDlg);
-#if !MMD_ORIGINAL_PROFILE
         if (!plugins::InitializeBoundModelOutline(*app,hDlg))
             ui::GuardTrackbarWheel(GetDlgItem(hDlg, panel::kEdgeThicknessSlider));
-#endif
         break;
     }
     case WM_SIZE:
@@ -1580,10 +1551,8 @@ INT_PTR CALLBACK GravitySettingDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                               0, reinterpret_cast<DWORD_PTR>(app));
         }
         InitGravityDialog(hDlg);  // 0x423160
-#if !MMD_ORIGINAL_PROFILE
         for (int id = panel::kGravityDirXSlider; id <= panel::kGravityDirZSlider; ++id)
             ui::GuardTrackbarWheel(GetDlgItem(hDlg, id));
-#endif
         return 0;
     }
     if (msg == WM_COMMAND) {
@@ -2060,7 +2029,6 @@ HRESULT ChooseStillImagePath(MMDApp* app, HWND owner, wchar_t* file, std::size_t
     return hr;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace plugins {
 namespace {
 INT_PTR CALLBACK BoneBatchNumericDlgProc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
@@ -2181,9 +2149,7 @@ bool TryEditBoundPoseNumeric(MMDApp* app, HWND owner) noexcept {
     return true;
 }
 }
-#endif
 
-#if !MMD_ORIGINAL_PROFILE
 static void RunBoundModelMultiply(MMDApp& app, HWND owner, plugins::ModelMultiplyKind kind) {
     static thread_local bool dialogActive = false;
     if (dialogActive) return;
@@ -2235,7 +2201,6 @@ static void RunBoundModelMultiply(MMDApp& app, HWND owner, plugins::ModelMultipl
     });
     if (result != MMS_OK) runtime_log::Write("PLUGIN_ABI model multiply refused: %d", result);
 }
-#endif
 void SwitchUiLanguage(MMDApp* app, const std::string& code) {
     auto& languages = plugins::GlobalLocalizationService();
     if (code.empty()) {
@@ -2255,15 +2220,6 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     HINSTANCE hInst = static_cast<HINSTANCE>(app->HInstance());
     const bool english = app->state.englishUI != 0;
 
-#if MMD_ORIGINAL_PROFILE
-    if (id == 259 || id == 261 || id == 262 || id == 263) {
-        if (!app->SelectedModel()) return;
-        if (!original_import::CanEdit(*mdl::Mdl(app->SelectedModel()))) {
-            original_import::Refuse(hwnd, app->EnglishUI(), true);
-            return;
-        }
-    }
-#endif
 
     switch (id) {
     // ------------------------------------------------------------------
@@ -2275,9 +2231,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         if (app->state.optflag[0] != 0) {
             return;
         }
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::BoundNativePoseHistory(app) || plugins::NativeHistory(app)) { RunBoundModelMultiply(*app, hwnd, plugins::ModelMultiplyKind::Bone); return; }
-#endif
         app->state.enterKeyState = 1;
         if (UiDialogBoxParamA(hInst,
                             MAKEINTRESOURCEA(english ? 0x294 : 0x27C),
@@ -2295,9 +2249,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         if (app->state.optflag[0] != 0) {
             return;
         }
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::BoundNativePoseHistory(app) || plugins::NativeHistory(app)) { RunBoundModelMultiply(*app, hwnd, plugins::ModelMultiplyKind::Morph); return; }
-#endif
         app->state.enterKeyState = 1;
         if (UiDialogBoxParamA(hInst,
                             MAKEINTRESOURCEA(english ? 0x295 : 0x283),
@@ -2333,9 +2285,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // and menu item 0xFE. This flag is independent of background video.
     // ------------------------------------------------------------------
     case 254: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundProjectedShadowFlag(app, 1)) break;
-#endif
         if (app->state.projectedShadowBlendEnabled != 0) {
             app->state.projectedShadowBlendEnabled = 0;
             CheckMenuItem(GetMenu(hwnd), 0xFE, MF_UNCHECKED);
@@ -2369,13 +2319,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         };
         for (const auto& entry : kFrameEditDialogs) {
             if (entry.id == id) {
-#if MMD_ORIGINAL_PROFILE
-                app->state.dialogFlags[entry.flagIdx] = 1;
-                entry.frameLineOp(app);
-                app->SceneModified() = 1;
-#else
                 if (entry.frameLineOp(app) > 0) app->state.dialogFlags[entry.flagIdx] = 1;
-#endif
                 return;
             }
         }
@@ -2387,9 +2331,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // sub_464BD0) at app+0xA0B50.
     // ------------------------------------------------------------------
     case 259: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryEditBoundModelNames(app, hwnd)) return;
-#endif
         if (app->FrameRangeDialog() != nullptr) {
             break;
         }
@@ -2421,9 +2363,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         if (app->state.optflag[0] != 0) {
             return;
         }
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryEditBoundModelToon(app, hwnd)) return;
-#endif
         app->state.enterKeyState = 1;
         const INT_PTR r = UiDialogBoxParamA(
             hInst, MAKEINTRESOURCEA(english ? 0x2AA : 0x2A9),
@@ -2449,9 +2389,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // sub_465020) at app+0xA0B74.
     // ------------------------------------------------------------------
     case 262: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryEditBoundModelPhysics(app, hwnd)) return;
-#endif
         if (app->state.frameCopyDialog != nullptr) {
             break;
         }
@@ -2478,48 +2416,8 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // copies the directory into DirModel, then sub_41EC10 saves the file.
     // ------------------------------------------------------------------
     case 263: {
-#if !MMD_ORIGINAL_PROFILE
         plugins::TrySaveEnhancedModelDialog(app, hwnd);
         return;
-#else
-        app->state.dialogFlags[12] = 1;
-        app->state.enterKeyState = 1;
-        SetCurrentDirectoryW(app->ExeDir());
-        wchar_t fileBuf[0x100];
-        fileBuf[0] = L'\0';
-        OPENFILENAMEW ofn;
-        std::memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = hwnd;
-        ofn.nFilterIndex = 1;
-        ofn.lpstrFilter =
-            L"Polygon Model files(*.pmd)\x00\x00*.pmd\x00\x00"
-            L"All Files(*.*)\x00\x00";
-        ofn.lpstrFile = fileBuf;
-        ofn.nMaxFile = 0x100;
-        ofn.Flags = (OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY);
-        if ((GetMenuState(GetMenu(hwnd), 0x12D, 0) & 8) != 0) {
-            ofn.lpstrInitialDir = app->DirModel();
-        } else {
-            ofn.lpstrInitialDir = L"UserFile\\Model";
-        }
-        ofn.lpstrDefExt = L"pmd";
-        wchar_t fileTitle[0x100];
-        ofn.nMaxFileTitle = 0x100;
-        ofn.lpstrFileTitle = fileTitle;
-        ofn.lpstrTitle = english ? L"save enhanced model" : kTitleSaveModelJp;
-        if (!GetUiSaveFileNameW(&ofn)) {
-            return;
-        }
-        if ((GetMenuState(GetMenu(hwnd), 0x12D, 0) & 8) != 0) {
-            wchar_t* dir = ExtractDirFromPath(
-                app->PathWorkspace().projectDirectory,
-                fileBuf, kPathFieldCapacity);
-            CopyDirPathW(app->DirModel(), dir);
-        }
-        SaveEnhancedModel(app, fileBuf);                     // 0x41EC10
-        return;
-#endif
     }
 
     // ------------------------------------------------------------------
@@ -2545,9 +2443,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // over the 100 model slots.  Cases 265/269/270 set 0x9EDB5 = 1.
     // ------------------------------------------------------------------
     case 265: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundPhysicsMode(app, 1)) { app->NotifyPhysicsReset(); return; }
-#endif
         app->PlaybackPhysicsMode() = 1;
         CheckMenuItem(GetMenu(hwnd), 0x10D, MF_UNCHECKED);
         CheckMenuItem(GetMenu(hwnd), 0x109, MF_CHECKED);
@@ -2567,9 +2463,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     }
 
     case 269: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundPhysicsMode(app, 2)) { app->NotifyPhysicsReset(); return; }
-#endif
         app->PlaybackPhysicsMode() = 2;
         CheckMenuItem(GetMenu(hwnd), 0x10D, MF_CHECKED);
         CheckMenuItem(GetMenu(hwnd), 0x109, MF_UNCHECKED);
@@ -2587,9 +2481,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     }
 
     case 270: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundPhysicsMode(app, 3)) { app->NotifyPhysicsReset(); return; }
-#endif
         app->PlaybackPhysicsMode() = 3;
         CheckMenuItem(GetMenu(hwnd), 0x10D, MF_UNCHECKED);
         CheckMenuItem(GetMenu(hwnd), 0x109, MF_UNCHECKED);
@@ -2607,9 +2499,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     }
 
     case 272: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundPhysicsMode(app, 0)) { app->NotifyPhysicsReset(); return; }
-#endif
         app->PlaybackPhysicsMode() = 0;
         CheckMenuItem(GetMenu(hwnd), 0x10D, MF_UNCHECKED);
         CheckMenuItem(GetMenu(hwnd), 0x109, MF_UNCHECKED);
@@ -2752,10 +2642,8 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             }
         }
         PanelPaint(app);  // 0x414610
-#if !MMD_ORIGINAL_PROFILE
         // Refresh even when a replacement panel has detached the bitmap.
         SelectionReeval(app);
-#endif
         return;
     }
 
@@ -2791,10 +2679,8 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
                 !app->SceneMutationInProgress() && !app->RecordingWindow();
         };
         if (!canStart()) return;
-#if !MMD_ORIGINAL_PROFILE
         // Release the start guard before replaying a deferred close.
         ScopedSceneCloseDeferral deferClose(*app);
-#endif
         recording_state::WindowStopGuard starting(app, recording_state::Operation::Start);
         if (!starting) return;
 
@@ -2906,20 +2792,9 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // 8, scene vtable+0xE4(scene, 0xA1, on/off).
     // ------------------------------------------------------------------
     case 277: {
-#if !MMD_ORIGINAL_PROFILE
         std::wstring error;
         if (!antialias::Toggle(app, error))
             MessageBoxW(hwnd, error.c_str(), antialias::DialogTitle(app), MB_OK | MB_ICONERROR);
-#else
-        app->state.dialogFlags[10] = 1;
-        if ((GetMenuState(GetMenu(hwnd), 0x115, 0) & 8) == 0) {
-            CheckMenuItem(GetMenu(hwnd), 0x115, MF_CHECKED);
-            SetMultisampleAntialias(app, true);
-        } else {
-            CheckMenuItem(GetMenu(hwnd), 0x115, MF_UNCHECKED);
-            SetMultisampleAntialias(app, false);
-        }
-#endif
         return;
     }
 
@@ -2928,12 +2803,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // InitToonTextures), then the locale refresh sub_4076E0.
     // ------------------------------------------------------------------
     case 278:
-#if !MMD_ORIGINAL_PROFILE
         plugins::TryReloadNativeTextures(app);
-#else
-        InitToonTextures(app);  // 0x424DC0
-        ReloadTextureCache(app->Renderer());  // 0x4076E0
-#endif
         return;
 
     // ------------------------------------------------------------------
@@ -2992,9 +2862,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // Case 285 additionally stores 1 / -1 into scene->groundBody -> +0xD4.
     // ------------------------------------------------------------------
     case 282: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundBlackBackground(app)) return;
-#endif
         app->state.dialogFlags[4] = 1;
         if (app->state.blackBackgroundEnabled != 0) {
             app->state.blackBackgroundEnabled = 0;
@@ -3031,9 +2899,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     }
 
     case 285: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundFloor(app)) return;
-#endif
         app->state.dialogFlags[15] = 1;
         auto* target = app->Physics()->groundBody;
         if (app->state.floorVisible != 0) {
@@ -3055,9 +2921,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // via SetModelColor(model, r, g, b) over the 100 model slots.
     // ------------------------------------------------------------------
     case 286: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryEditBoundModelOutlineColor(app, hwnd)) return;
-#endif
         app->state.dialogFlags[6] = 1;
         app->state.enterKeyState = 1;
         CHOOSECOLORA cc;
@@ -3125,18 +2989,12 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     case 288: {
         if (app->AccessoryOrderArray() || !ModelOrderEditReady(*app)) return;
         ModelOrderDialogState state{*app, false};
-#if !MMD_ORIGINAL_PROFILE
         if (!BeginBoundModelOrder(state)) return;
-#endif
         app->state.enterKeyState = 1;
         const auto response = UiDialogBoxParamA(hInst,
                         MAKEINTRESOURCEA(english ? 0x325 : 0x324),
                         hwnd, ModelDisplayOrderDlgProc, reinterpret_cast<LPARAM>(&state));
-#if !MMD_ORIGINAL_PROFILE
         FinishBoundModelOrder(state, response);
-#else
-        (void)response;
-#endif
         return;
     }
 
@@ -3147,19 +3005,13 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     case 289: {
         if (app->AccessoryOrderArray() || !ModelOrderEditReady(*app)) return;
         ModelOrderDialogState state{*app, true};
-#if !MMD_ORIGINAL_PROFILE
         if (!BeginBoundModelOrder(state)) return;
-#endif
         app->state.dialogFlags[2] = 1;
         app->state.enterKeyState = 1;
         const auto response = UiDialogBoxParamA(hInst,
                         MAKEINTRESOURCEA(english ? 0x32B : 0x32A),
                         hwnd, ModelCalculateOrderDlgProc, reinterpret_cast<LPARAM>(&state));
-#if !MMD_ORIGINAL_PROFILE
         FinishBoundModelOrder(state, response);
-#else
-        (void)response;
-#endif
         return;
     }
 
@@ -3372,9 +3224,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // shared with the dialog procs in the original.
     // ------------------------------------------------------------------
     case 300: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryEditBoundPoseNumeric(app, hwnd)) return;
-#endif
         constexpr float toDegrees=180.0f/3.14159265358979323846f;
         constexpr float toRadians=3.14159265358979323846f/180.0f;
         app->state.enterKeyState=1;
@@ -3418,7 +3268,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         for(int i=0;i<6;++i) app->RotationDialogTemp(i)=std::isfinite(values[i])?values[i]:0.0f;
         if(rotation_edit::QuaternionInput())for(int i=0;i<4;++i)app->RotationDialogTemp(3+i)=bone->rotQuat[i];
         std::optional<BoneEulerDialog> draft;
-        if (!build_profile::original && !rotation_edit::QuaternionInput()) draft.emplace(model, boneIndex);
+        if (!rotation_edit::QuaternionInput()) draft.emplace(model, boneIndex);
         const auto scene = app->SceneGeneration();
         const int frame = app->CurrentFrame();
         auto* table = mdl::Bones(model);
@@ -3482,11 +3332,9 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // tail (0x48A805), frameFlag[cur] = 1, dirty, PostViewRefresh.
     // ------------------------------------------------------------------
     case 302: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetBoundCameraRotation(app)) return;
         if (plugins::TryResetBoundBoneRotation(app)) return;
         if (plugins::TryResetUnboundBoneRotation(app)) return;
-#endif
         app->state.dialogFlags[1] = 1;
         if (app->state.optflag[0] != 0) {
             app->CameraPitch() = 0.0f;
@@ -3514,10 +3362,6 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // only moves between the two values it always meant: Off while sorting is
     // on, Standard while it is off.  Any other stored value turns into Off.
     case kAutoTransparentMaterialSortingMenuId: {
-#if MMD_ORIGINAL_PROFILE
-        app->TransparentMaterialSortPrecision() = TransparentSortPrecision::Off;
-        return;
-#else
         auto& precision = app->TransparentMaterialSortPrecision();
         precision = precision == TransparentSortPrecision::Off
                         ? TransparentSortPrecision::Standard
@@ -3527,7 +3371,6 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         RefreshMainWindowViewport(app);  // 0x42C810 viewport refresh
         InvalidateRect(hwnd, &app->ViewportRect(), FALSE);
         return;
-#endif
     }
 
     // ------------------------------------------------------------------
@@ -3545,10 +3388,6 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     case kTransparentSortPrecisionMenuFirst + 2:
     case kTransparentSortPrecisionMenuFirst + 3:
     case kTransparentSortPrecisionMenuOff: {
-#if MMD_ORIGINAL_PROFILE
-        app->TransparentMaterialSortPrecision() = TransparentSortPrecision::Off;
-        return;
-#else
         const auto precision = static_cast<TransparentSortPrecision>(
             id - kTransparentSortPrecisionMenuFirst);
         // The raw records are consulted only while this field has never been
@@ -3568,19 +3407,14 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         RefreshMainWindowViewport(app);  // 0x42C810 viewport refresh
         InvalidateRect(hwnd, &app->ViewportRect(), FALSE);
         return;
-#endif
     }
 
     case kTransparentSortCrossObjectsMenuId: {
-#if MMD_ORIGINAL_PROFILE
-        app->TransparentSortCrossObjects() = false;
-#else
         app->TransparentSortCrossObjects() = !app->TransparentSortCrossObjects();
         pmm_settings::SortingCrossObjectsChanged(*app);
         RefreshTransparentSortPrecisionMenu(app);
         RefreshMainWindowViewport(app);
         InvalidateRect(hwnd, &app->ViewportRect(), FALSE);
-#endif
         return;
     }
 

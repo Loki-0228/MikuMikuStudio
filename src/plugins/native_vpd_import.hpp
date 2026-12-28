@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <memory>
 #include <mms/plugin.h>
 namespace mikumikustudio {class MMDApp;}
@@ -18,4 +16,3 @@ MmsResult ImportBoundVpd(MMDApp&,const wchar_t* path,bool& changed,bool resetPhy
 bool TryLoadBoundVpd(MMDApp*,const wchar_t* path,bool rememberDirectory=false) noexcept;
 bool TryPickBoundVpd(MMDApp*) noexcept;
 }
-#endif

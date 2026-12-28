@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <mms/pose.h>
 #include "mikumikustudio/model.hpp"
@@ -124,4 +122,3 @@ MmsResult PlanDisplayKeyPaste(MMDApp&,unsigned modelSlot,const ModelPasteSource&
     std::shared_ptr<HistoryChange>&,ModelPasteFamilyResult* aggregate=nullptr,
     bool allowNegativePlayhead=false) noexcept;
 }
-#endif

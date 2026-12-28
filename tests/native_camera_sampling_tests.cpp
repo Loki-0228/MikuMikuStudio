@@ -8,9 +8,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "curve_motion_v2_fixture.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/plugins/native_frame_lines.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -179,7 +177,6 @@ void ReconciledRoot(){
     for(unsigned c=0;c<8;++c)Check(restored[c].nativeControls[0]==authored[c].nativeControls[0],
         "PMM reconstructs every unused root control from the unchanged standard native record");
 }
-#if !MMD_ORIGINAL_PROFILE
 void DeletedRootExport(){
     Fixture f({100,10,20,115});f.app->CameraParentModel()=-1;f.keys[1].frame=1;
     for(unsigned lane=0;lane<6;++lane)for(unsigned component=0;component<4;++component){
@@ -222,7 +219,6 @@ void DeletedRootExport(){
     Check(f.Raw()==before,"root-collision undo restores the original native pool including discarded root controls");
     publish(true);exportedWinner();
 }
-#endif
 void Bake(const std::array<unsigned char,4>& controls,int first,int last,int step){
     Fixture f(controls);const auto source=f.Read();const auto raw=f.Raw();std::wstring error;
     std::array<std::array<float,9>,81> legacy{};
@@ -285,8 +281,6 @@ int main(){
         NativeExport(controls);Bake(controls,0,80,1);Bake(controls,7,29,2);Bake(controls,1,1,1);
     }
     MixedExport();ReconciledRoot();PreparationFailures();V2HostRoundTrip();
-#if !MMD_ORIGINAL_PROFILE
     DeletedRootExport();
-#endif
     std::printf("PASS ordinary native camera sampling: %u checks\n",checks);return 0;
 }

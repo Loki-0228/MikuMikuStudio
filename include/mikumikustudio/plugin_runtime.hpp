@@ -41,7 +41,6 @@ int RightAreaWidth(MMDApp*);
 bool HandleCommand(unsigned id);
 bool HandleShortcut(unsigned key, bool viewportFocused);
 bool HandleDialogMessage(tagMSG*);
-#if !MMD_ORIGINAL_PROFILE
 // Process-wide startup policy. Request before the first Initialize.
 void RequestSafeUi() noexcept;
 bool PaintWorkspaceCanvas(MMDApp*, HDC, const RECT& dirty, const RECT& canvas, size_t slot = 0) noexcept;
@@ -59,7 +58,6 @@ struct ShellViewportSurfaceProvider {
     void (*release)(void*, std::uint64_t lease) = nullptr;
 };
 void SetShellViewportSurfaceProvider(MMDApp*, const ShellViewportSurfaceProvider*) noexcept;
-#endif
 bool InCallback();
 bool HasDx12ViewportPass() noexcept;
 bool IsDx12PathTracingPreview(bool video) noexcept;

@@ -8,7 +8,6 @@ namespace mikumikustudio { bool UpdateModelVertexBuffersCpu(MMDApp*, unsigned ch
 
 // Include after bone_evaluation_host_checks.inc. Its native fresh-basis helper
 // and deep source/history proofs are shared; the scene oracle below is native.
-#if !MMD_ORIGINAL_PROFILE
 #include "../../src/plugins/native_bone_registration.hpp"
 namespace bone_scene_evaluation_probe {
 namespace {
@@ -259,4 +258,3 @@ void Run(MMDApp* app) {
     std::puts("Frozen bone scene: actual three-model two-phase native parity, frozen target motion, identities and lifetime passed");
 }
 }
-#endif

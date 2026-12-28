@@ -13,7 +13,6 @@
 #include "mikumikustudio/cache_policy.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "mikumikustudio/cache_storage_policy.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/local_data_path.hpp"
 #include <algorithm>
 #include <array>
@@ -69,7 +68,6 @@ fs::path Full(const fs::path& p) {
 }
 std::wstring Identity(const fs::path& p) {return Lower(Full(p).wstring());}
 fs::path RootPath() {
-    if constexpr (build_profile::original) return {};
     const auto capacity=GetEnvironmentVariableW(L"MMS_CACHE_MANAGER_DIR",nullptr,0);
     if(capacity && capacity<=32768) {
         std::vector<wchar_t> value(capacity);

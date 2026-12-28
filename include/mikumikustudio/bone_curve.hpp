@@ -1,7 +1,6 @@
 #pragma once
 #include "mikumikustudio/animation_curve.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include <array>
 #include <memory>
@@ -70,10 +69,8 @@ void Forget(unsigned char* model);
 void CopyState(const unsigned char* source, unsigned char* destination);
 void ExchangeState(unsigned char* first, unsigned char* second);
 void CaptureUndo(unsigned char* model, unsigned ring);
-#if !MMD_ORIGINAL_PROFILE
 // Prepare the ordinary ring's before-image without changing live authoring.
 std::unique_ptr<native_history::SideState> PrepareUndoCapture(unsigned char* model,unsigned ring);
-#endif
 void Undo(unsigned char* model, unsigned ring);
 void Redo(unsigned char* model, unsigned ring);
 void Reset();
@@ -86,7 +83,6 @@ bool ApplyVmd(unsigned char* model, const std::uint8_t*, std::size_t, int offset
 // True means a free curve was drawn; native control editing must be disabled.
 bool DrawPreview(MMDApp&);
 bool DrawPreview(MMDApp&, int channel);
-#if !MMD_ORIGINAL_PROFILE
 class AuthoringRestore;
 // Canonical read for a shared-history host. Reconciliation is performed on a
 // detached author snapshot, never on live authoring or legacy undo rings.
@@ -255,6 +251,5 @@ public:
     bool IsCurrent() const noexcept;
     bool Publish() noexcept; // revalidates; consumes once; no allocation
 };
-#endif
 }
 }

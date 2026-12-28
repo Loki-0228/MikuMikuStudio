@@ -1,8 +1,6 @@
 #include "mikumikustudio/pmx21_morph.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../../src/plugins/native_model_toon.hpp"
 #include "../../src/plugins/native_pose_scope.hpp"
-#endif
 namespace scene_geometry_checks {
 using namespace mikumikustudio::plugins;
 bool Near(float a,float b) { return std::fabs(a-b)<.00001f; }
@@ -129,7 +127,6 @@ void CheckResidentFormats(D3DRenderer& host, const MmsRenderImageApiV1& capture,
     // Return the thread-local lookup index to the active renderer before destroying the fixture resources.
     FindTextureResource(&host, names.front().c_str());
 }
-#if !MMD_ORIGINAL_PROFILE
 void CheckToonEdits(MMDApp& app, const MmsSceneApiV1& api, MmsObjectRef object) {
     constexpr auto channels = MMS_CHANNEL_MATERIALS | MMS_CHANNEL_TEXTURES;
     const auto capture = [&](uint64_t mask) {
@@ -237,7 +234,6 @@ void CheckToonEdits(MMDApp& app, const MmsSceneApiV1& api, MmsObjectRef object) 
     std::memcpy(model.pmdToonFileNames, names, sizeof(names));
     app.EnhancedModelDirty() = dirty;
 }
-#endif
 void Run(MMDApp* app) {
     wchar_t path[32768]{};GetEnvironmentVariableW(L"MMS_SCENE_TEST_MODEL",path,32768);LoadModelFile(app,path,false);
     Check(app->ModelSlot(0)!=nullptr,"load original geometry model");
@@ -364,9 +360,7 @@ void Run(MMDApp* app) {
     const auto& acsWeight=*static_cast<const MmsWeightV1*>(acsBinding.weights.data);
     Check(acsWeight.type==MMS_WEIGHT_NONE && Empty(acsWeight.bones[0]) && acsWeight.weights[0]==0,"accessory does not invent a skinning bone");
     Check(Same(static_cast<const MmsTriangleV1*>(acsMesh.triangles.data)->material,acsMaterial.id),"accessory face attributes resolve to material IDs");
-#if !MMD_ORIGINAL_PROFILE
     if (hasTextureFixture) CheckToonEdits(*app, api, object.object);
-#endif
     MmsSnapshotV1 settled{};Check(api.acquire(api.context,&query,&settled)==MMS_OK,"publish restored binding");
     query.channels=MMS_CHANNEL_BONES;MmsSnapshotV1 minimal{};
     Check(api.acquire(api.context,&query,&minimal)==MMS_OK && minimal.sceneRevision==settled.sceneRevision &&

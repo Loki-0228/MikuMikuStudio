@@ -1,6 +1,5 @@
 #include "native_global_registration.hpp"
 #include "native_global_paste.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
@@ -634,4 +633,3 @@ MmsResult PlanShadowRegistration(MMDApp& app,int frame,float distance,std::share
     });
 }
 }
-#endif

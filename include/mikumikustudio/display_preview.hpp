@@ -1,5 +1,4 @@
 #pragma once
-#include "build_profile.hpp"
 #include "model.hpp"
 #include <memory>
 #include <vector>
@@ -28,9 +27,7 @@ class Frame {
     std::shared_ptr<const State> state_;
 public:
     Frame(const MMDApp& app, bool enabled) noexcept {
-#if !MMD_ORIGINAL_PROFILE
         if (enabled && source) state_ = source->Acquire(app);
-#endif
         drawing = state_.get();
     }
     Frame(const Frame&) = delete;

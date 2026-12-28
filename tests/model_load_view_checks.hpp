@@ -1,11 +1,9 @@
 #pragma once
 #include "mikumikustudio/model.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "../src/plugins/history_runtime.hpp"
 #include "../src/plugins/native_object_commands.hpp"
 #include "mikumikustudio/background_save.hpp"
-#endif
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -51,7 +49,6 @@ inline bool SameFraming(const std::array<float, 32>& expected,
     return true;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 inline void CheckEditorModelLoadView(mikumikustudio::MMDApp* app, const wchar_t* modelPath) {
     using namespace mikumikustudio;
     const auto import = [&] {
@@ -348,7 +345,6 @@ inline void CheckDeletedModelView(mikumikustudio::MMDApp* app, const wchar_t* mo
     checkCameraKey();
     Check(!IsWindowVisible(app->MainWindow()), "deleted model view probe stays hidden");
 }
-#endif
 
 inline void CheckModelLoadView(mikumikustudio::MMDApp* app, const wchar_t* modelPath) {
     using namespace mikumikustudio;

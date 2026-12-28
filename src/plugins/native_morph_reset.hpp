@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -10,4 +8,3 @@ MmsResult PlanMorphReset(MMDApp&, unsigned modelSlot, std::shared_ptr<HistoryCha
 // Owns success, no-op and rejection under the explicit migration binding.
 bool TryResetBoundMorphs(MMDApp*) noexcept;
 }
-#endif

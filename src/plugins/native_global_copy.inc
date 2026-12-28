@@ -1,5 +1,4 @@
 #include "native_global_copy.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/app_layout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model_layout.hpp"
@@ -204,4 +203,3 @@ bool GlobalCopySnapshotCurrent(const MMDApp& app, const GlobalCopySnapshot& snap
 }
 
 }
-#endif

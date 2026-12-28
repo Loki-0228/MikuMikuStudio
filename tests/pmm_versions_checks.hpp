@@ -56,13 +56,8 @@ void VersionTests(MMDApp* app) {
     Check(std::wstring(app->EnvFileName()) == reopened.wstring(), "native drop handler opens PMM1 and updates the scene");
     const auto reopenedBytes = Bytes(reopened);
     SaveCommand(app, 207);
-#if !MMD_ORIGINAL_PROFILE
     Check(Bytes(reopened.wstring()+L"1") == reopenedBytes && Recent().front() == reopened.wstring(),
         "saving an opened PMM1 creates PMM11 and records the correct recent file");
-#else
-    Check(Bytes(reopened.wstring()+L"1") == reopenedBytes,
-        "saving an opened PMM1 creates PMM11 and records the correct recent file");
-#endif
     const auto invalid = root / L"invalid.pmm111";
     std::ofstream(invalid) << "not a project";
     expectError = true; LoadSceneFile(invalid.c_str()); expectError = false;
@@ -150,20 +145,10 @@ void NumberedVersionTests(MMDApp* app) {
         for(const auto& old:saved)Check(Bytes(old.first)==old.second,"incremental saves never rename or rewrite older PMMs");
         saved.push_back({expected,Bytes(expected)});
         std::ofstream(pmm_paths::Effect(expected))<<"EMM "<<version;
-#if !MMD_ORIGINAL_PROFILE
         Check(!app->SceneModified() && Recent().front()==expected.wstring(),"new increment becomes the saved active project");
-#else
-        Check(!app->SceneModified(),"new increment becomes the saved active project");
-#endif
     }
     Check(Bytes(target)==std::vector<char>({'o','r','i','g','i','n','a','l',' ','u','n','t','o','u','c','h','e','d'}),"original remains untouched");
     Check(!fs::exists(target.wstring()+L"1") && !fs::exists(target.wstring()+L"2"),"incremental saves do not shift PMM1 or PMM2 history");
-#if MMD_ORIGINAL_PROFILE
-    // Original-compatibility projects do not retain extension records, so a
-    // reopened file starts a fresh series; that cross-session behavior stays a
-    // full-build check.
-    return;
-#endif
     LoadSceneFile(saved.back().first.c_str());
     SaveCommand(app,207);
     Check(fs::path(app->EnvFileName()).filename()==L"手动历史_006.pmm","reopening an increment retains its original naming stem");

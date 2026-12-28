@@ -555,14 +555,12 @@ void InitializeAutomatic(MMDApp* app, IDirect3DDevice9* device) {
 }
 const std::vector<StartupMeasurement>& GetStartupMeasurements() { return startupMeasurements; }
 
-#if !MMD_ORIGINAL_PROFILE
 void MeasureResources(const unsigned char* model, plugins::resource_budget::Collector& out) {
     const auto found = automaticEntries.find(const_cast<unsigned char*>(model));
     if (found == automaticEntries.end()) return;
     out.Add(&*found, 1, sizeof(*found) + 4 * sizeof(void*));
     out.Vector(found->second.report.measurements);
 }
-#endif
 void ForgetModel(unsigned char* model) {
     model_vertex_cache::Forget(model);
     automaticEntries.erase(model);

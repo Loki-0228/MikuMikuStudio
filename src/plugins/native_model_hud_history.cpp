@@ -1,5 +1,4 @@
 #include "native_model_hud_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_pose_scope.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
@@ -353,4 +352,3 @@ bool HandleModelHudMessage(MMDApp& app,HWND owner,UINT message,WPARAM wp,LPARAM 
     }return false;
 }
 }
-#endif

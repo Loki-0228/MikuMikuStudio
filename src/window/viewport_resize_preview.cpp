@@ -1,6 +1,5 @@
 #include "mikumikustudio/viewport_resize_preview.hpp"
 #include "mikumikustudio/viewport_resize_snapshot.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/window_dpi_scope.hpp"
@@ -43,12 +42,12 @@ RECT Target(MMDApp* app) noexcept {
     return Current(app) && state.frozen ? FrameLayoutPresentationRect(app) : RECT{};
 }
 void ObserveSizeMove(MMDApp* app, bool active) noexcept {
-    if (build_profile::original || !app) return;
+    if (!app) return;
     if (active) movingApp = app;
     else if (movingApp == app) movingApp = nullptr;
 }
 bool Refresh(MMDApp* app) noexcept {
-    if (build_profile::original || !app || state.app != app) return false;
+    if (!app || state.app != app) return false;
     if (!Current(app) || app->sceneRecoveryPending || app->SceneMutationInProgress()) {
         Reset(app); return false;
     }
@@ -103,7 +102,7 @@ void BeforeLiveFrame(MMDApp* app) noexcept {
     if (state.layers) viewport_resize_layers::Restore(state.window, FrameLayoutPresentationRect(app));
 }
 void Presented(MMDApp* app, bool success) noexcept {
-    if (build_profile::original || !app || !success) return;
+    if (!app || !success) return;
     const auto window = Editor(app);
     if (!window) { Reset(app); return; }
     const RECT frame = FramePresentationRect(app);

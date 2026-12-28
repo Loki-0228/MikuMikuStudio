@@ -18,7 +18,6 @@ void SelectRoot(const fs::path& parent) {
           SetEnvironmentVariableW(L"MMS_TEXTURE_CACHE_DIR", (root/L"Textures").c_str()),
           "manager, settings and both disk producers use only fixture paths");
 }
-#if !MMD_ORIGINAL_PROFILE
 decltype(&CreateFileW) realCreate = nullptr;
 HANDLE WINAPI OpenFile(LPCWSTR path,DWORD access,DWORD share,LPSECURITY_ATTRIBUTES security,DWORD creation,DWORD flags,HANDLE templ) {
     if (insideTailTouch && denyProof && path && access == FILE_READ_ATTRIBUTES && creation == OPEN_EXISTING &&
@@ -88,7 +87,6 @@ void Current(const fs::path& expected, bool used = false) {
     }
     Check(count==(expected.empty()?0u:1u),"exactly the expected number of current cache owners");
 }
-#endif
 }
 
 void IsolateHostCache() {
@@ -127,10 +125,6 @@ void CacheHostCases(const fs::path& v1,const fs::path& v2,const mdl::CameraKey& 
     Normal(v2,camera,light);
     Check(!fs::exists(noDisk),"memory-only load creates neither cache root nor settings");
     Check(SetEnvironmentVariableW(L"MMS_CACHE_MEMORY_ONLY",L"0"),"resume isolated disk admission");
-#if MMD_ORIGINAL_PROFILE
-    Check(cache::Root().empty() && !fs::exists(noDisk),"original-profile host keeps disk cache disabled");
-    SelectRoot(base);
-#else
     Current(v2); // First disk access after the successful in-memory transition.
     SelectRoot(base);
     Hook(&CreateFileW,&OpenFile,reinterpret_cast<void**>(&realCreate));
@@ -226,6 +220,5 @@ void CacheHostCases(const fs::path& v1,const fs::path& v2,const mdl::CameraKey& 
     MH_DisableHook(reinterpret_cast<void*>(&PostLanguageSweep));
     MH_DisableHook(reinterpret_cast<void*>(&cache::FinishScene));
     MH_DisableHook(reinterpret_cast<void*>(&CreateFileW));
-#endif
     Check(SetEnvironmentVariableW(modeName,present ? previous.c_str() : nullptr),"restore inherited cache policy");
 }

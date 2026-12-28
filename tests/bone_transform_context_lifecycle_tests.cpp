@@ -76,7 +76,6 @@ struct Fixture {
     }
     unsigned char* Raw() { return reinterpret_cast<unsigned char*>(model.get()); }
 };
-#if !MMD_ORIGINAL_PROFILE
 void ScaleIsolation(const BoneTransformContext& context) {
     Fixture f;
     f.bones[0].matInit[12] = 4;
@@ -102,7 +101,6 @@ void ScaleIsolation(const BoneTransformContext& context) {
     Check(bs::Revision(f.Raw()) == revision && bs::PoseValuesEqual(f.Raw(), pose) &&
         author.Equals(bs::AuthoringState::Capture(f.Raw())), "legacy matrix restore leaves scale authoring intact");
 }
-#endif
 void SharedLifetime() {
     auto owner = BoneTransformContext::Create(); Check(bool(owner), "create shared CPU context");
     std::weak_ptr<const BoneTransformContext> weak = owner;
@@ -212,9 +210,7 @@ void ProbeIsolation(const BoneTransformContext& context) {
 int main() {
     try {
         auto context = BoneTransformContext::Create(); Check(bool(context), "D3DX CPU context is required for lifecycle verification");
-#if !MMD_ORIGINAL_PROFILE
         ScaleIsolation(*context);
-#endif
         SharedLifetime(); AllocationAndRepeatedLifetime(*context);
 #ifdef MIKUMIKUSTUDIO_DIAG
         ProbeIsolation(*context);

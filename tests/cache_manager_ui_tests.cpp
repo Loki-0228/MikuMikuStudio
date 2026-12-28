@@ -4,7 +4,6 @@
 #include <commctrl.h>
 #include <MinHook.h>
 #include "mikumikustudio/audio_menu.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/cache_manager.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -705,7 +704,6 @@ void Geometry() {
     evidence.flush();Need(bool(evidence),"flush complete geometry/font/text/DPI evidence");
 }
 
-#if !MMD_ORIGINAL_PROFILE
 // ---- Real cache-dialog production backdrop paint regression ----
 // The accepted LivePaintProbe principle from tests/backup_dialog_checks.hpp is
 // adapted here for this dialog only, not the backup framework. Detours stay
@@ -2088,7 +2086,6 @@ void PaintRegression() {
     evidence.flush();
     Capture(L"paint-after");
 }
-#endif // !MMD_ORIGINAL_PROFILE
 BOOL CALLBACK Tooltips(HWND window,LPARAM result) {
     wchar_t name[80]{};GetClassNameW(window,name,80);
     if(std::wstring(name)==TOOLTIPS_CLASSW&&GetWindow(window,GW_OWNER)==dialog)*reinterpret_cast<HWND*>(result)=window;
@@ -2142,9 +2139,7 @@ void CALLBACK Poll(HWND,UINT,UINT_PTR,DWORD) {
         // Before any original per-language stage 0 operation, with the settled
         // cache inspection in place, exercise the production backdrop paint path
         // on this real dialog and then keep the original behavior unchanged.
-#if !MMD_ORIGINAL_PROFILE
         if(interfacePercent==100)PaintRegression();
-#endif
         Check(IsDlgButtonChecked(dialog,ui::Enabled)==BST_CHECKED&&IsDlgButtonChecked(dialog,ui::Automatic)==BST_CHECKED,"both caching and automatic cleanup start checked");
         Check(ListView_GetItemCount(GetDlgItem(dialog,ui::Projects))==2,"both fixture projects appear");
         wchar_t text[32]{};GetDlgItemTextW(dialog,ui::Limit,text,32);Check(std::wstring(text)==L"4","four GB shown by default");

@@ -106,11 +106,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/background_identity.hpp"
 #include "../plugins/native_picture_gesture.hpp"
 #include "mikumikustudio/background_picture_load.hpp"
-#endif
 #include <commdlg.h>
 #include <commctrl.h>
 #include <btBulletDynamicsCommon.h>
@@ -203,11 +201,7 @@ static_assert(sizeof(SelectorStateSnapshot) == 16,
 // the old writer produced by crossing into the English field.
 template <typename Record>
 bool NameMappingMatches(const NameMapping& mapping, const Record& record) {
-#if MMD_ORIGINAL_PROFILE
-    return strcmp(mapping.name, record.name) == 0;
-#else
     return pmm_io::MatchesIdentity(mapping.name, record.name, record.nameEn);
-#endif
 }
 
 // Per-model reconciliation workspace.  The original source keeps ordinary
@@ -1982,11 +1976,7 @@ static void LoadSceneV2_ResetCombos(PmmV2LoadContext& ctx) {
                      0);
         PostLoadInit(slots[s->SelectedModelSlot()]);
     }
-#if !MMD_ORIGINAL_PROFILE
     curve_host::ResetInterpolationChannel(*s);
-#else
-    SendMessageA(GetDlgItem(main, panel::kInterpCurveCombo), CB_SETCURSEL, 3, 0);    // 0x454C8A
-#endif
 
 }
 
@@ -2095,9 +2085,7 @@ static void LoadSceneV2_CameraTrack(PmmV2LoadContext& ctx, int fd) {
         sprintf_s(text, 0x100, "%3d", frame);
         SendMessageA(GetDlgItem(main, panel::kFovEdit), EM_REPLACESEL, 0,
                      reinterpret_cast<LPARAM>(text));
-#if !MMD_ORIGINAL_PROFILE
         SendDlgItemMessageA(main, panel::kFovEdit, EM_SETMODIFY, FALSE, 0);
-#endif
         SendMessageA(GetDlgItem(main, panel::kPerspectiveCheckbox), BM_SETCHECK,
                      s->state.cameraPerspective != 0 ? 1 : 0, 0);
     }
@@ -2164,9 +2152,7 @@ static void LoadSceneV2_LightTrack(PmmV2LoadContext& ctx, int fd) {
                 ui::FormatLightDirection(text, sizeof(text), values[k]);
             SendMessageA(item, EM_REPLACESEL, 0,
                          reinterpret_cast<LPARAM>(text));
-#if !MMD_ORIGINAL_PROFILE
             SendMessageA(item, EM_SETMODIFY, FALSE, 0);
-#endif
         }
     }
 
@@ -2360,9 +2346,7 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, pmm_io::Input& inp
 // ---- 0x456617..0x45776E: config block + label_708 menu/checkbox run
 // (the goto stays inside this function) ---------------------------------
 static void LoadSceneV2_ConfigBlock(PmmV2LoadContext& ctx, int fd
-#if !MMD_ORIGINAL_PROFILE
     , const plugins::background_identity::Mutation& projectScope, std::uint64_t expectedScene
-#endif
 ) {
     auto* const s = ctx.s;
     HWND const main = ctx.main;
@@ -2503,7 +2487,6 @@ static void LoadSceneV2_ConfigBlock(PmmV2LoadContext& ctx, int fd
         Rd(fd, &p2, 4);
         Rd(fd, &p3, 4);
         pmm_io::ReadText(fd, mbPath, 0x100, 255);                                  // 0x456E58
-#if !MMD_ORIGINAL_PROFILE
         Rd(fd, &b, 1);                                           // 0x456EAF
         wchar_t pictureRequest[256]{};
         const bool pictureResolved = mbPath[0] == 0 ||
@@ -2512,31 +2495,6 @@ static void LoadSceneV2_ConfigBlock(PmmV2LoadContext& ctx, int fd
         float pictureScale = 0;
         std::memcpy(&pictureScale, &p3, sizeof p3);
         (void)LoadProjectBackgroundPicture(s, pictureRequest, p1, p2, pictureScale, b != 0, projectScope, expectedScene, !pictureResolved);
-#else
-        ResolveAnsiUserFile(reinterpret_cast<unsigned char*>(wrap),
-                            mbPath,
-                            s->PictureBackgroundPath(),
-                            0x100, paths);
-        s->PictureBackgroundEnabled() = 0;
-        if (mbPath[0] != 0) LoadBackgroundPicture(s);   // 0x4337A0
-        if (s->PictureBackgroundEnabled() != 0) {
-            Rd(fd, &b, 1);                                      // 0x456EAF
-            s->PictureBackgroundEnabled() = b ? 1 : 0;
-            s->PictureOffsetX() = p1;
-            s->PictureOffsetY() = p2;
-            std::memcpy(&s->PictureScale(), &p3, sizeof p3);
-            if (s->PictureBackgroundEnabled() != 0) {
-                CheckMenuItem(GetMenu(main), 0xE9, 8);
-                PicBgOverlayRefresh(s);
-            } else {
-                CheckMenuItem(GetMenu(main), 0xE9, 0);
-            }
-        } else {
-            Rd(fd, &b, 1);                                      // 0x456F29
-            s->PictureBackgroundEnabled() = 0;
-            CheckMenuItem(GetMenu(main), 0xE9, 0);
-        }
-#endif
     }
     {
         unsigned char b = 0;
@@ -2889,9 +2847,6 @@ static void LoadSceneV2_PhysicsTracksAndClose(PmmV2LoadContext& ctx, pmm_io::Inp
             }
         }
     }
-#if MMD_ORIGINAL_PROFILE
-    pmm_settings::Load(*s, fd);
-#else
     std::vector<PmmModelAdaptation> adaptedModels;
     for (unsigned i = 0; i < modelCount; ++i) {
         const auto& workspace = workspaces[i];
@@ -2915,7 +2870,6 @@ static void LoadSceneV2_PhysicsTracksAndClose(PmmV2LoadContext& ctx, pmm_io::Inp
         adaptedModels.push_back(std::move(adaptation));
     }
     pmm_settings::Load(*s, fd, adaptedModels);
-#endif
     input.Close();                                             // 0x458112
 
 }
@@ -3312,10 +3266,8 @@ static void LoadSceneV2_SuccessTail(PmmV2LoadContext& ctx,
     }
     // record array free (0x458EB2..0x458F25)
     workspaceOwner.Close();
-#if !MMD_ORIGINAL_PROFILE
     // Extension curves and the saved model selection are both ready here.
     SelectionReeval(s);
-#endif
     InvalidateRect(main, nullptr, FALSE);                       // 0x458F36
     RelayoutSidebarControls(s);                                               // 0x442EB0
     s->PhysicsResetPending() = 1;                               // 0x458F43
@@ -3344,16 +3296,12 @@ bool TryLoadSceneV2(MMDApp* app, pmm_io::Input& input, bool& replaced) {  // was
     PreflightV2(fd);
     PmmV2LoadContext ctx(app);
     if (!plugins::BeginProjectSceneReplacement(app)) throw std::runtime_error("history scene replacement refused");
-#if !MMD_ORIGINAL_PROFILE
     plugins::CancelPictureGesture(*app);
     plugins::background_identity::Mutation mediaMutation(app, true, true);
-#endif
     replaced = true;
     AcceptProjectSceneReplacement(app, input.CandidatePath());
     ctx.relocation = project_relocation::LoadScope::Accepted(*app);
-#if !MMD_ORIGINAL_PROFILE
     const auto pictureProjectScene = app->SceneGeneration();
-#endif
     pmm_settings::Reset(*app);
     input.EnableReadAhead();
 
@@ -3405,9 +3353,7 @@ bool TryLoadSceneV2(MMDApp* app, pmm_io::Input& input, bool& replaced) {  // was
         return false;
     }
     LoadSceneV2_ConfigBlock(ctx, fd
-#if !MMD_ORIGINAL_PROFILE
         , mediaMutation, pictureProjectScene
-#endif
     );                                                 // 0x456617..0x45776E
     LoadSceneV2_PhysicsTracksAndClose(ctx, input, modelCount, workspaces);  // 0x45777C..0x458112
     if (!project_relocation::ConfirmRemainingProjectEffects(*s, ctx.main)) {

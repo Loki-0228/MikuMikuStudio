@@ -4,7 +4,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/bone_edit_axes.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
@@ -886,7 +885,6 @@ void SelectionDragLimits() {
 }
 
 void PreserveStretch() {
-#if !MMD_ORIGINAL_PROFILE
     Fixture f(true);
     const bone_scale::Matrix stretch{{2,0,0, 0,.75f,0, 0,0,1.5f}};
     Check(bone_scale::SetPose(f.Raw(), 0, stretch), "full profile accepts a valid authored nonuniform stretch");
@@ -908,7 +906,6 @@ void PreserveStretch() {
     std::printf("STRETCH steps=%u max_authored_length_error=%.9g\n", steps, maxStretchError);
     metrics.Report();
     Check(stable && maxStretchError < .0002, "rotation normalization preserves authored stretch values, revision and actual scaled bone lengths");
-#endif
 }
 }
 
@@ -952,7 +949,7 @@ int main() {
             for (int coordinates = 0; coordinates != 3; ++coordinates) Stress(pmx, mode, coordinates);
             Stress(pmx, mode, 0, true);
         }
-        if (!MMD_ORIGINAL_PROFILE) FreeRotationDrag(pmx);
+        FreeRotationDrag(pmx);
         SelectedRoots(pmx); RecoveryAndGuards(pmx);
         MultiSelectionRotations(pmx); MixedSelectionRotations(pmx); MultiSelectionUndo(pmx);
         HudAxisQueries(pmx); HudParentAxisQueries(pmx);
@@ -961,6 +958,6 @@ int main() {
     SelectionDragLimits();
     SelectionContinuity();
     std::printf("RESULT profile=%s checks=%u failures=%u windows_created=0 devices_created=0\n",
-                MMD_ORIGINAL_PROFILE ? "mmd932" : "full", checks, failures);
+                "full", checks, failures);
     return failures ? 1 : 0;
 }

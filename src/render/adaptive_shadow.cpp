@@ -2,32 +2,10 @@
 #include "../window/parameter_readout.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/antialias.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/viewport_render_scale.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "../app/settings_json.hpp"
 
-#if MMD_ORIGINAL_PROFILE
-namespace mikumikustudio {
-void LoadShadowResolutionPreference(MMDApp* app) {
-    // The original build never consumes the full build's adaptive preference.
-    app->AdaptiveShadowResolution() = false;
-}
-void SaveShadowResolutionPreference(MMDApp*) {}
-std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp*, const float[16]) { return {}; }
-int ShadowSliderPosition(MMDApp* app) {
-    // Preserve the original truncation followed by a positive half-step test.
-    const double raw = 10000.0 - double(app->ShadowDistance()) * 100000.0;
-    int position = static_cast<int>(raw);
-    if (raw - double(position) >= 0.5) ++position;
-    return position;
-}
-void SetShadowSliderPosition(MMDApp* app, int position) {
-    app->ShadowDistance() = float((10000.0 - position) / 100000.0);
-    app->SceneModified() = 1;
-}
-}
-#else
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/display_preview.hpp"
 #include "mikumikustudio/native_mesh.hpp"
@@ -445,4 +423,3 @@ std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp* app, const float frame[16]
 }
 }
 
-#endif

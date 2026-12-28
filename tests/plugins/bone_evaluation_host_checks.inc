@@ -4,7 +4,6 @@
 
 // Include after bone_kinematic_host_checks.inc and morph_evaluation_host_checks.inc:
 // their byte snapshots cover native nested definitions, key pools and history.
-#if !MMD_ORIGINAL_PROFILE
 namespace bone_evaluation_probe {
 namespace {
 constexpr int kFrames[] = {0, 5, 10, 15, 20, 25};
@@ -191,4 +190,3 @@ void Run(MMDApp* app) {
     std::puts("Frozen bone evaluation: native two-phase IK/morph/scale parity, unchanged editing and independent lifetime passed");
 }
 }
-#endif

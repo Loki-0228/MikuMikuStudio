@@ -52,7 +52,6 @@ void DrawRateControls(MMDApp& app, const RateCurve& curve);
 
 bool BeginInterpolationControlDrag(MMDApp* app, POINT pointer);
 
-#if !MMD_ORIGINAL_PROFILE
 namespace curve_host {
 // A standalone control host keeps its subclass route. The main window
 // offers presses to registered input regions before the native panel.
@@ -62,6 +61,5 @@ bool HandleCurvePress(MMDApp&, UINT, WPARAM, LPARAM);
 bool CancelNativeCurveDrag(MMDApp&);
 bool ValueDragActive(MMDApp&) noexcept;
 }
-#endif
 
 }  // namespace mikumikustudio

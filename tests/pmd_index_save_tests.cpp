@@ -17,12 +17,9 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/extended_names.hpp"
 #include "mikumikustudio/owned_text.hpp"
 #include "mikumikustudio/model_vertex_cache.hpp"
-#endif
 
 namespace {
 using namespace mikumikustudio;
@@ -73,7 +70,6 @@ struct Fixture {
     }
 };
 
-#if !MMD_ORIGINAL_PROFILE
 struct AuthoredSnapshot {
     const Fixture& fixture;
     std::vector<unsigned char> state, model;
@@ -111,7 +107,6 @@ struct AuthoredSnapshot {
               "full PMD export preserves captured authored bytes and revisions except its expected successful source-path update");
     }
 };
-#endif
 
 // Hook only this executable's imported CRT entry points. The production PMD
 // serialization and filesystem replacement still run, including real partial
@@ -193,16 +188,12 @@ struct CrtFault {
 void FailedSave(Files& files, Fixture& fixture) {
     const auto previous = Read(files.path);
     std::wcscpy(fixture.model->path, L"previous.pmd");
-#if !MMD_ORIGINAL_PROFILE
     const AuthoredSnapshot authored(fixture);
-#endif
     const auto unchanged = [&] (const char* label) {
         Check(Read(files.path) == previous && std::wstring(fixture.model->path) == L"previous.pmd", label);
         Check(std::distance(fs::directory_iterator(files.directory), fs::directory_iterator{}) == 1,
               "failed save removes its partial temporary file");
-#if !MMD_ORIGINAL_PROFILE
         authored.Unchanged();
-#endif
     };
     for (const auto kind : {CrtFault::Kind::Write, CrtFault::Kind::ShortWrite,
                             CrtFault::Kind::Commit, CrtFault::Kind::Close}) {
@@ -243,11 +234,8 @@ void FailedSave(Files& files, Fixture& fixture) {
     SaveEnhancedModel(fixture.app.get(), files.path.c_str());
     Check(Read(files.path) == previous && std::wstring(fixture.model->path) == files.path.wstring(),
           "save succeeds again with identical PMD bytes after all faults are removed");
-#if !MMD_ORIGINAL_PROFILE
     authored.Unchanged(files.path.c_str());
-#endif
 }
-#if !MMD_ORIGINAL_PROFILE
 void VertexExportIsolation() {
     Files files; Fixture f;
     std::array<mdl::MorphRecord, 1> morphs{};
@@ -387,7 +375,6 @@ void NameFidelity() {
               "actual PMD save refuses stale or unrepresentable metadata without modifying destination, path or leaving temporary files");
     }
 }
-#endif
 }
 
 int main() {
@@ -421,10 +408,8 @@ int main() {
     }
     Check(std::wstring(fixture.model->path) == files.path.wstring(), "successful save records the output path for subsequent PMM references");
     FailedSave(files, fixture);
-#if !MMD_ORIGINAL_PROFILE
     VertexExportIsolation();
     NameFidelity();
-#endif
     std::printf("pmd_index_save_tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

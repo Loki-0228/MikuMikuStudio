@@ -7,7 +7,6 @@
 #include <Windows.h>
 #include <commdlg.h>
 #include <MinHook.h>
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3d_wrapper.hpp"
 #include "mikumikustudio/dshow_recorder.hpp"
 #include "mikumikustudio/globals.hpp"
@@ -60,8 +59,8 @@ int FixtureCodec(DShowRecorder* recorder, HWND combo, char) {
     ++codecCalls;
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
     const auto row = SendMessageW(combo, CB_ADDSTRING, 0,
-        reinterpret_cast<LPARAM>(MMD_ORIGINAL_PROFILE ? L"AVI Raw" : L"H.264 (MP4)"));
-    const int codec = MMD_ORIGINAL_PROFILE ? -1 : kBuiltInH264Codec;
+        reinterpret_cast<LPARAM>L"H.264 (MP4)");
+    const int codec = kBuiltInH264Codec;
     SendMessageW(combo, CB_SETITEMDATA, row, codec);
     SendMessageW(combo, CB_SETCURSEL, row, 0);
     if (recorder) recorder->selectedCodec = codec;
@@ -264,8 +263,8 @@ void Run(MMDApp* app, const RangeCase& range, unsigned opening,
               "IDOK reads the original render dimensions without inserted digits");
         Check(app->ExportPhysicsStartEnabled() && app->ExportPhysicsStartFrame() == -60,
               "video export commits the selected physics start separately from output start");
-        Check(std::wstring(app->AviOutputPath()) == (MMD_ORIGINAL_PROFILE
-                ? L"video-export-range-test.avi" : L"video-export-range-test.mp4"),
+        Check(std::wstring(app->AviOutputPath()) == L"video-export-range-test.mp4",
+
               "IDOK follows the profile's real AVI or MP4 path selection");
     }
     Check(app->Renderer()->device == nullptr && app->Recorder()->graph == nullptr &&
@@ -303,7 +302,7 @@ void CheckOutputPathBoundary(MMDApp* app, const wchar_t* fps) {
           app->AviRecordEndFrame() == 404 && app->AviRecordFps() == 24,
           "the rejected path and committed recording settings remain intact");
     Check(run(longestStem + L".x") == IDOK && app->AviOutputPath() ==
-          longestStem + (MMD_ORIGINAL_PROFILE ? L".avi" : L".mp4"),
+          longestStem + L".mp4",
           "a retry at the exact field limit commits the correct container extension");
     _set_thread_local_invalid_parameter_handler(oldHandler);
 }
@@ -313,8 +312,8 @@ void CheckOverwriteAfterCodecChange(MMDApp* app, const wchar_t* fps) {
     const auto directory = fs::absolute(L"video-container-probe-" + std::to_wstring(GetCurrentProcessId()) +
         L"-" + std::to_wstring(app->EnglishUI()));
     Require(fs::create_directory(directory), "create an independent destination directory");
-    const auto requested = directory / (MMD_ORIGINAL_PROFILE ? L"已有.mp4" : L"已有.avi");
-    const auto destination = directory / (MMD_ORIGINAL_PROFILE ? L"已有.avi" : L"已有.mp4");
+    const auto requested = directory / L"已有.avi";
+    const auto destination = directory / L"已有.mp4";
     Require(requested.native().size() < kPathFieldCapacity, "destination fits the legacy path field");
     std::ofstream(destination, std::ios::binary) << "existing destination";
     Require(fs::file_size(destination) == sizeof("existing destination") - 1, "write the existing destination sentinel");
@@ -364,7 +363,7 @@ BOOL ControlledVideoPick(LPOPENFILENAMEW parameters) {
         return wcscpy_s(parameters->lpstrFile, parameters->nMaxFile, probe->alternate) == 0;
     }
     Require(parameters->hwndOwner == probe->app->MainWindow() &&
-            ((parameters->Flags & OFN_OVERWRITEPROMPT) != 0) == bool(MMD_ORIGINAL_PROFILE) &&
+            ((parameters->Flags & OFN_OVERWRITEPROMPT) == 0) &&
             wcscpy_s(parameters->lpstrFile, parameters->nMaxFile, probe->path) == 0,
             "return a controlled successful choice for the video settings cancellation case");
     probe->sawPicker = true;
@@ -428,7 +427,7 @@ void CheckMenuCancellation(MMDApp* app) {
     namespace fs = std::filesystem;
     const auto directory = fs::current_path() / L"video-shell-pick";
     Require(fs::create_directory(directory), "create a separate directory for the real picker");
-    const auto target = directory / (MMD_ORIGINAL_PROFILE ? L"视频.avi" : L"视频.mp4");
+    const auto target = directory / L"视频.mp4";
     const auto remembered = fs::current_path().wstring();
     Require(remembered.size() < kPathFieldCapacity && target.native().size() < kPathFieldCapacity,
             "test paths fit the output and initial-directory fields");
@@ -493,7 +492,7 @@ void CheckMenuCancellation(MMDApp* app) {
               std::wstring(app->DirUser()) == (accept ? directory.native() : remembered),
               "only the confirmed current settings publish the output path, frame range and directory");
     }
-    const auto alternate = directory / (MMD_ORIGINAL_PROFILE ? L"alternate.avi" : L"alternate.mp4");
+    const auto alternate = directory / L"alternate.mp4";
     const auto projectDirectory = (directory / L"project-resources").wstring();
     wcscpy_s(app->PathWorkspace().projectDirectory, kPathFieldCapacity, projectDirectory.c_str());
     wcscpy_s(app->AviOutputPath(), kPathFieldCapacity, L"previous-output.avi");
@@ -600,6 +599,6 @@ int main() {
     Check(CloseDesktop(desktop) != FALSE || GetLastError() == ERROR_BUSY,
           "release the inactive video-export desktop");
     std::printf("video-export-range profile=%s checks=%u failures=%u dialogs=%u\n",
-                MMD_ORIGINAL_PROFILE ? "mmd932" : "full", checks, failures, codecCalls);
+                "full", checks, failures, codecCalls);
     return failures ? 1 : 0;
 }

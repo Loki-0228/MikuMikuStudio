@@ -1,6 +1,5 @@
 #include "native_curve_write.hpp"
 #include "native_accessory_parent_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "legacy_scene_history.hpp"
 #include "scene_object_history.hpp"
@@ -591,4 +590,3 @@ MmsResult PlanPositiveAccessoryCurveWrite(MMDApp& app,unsigned slot,const std::v
     return PlanOrdinaryCurveWrite<mdl::AccessoryKey>(app,Kind::Accessory,slot,channels,restoreNative,byteLimit,out);
 }
 }
-#endif

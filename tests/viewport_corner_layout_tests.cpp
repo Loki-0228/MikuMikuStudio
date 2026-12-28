@@ -519,11 +519,9 @@ void CALLBACK GuideDialogTimer(HWND, UINT, UINT_PTR, DWORD) {
           "opacity text finishes painting before the preview returns");
     Check(settings::GuideOpacity() == 42 && GetDlgItemInt(dialog, 103, nullptr, FALSE) == 42,
           "slider previews opacity and updates numeric input");
-#if !MMD_ORIGINAL_PROFILE
     SendMessageW(slider, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
     Check(settings::GuideOpacity() == 42 && GetDlgItemInt(dialog, 103, nullptr, FALSE) == 42 &&
           SendMessageW(slider, TBM_GETPOS, 0, 0) == 42, "wheel leaves the guide opacity preview unchanged");
-#endif
     SetDlgItemTextW(dialog, 103, L"68");
     Check(settings::GuideOpacity() == 68 && SendMessageW(slider, TBM_GETPOS, 0, 0) == 68,
           "numeric input previews opacity and updates slider");

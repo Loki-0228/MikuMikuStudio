@@ -1,9 +1,6 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/negative_frames.hpp"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_scope.hpp"
-#endif
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/ui_language.hpp"
 // ===========================================================================
@@ -79,14 +76,8 @@ inline void WriteLightTrace(MMDApp*, const char*) {}
 #endif
 
 bool KeepPendingBoundEdit(MMDApp* app, HWND edit) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     return app && plugins::BoneCommandHistory(app) && edit &&
         SendMessageW(edit, EM_GETMODIFY, 0, 0) != 0;
-#else
-    (void)app;
-    (void)edit;
-    return false;
-#endif
 }
 
 void ReplaceEditText(MMDApp* app, HWND main, int id, const char* text) {
@@ -96,13 +87,11 @@ void ReplaceEditText(MMDApp* app, HWND main, int id, const char* text) {
     SendMessageA(edit, EM_SETSEL, 0, length);
     SendMessageA(edit, EM_REPLACESEL, FALSE,
                  reinterpret_cast<LPARAM>(text));
-#if !MMD_ORIGINAL_PROFILE
     // EM_REPLACESEL marks the edit as modified even for a host readout.
     // Mark the completed host write as a readout, including initialization
     // before binding. A real pending bound edit returned before this write.
     if (ui::ReadoutTextMatchesA(edit, text))
         SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
-#endif
 }
 
 // Compare the actual list as well as the parent row. Model slots and combo

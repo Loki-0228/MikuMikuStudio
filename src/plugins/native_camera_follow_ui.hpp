@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <memory>
 
 namespace mikumikustudio { class MMDApp; }
@@ -26,4 +24,3 @@ void RefreshBoundCameraFollowReadout(MMDApp&) noexcept;
 // restore these three flags even when no C++ allocation is available.
 void RefreshBoundCameraFollowFlags(MMDApp&) noexcept;
 }
-#endif

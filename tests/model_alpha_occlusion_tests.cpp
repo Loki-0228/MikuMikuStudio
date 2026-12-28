@@ -99,10 +99,8 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/model_alpha_pass.hpp"
 #include "mikumikustudio/texture_lookup.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/transparent_geometry.hpp"
 #include "mikumikustudio/transparent_sort_cache.hpp"
-#endif
 #include "mikumikustudio/ported_funcs.hpp"
 
 using namespace mikumikustudio;
@@ -386,7 +384,6 @@ void ReadRenderedPixels(IDirect3DDevice9* device,
           message);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void CheckBatchedPixels(IDirect3DDevice9* device, IDirect3DSurface9* backbuffer,
                         IDirect3DSurface9* readback, int width, int height) {
     using transparent_geometry::Triangle;
@@ -468,7 +465,6 @@ void CheckBatchedPixels(IDirect3DDevice9* device, IDirect3DSurface9* backbuffer,
     std::printf("PASS batch GPU readback: %d identical pixels, msaa=%d\n",
                 width * height, g_resolveTarget ? 1 : 0);
 }
-#endif
 
 // Reports every mismatching sample instead of stopping at the first one: on a
 // regression the whole band table is what identifies which surface lost the one
@@ -887,7 +883,6 @@ void RenderOneModelScene(MMDApp* app, IDirect3DDevice9* device,
           "lock the one-model pixels");
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void CheckTextureSortCandidates(MMDApp* app, IDirect3DDevice9* device,
     IDirect3DSurface9* backbuffer, IDirect3DSurface9* readback, int resource,
     const D3DMATRIX& identity, bool mmeMarkerLoaded) {
@@ -949,11 +944,9 @@ void CheckTextureSortCandidates(MMDApp* app, IDirect3DDevice9* device,
     app->TransparentSortCrossObjects() = scope;
     std::printf("PASS texture sort candidates, resource=%d\n", resource);
 }
-#endif
 
 void CheckTransparentCache(MMDApp* app,IDirect3DDevice9* device,IDirect3DSurface9* backbuffer,
                            IDirect3DSurface9* readback,int resource,const D3DMATRIX& identity,Model* model) {
-#if !MMD_ORIGINAL_PROFILE
     const auto precision=app->TransparentMaterialSortPrecision();
     app->TransparentMaterialSortPrecision()=TransparentSortPrecision::Standard;
     D3DMATRIX transform=identity;
@@ -1015,13 +1008,11 @@ void CheckTransparentCache(MMDApp* app,IDirect3DDevice9* device,IDirect3DSurface
         "reset/close release hook drops snapshot and default-pool buffers");
     app->TransparentMaterialSortPrecision()=precision;device->SetTransform(D3DTS_WORLD,&identity);
     std::printf("PASS transparent cache exact pixels and invalidation, resource=%d pmx=%u\n",resource,model->record->physicsMode==2);
-#endif
 }
 
 void CheckObjectCache(MMDApp* app,IDirect3DDevice9* device,IDirect3DSurface9* backbuffer,
                       IDirect3DSurface9* readback,int resource,const D3DMATRIX& identity,
                       Model* moving,Model* still) {
-#if !MMD_ORIGINAL_PROFILE
     using namespace mikumikustudio;
     const auto savedPrecision=app->TransparentMaterialSortPrecision();
     std::vector<ModelVertex> original(moving->record->vertexCount);
@@ -1057,7 +1048,6 @@ void CheckObjectCache(MMDApp* app,IDirect3DDevice9* device,IDirect3DSurface9* ba
     transparent_sort_cache::SetEnabledForTests(true);
     app->TransparentMaterialSortPrecision()=savedPrecision;
     std::printf("PASS object cache partial reuse, resource=%d pmx=%u\n",resource,moving->record->physicsMode==2);
-#endif
 }
 
 void RunSortOffScene(MMDApp* app, IDirect3DDevice9* device,
@@ -1109,7 +1099,7 @@ void RunSortOffScene(MMDApp* app, IDirect3DDevice9* device,
         }
         const auto forward = one(frontFirst.get());
         const auto reversed = one(rearFirst.get());
-        if (MMD_ORIGINAL_PROFILE || GetModuleHandleW(L"MMEffect.dll") != nullptr) {
+        if (GetModuleHandleW(L"MMEffect.dll") != nullptr) {
             Check(forward == frontOnly, "original order retains one authored material walk");
             Check(reversed != frontOnly, "Off preserves authored material order instead of normalizing both orders");
             Check(pair(front.get(), rear.get()) == frontOnly,
@@ -3271,12 +3261,6 @@ int main(int argc, char** argv) {
         std::fputs("--precision applies only to ordinary occlusion; scene modes select their own tier\n", stderr);
         return 2;
     }
-#if MMD_ORIGINAL_PROFILE
-    if (!sortOffOnly) {
-        std::fputs("The original profile supports this fixture's --sort-off mode only\n", stderr);
-        return 2;
-    }
-#endif
     if (sphereOnly) {
         g_sphereMode = sphereMode;
         if (crossObjects || markerRequested || msaaRequested) {
@@ -3816,10 +3800,8 @@ int main(int argc, char** argv) {
             }
             continue;
         }
-#if !MMD_ORIGINAL_PROFILE
         if (ordinary)
             CheckTextureSortCandidates(app.get(), device, backbuffer, readback, resource, identity, mmeMarker != nullptr);
-#endif
         if (sortOffOnly) {
             RunSortOffScene(app.get(), device, backbuffer, readback, resource, identity);
             if (renderer->effect) {
@@ -4267,16 +4249,12 @@ int main(int argc, char** argv) {
             renderer->hdrTexture = nullptr;
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     if (!sphereOnly && !crossObjectOnly && targetWidth >= 64 &&
         targetHeight >= 64)
         CheckBatchedPixels(device, backbuffer, readback, targetWidth, targetHeight);
-#endif
     app->ModelSlot(0) = nullptr;
     app->ModelSlot(1) = nullptr;
-#if !MMD_ORIGINAL_PROFILE
     mikumikustudio::transparent_sort_cache::Release(app.get());
-#endif
     readback->Release();
     if (g_resolveTarget) {
         g_resolveTarget->Release();

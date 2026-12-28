@@ -5,13 +5,10 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
 #include "../../src/plugins/history_runtime.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../../src/plugins/native_pose_scope.hpp"
-#endif
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -63,7 +60,6 @@ static bool Authored(mikumikustudio::MMDApp& app, int id, int position) {
     return lane < 3 ? app.LightColor()[lane] == float(double(position) * .00390625) :
         app.LightDirection()[lane - 3] == float(double(position) / 100.0);
 }
-#if !MMD_ORIGINAL_PROFILE
 static std::array<float,7> Parameters(mikumikustudio::MMDApp& app) {
     return {app.CameraFov(),app.LightColor()[0],app.LightColor()[1],app.LightColor()[2],
         app.LightDirection()[0],app.LightDirection()[1],app.LightDirection()[2]};
@@ -340,7 +336,6 @@ struct UiPump {
         observer.Phase(name);
     }
 };
-#endif
 static void ControlledErase(trace::Trace& observer, HWND control, std::ofstream& report, Summary& summary) {
     RECT rect{}; GetClientRect(control, &rect); trace::Dib target(rect.right, rect.bottom);
     trace::Require(bool(target), "create controlled native erase DIB");
@@ -421,7 +416,6 @@ static void DetailedPaint(trace::Trace& observer, HWND parent, const std::array<
         SendMessageW(control,TBM_GETPOS,0,0)==tick,
         "metadata-only diagnosis preserves the actual final window pixels, native paint count and value");
 }
-#if !MMD_ORIGINAL_PROFILE
 static void PumpedDrags(mikumikustudio::MMDApp& app,const std::array<HWND,7>& controls,
     const std::filesystem::path& output,bool requireLivePixels) {
     using namespace mikumikustudio;
@@ -530,7 +524,6 @@ static void PumpedDrags(mikumikustudio::MMDApp& app,const std::array<HWND,7>& co
         report.flush();trace::Require(bool(report),"finish the independent queued-drag report");
     }catch(...){observer.Detach();observer.Write(output);report<<"FAILED: queued-drag evidence retained; no flicker conclusion.\n";report.flush();throw;}
 }
-#endif
 static Summary Run(mikumikustudio::MMDApp* app, const std::filesystem::path& output,
     bool expectedBound, bool requireLivePixels = true) {
     using namespace mikumikustudio;
@@ -539,11 +532,7 @@ static Summary Run(mikumikustudio::MMDApp* app, const std::filesystem::path& out
     trace::Require(GetWindowThreadProcessId(app->MainWindow(), nullptr) == GetCurrentThreadId() &&
         IsWindowEnabled(app->MainWindow()) && !GetCapture() && !app->PlaybackActive() && !app->FrameStepPlayback(),
         "slider paint tracing requires an idle enabled UI-thread fixture without another capture");
-#if !MMD_ORIGINAL_PROFILE
     trace::Require(bool(plugins::BoundNativePoseHistory(app)) == expectedBound, "trace mode matches actual native history binding");
-#else
-    trace::Require(!expectedBound, "original profile can trace only the actual ordinary route");
-#endif
     std::array<HWND, 7> controls{};
     for (std::size_t i = 0; i < controls.size(); ++i) {
         controls[i] = GetDlgItem(app->MainWindow(), kIds[i]); RECT rect{};
@@ -765,7 +754,6 @@ static Summary Run(mikumikustudio::MMDApp* app, const std::filesystem::path& out
         << "Zero counts do not prove absence of flicker; inspect live/DIB classification and before/after artifacts. "
         << "Same-paint final differences during a moving-thumb drag are expected motion and are not counted as same-tick flicker evidence.\n";
     report.flush(); trace::Require(bool(report), "finish slider paint report");
-#if !MMD_ORIGINAL_PROFILE
     // This second observer starts only after the baseline observer is removed.
     // Run before the known item-stage assertion so absent native stage support
     // does not prevent the independent queued-refresh evidence being produced.
@@ -774,9 +762,6 @@ static Summary Run(mikumikustudio::MMDApp* app, const std::filesystem::path& out
         verifyKeys();
         report<<"UI_PUMP PASS; separate evidence in ui-pump/; both VMD key pools retain pointer, identity, capacity and bytes.\n";
     }catch(...){report<<"UI_PUMP FAILED; independent evidence retained in ui-pump/.\n";report.flush();throw;}
-#else
-    report<<"UI_PUMP N/A: original profile has no production update coordinator; existing native baseline and stage diagnosis remain applicable.\n";
-#endif
     report.flush();trace::Require(bool(report),"finish independent queued-refresh status");
     trace::Require(finalReturns,"final native parent return values agree with fixed-buffer metadata observer");
     trace::Require(metadataStages,"metadata-only actual native trackbars report requested thumb pre/post stages");

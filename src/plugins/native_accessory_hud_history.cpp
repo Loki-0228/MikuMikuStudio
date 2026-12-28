@@ -1,5 +1,4 @@
 #include "native_accessory_hud_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_history_commands.hpp"
@@ -240,4 +239,3 @@ bool HandleAccessoryHudMessage(MMDApp& app,HWND owner,UINT message,WPARAM wp,LPA
     return false;
 }
 }
-#endif

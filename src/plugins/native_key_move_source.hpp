@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <memory>
 #include <cstdint>
 #include <mms/edit.h>
@@ -36,4 +34,3 @@ MmsResult Morph(MMDApp&, unsigned, std::shared_ptr<MorphKeyDeletion>&) noexcept;
 MmsResult Display(MMDApp&, unsigned, std::shared_ptr<DisplayKeyDeletion>&) noexcept;
 }
 }
-#endif

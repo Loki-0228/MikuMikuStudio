@@ -165,9 +165,7 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/adaptive_shadow.hpp"
 #include "mikumikustudio/shadow_filter.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "../model/keyframe_common.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_axis.hpp"
 #include "../plugins/timeline_selection_signal.hpp"
 #include "../plugins/native_pose_scope.hpp"
@@ -176,7 +174,6 @@
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_camera_follow.hpp"
 #include "../plugins/native_camera_follow_ui.hpp"
-#endif
 #include "mikumikustudio/playback_timing.hpp"
 
 namespace mikumikustudio {
@@ -302,9 +299,7 @@ void MorphStep(MMDApp* app, HWND hwnd, std::size_t lane, int comboId,
         if (mdl::Mdl(m)->morphs[idx].panel == static_cast<mdl::MorphPanel>(lane + 1))
             break;
     }
-#if !MMD_ORIGINAL_PROFILE
     PublishMorphPanelChange(app, static_cast<unsigned>(lane));
-#endif
     SyncMorphRow(app, hwnd, lane, comboId, spinId, textId, next);
 }
 
@@ -313,10 +308,8 @@ void MorphStep(MMDApp* app, HWND hwnd, std::size_t lane, int comboId,
 // keyframe (sub_42D6E0), zeroes the selected bone's local position component
 // and marks its per-frame edit flag.
 void BonePosEdit(MMDApp* app, std::size_t axis) {
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryResetBoundPoseAxis(app, plugins::NativePoseAxisKind::Position,
                                      static_cast<int>(axis))) return;
-#endif
     // A forwarded reset can arrive while the coordinate edit keeps focus.
     // Discard its old pending displacement before the native refresh so a
     // later WM_KILLFOCUS cannot commit that text over the reset pose.
@@ -350,11 +343,9 @@ void BonePosEdit(MMDApp* app, std::size_t axis) {
 // D3DXQuaternionRotationMatrix, marking the bone flag 0x2D98.
 void BoneRotEdit(MMDApp* app, float* vec, int axis) {
     if (rotation_edit::ResetComponent(app,axis)) return;
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryResetBoundPoseAxis(app, plugins::NativePoseAxisKind::Rotation, axis)) return;
     if (plugins::TryResetUnboundBoneRotationAxis(app, axis,
         plugins::NativePoseAxisSource::MainWindow)) return;
-#endif
     // Let the refresh overwrite the old rotation draft before focus can
     // move and the edit subclass can commit it.
     const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
@@ -434,9 +425,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
 
     // ---- 500: register-frame button 0x1F4 -------------------------------
     case 500: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryRegisterBoundBones(app)) break;
-#endif
         // The Enter shortcut re-dispatches 0x1F4 from the frame loop even
         // with no loaded model (pump_edit_keys.cpp G3); RegisterSelectedBoneKeys
         // tolerates a null model but the maxFrame read below does not.
@@ -569,9 +558,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         case 527: lane = 2; break;
         default: break;
         }
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryRegisterMorph(app, static_cast<unsigned>(lane))) break;
-#endif
         auto* const active = ActiveModel(app);
         if (!active) break;
         const auto& record = *mdl::Mdl(active);
@@ -643,10 +630,8 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
     // ---- 535: display-mode checkbox 0x217 (byte 0x9ED98) -----------------
     case 535: {  // 0x48BE6A
         if (notify != BN_CLICKED) break;
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundCameraFollow(app,
             SendMessageW(GetDlgItem(hwnd, panel::kFollowCameraCheckbox), BM_GETCHECK, 0, 0) == BST_CHECKED)) break;
-#endif
         // Enabling tracking restores the current camera. Disabling it carries
         // that view into the model editor across the reference-pivot change.
         const float eyeOldX = app->ViewOffsetX();
@@ -702,18 +687,14 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
                               focusNew);
             CarryEyeForFocusChange(app, focusOld, focusNew);
         }
-#if !MMD_ORIGINAL_PROFILE
         plugins::RefreshBoundCameraFollowFlags(*app);
-#endif
         break;
     }
 
     // ---- 536: accessory-combo sync 0x218 (combo 0x1B4) ------------------
     case 536: {  // 0x48BF6F
-#if !MMD_ORIGINAL_PROFILE
         if (const auto* history = plugins::BoundNativePoseHistory(app))
             if (history->CheckNativeNavigation() != MMS_OK) break;
-#endif
         if (app->state.optflag[0] != 0) {
             // display mode: selected accessory index 0xA042C; when zero the
             // original re-dispatches WM_COMMAND 0x1B3 on the main window.
@@ -757,9 +738,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
     // ---- 543: camera-angle edit box 0x21F -------------------------------
     case 543: {  // 0x48C52F
         if (rotation_edit::ResetComponent(app,3)) break;
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetBoundCameraField(app, 6)) break;
-#endif
         if (app->state.optflag[0] != 0) {
             app->CameraDistance() = 0.0f;
             RefreshRequest(-1);
@@ -802,7 +781,6 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
     }
 
     // ---- 556: checkbox 0x22C (quality / BM_GETCHECK probe control) ------
-#if !MMD_ORIGINAL_PROFILE
     case panel::kPanOrbitCheckbox: {
         float previous[3], next[3];
         ResolveFrameFocus(app, static_cast<int>(app->CameraReferenceMode()), previous);
@@ -841,7 +819,6 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         PostViewRefresh(app);
         break;
     }
-#endif
     case 556: {  // 0x48DF5D
         // The checked state of 0x22C is probed by HandleNotify (ui_notify.cpp
         // 0x4398B0) and here drives the locale subsystem (0xA06C4) buffer
@@ -855,9 +832,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
                 ? 0x1000
                 : 0x800;
         locale->renderTargetWidth = size;   // 0x1D558
-#if !MMD_ORIGINAL_PROFILE
         app->ShadowResolutionLimit() = size;
-#endif
         locale->renderTargetHeight = size;  // 0x1D55C
         IUnknown* objects[] = {locale->hdrTexture,        // 0x1D548
                                locale->shadowDepthSurface,  // 0x1D554
@@ -870,11 +845,9 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         locale->hdrTexture = nullptr;
         locale->shadowDepthSurface = nullptr;
         locale->shadowSurface = nullptr;
-#if !MMD_ORIGINAL_PROFILE
         shadow_filter::Invalidate(app);
         InvalidateRect(hwnd, nullptr, FALSE);
         PostViewRefresh(app);
-#endif
         break;
     }
 
@@ -903,9 +876,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
 
     // ---- 562..564: self-shadow mode radio group 0x232..0x234 ------------
     case 562: {  // 0x48D84F (0xA0D30 = 0)
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundShadowMode(app, 0)) break;
-#endif
         SendMessageA(GetDlgItem(hwnd, panel::kEditOffCheckbox), BM_SETCHECK, 1, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kEditMode1Checkbox), BM_SETCHECK, 0, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kEditMode2Checkbox), BM_SETCHECK, 0, 0);
@@ -914,9 +885,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         break;
     }
     case 563: {  // 0x48D8C1 (0xA0D30 = 1)
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundShadowMode(app, 1)) break;
-#endif
         SendMessageA(GetDlgItem(hwnd, panel::kEditOffCheckbox), BM_SETCHECK, 0, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kEditMode1Checkbox), BM_SETCHECK, 1, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kEditMode2Checkbox), BM_SETCHECK, 0, 0);
@@ -925,9 +894,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         break;
     }
     case 564: {  // 0x48D933 (0xA0D30 = 2)
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySetBoundShadowMode(app, 2)) break;
-#endif
         SendMessageA(GetDlgItem(hwnd, panel::kEditOffCheckbox), BM_SETCHECK, 0, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kEditMode1Checkbox), BM_SETCHECK, 0, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kEditMode2Checkbox), BM_SETCHECK, 1, 0);
@@ -938,9 +905,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
 
     // ---- 565: physics-interval edit box 0x235 ---------------------------
     case 565: {  // 0x48D9A5
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryRegisterBoundShadow(app, hwnd)) break;
-#endif
         // atof of the 0x231 text (max 8 chars); physics interval float
         // 0xA0D2C = (10000 - v) / 100000 (dbl_52B9F8 / dbl_52BA00); slider
         // 0x230 pos = (int)v; dirty flag; selection-bitmap clear; then the
@@ -949,11 +914,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
         char buf[0x100];
         GetWindowTextA(GetDlgItem(hwnd, panel::kSelfShadowRangeEdit), buf, 8);
         const float v = static_cast<float>(atof(buf));
-#if MMD_ORIGINAL_PROFILE
-        app->state.physicsInterval = static_cast<float>((10000.0 - double(v)) / 100000.0);
-#else
         SetShadowSliderPosition(app, static_cast<int>(v));
-#endif
         SendMessageA(GetDlgItem(hwnd, panel::kSelfShadowRangeSlider), TBM_SETPOS, 1,
                      static_cast<LPARAM>(static_cast<std::int32_t>(v)));
         app->SceneModified() = 1;
@@ -996,9 +957,7 @@ void CmdControl500(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notif
 
     // ---- 557: morph-display checkbox 0x22D (byte 0x31D) -----------------
     case 557: {  // 0x48C557
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundGridDisplay(app)) break;
-#endif
         if (app->state.groundGridEnabled != 0) {
             app->state.groundGridEnabled = 0;
             CheckMenuItem(GetMenu(hwnd), 0xD7, MF_UNCHECKED);

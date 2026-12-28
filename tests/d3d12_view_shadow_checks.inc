@@ -1,4 +1,4 @@
-#if MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if MMD_ENABLE_DX12
 void CheckCameraGround(Host& host) {
     auto& app = *host.app;
     const LayerProbe::FixtureEdit<std::uint8_t> enabled(app.GroundShadowEnabled(), 1);

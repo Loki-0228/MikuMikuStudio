@@ -3,9 +3,7 @@
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/plugin_scene.hpp"
-#endif
 
 namespace mikumikustudio {
 
@@ -22,9 +20,7 @@ public:
             bones_ = record.boneTable;
             pool_ = record.boneKeys;
             poolId_ = mdl::BoneKeyPoolIdentity(pool_);
-#if !MMD_ORIGINAL_PROFILE
             plugins::FindSceneObjectIdentity(model_, identity_);
-#endif
         }
     }
 
@@ -38,13 +34,11 @@ public:
             (app.CameraMode() != 0) != camera_) return false;
         if (camera_) return true;
         if (!model_ || app.SelectedModelSlot() != slot_ || app.ModelSlot(slot_) != model_) return false;
-#if !MMD_ORIGINAL_PROFILE
         if (identity_.id.lo || identity_.id.hi) {
             MmsObjectRef current{};
             if (!plugins::FindSceneObjectIdentity(model_, current) || current.id.lo != identity_.id.lo ||
                 current.id.hi != identity_.id.hi || current.generation != identity_.generation) return false;
         }
-#endif
         const auto& record = *mdl::Mdl(model_);
         return record.boneTable == bones_ && (poolId_ ? mdl::BoneKeyPoolIdentity(record.boneKeys) == poolId_
                                                     : record.boneKeys == pool_);
@@ -60,9 +54,7 @@ private:
     const mdl::BoneRecord* bones_ = nullptr;
     const mdl::BoneKey* pool_ = nullptr;
     std::uint64_t poolId_ = 0;
-#if !MMD_ORIGINAL_PROFILE
     MmsObjectRef identity_{};
-#endif
 };
 
 } // namespace mikumikustudio

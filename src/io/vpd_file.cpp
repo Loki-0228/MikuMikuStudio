@@ -51,7 +51,6 @@
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include <Windows.h>
 
@@ -80,10 +79,8 @@
 #include "mikumikustudio/vpd_scale_io.hpp"
 #include "mikumikustudio/original_file_encoding.hpp"
 #include "mikumikustudio/original_import.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/native_edit_history.hpp"
 #include "../plugins/native_vpd_import.hpp"
-#endif
 
 namespace mikumikustudio {
 namespace {
@@ -124,42 +121,10 @@ void SaveVpdFile(const wchar_t* path) {
 
     mdl::ModelRecord& modelRecord = *mdl::Mdl(model);
     FILE* fp = nullptr;
-#if MMD_ORIGINAL_PROFILE
-    std::string modelName;
-    std::vector<std::string> boneNames(modelRecord.boneCount);
-    bool valid = original_file_encoding::Name(modelRecord.name, 20,
-        modelRecord.pmxTextBuffers[0], 20, modelName) && modelName.find_first_of("\r\n") == std::string::npos;
-    for (unsigned i = 0; valid && i < modelRecord.boneCount; ++i) {
-        if (!modelRecord.boneSelection[i]) continue;
-        const auto& bone = modelRecord.boneTable[i];
-        valid = original_file_encoding::Name(bone.name, 20, bone.jpText, 20, boneNames[i]) &&
-                boneNames[i].find_first_of("\r\n") == std::string::npos;
-    }
-    if (!valid) {
-        original_file_encoding::Refuse(app->Hwnd(), app->EnglishUI(), L"VPD");
-        return;
-    }
-    std::wstring temporary;
-    int fd = -1;
-    for (unsigned attempt = 0; attempt < 64; ++attempt) {
-        temporary = std::wstring(path) + L".tmp-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(attempt);
-        const auto error = _wsopen_s(&fd, temporary.c_str(),
-            _O_TEXT | _O_WRONLY | _O_CREAT | _O_EXCL, _SH_DENYWR, _S_IREAD | _S_IWRITE);
-        if (error != EEXIST) break;
-    }
-    if (fd < 0) return;
-    fp = _wfdopen(fd, L"wt");
-    if (!fp) { _close(fd); DeleteFileW(temporary.c_str()); return; }
-#else
     if (_wfopen_s(&fp, path, kModeWrite) != 0 || fp == nullptr) return;
-#endif
 
     std::fprintf(fp, "%s", kHdr);
-#if MMD_ORIGINAL_PROFILE
-    std::fprintf(fp, kModelFmt, modelName.c_str());
-#else
     std::fprintf(fp, kModelFmt, modelRecord.name);
-#endif
 
     const int boneCnt = modelRecord.boneCount;
     unsigned char* const selBits = modelRecord.boneSelection;
@@ -174,18 +139,12 @@ void SaveVpdFile(const wchar_t* path) {
     // extension (vpd_scale_io.hpp).  One entry per selected bone whose pose
     // scale is a real, non-identity matrix; the identity scale is the default
     // every loaded bone falls back to anyway.
-#if !MMD_ORIGINAL_PROFILE
     std::vector<vpd_scale_io::Entry> scaleEntries;
-#endif
     int running = 0;
     for (int i = 0; i < boneCnt; ++i) {
         if (selBits[i] == 0) continue;
         mikumikustudio::mdl::BoneRecord* const bone = bones + i;
-#if MMD_ORIGINAL_PROFILE
-        std::fprintf(fp, kBoneFmt, running, boneNames[i].c_str());
-#else
         std::fprintf(fp, kBoneFmt, running, bone->name);
-#endif
         ++running;
         // 0x418860: physics-pose source only for flagged bones with the
         // physics mode >= 2; raw kinematic pose otherwise.
@@ -202,7 +161,6 @@ void SaveVpdFile(const wchar_t* path) {
         std::fprintf(fp, kQuatFmt, quat[0], quat[1], quat[2], quat[3]);
         std::fprintf(fp, "%s", kCloseFmt);
 
-#if !MMD_ORIGINAL_PROFILE
         const bone_scale::Matrix scale = bone_scale::Pose(model, i);
         if (bone_scale::Valid(scale) && !bone_scale::Identity(scale)) {
             vpd_scale_io::Entry entry;
@@ -211,21 +169,7 @@ void SaveVpdFile(const wchar_t* path) {
             entry.scale = scale;
             scaleEntries.push_back(entry);
         }
-#endif
     }
-#if MMD_ORIGINAL_PROFILE
-    bool written = !std::ferror(fp) && std::fflush(fp) == 0 && _commit(_fileno(fp)) == 0;
-    if (std::fclose(fp) != 0) written = false;
-    if (!written || !MoveFileExW(temporary.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(temporary.c_str());
-        runtime_log::Write("ORIGINAL_PROFILE VPD save failed: existing file preserved");
-        if (app->Hwnd()) MessageBoxW(static_cast<HWND>(app->Hwnd()), UiText3(app,
-            L"VPD を完全に保存できませんでした。既存のファイルは保持されました。",
-            L"VPD could not be saved completely. Existing file preserved.",
-            L"VPD 未能完整保存，已有文件已保留。"),
-            L"VPD", MB_OK | MB_ICONERROR);
-    }
-#else
     std::fclose(fp);
     // The standard text above is complete and unchanged at this point; the
     // extension is appended after it, behind the reader's end position.  With
@@ -234,16 +178,13 @@ void SaveVpdFile(const wchar_t* path) {
         runtime_log::Write(
             "bone scale: the VPD scale extension could not be appended to the "
             "pose file; the saved pose carries no scale");
-#endif
 }
 
 // ---- VA 0x00418A10 --------------------------------------------------------
 void LoadVpdFile(const wchar_t* path) {
     MMDApp* app = g_Block;
     if (app == nullptr) return;
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryLoadBoundVpd(app, path)) return;
-#endif
     unsigned char* const model = ActiveModel(app);
     if (model == nullptr) return;
 
@@ -251,37 +192,6 @@ void LoadVpdFile(const wchar_t* path) {
     if (_wfopen_s(&fp, path, kModeRead) != 0 || fp == nullptr) return;
     std::unique_ptr<FILE, decltype(&std::fclose)> file(fp, &std::fclose);
 
-#if MMD_ORIGINAL_PROFILE
-    // Validate all standard names before advancing the undo ring or applying
-    // the first bone. Optional extension tails retain their ignore policy.
-    char checkedLine[1024]{};
-    bool namesFit = std::fgets(checkedLine, sizeof checkedLine, fp) != nullptr &&
-        std::fgets(checkedLine, sizeof checkedLine, fp) != nullptr &&
-        std::fgets(checkedLine, sizeof checkedLine, fp) != nullptr;
-    char* suffix = namesFit ? std::strstr(checkedLine, ".osm;") : nullptr;
-    if (suffix) *suffix = '\0';
-    namesFit = namesFit && suffix && original_import::Legacy(checkedLine, sizeof checkedLine, 20);
-    int expectedBones = -1;
-    if (!std::fgets(checkedLine, sizeof checkedLine, fp) ||
-        std::sscanf(checkedLine, "%d;", &expectedBones) != 1 || expectedBones < 0)
-        namesFit = false;
-    int foundBones = 0;
-    while (namesFit && foundBones < expectedBones && std::fgets(checkedLine, sizeof checkedLine, fp)) {
-        if (std::strncmp(checkedLine, "Bone", 4) != 0) continue;
-        char* brace = std::strchr(checkedLine, '{');
-        if (!brace) { namesFit = false; break; }
-        char* end = std::strpbrk(brace + 1, "\r\n");
-        if (end) *end = '\0';
-        namesFit = end && original_import::Legacy(brace + 1, std::strlen(brace + 1), 20);
-        ++foundBones;
-    }
-    if (!namesFit || foundBones != expectedBones) {
-        file.reset();
-        original_import::Refuse(app->Hwnd(), app->EnglishUI());
-        return;
-    }
-    std::rewind(fp);
-#endif
 
     char line[256], name[256], tail[256];
     std::fgets(line, 0x100, fp);   // "Vocaloid Pose Data file"
@@ -304,15 +214,6 @@ void LoadVpdFile(const wchar_t* path) {
     std::fgets(tail, 0x100, fp);   // count-line comment tail
     std::fgets(tail, 0x100, fp);   // blank
 
-#if MMD_ORIGINAL_PROFILE
-    const auto& namedModel = *mdl::Mdl(model);
-    std::vector<std::pair<bool, std::string>> canonicalNames(namedModel.boneCount);
-    for (unsigned i = 0; i < namedModel.boneCount; ++i) {
-        const auto& bone = namedModel.boneTable[i];
-        canonicalNames[i].first = original_file_encoding::Name(bone.name, 20, bone.jpText, 20,
-                                                              canonicalNames[i].second);
-    }
-#endif
     mdl::ModelRecord& modelRecord = *mdl::Mdl(model);
     const int boneCnt = modelRecord.boneCount;
     if (boneCnt <= 0 || !modelRecord.boneTable || !modelRecord.boneSelection ||
@@ -330,9 +231,7 @@ void LoadVpdFile(const wchar_t* path) {
     const bool pmx = modelRecord.physicsMode == 2;              // 0x418FC4
     // The bones the standard segment writes; the scale extension may only
     // land on one of them (vpd_scale_io.hpp, resolution rule 3).
-#if !MMD_ORIGINAL_PROFILE
     std::vector<bone_scale::Matrix> scales(static_cast<std::size_t>(boneCnt));
-#endif
 
     for (int k = 0; k < count; ++k) {
         float trans[3] = {0, 0, 0};
@@ -352,27 +251,9 @@ void LoadVpdFile(const wchar_t* path) {
         std::fgets(tail, 0x100, fp);                    // "\n"
         std::fgets(tail, 0x100, fp);
 
-#if MMD_ORIGINAL_PROFILE
-        // PMX keeps the complete Unicode name separately from its legacy
-        // mirror, which can reserve a NUL and therefore contain only 19 of
-        // the 20 bytes that the VPD writer accepts. Resolve the same exact
-        // name used by SaveVpdFile first; retain the mirror as a fallback for
-        // poses written by original MMD. A mirror must not shadow another
-        // bone's complete name.
-        bool hasCanonicalMatch = false;
-        for (const auto& candidate : canonicalNames)
-            if (candidate.first && candidate.second == name) { hasCanonicalMatch = true; break; }
-        const auto inputNameLength = std::strlen(name);
-#endif
         for (int i = 0; i < boneCnt; ++i) {
             mikumikustudio::mdl::BoneRecord* const bone = bones + i;
-#if MMD_ORIGINAL_PROFILE
-            if (hasCanonicalMatch ? !(canonicalNames[i].first && canonicalNames[i].second == name) :
-                !(strnlen_s(bone->name, 20) == inputNameLength &&
-                  std::memcmp(bone->name, name, inputNameLength) == 0))
-#else
             if (std::strcmp(name, bone->name) != 0)
-#endif
                 continue;
 
             // twist correction - same algorithm as registrar 0x49D880
@@ -449,7 +330,6 @@ void LoadVpdFile(const wchar_t* path) {
     // Stage the same default identity scale for every touched bone. Read the
     // tail after the standard segment, using the existing resolution rules;
     // it participates in the final no-op check before any undo/UI mutation.
-#if !MMD_ORIGINAL_PROFILE
     vpd_scale_io::Extension extension;
     const vpd_scale_io::TailLoad tailStatus =
         vpd_scale_io::LoadTail(path, count, extension);
@@ -476,7 +356,6 @@ void LoadVpdFile(const wchar_t* path) {
         runtime_log::Write("bone scale: VPD extension %s",
                            vpd_scale_io::Describe(tailStatus));
     }
-#endif
     int matched = 0;
     bool changed = false;
     for (int i = 0; i < boneCnt; ++i) {
@@ -486,9 +365,7 @@ void LoadVpdFile(const wchar_t* path) {
             changed = changed || poses[i].position[c] != bones[i].trans[c];
         for (int c = 0; c < 4; ++c)
             changed = changed || poses[i].rotation[c] != bones[i].rotQuat[c];
-#if !MMD_ORIGINAL_PROFILE
         changed = changed || scales[i] != bone_scale::Pose(model, i);
-#endif
     }
     if (!changed) return; // An unmatched/identical pose must preserve redo.
     const auto release = [](mdl::BonePoseSnapshot* value) { undo_storage::Free(value); };
@@ -504,18 +381,14 @@ void LoadVpdFile(const wchar_t* path) {
         before.physicsDisabled = regBits[i];
     }
     const auto nextRing = (modelRecord.undoState[0] + 1) % 30;
-#if !MMD_ORIGINAL_PROFILE
     auto sides = bone_scale::PrepareUndoCapture(model, nextRing);
     if (!sides->IsCurrent()) return;
-#endif
     auto& undo = modelRecord.undoRings[0].slots[nextRing];
     undo_storage::Free(undo.bonePose);
     undo.bonePose = snapshot.release();
     undo.operation = 1;
     undo.dirty = matched;
-#if !MMD_ORIGINAL_PROFILE
     sides->Publish();
-#endif
     modelRecord.undoState[0] = modelRecord.undoState[1] = nextRing;
     modelRecord.undoDirty = 1;
     modelRecord.redoDirty = 0;
@@ -526,9 +399,7 @@ void LoadVpdFile(const wchar_t* path) {
     for (int i = 0; i < boneCnt; ++i) if (touched[static_cast<std::size_t>(i)]) {
         std::memcpy(bones[i].trans, poses[i].position, sizeof poses[i].position);
         std::memcpy(bones[i].rotQuat, poses[i].rotation, sizeof poses[i].rotation);
-#if !MMD_ORIGINAL_PROFILE
         bone_scale::SetPose(model, i, scales[i]);
-#endif
         selBits[i] = regBits[i] = 1;
     }
     if (hwnd) {

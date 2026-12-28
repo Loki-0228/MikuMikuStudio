@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <cstddef>
 #include <optional>
@@ -52,4 +50,3 @@ MmsResult PlanBoneCurveHandle(MMDApp&, unsigned modelSlot, unsigned bone,
     const animation_curve::Key& first, const animation_curve::Key& last,
     std::shared_ptr<HistoryChange>& out) noexcept;
 }
-#endif

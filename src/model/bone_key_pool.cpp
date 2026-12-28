@@ -730,7 +730,6 @@ bool DisplayKeyFreeSlot(ModelRecord& model, std::uint32_t& slot) noexcept {
     return true;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void MeasureBoneKeyStorage(const ModelRecord& model, plugins::resource_budget::Collector& out) {
     std::lock_guard<std::mutex> lock(RegistryMutex());
     const auto found = Registry().find(model.boneKeys);
@@ -741,5 +740,4 @@ void MeasureBoneKeyStorage(const ModelRecord& model, plugins::resource_budget::C
     const auto morph = MorphRegistry().find(model.morphKeys);
     if (morph != MorphRegistry().end()) out.Add(&*morph, 1, sizeof(*morph) + 4 * sizeof(void*));
 }
-#endif
 }  // namespace mikumikustudio::mdl

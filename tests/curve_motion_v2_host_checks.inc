@@ -32,10 +32,8 @@ void V2HostRoundTrip(){
     Check(record&&record->value.size()>12&&record->value[4]==2,"PMM uses explicit interval v2 only when new timing semantics need it");
     curve_host::Reset(f.app.get());curve_host::Load(*f.app,document);verify(f.Read());
     Check(f.Raw()==native&&Pose(*f.app)==pose&&f.app->CurrentFrame()==7,"PMM authoring reload preserves the native pool, current edit pose, and playhead");
-#if !MMD_ORIGINAL_PROFILE
     curve_host::TrackAuthoring retained(*f.app,curve_host::Kind::Camera,0);
     Check(retained.RetainedBytes()>=2*sizeof(curve_editor::NativeCameraInterval),"history retention includes the extended timing records");
-#endif
     auto opaque=actual;opaque[0].sample=[](const curve_editor::Channel&,double frame)->ac::Sample{return {frame*.125+3,.125};};
     auto sentinel=prepared;
     Check(!curve_host::PrepareMotionChannels(opaque,sentinel,error,true,0)&&sentinel[0].preservedCameraIntervals==prepared[0].preservedCameraIntervals,

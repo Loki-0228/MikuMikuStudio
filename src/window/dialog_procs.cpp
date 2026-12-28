@@ -156,13 +156,11 @@ INT_PTR CALLBACK SelectNavDlgProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
         ApplyBoneAttach(g_Block, hDlg);
         return 0;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (LOWORD(wParam) == 698) {
         extern void TransferSelectNavBoneKeys(MMDApp*, HWND);
         TransferSelectNavBoneKeys(g_Block, hDlg);
         return 0;
     }
-#endif
     if (HIWORD(wParam) == 1) {                      // 0x47A516 click
         const HWND ctrl = reinterpret_cast<HWND>(lParam);
         if (ctrl == GetDlgItem(hDlg, panel::kBoneNameCombo)) {

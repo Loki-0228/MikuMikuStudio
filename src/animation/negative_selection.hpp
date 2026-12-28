@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <mms/timeline.h>
 #include <cstdint>
 
@@ -25,4 +23,3 @@ void SelectTimelineFamily(MMDApp&, std::uint32_t kind) noexcept;
 bool HasSelectedInterpolationKey(const MMDApp&, const unsigned char* model, int bone = -1) noexcept;
 }
 }
-#endif

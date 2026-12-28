@@ -1,13 +1,10 @@
 #pragma once
 
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/model.hpp"
 #include <cstdint>
-#if !MMD_ORIGINAL_PROFILE
 #include <array>
 #include <map>
 #include <mutex>
-#endif
 
 namespace mikumikustudio::legacy_undo {
 
@@ -21,7 +18,6 @@ struct Receipt {
 
 using PublicationObserver = void (*)(const mdl::ModelRecord&) noexcept;
 
-#if !MMD_ORIGINAL_PROFILE
 namespace detail {
 constexpr auto SlotCount = sizeof(mdl::UndoRing::slots) / sizeof(mdl::UndoRecord);
 struct Records {
@@ -86,13 +82,5 @@ inline void Forget(const mdl::ModelRecord& model) noexcept {
 inline void SetPublicationObserver(PublicationObserver observer) noexcept {
     detail::observer = observer;
 }
-#else
-inline Receipt Capture(const mdl::ModelRecord&) noexcept { return {}; }
-inline bool Matches(const mdl::ModelRecord&, Receipt) noexcept { return false; }
-inline void MarkReplaced(const mdl::ModelRecord&, unsigned) noexcept {}
-inline void MarkPublished(const mdl::ModelRecord&) noexcept {}
-inline void Forget(const mdl::ModelRecord&) noexcept {}
-inline void SetPublicationObserver(PublicationObserver) noexcept {}
-#endif
 
 } // namespace mikumikustudio::legacy_undo

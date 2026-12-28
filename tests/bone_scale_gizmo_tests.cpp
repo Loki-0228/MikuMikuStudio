@@ -262,11 +262,7 @@ void DisabledGates() {
     // Modern MMS keeps full rendering (shadows, outlines, shaders) in bone
     // select and scale modes; original profile keeps the legacy gate.
     app->EditMode() = ViewportEditMode::Scale;
-#if MMD_ORIGINAL_PROFILE
-    Check(!app->UsesViewportTool(), "scale mode keeps the model renderer");
-#else
     Check(app->UsesViewportTool(), "modern scale mode keeps full viewport rendering");
-#endif
     app->EditMode() = ViewportEditMode::Camera;
     Check(app->UsesViewportTool(), "the bone rotate cursor keeps its own path");
     app->state.modelSlots[0] = nullptr;

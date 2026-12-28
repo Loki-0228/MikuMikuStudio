@@ -124,7 +124,6 @@
 #include <memory>
 #include <vector>
 #include "mikumikustudio/plugin_scene.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <array>
 #include <cmath>
 #include <string_view>
@@ -137,7 +136,6 @@
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_object_commands.hpp"
 #include "../plugins/native_global_commands.hpp"
-#endif
 
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
@@ -258,7 +256,6 @@ void* ConstructArrayElements(void* block, std::uint32_t elementSize,
 // control 490, defined in localize_ui.cpp next to the caption table.
 ViewportEditMode NextBoneSelectMode(ViewportEditMode current);
 
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 struct CommandPoseTarget {
     float position[3]{},rotation[4]{};
@@ -731,7 +728,6 @@ MmsResult ApplyBoundPoseCommand(MMDApp& app,plugins::SharedHistory& history,
     });
 }
 }
-#endif
 
 void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
                    std::uint16_t notify) {
@@ -755,12 +751,10 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         RefreshBoneModePanel(app);
         return;
     }
-#if !MMD_ORIGINAL_PROFILE
     if(id==495||id==497||id==498)if(auto* history=plugins::BoneCommandHistory(app)) {
         ApplyBoundPoseCommand(*app,*history,id);return;
     }
     if (id == 495) { ApplyUnboundPoseReset(*app); return; }
-#endif
     (void)notify;  // see header: the default handler's notify gate can never
                    // match any id of this family
     switch (id) {
@@ -769,9 +763,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // camera angle gated on app+0xA0430 (camera-cluster flag, default -1).
     // ------------------------------------------------------------------
     case 451: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryResetCamera(app)) break;
-#endif
         app->CameraPositionX() = 0.0f;
         app->CameraPositionZ() = 0.0f;
         app->CameraPitch() = 0.0f;
@@ -829,9 +821,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // RegisterCameraState(app, app+0x980), PanelPaint, SelectionReeval.
     // ------------------------------------------------------------------
     case 452: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryRegisterBoundCamera(app, hwnd)) break;
-#endif
         app->SceneModified() = 1;
         ClearGlobalFrameSelection(app);
         RefreshRequest(-1);
@@ -901,9 +891,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // RegisterLightState(app, app+0x980), PanelPaint.
     // ------------------------------------------------------------------
     case 468: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryRegisterBoundLight(app, hwnd)) break;
-#endif
         app->SceneModified() = 1;
         ClearGlobalFrameSelection(app);
         RefreshRequest(-2);
@@ -920,9 +908,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // ------------------------------------------------------------------
     case 472: {
         bool controlled = false;
-#if !MMD_ORIGINAL_PROFILE
         controlled = plugins::BoundNativePoseHistory(app) != nullptr;
-#endif
         if (!controlled) SetCurrentDirectoryW(app->ExeDir());  // 0xA06CE
         wchar_t fileBuf[0x100];
         swprintf_s(fileBuf, 0x100, kFmt529688, L"", L"");
@@ -945,14 +931,12 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
         } else {
             ofn.lpstrInitialDir = L"UserFile\\Accessory";
         }
-#if !MMD_ORIGINAL_PROFILE
         if (app->EnglishUI() == 2)
             ofn.lpstrFilter = L"附件和网格 (*.x;*.vac;*.fbx;*.abc;*.obj)\0*.x;*.vac;*.fbx;*.abc;*.obj\0\0";
         else if (app->EnglishUI() != 0)
             ofn.lpstrFilter = L"Accessories and meshes (*.x;*.vac;*.fbx;*.abc;*.obj)\0*.x;*.vac;*.fbx;*.abc;*.obj\0\0";
         else
             ofn.lpstrFilter = L"アクセサリとメッシュ (*.x;*.vac;*.fbx;*.abc;*.obj)\0*.x;*.vac;*.fbx;*.abc;*.obj\0\0";
-#endif
         ofn.lpstrDefExt = L"x";
         wchar_t fileTitle[0x100];
         ofn.lpstrFile = fileBuf;
@@ -1015,116 +999,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // EnableMenuItem 0xF9, RebuildCameraModePanel, Refresh(-1), PostLanguageSweep2.
     // ------------------------------------------------------------------
     case 473: {
-#if !MMD_ORIGINAL_PROFILE
         plugins::DeleteAccessoryWithHistory(app, hwnd);
-#else
-        const LRESULT sel =
-            SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_GETCURSEL, 0, 0);
-        std::int32_t found = -1;
-        for (int i = 0; i < 0xFF; ++i) {
-            mdl::AccessoryRecord* acc = app->AccessorySlot(i);
-            if (acc != nullptr &&
-                static_cast<int>(acc->order) == static_cast<int>(sel)) {
-                found = i;
-                break;
-            }
-        }
-        if (found < 0) {
-            break;
-        }
-        app->state.enterKeyState = 1;  // 0xBC
-        mdl::AccessoryRecord* acc = app->AccessorySlot(found);
-
-        const auto name = text_encoding::Display(acc->name);
-        const std::uint32_t flags = app->state.floatingWindow != 0
-            ? (MB_OKCANCEL | MB_TOPMOST) : MB_OKCANCEL;
-        if (ShowUiMessage(app, hwnd, UiMessage::DeleteAccessory, flags, name.c_str()) != IDOK) {
-            break;
-        }
-
-        const std::int32_t oldSel = acc->order;
-        // dispose the accessory blob
-        if (acc != nullptr) {
-        DeleteAccessory(acc, 1);
-        }
-        curve_host::ForgetAccessory(app, found);
-        app->AccessorySlot(found) = nullptr;
-        plugins::RefreshSceneBindCounts(*app);
-        // dispose the previous frame blob of this slot
-        if (app->AccessoryKeys(found) != nullptr) {
-            mdl::KeyPoolDestroy(app->AccessoryKeys(found));
-            app->AccessoryKeys(found) = nullptr;
-        }
-        // fresh 0x927C0 frame blob with an identity frame seeded
-        app->SceneModified() = 1;
-        auto* keys = mdl::KeyPoolCreate<mdl::AccessoryKey>();
-        app->AccessoryKeys(found) = keys;
-        std::memset(keys, 0, sizeof(mdl::AccessoryKey) * mdl::kTimelineKeyCapacity);
-        keys[0].visible = 1;
-        keys[0].parentModel = -1;
-        keys[0].scale = 1.0f;
-        keys[0].opacity = 1.0f;
-        // combo rebuild: 0x1D7 select = oldSel, 0x1B2 index shifted
-        SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_DELETESTRING,
-                     static_cast<WPARAM>(sel), 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kRegisterScopeCombo), CB_DELETESTRING,
-                     static_cast<WPARAM>(sel + 4), 0);
-        // fix indices above the deleted one
-        for (int i = 0; i < 0xFF; ++i) {
-            mdl::AccessoryRecord* p = app->AccessorySlot(i);
-            if (p != nullptr && static_cast<int>(p->order) > oldSel) {
-                --p->order;
-            }
-        }
-        // Choose the last displayed accessory, independently of reused storage slots.
-        std::int32_t lastSlot = -1;
-        int lastOrder = -1;
-        for (int i = 0; i < 0xFF; ++i) {
-            mdl::AccessoryRecord* p = app->AccessorySlot(i);
-            if (p != nullptr && p->order > lastOrder) {
-                lastSlot = i;
-                lastOrder = p->order;
-            }
-        }
-        SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_SETCURSEL, lastOrder, 0);
-        if (lastSlot < 0) {
-            app->SelectedAccessorySlot() = 0;
-            SendMessageA(GetDlgItem(hwnd, panel::kMainComboGround), CB_SETCURSEL, -1, 0);
-        } else {
-            app->SelectedAccessorySlot() = static_cast<std::uint8_t>(lastSlot);
-        }
-        SendMessageA(GetDlgItem(hwnd, panel::kAttachBoneCombo), CB_RESETCONTENT, 0, 0);
-        // clear the checkbox labels 0x1DE..0x1E4
-        char empty[0x100];
-        strcpy_s(empty, 0x100, "");
-        for (int ctl = 0x1DE; ctl <= 0x1E4; ++ctl) {
-            HWND edit = GetDlgItem(hwnd, ctl);
-            SendMessageA(edit, EM_SETSEL, 0,
-                         static_cast<LPARAM>(GetWindowTextLengthA(edit)));
-            SendMessageA(edit, EM_REPLACESEL, 0,
-                         reinterpret_cast<LPARAM>(empty));
-        }
-        if (oldSel < app->AccessoryRenderSplitOrder())
-            --app->AccessoryRenderSplitOrder();
-        EnableMenuItem(GetMenu(hwnd), 0xF9, MF_BYCOMMAND |
-            (lastSlot < 0 ? MF_GRAYED : MF_ENABLED));
-        RebuildCameraModePanel(app);
-#if MMD_ORIGINAL_PROFILE
-        SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_DELETESTRING, 5, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_DELETESTRING, 4, 0);
-#endif
-        PostModelReload2(app);
-        app->GlobalTrackSelected(GlobalTimelineTrack::Camera) = 0;
-        RefreshRequest(-1);
-        InvalidateRect(hwnd, nullptr, FALSE);
-        PostLanguageSweep2(app);
-        if (lastSlot >= 0) {
-            // Use the normal selection notification to synchronize the timeline
-            // highlight, parent controls and transform fields with the new target.
-            SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(panel::kAccessoryCombo, CBN_SELCHANGE),
-                         reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kAccessoryCombo)));
-        }
-#endif
         break;
     }
 
@@ -1133,9 +1008,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // BM_SETCHECK into checkbox 0x1DC, Refresh(byte 0x9E170).
     // ------------------------------------------------------------------
     case 476: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundAccessoryFlag(app, 0)) break;
-#endif
         const std::uint8_t idx = app->state.selectedObjectSlot;
         mdl::AccessoryRecord* acc = app->AccessorySlot(idx);
         if (acc == nullptr) {
@@ -1158,9 +1031,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // default note) - equivalent to break here.
     // ------------------------------------------------------------------
     case 477: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundAccessoryFlag(app, 1)) break;
-#endif
         const std::uint8_t idx = app->state.selectedObjectSlot;
         mdl::AccessoryRecord* acc = app->AccessorySlot(idx);
         if (acc == nullptr) {
@@ -1175,9 +1046,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // BM_SETCHECK into checkbox 0x1E6, Refresh(byte 0x9E170).
     // ------------------------------------------------------------------
     case 486: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundAccessoryFlag(app, 2)) break;
-#endif
         const std::uint8_t idx = app->state.selectedObjectSlot;
         mdl::AccessoryRecord* acc = app->AccessorySlot(idx);
         if (acc == nullptr) {
@@ -1200,9 +1069,7 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     // + RegisterAccessoryKey(app, app+0x980, byte 0x9E170) + PanelPaint.
     // ------------------------------------------------------------------
     case 487: {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryRegisterBoundAccessory(app, hwnd)) break;
-#endif
         for (int ctl = 0x1DE; ctl <= 0x1E5; ++ctl) {
             CommitEditControl(app, GetDlgItem(hwnd, ctl));
         }
@@ -1243,16 +1110,11 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
     }
 
     case 491: {
-#if MMD_ORIGINAL_PROFILE
-        app->EditMode() = IsDlgButtonChecked(hwnd, panel::kBoxSelectRadio) != 0
-            ? ViewportEditMode::BoneBox : ViewportEditMode::None;
-#else
         // MMS addition: bone scale mode.  The viewport draws the scale handles
         // and bone_scale::Enabled gates them out of the camera/accessory panel,
         // during playback and without a valid bone selection.
         app->EditMode() = IsDlgButtonChecked(hwnd, panel::kBoxSelectRadio) != 0
             ? ViewportEditMode::Scale : ViewportEditMode::None;
-#endif
         RefreshBoneModePanel(app);
         break;
     }
@@ -1481,18 +1343,14 @@ void CmdControl450(MMDApp* app, HWND hwnd, std::uint16_t id,
             before.physicsDisabled = frameFlag[i];
         }
         const auto nextRing = (native.undoState[0] + 1) % 30;
-#if !MMD_ORIGINAL_PROFILE
         auto sides = bone_scale::PrepareUndoCapture(model, nextRing);
         if (!sides->IsCurrent()) break;
-#endif
         auto& undo = native.undoRings[0].slots[nextRing];
         undo_storage::Free(undo.bonePose);
         undo.bonePose = snapshot.release();
         undo.operation = 1;
         undo.dirty = matched;
-#if !MMD_ORIGINAL_PROFILE
         sides->Publish();
-#endif
         native.undoState[0] = native.undoState[1] = nextRing;
         native.undoDirty = 1;
         native.redoDirty = 0;

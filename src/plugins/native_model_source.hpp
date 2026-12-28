@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <memory>
 
@@ -29,4 +27,3 @@ public:
     SharedHistory* PermissionHistory() const noexcept;
 };
 }
-#endif

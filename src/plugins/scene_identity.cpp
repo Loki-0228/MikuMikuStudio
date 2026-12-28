@@ -2,7 +2,6 @@
 #include <bcrypt.h>
 #include <limits>
 namespace mikumikustudio::plugins {
-#if !MMD_ORIGINAL_PROFILE
 MmsResult SceneIdentity::MeasureGetPreparation(const void* token,std::uint64_t& bytes)const noexcept{
     if(!token)return MMS_E_ARGUMENT;
     if(const auto found=entries_.find(token);found!=entries_.end()){
@@ -51,7 +50,6 @@ MmsResult SceneIdentity::MeasureGetPreparation(const void* token,std::uint64_t& 
     (void)bytes;return MMS_E_NOT_READY;
 #endif
 }
-#endif
 MmsId SceneIdentity::NewId() {
     MmsId id{};
     do {

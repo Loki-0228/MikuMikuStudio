@@ -1,5 +1,4 @@
 #include "mikumikustudio/bone_key_pool.hpp"
-#if !MMD_ORIGINAL_PROFILE
 // Include after evaluation_display_host_checks.inc and bone_evaluation_host_checks.inc.
 namespace evaluation_parent_state_probe {
 namespace {
@@ -132,4 +131,3 @@ void Run(MMDApp* app) {
     std::puts("Production evaluate 1.0: real inherit/ground/model keys, exact windows, legacy errors and frozen identity lifetime passed");
 }
 }
-#endif

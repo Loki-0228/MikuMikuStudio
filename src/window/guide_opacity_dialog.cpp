@@ -55,9 +55,7 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         SetDlgItemTextW(dialog, IDCANCEL, Caption(*state->app, L"Cancel", L"取消", L"キャンセル"));
         SendDlgItemMessageW(dialog, 102, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
         SendDlgItemMessageW(dialog, 102, TBM_SETPOS, TRUE, state->initial);
-#if !MMD_ORIGINAL_PROFILE
         ui::GuardTrackbarWheel(GetDlgItem(dialog, 102));
-#endif
         SendDlgItemMessageW(dialog, 103, EM_SETLIMITTEXT, 3, 0);
         SetDlgItemInt(dialog, 103, state->initial, FALSE);
         return TRUE;

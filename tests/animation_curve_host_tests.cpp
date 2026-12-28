@@ -12,10 +12,8 @@
 #include "../src/plugins/native_global_key_delete.hpp"
 #include "../src/plugins/native_signed_key_delete.hpp"
 #include "../src/window/curve_publication.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../src/window/interpolation_link_state.hpp"
 #include "../src/plugins/ui_curve_draft.hpp"
-#endif
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -292,7 +290,6 @@ static void CheckCameraRateAndValueCoexist() {
     Check(curve_host::Write(*app,kind,0,channels,error),"write only original rate");
     Check(camera[1].interpolation[0][0]==25&&!pmm_extension::Find(capture(),extension),
           "rate edit changes raw PMM without adding custom data");
-#if !MMD_ORIGINAL_PROFILE
     app->CameraMode()=1;app->CurrentFrame()=2;
     HWND parent=CreateWindowExW(0,L"STATIC",L"camera interpolation",WS_OVERLAPPEDWINDOW,
         0,0,1200,800,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -464,7 +461,6 @@ static void CheckCameraRateAndValueCoexist() {
     Check(curve_host::Read(*app,kind,0,channels,error),"read camera curve after left-panel drag");
     Check(channels[1].sample(channels[1],2).value<0&&pmm_extension::Find(capture(),extension),
           "left-panel value handle drag creates a negative overshoot");
-#endif
     Check(curve_host::Read(*app,kind,0,channels,error),"refresh camera rate");
     channels[1].track.keys[0].outSlope=-2;
     channels[1].track.keys[1].inSlope=-2;
@@ -486,13 +482,11 @@ static void CheckCameraRateAndValueCoexist() {
     const auto& refreshedY=channels[1];
     Check(refreshedY.sample(refreshedY,2).value==0&&refreshedY.sample(refreshedY,12).value==neighbor,
           "native rate overwrites only the edited interval");
-#if !MMD_ORIGINAL_PROFILE
     app->CurveDC()=nullptr;
     SelectObject(dc,oldBitmap);DeleteObject(bitmap);DeleteDC(dc);
     DestroyWindow(parent);app->Hwnd()=nullptr;
     Check(!curve_host::Settings(*app)&&!interpolation_ui::CurrentSelection(app.get()),
           "the editor session and logical publication end with the owner window");
-#endif
     curve_host::Reset(app.get());app->CameraKeys()=nullptr;
 }
 static void CheckCameraHoldSamples() {

@@ -1,8 +1,6 @@
 #pragma once
 
 #include "BulletDynamics/Dynamics/btDiscreteDynamicsWorld.h"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "BulletCollision/CollisionDispatch/btCollisionDispatcher.h"
 #include "BulletCollision/CollisionShapes/btBoxShape.h"
 #include "BulletSoftBody/btSoftRigidDynamicsWorld.h"
@@ -10,7 +8,6 @@
 #include <vector>
 #include "mikumikustudio/physics_bake_settings.hpp"
 #include "mikumikustudio/physics_preview.hpp"
-#endif
 #include <cstdint>
 #include "mikumikustudio/physics_backend.hpp"
 
@@ -18,9 +15,6 @@ namespace mikumikustudio {
 
 // The diagnostics use the same accumulator as Bullet's stepSimulation.
 // Access the protected member through its owning class, independent of ABI.
-#if MMD_ORIGINAL_PROFILE
-using DynamicsWorldBase = btDiscreteDynamicsWorld;
-#else
 using DynamicsWorldBase = btSoftRigidDynamicsWorld;
 
 class SoftGroundDispatcher final : public btCollisionDispatcher {
@@ -38,7 +32,6 @@ public:
 private:
     const btRigidBody* ground_ = nullptr;
 };
-#endif
 class DynamicsWorld final : public DynamicsWorldBase {
 public:
     using DynamicsWorldBase::DynamicsWorldBase;
@@ -56,20 +49,15 @@ public:
         return true;
     }
     void addConstraint(btTypedConstraint* constraint, bool disableCollisionsBetweenLinkedBodies = false) override {
-#if !MMD_ORIGINAL_PROFILE
         ++topologyGeneration_;
-#endif
         springTuningDirty_ = true;
         DynamicsWorldBase::addConstraint(constraint, disableCollisionsBetweenLinkedBodies);
     }
     void removeConstraint(btTypedConstraint* constraint) override {
-#if !MMD_ORIGINAL_PROFILE
         ++topologyGeneration_;
-#endif
         springTuningDirty_ = true;
         DynamicsWorldBase::removeConstraint(constraint);
     }
-#if !MMD_ORIGINAL_PROFILE
     physics_preview::Budget previewBudget;
     using StepHook = void (*)(btDiscreteDynamicsWorld&);
     inline static StepHook beforeStep = nullptr;
@@ -210,7 +198,6 @@ private:
     bool embeddedSolverOnly_ = false;
     bool offline_ = false;
     std::vector<btScalar> savedDamping_;
-#endif
 private:
     btScalar springErp_ = 0, springCfm_ = 0;
     bool springTuningDirty_ = true;

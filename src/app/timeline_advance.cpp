@@ -356,12 +356,10 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
     // holds that base pose, then samples authored negative keys at solver time.
     const double seconds = (std::max)(0.0, s.PlaybackCursorSeconds());
     playback_timing::VisualBridgeWindow bridge;
-#if !MMD_ORIGINAL_PROFILE
     if (visualOnly && physicsMode >= 2 && !s.FrameStepPlayback() && !s.RecordingWindow()) {
         bridge = s.PlaybackPhysicsClock().VisualBridgeSamples(
             playback_timing::SimulationRate(s.PlaybackTiming()), s.PhysicsResetPending() != 0);
     }
-#endif
 
     // ---- 1. per-model keyframe application (0x4175A8) --------------------
     unsigned char** models = s.ModelSlots();
@@ -591,16 +589,12 @@ static void AdvancePlaybackTracks(MMDApp* app, int advance, bool modelsEnabled,
         }
         mdl::AccessoryRecord& accessory = *accessorySlot;
         const auto applyDiscreteState = [&](const mdl::AccessoryKey& key) {
-#if !MMD_ORIGINAL_PROFILE
             plugins::AccessoryAttachmentEvaluation attachment(app, unsigned(i));
-#endif
             accessory.visible = key.visible;
             accessory.shadowEnabled = key.shadowEnabled;
             accessory.parentModel = key.parentModel;
             accessory.parentBone = key.parentBone;
-#if !MMD_ORIGINAL_PROFILE
             attachment.Complete({key.parentModel, key.parentBone});
-#endif
             std::memcpy(accessory.rotation, key.rotation,
                         sizeof accessory.rotation);
             std::memcpy(accessory.position, key.position,

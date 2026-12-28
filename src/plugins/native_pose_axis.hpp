@@ -1,7 +1,5 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/bone_euler_order.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <array>
 #include <memory>
 #include <optional>
@@ -66,4 +64,3 @@ void ApplyQuaternionPose(MMDApp*, const float* quaternion) noexcept;
 bool TryResetBoundPoseAxis(MMDApp*, NativePoseAxisKind, int axis,
     NativePoseAxisSource source = NativePoseAxisSource::MainWindow) noexcept;
 }
-#endif

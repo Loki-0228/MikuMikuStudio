@@ -1,5 +1,4 @@
 #include "mikumikustudio/rotation_edit.hpp"
-#include "mikumikustudio/build_profile.hpp"
 // ===========================================================================
 // VA 0x0040CAC0 - LayoutViewportPanels  (original: sub_40CAC0, 0x5A9 bytes,
 // was Sub40CAC0)
@@ -125,7 +124,7 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
         scaleCaptionWidths[std::clamp<int>(app->EnglishUI(), 0, 2)] = ScaleLabelTextWidth(label, app);
     const auto panels = FramePanelLayout(app);
     const RECT viewport = panels.overlay;
-    if(!MMD_ORIGINAL_PROFILE&&IsRectEmpty(&viewport)){
+    if(IsRectEmpty(&viewport)){
         const bool defer=app->SidebarResizeDragging()!=0||app->bottomPanelSizing.relayout||ui::LayoutBatch::IsCollecting();
         for(int id=536;id<=557;++id)ui::MoveLayoutControl(base,id,-9000,-9000,1,1,defer);
         for(int id=570;id<=577;++id)ui::MoveLayoutControl(base,id,-9000,-9000,1,1,defer);
@@ -134,12 +133,11 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
     const int stripY = viewport.bottom;                           // 658764
     const int rowY = viewport.top;                                // 658756
     const bool deferPaint = app->SidebarResizeDragging() != 0 || app->bottomPanelSizing.relayout ||
-        (!MMD_ORIGINAL_PROFILE && ui::LayoutBatch::IsCollecting());
+        (ui::LayoutBatch::IsCollecting());
     auto move = [&](int id, int x, int y, int w, int h) {
         ui::MoveLayoutControl(base, id, x, y, w, h, deferPaint);
     };
     const auto fontScale = [&](int id, float scale) {
-        if (MMD_ORIGINAL_PROFILE) return;
         const HWND control = GetDlgItem(base, id);
         if (!control) return;
         HFONT font = id == 570 ? ScaleLabelBoldFont(app) : UiFontForControl(app, control, id);
@@ -185,11 +183,6 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
 
     // Camera strip: x = inset + K, shown while inset + K <= right.
     auto moveLeft = [&](int id, int k, int dy, int w, int h) {
-        if (MMD_ORIGINAL_PROFILE) {
-            if (inset + k <= right) move(id, inset + k, stripY + dy, w, h);
-            else move(id, -9000, -9000, 1, 1);
-            return;
-        }
         fontScale(id, panels.bottomScale);
         if (k >= 0) {
             const int height = controlHeight(id, ViewportPanelLayout::Pixels(h * panels.bottomScale));
@@ -201,11 +194,6 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
     };
     // Top button row: x = right - K, shown while right - K >= inset.
     auto moveRight = [&](int id, int k, int dy, int w, int h) {
-        if (MMD_ORIGINAL_PROFILE) {
-            if (right - k >= inset) move(id, right - k, rowY + dy, w, h);
-            else move(id, -9000, -9000, 1, 1);
-            return;
-        }
         fontScale(id, panels.topScale);
         const int height = controlHeight(id, ViewportPanelLayout::Pixels(h * panels.topScale));
         move(id, panels.TopX(k), panels.TopY(dy + h / 2) - height / 2,
@@ -252,7 +240,6 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
         moveLeft(543, 619,  8, 36, 21);   // distance follows the widened angles
         moveLeft(550, 656, 11, 53, 14);
     }
-#if !MMD_ORIGINAL_PROFILE
     // Position, rotation and scale share the same adaptable field width.
     // The scale caption alone is sized from its localized text.
     // Each move below selects its final base/bold/scaled font once. The shared
@@ -280,7 +267,6 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
     moveScale(575, scaleYField, 11, scaleEditWidth, 14);
     moveScale(576, scaleZAxis,  9, 16, 17);
     moveScale(577, scaleZField, 11, scaleEditWidth, 14);
-#endif
 
     moveRight(557, 140, -22, 50, 20); // 0x40D018 coordinate-axis toggle
     moveRight(552, 195, -22, 50, 20); // power-save
@@ -299,7 +285,6 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
             ShowWindow(overlay, SW_SHOW);
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     for (int id : {570, 571, 572, 574, 575, 576, 577}) {
         HWND control = GetDlgItem(base, id);
         if (IsWindowVisible(control)) {
@@ -307,7 +292,6 @@ void LayoutViewportPanels(MMDApp* app) {  // was Sub40CAC0, VA 0x0040CAC0
             ShowWindow(control, SW_SHOW);
         }
     }
-#endif
 }
 
 }  // namespace mikumikustudio

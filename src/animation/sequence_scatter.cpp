@@ -234,13 +234,11 @@ bool Prepare(const Source& source, const Settings& settings, Plan& out, std::str
     } catch (...) { error = "Not enough memory to prepare the placements."; return false; }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void MeasureSnapshot(const void* snapshot, plugins::resource_budget::Collector& out) {
     if (!snapshot) return;
     SnapshotHeader h{}; std::memcpy(&h, snapshot, sizeof(h));
     out.Add(snapshot,1,SnapshotBytes(h));
 }
-#endif
 namespace {
 // Own every allocating part of replay before the model's shared-history publish.
 // Bone pools never shrink on undo, so restoring an older snapshot only clears its

@@ -21,7 +21,6 @@
 //      loaded model's name (slot+8826 EN / slot+8776 JP), restore selection.
 // =========================================================================//
 #include "mikumikustudio/animation_curve_host.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -81,7 +80,7 @@ constexpr TextEntry kEnTexts[] = {
     {412, "Model", L"\u6a21\u578b"}, {580, "Eye", L"\u89c6\u70b9"}, {531, "Bone", L"\u9aa8\u9abc"},
     {490, "Select", L"\u9009\u62e9"}, {493, "Rotate", L"\u65cb\u8f6c"},
     {492, "Move", L"\u79fb\u52a8"},
-    {491, MMD_ORIGINAL_PROFILE ? "Box-sel" : "Scale", MMD_ORIGINAL_PROFILE ? L"框选" : L"\u7f29\u653e"},
+    {491, "Scale", L"\u7f29\u653e"},
     {494, "Select all", L"\u5168\u9009"}, {501, "Unregisted", L"\u672a\u767b\u8bb0"},
     {496, "Copy", L"\u590d\u5236"}, {497, "Paste", L"\u7c98\u8d34"},
     {498, "Revers", L"\u53cd\u8f6c"}, {500, "Register", L"\u767b\u8bb0"},
@@ -156,7 +155,7 @@ constexpr JpCaptionFix kJpCaptionFixes[] = {
     {501, L"\u672a\u767b\u9332\u9078"},  // 未登録選  select unregistered bones
     {562, L"\u306a\u3057"},              // なし      self-shadow mode off
     {498, L"\u53cd\u8ee2"},              // 反転      bone reverse paste (MMS)
-    {491, MMD_ORIGINAL_PROFILE ? L"BOX選択" : L"\u62e1\u5927\u7e2e\u5c0f"},
+    {491, L"\u62e1\u5927\u7e2e\u5c0f"},
     {570, L"\u30b9\u30b1\u30fc\u30eb"},  // スケール  bottom readout
     {412, L"\u30e2\u30c7\u30eb"},        // モデル    view reference: model (MMS)
     {580, L"\u8996\u70b9"},              // 視点      viewpoint (MMS: was パン)
@@ -257,7 +256,7 @@ std::wstring BoneModePanelCaption(ViewportEditMode mode, unsigned char language)
 // what the original's select radio did when it was unchecked.
 ViewportEditMode NextBoneSelectMode(ViewportEditMode current) {
     if (current == ViewportEditMode::Bone ||
-        (!MMD_ORIGINAL_PROFILE && current == ViewportEditMode::BoneBox))
+        (current == ViewportEditMode::BoneBox))
         return ViewportEditMode::None;
     return ViewportEditMode::Bone;
 }
@@ -277,7 +276,7 @@ void RefreshBoneModePanel(MMDApp* app) {
         return;
     const ViewportEditMode mode = app->EditMode();
     const bool selectMode = mode == ViewportEditMode::Bone ||
-                            (!MMD_ORIGINAL_PROFILE && mode == ViewportEditMode::BoneBox);
+                            (mode == ViewportEditMode::BoneBox);
     SendMessageA(GetDlgItem(main, panel::kBoneSelectRadio), BM_SETCHECK,
                  selectMode ? 1 : 0, 0);
     SendMessageA(GetDlgItem(main, panel::kBoneMoveRadio), BM_SETCHECK,
@@ -285,7 +284,7 @@ void RefreshBoneModePanel(MMDApp* app) {
     SendMessageA(GetDlgItem(main, panel::kBoneRotateRadio), BM_SETCHECK,
                  mode == ViewportEditMode::Camera ? 1 : 0, 0);
     SendMessageA(GetDlgItem(main, panel::kBoxSelectRadio), BM_SETCHECK,
-                 mode == (MMD_ORIGINAL_PROFILE ? ViewportEditMode::BoneBox : ViewportEditMode::Scale) ? 1 : 0, 0);
+                 mode == ViewportEditMode::Scale ? 1 : 0, 0);
     const std::wstring caption =
         BoneModePanelCaption(mode, app->EnglishUI());
     SetWindowTextW(GetDlgItem(main, panel::kBoneSelectRadio), caption.c_str());
@@ -299,7 +298,7 @@ void RefreshBoneModePanel(MMDApp* app) {
 // use consistent, and EnsureInterpChannelCombo repairs the list when another
 // code path truncated it.
 namespace {
-constexpr int kBoneChannelCount = MMD_ORIGINAL_PROFILE ? 4 : 5;
+constexpr int kBoneChannelCount = 5;
 constexpr int kCameraChannelCount = 6;  // X, Y, Z, rotation, distance, angle
 
 const wchar_t* JpChannelCaption(bool cameraPanel, int channel) {
@@ -359,7 +358,6 @@ std::wstring InterpAllChannelsCaption(unsigned char language) {
     return L"all";
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 // A host refill has an intermediate empty selection. Only the final
 // CB_SETCURSEL may feed back into the business state.
@@ -371,14 +369,11 @@ struct ChannelListReset {
 };
 }
 bool curve_host::ResettingChannelList(const MMDApp& app) noexcept { return resettingList == &app; }
-#endif
 
 void EnsureInterpChannelCombo(MMDApp* app, bool force) {
     if (app == nullptr)
         return;
-#if !MMD_ORIGINAL_PROFILE
     if (curve_host::ReconcileInterpolationMode(*app)) force = true;
-#endif
     HWND combo = Dlg(app, panel::kInterpCurveCombo);
     if (combo == nullptr)
         return;
@@ -393,9 +388,7 @@ void EnsureInterpChannelCombo(MMDApp* app, bool force) {
         cursor = 3;  // the original default: rotation
     const unsigned char language = app->EnglishUI();
     {
-#if !MMD_ORIGINAL_PROFILE
         ChannelListReset reset(app);
-#endif
         SendMessageA(combo, CB_RESETCONTENT, 0, 0);
     }
     for (int channel = 0; channel < channels; ++channel) {
@@ -407,11 +400,9 @@ void EnsureInterpChannelCombo(MMDApp* app, bool force) {
     const std::wstring all = InterpAllChannelsCaption(language);
     SendMessageW(combo, CB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(all.c_str()));
-#if !MMD_ORIGINAL_PROFILE
     if (Dlg(app, panel::kInterpCurveCombo) != combo || bool(app->CameraMode()) != cameraPanel) return;
     if (const auto* live = curve_host::Settings(*app))
         cursor = live->Valid(cameraPanel) ? live->channel : -1;
-#endif
     SendMessageA(combo, CB_SETCURSEL, static_cast<WPARAM>(cursor), 0);
 }
 
@@ -524,12 +515,10 @@ void LocalizeUI(MMDApp* app) {
     // Name language follows the shared rule; the CHS pass is not "English".
     const bool english = s.EnglishUI() == kUiEnglish;              // UI captions follow UI language
     const bool chinese = s.EnglishUI() == kUiChinese;
-#if !MMD_ORIGINAL_PROFILE
     SetWindowTextW(Dlg(app, panel::kForcePasteButton), chinese ? L"强制粘贴" :
         english ? L"Force paste" : L"強制貼付");
     SetWindowTextW(Dlg(app, panel::kAdaptiveShadowCheckbox), chinese ? L"动态精度" :
         english ? L"Dynamic" : L"動的精度");
-#endif
     HFONT previousFont = s.state.hFontUI;
     CreateUiFont(app, app->MainWindow());
     struct FontRefresh { MMDApp* owner; HFONT previous; } fonts{app,previousFont};
@@ -564,11 +553,7 @@ void LocalizeUI(MMDApp* app) {
             SetWindowTextW(Dlg(app, t.id), JpControlText(t.id));
         SetWindowTextW(Dlg(app, 536), JpControlText(536));
     }
-#if !MMD_ORIGINAL_PROFILE
     curve_host::ResetInterpolationChannel(*app);
-#else
-    SendMessageA(combo433, CB_SETCURSEL, 3, 0);
-#endif
 
     // model-slot language flag sweep (20 x 5 slots at this+1920); the x64
     // twin sub_7FF7CB438E0 sweeps all 255 slots (mov r8d, 0FFh ... dec r8
@@ -631,7 +616,7 @@ void LocalizeUI(MMDApp* app) {
     // actually in (the box-select state has its own wording) and re-derives the
     // four check states from MMDApp::EditMode().
     RefreshBoneModePanel(app);
-    if (!build_profile::original && s.MainWindow()) {
+    if (s.MainWindow()) {
         ResizeBottomPanelControls(app);
     }
 }

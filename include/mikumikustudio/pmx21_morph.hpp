@@ -1,7 +1,6 @@
 #pragma once
 
 #include "mikumikustudio/subrecord_layout.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/morph_links.hpp"
 #include <cmath>
 #include <vector>
@@ -34,7 +33,6 @@ class MorphWeights {
     std::vector<float> values_;
 public:
     MorphWeights(const mdl::MorphRecord* morphs, int count) {
-#if !MMD_ORIGINAL_PROFILE
         if (!morphs || count <= 0) return;
         bool flips = false;
         for (int i = 0; i < count; ++i) flips |= morphs[i].type == 9;
@@ -48,7 +46,6 @@ public:
                 return MorphLinks{morph.type, linked && morph.groupEntries ? morph.groupCount : 0};
             },
             [&](int i, int j) { return morphs[i].groupEntries[j]; });
-#endif
     }
     float Get(int index, float value) const { return values_.empty() ? value : values_[index]; }
 };

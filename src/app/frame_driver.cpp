@@ -515,12 +515,12 @@ PresentResult PresentScene(MMDApp* app) {
     // Device loss waits with a shared message pump, including windowed mode.
     if (device_lost_wait::Pending(app)) return {false, D3DERR_DEVICELOST};
     // A failed/incomplete scene must leave the previous displayed image intact.
-    if (!build_profile::original && !s.frameRate.ready)
+    if (!s.frameRate.ready)
         return {false, D3D_OK};
     // Preserve the pre-load frame while a project load or plugin draw pause is active.
     // Do not block Present on background FX compilation, which can leave an initial
     // PMM load stuck on a black viewport after the load dialog closes.
-    if (!build_profile::original &&
+    if (
         (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app)))
         return {false, D3D_OK};
     RECT presentation{};
@@ -559,7 +559,7 @@ PresentResult PresentScene(MMDApp* app) {
                 hr = legacy_mmd_plugin::Present(device, &r, nullptr, preview, nullptr);
             } else {
                 const HWND window = s.FloatingWindow() ? s.FloatingWindow() : static_cast<HWND>(s.Hwnd());
-                hr = build_profile::original || !updates::Running()
+                hr = !updates::Running()
                     ? legacy_mmd_plugin::Present(device, &presentation, &presentation, window, nullptr)
                     : legacy_mmd_plugin::PresentEditorViewport(device, presentation, window, app);
                 if (hr == D3DERR_WASSTILLDRAWING) updates::RetryLegacyViewport(app);
@@ -627,7 +627,7 @@ void FrameDriver(MMDApp* app) {
     // or redraw this frame before that recovery is completed.
     if (device_lost_wait::Pending(app)) return;
     // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
-    if (!build_profile::original &&
+    if (
         (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     if (D3D12StillExportRequested(app)) {
         // Keep the editor's current pose and playhead for all samples.
@@ -810,28 +810,8 @@ void FrameDriver(MMDApp* app) {
     if (requireLineEnabled && lineModeRequested != 0)
         DumpFrameEntryState(app, "frame_state_line.json");
 #endif
-#if MMD_ORIGINAL_PROFILE
-    // 0x46B118..0x46B17B: one-second render-frame counter.  The original
-    // snaps the two common cap-adjacent values to their nominal rates.
-    float& fpsElapsed = s.state.fpsOverlayElapsedSeconds;
-    std::uint32_t& fpsFrames = s.state.fpsOverlayFrameCount;
-    fpsElapsed += s.DeltaTime();
-    // 0x46B132: fld1/fcompp + test $0x05/jp - reset only when elapsed is
-    // STRICTLY greater than 1.0 (equal or unordered skips).
-    if (fpsElapsed > 1.0f) {
-        s.state.framesPerSecond = fpsFrames - 1;
-        fpsElapsed = 0.0f;
-        fpsFrames = 0;
-    }
-    ++fpsFrames;
-    if (s.state.framesPerSecond == 29)
-        s.state.framesPerSecond = 30;
-    if (s.state.framesPerSecond == 59)
-        s.state.framesPerSecond = 60;
-#else
     // Idle/performance-saving pump iterations are not rendered scene frames.
     frame_rate::Tick(app);
-#endif
 
     // ---- 1. mouse-delta snapshot reset ------------------------------------
     // Clamp the coordinate selector's state before anything reads it this frame
@@ -849,7 +829,7 @@ void FrameDriver(MMDApp* app) {
     const auto previousTool = s.ViewportToolOperation();
     MouseInteractionBegin(app);                                  // Per-frame logic.
     // Passive motion only needs a frame when the viewport highlight changes.
-    if (!build_profile::original && s.MessageSeen() == 0 &&
+    if (s.MessageSeen() == 0 &&
         previousTool != s.ViewportToolOperation())
         s.MessageSeen() = 3;
     // 0x46FF02 poll done.  The original pump then walks, in this order:
@@ -863,12 +843,12 @@ void FrameDriver(MMDApp* app) {
     mikumikustudio::ConsumeEditKeys(app);         // pump_edit_keys.cpp
     if (device_lost_wait::Pending(app)) return;
     // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
-    if (!build_profile::original &&
+    if (
         (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     mikumikustudio::ConsumeLetterHotkeys(app);    // key_ladder.cpp
     if (device_lost_wait::Pending(app)) return;
     // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
-    if (!build_profile::original &&
+    if (
         (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
 #ifdef MIKUMIKUSTUDIO_DIAG
     TraceOperationInput(app, "before");
@@ -878,10 +858,8 @@ void FrameDriver(MMDApp* app) {
     if (s.LeftMouseButtonHeld())
         bone_selection_drag::Update(app);
     const ViewportDragMode mode = s.InteractionDragMode();
-#if !MMD_ORIGINAL_PROFILE
     const auto modelHudSource=plugins::ModelHudPreviewSource(*app);
     bool modelHudReplaced=false;
-#endif
     if (mode != ViewportDragMode::None && s.LeftMouseButtonHeld()) {
         switch (mode) {
         case ViewportDragMode::ViewAxisRotateX:
@@ -920,9 +898,7 @@ void FrameDriver(MMDApp* app) {
         case ViewportDragMode::ScaleX:
         case ViewportDragMode::ScaleY:
         case ViewportDragMode::ScaleZ:
-#if !MMD_ORIGINAL_PROFILE
             if(plugins::BoundNativePoseHistory(app)){plugins::ApplyModelHudSample(*app,plugins::ModelHudOperationForMode(int(mode)));break;}
-#endif
             // Bone-scale HUD row.  axis -1 is uniform, 0/1/2 are X/Y/Z; the
             // transform, save and undo live in the bone-scale runtime.
             bone_scale::Drag(app,
@@ -934,9 +910,7 @@ void FrameDriver(MMDApp* app) {
         case ViewportDragMode::ScaleGizmoX:
         case ViewportDragMode::ScaleGizmoY:
         case ViewportDragMode::ScaleGizmoZ:
-#if !MMD_ORIGINAL_PROFILE
             if(plugins::BoundNativePoseHistory(app)){plugins::ApplyModelHudSample(*app,plugins::ModelHudOperationForMode(int(mode)));break;}
-#endif
             // MMS addition: the viewport scale handles.  The amount is this
             // frame's pointer delta measured along the handle's projected screen
             // direction, so a horizontal axis is driven by a horizontal drag;
@@ -947,9 +921,7 @@ void FrameDriver(MMDApp* app) {
                     static_cast<int>(ViewportDragMode::ScaleGizmoX));
             break;
         case ViewportDragMode::ScaleGizmoPlane:
-#if !MMD_ORIGINAL_PROFILE
             if(plugins::BoundNativePoseHistory(app)){plugins::ApplyModelHudSample(*app,plugins::ModelHudOperationForMode(int(mode)));break;}
-#endif
             // MMS addition: the white square of the viewport gizmo scales both
             // view-plane axes in one increment, driven along its projected
             // diagonal so horizontal and vertical drags both work.
@@ -961,10 +933,8 @@ void FrameDriver(MMDApp* app) {
         // The drag that owns the gesture re-centres the pointer once the
         // movement has been applied, which is what gives it an unlimited
         // range (the original does this at the end of every drag body).
-#if !MMD_ORIGINAL_PROFILE
         modelHudReplaced=modelHudSource&&plugins::ModelHudPreviewSource(*app)!=modelHudSource;
         if(!modelHudReplaced)
-#endif
         RecentreCenteredDragCursor(app);
     }
 #ifdef MIKUMIKUSTUDIO_DIAG
@@ -972,9 +942,7 @@ void FrameDriver(MMDApp* app) {
 #endif
 
     // ---- 3. mouse position update ------------------------------------------
-#if !MMD_ORIGINAL_PROFILE
     if(!modelHudReplaced)
-#endif
     MouseInteractionEnd(app);
     }
     // MMS: keep the 缩放 X/Y/Z edits in step with scale drags, undo and frame
@@ -1002,7 +970,7 @@ void FrameDriver(MMDApp* app) {
     // ---- 5. dynamic overlay producer + D3D scene envelope ---------------
     if (device_lost_wait::Pending(app)) return;
     // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
-    if (!build_profile::original &&
+    if (
         (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     const bool advancePlaybackBeforeRender = s.PlaybackActive() && !s.FrameStepPlayback() && !selActive;
     // Outside system loops input runs every tick. Retry a pending native
@@ -1016,7 +984,7 @@ void FrameDriver(MMDApp* app) {
         PlaybackCatchup(app, selActive);
         if (device_lost_wait::Pending(app)) return;
         // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
-        if (!build_profile::original &&
+        if (
             (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
         if (s.PlaybackActive()) {
             // Repainting the same completed sample is not a new playback frame.
@@ -1036,11 +1004,7 @@ void FrameDriver(MMDApp* app) {
         AviBgOverlayRefresh(app);
     if (s.state.timelineAdvanceRequested != 0) antialias::ResetHistory(app);
     const bool renderDeferredByGpu =
-#if !MMD_ORIGINAL_PROFILE
         updates::RenderDeferredByGpu();
-#else
-        false;
-#endif
     if (renderDeferredByGpu) {
         // GPU fence is still busy (e.g. DXFX12 re-render): physics has already
         // advanced above; skip scene recording and Present until the fence wakes.
@@ -1096,7 +1060,7 @@ void FrameDriver(MMDApp* app) {
     // it runs the recording epilogue and returns from the whole driver.
     const HWND recordingPreview = s.AviStereoOutput() == 0 ? s.RecordingWindow() : nullptr;
     if (s.state.frameStepPlayback != 0) {                   // 0x9ED90
-        if (recordingPreview && !build_profile::original && !s.frameRate.ready) {
+        if (recordingPreview && !s.frameRate.ready) {
             if (D3D12VideoExportActive(app)) return;
             auto* renderer = s.Renderer();
             auto* device = renderer ? renderer->device : nullptr;
@@ -1142,7 +1106,7 @@ void FrameDriver(MMDApp* app) {
     if (!advancePlaybackBeforeRender) PlaybackCatchup(app, selActive);
     if (device_lost_wait::Pending(app)) return;
     // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
-    if (!build_profile::original &&
+    if (
         (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     // ---- 6.5 Kinect 骨架驱动泵块（x64 0x7FF7CB44C12E..0x7FF7CB44C656）----
     // 原版位于物理帧内部：settle 上升沿请求（0x7FF7CB44C12E）之后、gate B
@@ -1164,10 +1128,9 @@ void FrameDriver(MMDApp* app) {
 
     // The original prepares the next frame's selection lines here. MMS
     // prepares them in RenderFrameScene, including direct preview renders.
-    if (build_profile::original || s.MessageSeen() != 0) {
+    if (s.MessageSeen() != 0) {
         if (s.RecordingWindow() == nullptr)
             PrepareFrameTextOverlay(app);
-        if (build_profile::original) PrepareFrameLineOverlay(app);
     }
 
     // ---- 7. timeline flag handoff (0x479864..0x479896) -------------------
@@ -1177,7 +1140,7 @@ void FrameDriver(MMDApp* app) {
         s.state.timelineAdvanceRequested = 0;
         if (device_lost_wait::Pending(app)) return;
     // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
-    if (!build_profile::original &&
+    if (
         (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
     }
     if (s.state.timelineAdvanceRequested != 0) {

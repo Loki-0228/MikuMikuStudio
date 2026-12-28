@@ -83,7 +83,6 @@ MaterialNameSnapshot CaptureMaterialNames(const mdl::ModelRecord& model) noexcep
 #else
 void SetMaterialNames(const mdl::ModelRecord& model,MaterialNames names){materialNames[&model]=std::move(names);}
 #endif
-#if !MMD_ORIGINAL_PROFILE
 void MeasureResources(const mdl::ModelRecord& model, plugins::resource_budget::Collector& out) {
     const auto found = materialNames.find(&model);
     if (found != materialNames.end()) {
@@ -101,7 +100,6 @@ void MeasureResources(const mdl::ModelRecord& model, plugins::resource_budget::C
         for (const auto& text : entry.second.legacy) out.String(text);
     }
 }
-#endif
 void ForgetMaterialNames(const mdl::ModelRecord& model){materialNames.erase(&model);}
 std::wstring MaterialName(const mdl::ModelRecord& model,std::size_t index,bool english){
     const auto found=materialNames.find(&model);

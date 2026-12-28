@@ -1,5 +1,4 @@
 #include "native_vmd_source.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../model/vmd_read_guard.hpp"
 #include "../model/vmd_prepare.hpp"
 #include "mikumikustudio/accessory_motion_io.hpp"
@@ -107,4 +106,3 @@ MmsResult DecodeGlobalVmdSource(const char* ansi,const wchar_t* wide,std::uint32
     });
 }
 }
-#endif

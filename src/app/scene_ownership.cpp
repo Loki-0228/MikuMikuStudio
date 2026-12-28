@@ -52,7 +52,6 @@ inline void TraceAccessoryRelease(int, const char*, const void*) {}
 
 }  // namespace
 
-#if !MMD_ORIGINAL_PROFILE
 bool SceneCloseBlocked(MMDApp& app) noexcept {
     return app.SceneMutationInProgress() || app.sceneMutationFinishing || app.sceneCloseHold ||
         app.sceneMainCloseProcessing || app.sceneFloatingCloseProcessing ||
@@ -86,26 +85,18 @@ ScopedSceneCloseDeferral::~ScopedSceneCloseDeferral() {
     --app_.sceneCloseHold;
     RetryDeferredSceneCloses(app_);
 }
-#endif
 
 ScopedSceneMutation::ScopedSceneMutation(MMDApp& app, bool resetNativeViewport)
     : app_(app), previousLayoutReady_(app.WindowLayoutReady()) {
-#if !MMD_ORIGINAL_PROFILE
     // Establish the gate before releasing device objects, which may dispatch.
     ++app_.m_sceneMutationDepth;
     app_.WindowLayoutReady() = 0;
-#endif
     InvalidateEffectCurrentObjectCache();
     if (resetNativeViewport) ShutdownD3D12Native();
-#if MMD_ORIGINAL_PROFILE
-    ++app_.m_sceneMutationDepth;
-    app_.WindowLayoutReady() = 0;
-#endif
 }
 
 ScopedSceneMutation::~ScopedSceneMutation() {
     app_.WindowLayoutReady() = previousLayoutReady_;
-#if !MMD_ORIGINAL_PROFILE
     if (app_.m_sceneMutationDepth == 1) {
         ++app_.sceneMutationFinishing;
         --app_.m_sceneMutationDepth;
@@ -121,16 +112,6 @@ ScopedSceneMutation::~ScopedSceneMutation() {
     } else {
         --app_.m_sceneMutationDepth;
     }
-#else
-    if (--app_.m_sceneMutationDepth == 0) {
-        app_.state.messageSeen = 1;
-        if (app_.MainWindow() != nullptr)
-            // Loading may paint the parent panel while child controls are
-            // already validated. Repaint both after the outer mutation ends.
-            RedrawWindow(app_.MainWindow(), nullptr, nullptr,
-                         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-    }
-#endif
 }
 
 void ReleaseSceneModels(MMDApp& app) {

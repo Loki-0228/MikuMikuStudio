@@ -77,11 +77,7 @@ int main(int argc,char** argv){
         if(sliderUser){
             slider_user_capture_checks::Run(*app,std::filesystem::current_path()/"slider-user");
         }else if(layoutProduct){
-#if !MMD_ORIGINAL_PROFILE
             layout_product_dpi_checks::Run(*app,std::filesystem::current_path()/"layout-product",layoutRegression);
-#else
-            throw std::runtime_error("product DPI layout diagnostic requires the full profile");
-#endif
         }else if(focusCues||lightPaint||lightGeometry||lightSurface||lightClip||lightBuffer||layoutRepaint||layoutGuards){
             app->CameraMode()=1;PostLanguageSweep2(app);PostViewRefresh(app);
             small_viewport_host_checks::ClientSize(*app,1200,820);
@@ -94,12 +90,8 @@ int main(int argc,char** argv){
             RedrawWindow(app->MainWindow(),nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
             if(layoutRepaint||layoutGuards){
                 small_viewport_host_checks::ClientSize(*app,1400,820);
-#if !MMD_ORIGINAL_PROFILE
                 if(layoutGuards)layout_slider_guard_checks::Run(*app,std::filesystem::current_path()/"layout-guards");
                 else layout_slider_repaint_checks::Run(*app,std::filesystem::current_path()/"layout-repaint");
-#else
-                throw std::runtime_error("layout paint buffer diagnostics require the full profile");
-#endif
             }else if(focusCues){
                 slider_focus_cues_host_checks::Run(app,std::filesystem::current_path()/"focus-cues",expectedBound);
             }else{

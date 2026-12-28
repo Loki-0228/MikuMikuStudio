@@ -1,5 +1,4 @@
 // Keep preview overload regressions beside the deterministic playback checks.
-#if !MMD_ORIGINAL_PROFILE
 void CheckPreviewBudget() {
     physics_preview::Budget budget;
     auto plan = budget.Begin(960, 1.f / 60);
@@ -120,4 +119,3 @@ void CheckIdlePhysicsPreview() {
     app->ModelSlot(0) = nullptr; app->Physics() = nullptr;
     world.removeRigidBody(&body);
 }
-#endif

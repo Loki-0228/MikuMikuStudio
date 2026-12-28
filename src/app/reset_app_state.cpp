@@ -19,9 +19,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/background_identity.hpp"
-#endif
 #include <commctrl.h>   // TBM_SETPOS
 #include <d3d9.h>
 #include <vfw.h>
@@ -108,12 +106,10 @@ bool ResetAppState(MMDApp* app) {
     if (!plugins::ResetPluginProject(app)) return false;
     auto cacheReset = project_relocation::LoadScope::ResetAccepted(*app);
     ResetBoneHudPreview(app);
-#if !MMD_ORIGINAL_PROFILE
     // The original reset keeps the picture texture/path for later redisplay.
     // Keep its immutable source asset too, but retire every old gesture ticket.
     plugins::background_identity::Mutation mediaMutation(app, true, true, false, false,
         plugins::background_identity::PictureRetention::RetainForSceneReset);
-#endif
     autosave::DiscardCrashBackup(app);
     app->AdvanceSceneGeneration();
     app->PlaybackStartSeconds() = app->PlaybackCursorSeconds() = app->PlaybackEndSeconds() = 0;
@@ -340,11 +336,7 @@ bool ResetAppState(MMDApp* app) {
             SendMessageW(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_ADDSTRING, 0,
                          reinterpret_cast<LPARAM>(name));
     }
-#if !MMD_ORIGINAL_PROFILE
     curve_host::ResetInterpolationChannel(*app);
-#else
-    SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_SETCURSEL, 3, 0);
-#endif
     SendMessageA(GetDlgItem(hwnd, panel::kShadowCheckbox), BM_CLICK, 0, 0);
     SendMessageA(GetDlgItem(hwnd, panel::kAddBlendCheckbox), BM_CLICK, 0, 0);
     SendMessageA(GetDlgItem(hwnd, panel::kAccessoryAddBlendCheckbox), BM_CLICK, 0, 0);

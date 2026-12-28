@@ -185,9 +185,7 @@ void CheckAccessoryFeedback(MMDApp* app, const std::filesystem::path& output, co
         }
         if (std::wcscmp(mode, L"drag") == 0 || std::wcscmp(mode, L"all") == 0) {
             seed();Choose(app,1);
-#if !MMD_ORIGINAL_PROFILE
             CheckBoundOrderRefusal(app);
-#endif
             Settings(app,-1,0,0,true,MoveAction::HelperChecks);
             Selected(app,1,1);
             const HWND scope=GetDlgItem(app->MainWindow(),panel::kRegisterScopeCombo);
@@ -215,14 +213,12 @@ void CheckAccessoryFeedback(MMDApp* app, const std::filesystem::path& output, co
                   "PMM retains dragged order and model draw split");
         }
         if (std::wcscmp(mode, L"history") == 0 || std::wcscmp(mode, L"all") == 0) {
-#if !MMD_ORIGINAL_PROFILE
             for (bool explicitOnly : {false,true}) {
                 seed();Choose(app,1);CheckBoundAccessorySettings(app,explicitOnly);
                 roundTrip(L"history-"+std::to_wstring(language)+L"-"+std::to_wstring(explicitOnly));
                 Check(app->AccessorySlot(2)->order==0&&app->AccessoryRenderSplitOrder()==1&&
                     text_encoding::Display(app->AccessorySlot(2)->name)==L"重命名あ", "PMM preserves controlled settings");
             }
-#endif
         }
         if (std::wcscmp(mode, L"delete") == 0 || std::wcscmp(mode, L"all") == 0) {
             seed(); Settings(app, 2, 0, 2); // B, C, A: last entry is slot zero, not the highest slot.

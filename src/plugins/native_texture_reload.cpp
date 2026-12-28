@@ -1,5 +1,4 @@
 #include "native_texture_reload.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
@@ -377,4 +376,3 @@ bool TryReloadNativeTextures(MMDApp* app) noexcept {
     return true;
 }
 }
-#endif

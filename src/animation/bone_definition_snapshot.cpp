@@ -1,5 +1,4 @@
 #include "mikumikustudio/bone_definition_snapshot.hpp"
-#if !MMD_ORIGINAL_PROFILE
 
 #include "mikumikustudio/model.hpp"
 
@@ -473,4 +472,3 @@ bool BoneDefinitionSnapshot::SelectorBone(std::uint32_t index,
 }
 
 }  // namespace mikumikustudio
-#endif

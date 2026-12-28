@@ -24,7 +24,6 @@ def main():
         binaries.mkdir(parents=True)
         (build / "CMakeCache.txt").write_text(
             f"CMAKE_HOME_DIRECTORY:INTERNAL={source.as_posix()}\n"
-            "MIKUMIKUSTUDIO_PROFILE:STRING=full\n"
             "CMAKE_GENERATOR_PLATFORM:STRING=x64\n",
             encoding="utf-8",
         )

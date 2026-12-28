@@ -5,7 +5,6 @@
 #include "mikumikustudio/audio_menu.hpp"
 #include "mikumikustudio/cache_manager.hpp"
 #include "../io/cache_source_capture.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ui_scale.hpp"
 #include "mikumikustudio/ui_translation.hpp"
@@ -18,10 +17,8 @@
 #include <string>
 
 namespace mikumikustudio::cache_manager_ui {
-#if !MMD_ORIGINAL_PROFILE
 static_assert(kCommand != audio_menu::kRemoveCommand,
     "Cache management and Remove audio need distinct WM_COMMAND IDs");
-#endif
 namespace {
 namespace cache=cache_manager;
 constexpr double GiB=1024.0*1024*1024;
@@ -286,7 +283,7 @@ INT_PTR CALLBACK DialogProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
     return FALSE;
 }
 void RefreshMenu(MMDApp* app) {
-    if(build_profile::original || !app || !app->MainWindow())return;
+    if(!app || !app->MainWindow())return;
     HMENU bar=GetMenu(app->MainWindow());
     for(int i=0;i<GetMenuItemCount(bar);++i) {
         HMENU menu=GetSubMenu(bar,i);if(!menu || GetMenuState(menu,201,MF_BYCOMMAND)==UINT(-1))continue;
@@ -298,7 +295,7 @@ void RefreshMenu(MMDApp* app) {
     }
 }
 bool HandleCommand(MMDApp* app,unsigned command) {
-    if(build_profile::original || command!=kCommand)return false;
+    if(command!=kCommand)return false;
     Show(app);return true;
 }
 }

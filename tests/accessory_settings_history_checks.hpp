@@ -1,5 +1,4 @@
 // Included in accessory_feedback after the real modal driver.
-#if !MMD_ORIGINAL_PROFILE
 void CheckAccessoryTimelineOrder(MMDApp* app) {
     Check(app->CameraMode()!=0&&app->DisplayObjectListScrollPosition()==0,"settings timeline fixture shows all accessory rows");
     int row=0;
@@ -78,4 +77,3 @@ void CheckBoundAccessorySettings(MMDApp* app, bool explicitOnly) {
     Check(history.Reset()==MMS_OK,"release settings history before scene reset");history.Collect();
     std::printf("PASS accessory combined history explicitOnly=%d\n",explicitOnly);
 }
-#endif

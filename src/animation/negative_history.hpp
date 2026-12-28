@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <array>
 #include <memory>
 #include <vector>
@@ -196,4 +194,3 @@ MmsResult PlanSignedSelectedGestureMove(MMDApp&,int offset,const MoveGesture&,
 MmsResult PlanSelectedDeletion(MMDApp&,std::shared_ptr<plugins::HistoryChange>&) noexcept;
 }
 }
-#endif

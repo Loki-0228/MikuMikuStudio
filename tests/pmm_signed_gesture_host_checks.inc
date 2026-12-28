@@ -1,5 +1,4 @@
 // Real hidden host, production PMM writer/reader, explicitly bound common history.
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/bone_scale_io.hpp"
 #include "../src/animation/negative_camera_author_codec.hpp"
@@ -827,4 +826,3 @@ void Run(MMDApp& app,const std::filesystem::path& directory) {
     BoundCameraValue(app,directory);
 }
 }
-#endif

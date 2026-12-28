@@ -1,6 +1,5 @@
 #include "mikumikustudio/bone_euler_order.hpp"
 #include "mikumikustudio/rotation_edit.hpp"
-#include "mikumikustudio/build_profile.hpp"
 // ===========================================================================
 // VA 0x0040D070 - PostLanguageSweep2  (original: sub_40D070)
 // ===========================================================================
@@ -49,10 +48,8 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ui_control_readout.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/native_pose_axis.hpp"
-#endif
 
 namespace mikumikustudio {
 
@@ -65,14 +62,10 @@ namespace {
 // path clears it before committing, so the committed value is still echoed.
 void SetReadoutText(MMDApp* app, HWND edit, const char* text) {
     bool preservePending = edit == GetFocus();
-#if !MMD_ORIGINAL_PROFILE
     // Deferred common-history refresh can arrive after the user moved focus.
     // Preserve that individual draft while still refreshing every other edit
     // and all of PostViewRefresh's derived pose/projection state.
     preservePending = preservePending || plugins::BoneCommandHistory(app);
-#else
-    (void)app;
-#endif
     if (edit != nullptr && preservePending &&
         SendMessageA(edit, EM_GETMODIFY, 0, 0) != 0)
         return;
@@ -206,15 +199,10 @@ void RefreshViewReadout(MMDApp* app, [[maybe_unused]] bool refreshScale) {
     // ---- bone readout ------------------------------------------------------
     unsigned char* model = app->SelectedModel();
     const auto* native = model ? mdl::Mdl(model) : nullptr;
-#if !MMD_ORIGINAL_PROFILE
     const auto boneIdx = native ? plugins::BoneReadoutIndex(*native) : -1;
-#else
-    const auto boneIdx = native ? native->selectedBone : -1;
-#endif
     if (boneIdx < 0 || !native->boneTable || static_cast<unsigned>(boneIdx) >= native->boneCount) {
         for (int id = 0x220; id <= 0x226; ++id)
             SetReadoutText(app, GetDlgItem(hwnd, id), "-----");
-#if !MMD_ORIGINAL_PROFILE
         if (refreshScale) {
             SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutScaleXEdit), "-----");
             SetReadoutText(app, GetDlgItem(hwnd, panel::kReadoutScaleYEdit), "-----");
@@ -223,10 +211,8 @@ void RefreshViewReadout(MMDApp* app, [[maybe_unused]] bool refreshScale) {
             EnableWindow(GetDlgItem(hwnd, panel::kReadoutScaleYEdit), FALSE);
             EnableWindow(GetDlgItem(hwnd, panel::kReadoutScaleZEdit), FALSE);
         }
-#endif
         return;
     }
-#if !MMD_ORIGINAL_PROFILE
     if (refreshScale) {
         float scaleValues[3] = {1.0f, 1.0f, 1.0f};
         SelectedBoneScaleReadout(app, scaleValues);
@@ -240,7 +226,6 @@ void RefreshViewReadout(MMDApp* app, [[maybe_unused]] bool refreshScale) {
                          app->PlaybackActive() == 0 ? TRUE : FALSE);
         }
     }
-#endif
     mikumikustudio::mdl::BoneRecord* bone =
         &mikumikustudio::mdl::Bones(model)[boneIdx];
     const float* display;

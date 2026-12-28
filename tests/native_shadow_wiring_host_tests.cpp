@@ -12,7 +12,6 @@
 #include <wrl/client.h>
 #include <MinHook.h>
 #include "mikumikustudio/adaptive_shadow.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3d_wrapper.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/d3dx_effect.hpp"
@@ -33,7 +32,6 @@
 #include <memory>
 #include <string>
 
-static_assert(!MMD_ORIGINAL_PROFILE, "Production shadow wiring belongs to the full profile only");
 using namespace mikumikustudio;
 using Microsoft::WRL::ComPtr;
 namespace {

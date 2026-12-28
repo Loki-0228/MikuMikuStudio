@@ -204,9 +204,7 @@ void CheckBoneGizmoScene(MMDApp* app, void* rayCompiler) {
     Check(initialized == MH_OK || initialized == MH_ERROR_ALREADY_INITIALIZED,
         "initialize gizmo draw observer");
     Microsoft::WRL::ComPtr<IDirect3DDevice9> presentationDevice;
-    if (MMD_ORIGINAL_PROFILE && !GetModuleHandleW(L"MMEffect.dll")) {
-        presentationDevice = device;
-    } else {
+    {
         Microsoft::WRL::ComPtr<IDirect3DSurface9> back;
         Check(SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) &&
             SUCCEEDED(back->GetDevice(&presentationDevice)), "get native presentation device");
@@ -223,7 +221,6 @@ void CheckBoneGizmoScene(MMDApp* app, void* rayCompiler) {
             originalRect.top + inset * 23, originalRect.right - inset * 19,
             originalRect.bottom - inset * 17};
         for (double percent : {100., 50., 150.}) {
-            if (MMD_ORIGINAL_PROFILE && percent != 100.) continue;
             app->ViewportRect() = display;
             std::wstring error;
             Check(viewport_render_scale::Configure(app, percent == 100., percent, error),
@@ -234,7 +231,7 @@ void CheckBoneGizmoScene(MMDApp* app, void* rayCompiler) {
                 for (int coordinate = 0; coordinate < 3; ++coordinate) {
                     app->state.coordinateSystem = coordinate;
                     const int actions[] = {9 + coordinate, 12 + coordinate, 23 + coordinate};
-                    for (int kind = 0; kind < (MMD_ORIGINAL_PROFILE ? 2 : 3); ++kind) {
+                    for (int kind = 0; kind < 3; ++kind) {
                         app->InteractionDragMode() = ViewportDragMode::None;
                         const D3DVIEWPORT9 viewport{DWORD(display.left), DWORD(display.top),
                             DWORD(display.right - display.left), DWORD(display.bottom - display.top), 0, 1};

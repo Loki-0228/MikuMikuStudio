@@ -121,10 +121,8 @@ public:
             Add(TRACKBAR_CLASSW,L"",WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,id+SliderOffset,sliderX,row-1,sliderWidth,16);
             SendDlgItemMessageW(window_,id+SliderOffset,TBM_SETRANGE,TRUE,MAKELPARAM(0,1000));
             SendDlgItemMessageW(window_,id+SliderOffset,TBM_SETPAGESIZE,0,50);
-#if !MMD_ORIGINAL_PROFILE
             // Playback and bake dialogs can gain a scrollbar after layout.
             ui::GuardTrackbarWheel(GetDlgItem(window_,id+SliderOffset),true);
-#endif
             Add(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,id,editX,row,editWidth,14,WS_EX_CLIENTEDGE);
             SendDlgItemMessageW(window_,id,EM_SETLIMITTEXT,64,0);
         }

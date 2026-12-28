@@ -1,15 +1,12 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #include <cstddef>
 #include <cstdlib>
 #include <limits>
 #include <new>
-#if !MMD_ORIGINAL_PROFILE
 #include <map>
 #include <memory>
 #include <mutex>
 #include <utility>
-#endif
 
 namespace mikumikustudio::undo_storage {
 // UndoRecord keeps its native raw-pointer ABI. Capacity is the allocation's
@@ -23,7 +20,6 @@ struct Allocation {
 };
 namespace detail {
 enum class Family { New, Malloc };
-#if !MMD_ORIGINAL_PROFILE
 struct Entry {
     std::size_t bytes; Family family;
     std::shared_ptr<const void> sidecar{};
@@ -47,10 +43,6 @@ inline Family Take(void* pointer, Family fallback) noexcept {
     }
     return fallback; // Registry node is released after unlocking.
 }
-#else
-inline void Remember(void*, std::size_t, Family) {}
-inline Family Take(void*, Family fallback) noexcept { return fallback; }
-#endif
 inline void Release(void* pointer, Family fallback) noexcept {
     if (!pointer) return;
     if (Take(pointer, fallback) == Family::New) ::operator delete(pointer);
@@ -58,7 +50,6 @@ inline void Release(void* pointer, Family fallback) noexcept {
 }
 }
 inline bool Find(const void* pointer, Allocation& out) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     if (!pointer) return false;
     std::lock_guard<std::mutex> lock(detail::mutex);
     const auto found = detail::capacities.find(pointer);
@@ -68,11 +59,7 @@ inline bool Find(const void* pointer, Allocation& out) noexcept {
     out = {entry.bytes, &*found, sizeof(*found) + 4 * sizeof(void*),
            entry.sidecar.get(), entry.sidecarBytes};
     return true;
-#else
-    (void)pointer; (void)out; return false;
-#endif
 }
-#if !MMD_ORIGINAL_PROFILE
 // Retain nontrivial before-images alongside a raw UndoRecord buffer. Destroy
 // them with the buffer when the ring is recycled or the model is disposed.
 inline bool Attach(const void* pointer, std::shared_ptr<const void> sidecar, std::size_t bytes) noexcept {
@@ -84,14 +71,9 @@ inline bool Attach(const void* pointer, std::shared_ptr<const void> sidecar, std
     found->second.sidecarBytes = bytes;
     return true;
 }
-#endif
 inline std::size_t Count() noexcept {
-#if !MMD_ORIGINAL_PROFILE
     std::lock_guard<std::mutex> lock(detail::mutex);
     return detail::capacities.size();
-#else
-    return 0;
-#endif
 }
 inline void* Allocate(std::size_t bytes) {
     void* pointer = ::operator new(bytes);
@@ -116,9 +98,7 @@ inline void* Calloc(std::size_t count, std::size_t stride) noexcept {
 // must follow their throwing allocation path instead of a null memcpy.
 inline void* MallocOrThrow(std::size_t bytes) {
     void* pointer = Malloc(bytes);
-#if !MMD_ORIGINAL_PROFILE
     if (!pointer) throw std::bad_alloc();
-#endif
     return pointer;
 }
 inline void Free(void* pointer) noexcept { detail::Release(pointer, detail::Family::Malloc); }

@@ -1,5 +1,4 @@
 #include "native_model_outline_color.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
@@ -434,4 +433,3 @@ bool TryEditBoundModelOutlineColor(MMDApp* app, void* ownerWindow) noexcept {
     return true;
 }
 }
-#endif

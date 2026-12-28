@@ -1,5 +1,4 @@
 #include "native_viewport_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_model_outline_ui.hpp"
@@ -624,4 +623,3 @@ bool HandleBoundViewportMessage(MMDApp& a,HWND owner,UINT msg,WPARAM wp,LPARAM l
     return false;
 }
 }
-#endif

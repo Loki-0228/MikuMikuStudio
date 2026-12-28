@@ -1,6 +1,5 @@
 #include "native_key_commands.hpp"
 #include "mikumikustudio/legacy_undo_cursor.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_bone_registration.hpp"
 #include "native_camera_interpolation.hpp"
 #include "native_model_keys.hpp"
@@ -312,4 +311,3 @@ bool TryScaleBoundBoneRange(MMDApp* app, HWND dialog) noexcept {
     return true;
 }
 }
-#endif

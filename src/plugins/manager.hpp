@@ -141,10 +141,8 @@ public:
     // Pure host invalidation uses the same safe dispatch boundary, without
     // entering the plugin task/edit origin or refreshing the complete UI.
     void SetRefreshGuard(std::function<bool()>);
-#if !MMD_ORIGINAL_PROFILE
     void SetPhysicsProjectCapture(std::function<MmsResult(uint32_t, uint32_t,
         physics_simulation::ProjectCapture&)>);
-#endif
     void AdvanceRefreshEpoch();
     // Trusted SharedHistory publication signal. Records a scalar revision and
     // posts the existing refresh dispatcher; never reads plugins or edits UI.

@@ -467,7 +467,6 @@ struct Retained::Transition::Impl {
 Retained::Retained(DynamicsWorld& world, std::vector<btRigidBody*> bodies, std::vector<btTypedConstraint*> constraints)
     : impl_(std::make_shared<Impl>(world, std::move(bodies), std::move(constraints))) {}
 Retained::~Retained() = default;
-#if !MMD_ORIGINAL_PROFILE
 MmsResult MeasureRetainedCapturePreparation(std::size_t bodyCount,std::size_t constraintCount,
     std::uint64_t& bytes)noexcept{
 #if defined(_MSVC_STL_VERSION) && _MSVC_STL_VERSION == 143 && _MSVC_STL_UPDATE == 202503L && !_HAS_CXX23
@@ -508,7 +507,6 @@ MmsResult MeasureRetainedCapturePreparation(std::size_t bodyCount,std::size_t co
     (void)bodyCount;(void)constraintCount;(void)bytes;return MMS_E_NOT_READY;
 #endif
 }
-#endif
 bool Retained::Present() const noexcept { return impl_->present; }
 void Retained::MeasureResources(plugins::resource_budget::Collector& out) const {
     impl_->MeasureResources(out, impl_->saved.get());

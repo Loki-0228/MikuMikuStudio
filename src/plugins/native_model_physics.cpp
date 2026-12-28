@@ -1,5 +1,4 @@
 #include "native_model_physics.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "model_physics_resources.hpp"
 #include "native_history_commands.hpp"
@@ -449,4 +448,3 @@ MmsResult CommitUnboundModelPhysics(MMDApp& app, std::shared_ptr<HistoryChange> 
     });
 }
 }
-#endif

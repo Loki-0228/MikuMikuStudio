@@ -1,5 +1,4 @@
 #include "native_model_source.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_object_commands.hpp"
 #include "native_pose_scope.hpp"
@@ -286,4 +285,3 @@ SharedHistory* NativeModelSourcePlan::PermissionHistory() const noexcept {
     return state_ ? state_->permission : nullptr;
 }
 }
-#endif

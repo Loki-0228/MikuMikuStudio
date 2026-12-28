@@ -44,10 +44,8 @@
 #include "../io/project_open.hpp"
 #include "../io/vmd_save_output.hpp"
 #include "../model/vmd_import_target.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_vpd_import.hpp"
 #include "../plugins/native_audio_history.hpp"
-#endif
 
 namespace mikumikustudio {
 namespace {
@@ -183,9 +181,7 @@ constexpr DWORD kDialogPathLen = 0x100;
 void CmdLoadPose(MMDApp* app) {
     app->state.dialogFlags[12] = 1;             // 0x46BCB5 [app+0x64]
     app->state.enterKeyState = 1;               // 0x46BCBC [app+0xC0]
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::TryPickBoundVpd(app)) return;
-#endif
     if (app->state.optflag[0] != 0) {           // 0x46BCC6 门：相机/配件模式不弹框
         return;
     }
@@ -312,9 +308,7 @@ void CmdResetState(MMDApp* app) {
         CommandActiveGuard& operator=(const CommandActiveGuard&) = delete;
     } commandActiveGuard(&commandActive);
     if (app->SceneMutationInProgress()) return;
-#if !MMD_ORIGINAL_PROFILE
     if (app->sceneMutationFinishing || app->sceneCloseHold) return;
-#endif
     background_save::Wait(app);
     if (SceneSaveInProgress()) return;
     app->state.enterKeyState = 1;               // 0x46DE02 [app+0xC0]
@@ -332,9 +326,7 @@ void CmdResetState(MMDApp* app) {
         && app->sceneRecoveryPending == recoveryPendingAtPrompt
         && !SceneSaveInProgress()
         && !app->SceneMutationInProgress()
-#if !MMD_ORIGINAL_PROFILE
         && !app->sceneMutationFinishing && !app->sceneCloseHold
-#endif
     ) {
         // 真实 reset 可能已拆掉一部分场景再抛异常，也可能先改 UI 语言。
         // 记录调用前的语言与隔离状态；成功只由 reset 尾部清标志。
@@ -365,10 +357,8 @@ void CmdResetState(MMDApp* app) {
         app->EnglishUI() = language;
         if (refused)
             ShowUiMessage(app, MainHwnd(app), UiMessage::NewSceneRefused, MB_OK | MB_ICONWARNING);
-#if !MMD_ORIGINAL_PROFILE
         else
             default_scene_preset::ApplyPresetOnNewOrStartup(app);
-#endif
     }
 }
 
@@ -424,9 +414,7 @@ void CmdOpenScene(MMDApp* app) {
 //   音频设备在实际导入后创建；取消对话框无需初始化 DirectSound。
 // ---------------------------------------------------------------------------
 void CmdOpenWave(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if(plugins::TryPickBoundAudio(app))return;
-#endif
     app->state.enterKeyState = 1;               // 0x46B8BC [app+0xC0]
     SetCurrentDirectoryW(app->ExeDir());
     wchar_t path[kDialogPathLen];
@@ -438,11 +426,7 @@ void CmdOpenWave(MMDApp* app) {
     ofn.hwndOwner = app->FloatingWindow() != nullptr
                         ? app->FloatingWindow()
                         : MainHwnd(app);
-#if MMD_ORIGINAL_PROFILE
-    ofn.lpstrFilter = L"WAV files (*.wav)\0*.wav\0";
-#else
     ofn.lpstrFilter = L"Audio (*.wav;*.mp3;*.aac;*.adts;*.m4a;*.wma)\0*.wav;*.mp3;*.aac;*.adts;*.m4a;*.wma\0";
-#endif
     ofn.lpstrFile = path;
     ofn.nMaxFile = kDialogPathLen;
     ofn.Flags = OFN_FILEMUSTEXIST;              // 0x1000
@@ -692,11 +676,7 @@ void CmdLoadAvi(MMDApp* app) {
     ofn.hwndOwner = app->FloatingWindow() != nullptr
                         ? app->FloatingWindow()
                         : MainHwnd(app);
-#if MMD_ORIGINAL_PROFILE
-    ofn.lpstrFilter = L"AVI files (*.avi)\0*.avi\0";
-#else
     ofn.lpstrFilter = L"Video (*.avi;*.mp4;*.mov)\0*.avi;*.mp4;*.mov\0";
-#endif
     ofn.lpstrFile = path;
     ofn.nMaxFile = kDialogPathLen;
     ofn.Flags = OFN_FILEMUSTEXIST;              // 0x1000

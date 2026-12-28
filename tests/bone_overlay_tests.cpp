@@ -8,7 +8,6 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/bone_projection.hpp"
 #include "mikumikustudio/bone_scale_gizmo.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include <cmath>
@@ -164,7 +163,7 @@ void CheckHudAxisOrigin() {
             device->SetTransform(D3DTS_PROJECTION, &projection);
             for (int coordinate = 0; coordinate < 3; ++coordinate) {
                 fixture->state.coordinateSystem = coordinate;
-                for (int kind = 0; kind < (build_profile::original ? 2 : 3); ++kind) {
+                for (int kind = 0; kind < 3; ++kind) {
                     for (int axis = 0; axis < 3; ++axis) {
                         for (int dragging : {0, 1}) {
                             // Moving the pose between hover and drag catches a
@@ -276,7 +275,6 @@ int main() {
     IDirect3DSurface9 *back = nullptr, *read = nullptr;
     device->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back);
     Check(SUCCEEDED(device->CreateOffscreenPlainSurface(64,64,D3DFMT_A8R8G8B8,D3DPOOL_SYSTEMMEM,&read,nullptr)), "allocate readback");
-#if !MMD_ORIGINAL_PROFILE
     auto* sprites = app->SpriteOverlayVertices();
     app->SpriteOverlayVertices() = nullptr;
     app->SpriteOverlayPrimitiveCount() = 6;
@@ -288,7 +286,6 @@ int main() {
           "playback clears stale markers and tools without accessing the sprite buffer");
     app->SpriteOverlayVertices() = sprites;
     app->PlaybackActive() = 0;
-#endif
     PrepareFrameSpriteOverlay(app.get());
     Check(app->LineOverlayPrimitiveCount() == 4, "linked bone emits normal and selected direction Vs");
     Quad(app->OverlayVertices(), 2, 2); app->TextOverlayPrimitiveCount() = 2;

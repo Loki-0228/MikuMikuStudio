@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <mms/plugin.h>
 #include <d3d9.h>
 #include <memory>
@@ -99,4 +97,3 @@ public:
 bool TryLoadCaptured(D3DRenderer*, const wchar_t*, int& result) noexcept;
 }
 }
-#endif

@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve_host.hpp"
 namespace mikumikustudio::negative_frames { struct ValueSource; }
 namespace mikumikustudio::plugins {
@@ -20,4 +18,3 @@ bool CommitSignedValue(MMDApp&, const negative_frames::ValueSource&,
 bool CommitRateHandle(MMDApp&, bool camera, unsigned modelSlot, unsigned channel, unsigned handle,
                       bool link, unsigned x, unsigned y, std::wstring& error) noexcept;
 }
-#endif

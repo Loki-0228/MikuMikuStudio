@@ -99,10 +99,8 @@
 #include "playback_constraint.hpp"
 #include "physics_parallel_pool.hpp"
 #include "physics_gravity.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/physics_solver_registry.hpp"
 #include "mesh_hull_source.hpp"
-#endif
 
 namespace mikumikustudio {
 
@@ -474,24 +472,13 @@ void RecoverBodyState(unsigned char* model, int index, const mdl::RigidRecord& r
         FiniteVector(body->getLinearVelocity()) &&
         FiniteVector(body->getAngularVelocity())) return;
     btTransform pose = body->getWorldTransform();
-#if MMD_ORIGINAL_PROFILE
-    float follow[16];
-    BuildFollowMatrix(follow, model, rigid, -1);
-    if (FiniteMatrix(follow)) {
-        pose.setIdentity();
-        MatrixToBasis(&pose, follow);
-    } else if (!FiniteTransform(pose)) {
-#else
     if (!FollowTransform(pose, model, index, rigid) && !FiniteTransform(pose)) {
-#endif
         if (auto* motion = body->getMotionState()) motion->getWorldTransform(pose);
         if (!FiniteTransform(pose)) pose.setIdentity();
     }
     const btVector3 zero(0, 0, 0);
     body->setWorldTransform(pose);
-#if !MMD_ORIGINAL_PROFILE
     body->updateInertiaTensor();
-#endif
     body->setInterpolationWorldTransform(pose);
     if (auto* motion = body->getMotionState()) motion->setWorldTransform(pose);
     body->setLinearVelocity(zero);
@@ -520,28 +507,13 @@ inline btRigidBody* BodyOf(const mdl::RigidRecord& rigid) {
 void ReseatRigidBody(btRigidBody* body, const btTransform& transform) {
     const btVector3 zero(0.0f, 0.0f, 0.0f);
     body->setWorldTransform(transform);
-#if !MMD_ORIGINAL_PROFILE
     if (!body->isStaticOrKinematicObject()) body->updateInertiaTensor();
-#endif
     body->setLinearVelocity(zero);
     body->setAngularVelocity(zero);
     body->setInterpolationLinearVelocity(zero);
     body->setInterpolationAngularVelocity(zero);
 }
 
-#if MMD_ORIGINAL_PROFILE
-// The over-stretch teleport inside the readback (x64 sub_7FF7CB4E3470,
-// inline sequence 0x7FF7CB4E3798..0x7FF7CB4E384C) is a SMALLER reset: the
-// world transform rows (+0x10..0x40) are stored and only the current
-// velocity slots are zeroed (+0x150, +0x160).  The interpolation velocity
-// slots (+0x90/+0xA0) are left alone - this is NOT sub_7FF7CB4E45D0.
-void StopBodyAt(btRigidBody* body, const btTransform& transform) {
-    const btVector3 zero(0.0f, 0.0f, 0.0f);
-    body->setWorldTransform(transform);
-    body->setLinearVelocity(zero);
-    body->setAngularVelocity(zero);
-}
-#else
 void LimitStretch(btRigidBody& first, btRigidBody& second, float* firstMatrix,
                   float* secondMatrix, double limit) {
     const double inverseFirst = first.isStaticOrKinematicObject() ? 0.0 : first.getInvMass();
@@ -593,7 +565,6 @@ void LimitStretch(btRigidBody& first, btRigidBody& second, float* firstMatrix,
     if (inverseFirst > 0) move(first, firstMatrix, firstPosition, firstVelocity);
     if (inverseSecond > 0) move(second, secondMatrix, secondPosition, secondVelocity);
 }
-#endif
 
 #ifdef MIKUMIKUSTUDIO_DIAG
 // ---- rigid-body state dumps under MIKUMIKUSTUDIO_STATE_DUMP_DIR ---------
@@ -1060,50 +1031,9 @@ void ModelPhysicsReadback(unsigned char* m) {
         const float d2 = dy * dy + dx * dx + dz * dz;
         const float limit = joint.radiusBound;
         if (!std::isfinite(limit) || limit < 0.0f) continue;
-#if !MMD_ORIGINAL_PROFILE
         const float safeBound = limit + 1.999f;
         if (d2 >= safeBound * safeBound)
             LimitStretch(*bodyA, *bodyB, maPtr, mbPtr, limit);
-#else
-        if (!std::isfinite(d2)) {
-            const double delta[3] = {double(mbPtr[12]) - maPtr[12],
-                                     double(mbPtr[13]) - maPtr[13],
-                                     double(mbPtr[14]) - maPtr[14]};
-            const double distance = std::sqrt(delta[0] * delta[0] +
-                delta[1] * delta[1] + delta[2] * delta[2]);
-            if (!std::isfinite(distance) || distance - limit < 2.0) continue;
-            const double scale = double(limit) / distance;
-            btTransform pose = bodyB->getWorldTransform();
-            pose.setOrigin(btVector3(float(double(maPtr[12]) + delta[0] * scale),
-                float(double(maPtr[13]) + delta[1] * scale),
-                float(double(maPtr[14]) + delta[2] * scale)));
-            if (FiniteTransform(pose)) {
-                StopBodyAt(bodyB, pose);
-                TransformToMatrix(&bodyMats[16 * rb], bodyB->getWorldTransform());
-            }
-            continue;
-        }
-        const float safeBound = limit + 1.999f;
-        if (d2 < safeBound * safeBound)
-            continue;
-        const float dist = std::sqrt(d2);
-        if (dist - limit < 2.0f)
-            continue;
-        const float k = limit / dist;
-        float ma[16], t[16];
-        std::memcpy(ma, maPtr, sizeof(ma));
-        D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t),
-                        (mbPtr[12] - ma[12]) * k,
-                        (mbPtr[13] - ma[13]) * k,
-                        (mbPtr[14] - ma[14]) * k);
-        D3dxMul(reinterpret_cast<D3DXMATRIXF*>(ma),
-                reinterpret_cast<const D3DXMATRIXF*>(ma),
-                reinterpret_cast<const D3DXMATRIXF*>(t));
-        btTransform tr = bodyB->getWorldTransform();
-        tr.setOrigin(btVector3(ma[12], ma[13], ma[14]));
-        StopBodyAt(bodyB, tr);   // x64 inline reset, see StopBodyAt
-        TransformToMatrix(&bodyMats[16 * rb], bodyB->getWorldTransform());
-#endif
     }
 
     // ---- part 2: dynamic bodies drive the bone world matrices ---------
@@ -1326,7 +1256,7 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     const bool timeline = timelineStep >= 0.f;
     const bool initializing = timeline && timelineStep == 0.f;
     const bool visualOnly = s.PlaybackActive() && !timeline;
-    const bool pausedTrace = !MMD_ORIGINAL_PROFILE && s.NativePhysicsMode() == 3 &&
+    const bool pausedTrace = s.NativePhysicsMode() == 3 &&
         !timeline && !s.PlaybackActive();
     const bool moved = s.state.physicsBodiesMoved != 0;
     auto* trackedModel = s.PlaybackActive() && selActive && !s.state.optflag[0] && !s.FrameStepPlayback()
@@ -1388,7 +1318,6 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     btDiscreteDynamicsWorld* world = scene->world;   // slot 64 / 0x40
     if (world == nullptr)
         return;
-#if !MMD_ORIGINAL_PROFILE
     // Publish a lazy hull source only on simulation frames when an external
     // solver advertises MMS_PHYSICS_CAP_MESH_HULLS. Steady-state steps pay
     // zero matrix-inversion or allocation cost; Build() runs only if the
@@ -1408,13 +1337,11 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         // Scope is lazy: Build() only runs if an external solver actually creates a world requesting mesh hulls.
         liveHullScope.emplace(liveHullRecords, kModelSlotCount);
     }
-#endif
     const int count = s.NativePhysicsMode();
     const auto& timing = s.PlaybackTiming();
     double simulationRate = timeline ? playback_timing::SimulationRate(timing)
                                      : playback_timing::PhysicsRate(timing);
     auto* nativeWorld = dynamic_cast<DynamicsWorld*>(world);
-#if !MMD_ORIGINAL_PROFILE
     const bool preview = nativeWorld && !timeline && !s.PlaybackActive() &&
         !s.FrameStepPlayback() && !s.RecordingWindow();
     physics_preview::Budget::Plan previewPlan{};
@@ -1425,9 +1352,6 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
     } else if (nativeWorld) {
         nativeWorld->previewBudget.Reset();
     }
-#else
-    constexpr bool preview = false;
-#endif
     const float fixedStep = static_cast<float>(1.0 / simulationRate);
     if (!visualOnly && (!pausedTrace || moved) && count > 0) {
         auto& solver = world->getSolverInfo();
@@ -1435,7 +1359,6 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         solver.m_erp = tuned.erp;
         solver.m_globalCfm = tuned.cfm;
         solver.m_numIterations = tuned.solverIterations;
-#if !MMD_ORIGINAL_PROFILE
         if (nativeWorld) {
             nativeWorld->SetRateCompensation(simulationRate);
             // External solvers receive the same time base as the built-in
@@ -1466,7 +1389,6 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             }
             nativeWorld->SetStepTiming(stepTiming);
         }
-#endif
         // Never retain pointers to history-owned joints. The native world
         // skips this scan until its constraints or solver parameters change.
         if (!nativeWorld || nativeWorld->UpdateSpringTuning(tuned.jointErp, tuned.cfm)) {
@@ -1667,7 +1589,6 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         }();
         bool anySoftModels = false;
         bool isHybrid = false;
-#if !MMD_ORIGINAL_PROFILE
         isHybrid = hybridActive;
         for (std::size_t idx = 0; idx < activeModelCount; ++idx) {
             if (pmx21::HasSoftBodies(activeModels[idx])) {
@@ -1675,7 +1596,6 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                 break;
             }
         }
-#endif
         const bool canParallelModels = parallelModelPhysics && !anySoftModels && !isHybrid &&
             preSyncedScale && activeModelCount >= 2;
         const auto runParallelModels = [&](auto&& fn) {
@@ -1727,11 +1647,9 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             ResetTimelineWorld(*world);
             s.PhysicsResetPending() = 0;
             s.NotifyPhysicsReset();
-#if !MMD_ORIGINAL_PROFILE
             if (!s.FrameStepPlayback() && activeSolver && !hybridActive &&
                 !physics_solver::OfflineBakeOnly(activeSolver))
                 physics_backend::PrepareWorld(*world);
-#endif
         }
         if (pausedTrace && settle) {
             // A deliberate seek reseats the world without advancing time.
@@ -1741,7 +1659,6 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             s.PhysicsResetPending() = 0;
             s.NotifyPhysicsReset();
         }
-#if !MMD_ORIGINAL_PROFILE
         if (preview && settle && !pausedTrace) {
             // Reseat once before the budgeted solve. Repeating reset/step three
             // times after it bypasses the preview budget and discards motion.
@@ -1751,10 +1668,8 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
             s.PhysicsResetPending() = 0;
             s.NotifyPhysicsReset();
         }
-#endif
         if (!skipStep && !initializing && (!pausedTrace || moved)) {
             MMD_PERF_SCOPE(PhysicsStep);
-#if !MMD_ORIGINAL_PROFILE
             if (preview) {
                 const bool reseated = settle && !pausedTrace;
                 const float dt = reseated ? fixedStep : moved ? (std::max)(fixedStep, previewPlan.seconds)
@@ -1766,7 +1681,6 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(),
                     (std::min)(due, maxSteps));
             } else
-#endif
             {
                 const int idleLimit = std::clamp(playback_timing::PhysicsRate(timing) / 6, 10, 8192);
                 const int maxSteps = timeline ? 1 : idleLimit;
@@ -1785,10 +1699,8 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
 #endif
 
         if (settle && !preview && !pausedTrace && !initializing) {
-#if !MMD_ORIGINAL_PROFILE
             if (timeline)
                 s.PlaybackPhysicsClock().InvalidateVisualBridge(s.PlaybackCursorSeconds());
-#endif
             for (int iter = 3; iter >= 1; --iter) {
                 // x64 twin: 255 count-down walk (mov edi, 0FFh at 0x7FF7CB44C7E8).
                 for (int j = 0; j < kModelSlotCount; ++j)

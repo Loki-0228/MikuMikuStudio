@@ -1212,7 +1212,7 @@ struct LayerProbe {
         material = saved;
         aa = savedAa;
     }
-#if MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if MMD_ENABLE_DX12
     // The fixture triangle spans about 40% of the middle scanline. Sampling
     // this row distinguishes the three cameras and any exchanged history.
     struct CameraRow {
@@ -1552,7 +1552,7 @@ struct LayerProbe {
         draw(12.50, 12, .25 / 30., false);
         draw(123., 123, 0., true); // (123 / 30.) * 30. is just below the integer.
         draw(-.25, -1, 0., true);
-#if MMD_ENABLE_DX12 && !MMD_ORIGINAL_PROFILE
+#if MMD_ENABLE_DX12
         CheckCameraViews(host, times);
 #endif
     }

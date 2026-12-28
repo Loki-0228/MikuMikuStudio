@@ -162,7 +162,6 @@ void GravitySteps() {
     physics_gravity::Step(fixture.world, start, timer, .1f, &clock);
     Check(std::abs(fixture.world.getGravity().y()+98.f)<1e-4f, "disabled wind restores ordinary gravity");
 }
-#if !MMD_ORIGINAL_PROFILE
 void JointStretch() {
     World fixture;
     auto* first = fixture.Body(0);
@@ -227,7 +226,6 @@ void DynamicReset() {
     Check(std::abs(body->getWorldTransform().getOrigin().x()-6.f)<1e-5f,
           "invalid unbound dynamic body uses center bone on recovery");
 }
-#endif
 void RigidPoses() {
     World f;
     f.Body(0)->setCollisionFlags(f.Body(0)->getCollisionFlags() | btCollisionObject::CF_KINEMATIC_OBJECT);
@@ -299,10 +297,8 @@ int wmain(int argc,wchar_t** argv) {
     if(argc>1 && wcscmp(argv[1],L"--benchmark")==0) { Benchmark(); return 0; }
     ReadPoses(); RegisterPoses(); RigidPoses();
     GravitySteps();
-#if !MMD_ORIGINAL_PROFILE
     DynamicReset();
     JointStretch();
-#endif
     if(argc>1)UserFile(argv[1]);
     std::printf("physics_pose_failures=%d\n",failures); return failures?1:0;
 }

@@ -1,6 +1,5 @@
 #include "mikumikustudio/display_motion_snapshot.hpp"
 
-#if !MMD_ORIGINAL_PROFILE
 namespace display_sampling_host_checks {
 namespace {
 std::vector<unsigned char> SourceBytes(const mdl::ModelRecord& m) {
@@ -94,4 +93,3 @@ void Run(MMDApp* app) {
     std::puts("Frozen display host: registered selection windows, read-only capture and source lifetime passed");
 }
 }
-#endif

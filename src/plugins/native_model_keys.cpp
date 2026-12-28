@@ -1,7 +1,6 @@
 #include "native_model_keys.hpp"
 #include "native_key_move_source_impl.hpp"
 #include "native_key_selection.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_bone_registration.hpp"
 #include "legacy_scene_history.hpp"
 #include "native_pose_scope.hpp"
@@ -1252,6 +1251,5 @@ MmsResult PlanModelRangeScale(MMDApp& app, unsigned slot, const ModelRangeScaleO
     });
 }
 }
-#endif
 
 #include "native_model_copy.inc"

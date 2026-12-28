@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include "mikumikustudio/model.hpp"
 #include <array>
@@ -43,4 +41,3 @@ bool BoundPhysicsModelDraft(const MMDApp*) noexcept;
 MmsResult CommitBoundModelPhysics(MMDApp&, SharedHistory&, std::shared_ptr<HistoryChange>) noexcept;
 MmsResult CommitUnboundModelPhysics(MMDApp&, std::shared_ptr<HistoryChange>) noexcept;
 }
-#endif

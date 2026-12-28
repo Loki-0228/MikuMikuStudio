@@ -1,5 +1,4 @@
 #include "native_center_offset.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_bone_registration.hpp"
 #include "native_history_commands.hpp"
@@ -244,4 +243,3 @@ bool TryEditBoundCenterOffset(MMDApp* app) noexcept {
     return true;
 }
 }
-#endif

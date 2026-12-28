@@ -146,13 +146,11 @@ void FillEngines(HWND window, Dialog& dialog) {
         if (selected) SendMessageW(combo, CB_SETCURSEL, item, 0);
     };
     const auto builtin = physics_backend::Selected();
-    const auto active = build_profile::original ? MmsHandle{0} : physics_solver::Active();
+    const auto active = physics_solver::Active();
     add(L"Bullet 2.75", {physics_backend::Engine::Bullet275},
         active == 0 && builtin == physics_backend::Engine::Bullet275);
-    if (!build_profile::original) {
-        for (const auto& solver : physics_solver::Choices())
-            add(solver.name.c_str(), {builtin, solver.handle}, solver.handle == active);
-    }
+    for (const auto& solver : physics_solver::Choices())
+        add(solver.name.c_str(), {builtin, solver.handle}, solver.handle == active);
 }
 
 HWND Control(HWND dialog, const wchar_t* type, const wchar_t* text, DWORD style,
@@ -162,9 +160,7 @@ HWND Control(HWND dialog, const wchar_t* type, const wchar_t* text, DWORD style,
     const HWND control = CreateWindowExW(exStyle, type, text, WS_CHILD | WS_VISIBLE | style,
         rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, dialog,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
-#if !MMD_ORIGINAL_PROFILE
     if (_wcsicmp(type, WC_COMBOBOXW) == 0) ui::GuardTrackbarSelector(control, true);
-#endif
     SendMessageW(control, WM_SETFONT, SendMessageW(dialog, WM_GETFONT, 0, 0), FALSE);
     return control;
 }
@@ -273,7 +269,7 @@ void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults =
                     if (values.object.find(item.id) != values.object.end()) ++visibleCount;
                 }
                 if (visibleCount > 0) {
-                    const int fixedVertical = build_profile::original ? (groupTop + 30) : (groupTop + 62);
+                    const int fixedVertical = groupTop + 62;
                     plan = physics_dialog_layout::ComputeEngineGrid(
                         window, kPhysicsDialogWidth, fixedVertical, static_cast<int>(visibleCount),
                         288, 12, rowPitch);
@@ -373,7 +369,7 @@ void RebuildEngineControls(HWND window, Dialog& dialog, bool useSchemaDefaults =
     }
     const int hybridTop = plan.groupHeightDlu > 0 ? (groupTop + plan.groupHeightDlu + 6) : 65;
     int buttons = hybridTop + 2;
-    if (!build_profile::original) {
+    {
         if (dialog.hybridGroup) { DestroyWindow(dialog.hybridGroup); dialog.hybridGroup = nullptr; }
         if (dialog.hybridModelLabel) { DestroyWindow(dialog.hybridModelLabel); dialog.hybridModelLabel = nullptr; }
         if (dialog.hybridModelCombo) { DestroyWindow(dialog.hybridModelCombo); dialog.hybridModelCombo = nullptr; }
@@ -582,12 +578,10 @@ bool Apply(HWND window, Dialog& dialog) {
     } else {
         physics_backend::Select(engine.builtin);
     }
-    if (!build_profile::original) {
-        for (const auto& m : dialog.hybridModels) {
-            const auto* raw = dialog.app.ModelSlot(m.slot);
-            if (raw && mdl::KeyPoolIdentity(mdl::Mdl(raw)->displayKeys) == m.identity)
-                physics_backend::SetModelSolver(m.identity, m.solver);
-        }
+    for (const auto& m : dialog.hybridModels) {
+        const auto* raw = dialog.app.ModelSlot(m.slot);
+        if (raw && mdl::KeyPoolIdentity(mdl::Mdl(raw)->displayKeys) == m.identity)
+            physics_backend::SetModelSolver(m.identity, m.solver);
     }
     settings = std::move(proposed);
     return true;
@@ -608,7 +602,7 @@ void Init(HWND window, Dialog& dialog) {
         Control(window, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
                 kEngine, 130, 18, 166, 100);
         FillEngines(window, dialog);
-        if (!build_profile::original) {
+        {
             dialog.hybridModels.clear();
             for (int slot = 0; slot < kModelSlotCount; ++slot) {
                 if (auto* model = app.ModelSlot(slot)) {

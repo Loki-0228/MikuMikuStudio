@@ -184,9 +184,6 @@ inline bool MatchesInterval(const authoring::Curves& curves,const authoring::Lan
 }
 inline bool ApplyValues(Family family,const authoring::Curves& curves,int first,int last,double frame,
                         Values& out,const Values& left,const Values& right) noexcept {
-#if MMD_ORIGINAL_PROFILE
-    (void)family;(void)curves;(void)first;(void)last;(void)frame;(void)out;(void)left;(void)right;return false;
-#else
     const auto& data=curves.Data();
     if(!data.valueOverrides||data.family!=family)return false;
     if(frame<=first||frame>=last)return true;
@@ -202,16 +199,9 @@ inline bool ApplyValues(Family family,const authoring::Curves& curves,int first,
         if(!StoreFloat(value,out[lane.index]))return false;
     }
     return true;
-#endif
 }
 inline bool Authored(Family family,const authoring::Curves& curves,double frame,Values& out,
                      const int* exactDiscreteFrame = nullptr) noexcept {
-#if MMD_ORIGINAL_PROFILE
-    // The original profile does not link the free-curve engine or produce
-    // authored negative rows. Refuse unsupported data instead of borrowing a
-    // linear fallback or pulling full-profile authoring into that build.
-    (void)family;(void)curves;(void)frame;(void)out;(void)exactDiscreteFrame;return false;
-#else
     const auto& data=curves.Data();
     if(data.valueOverrides)return false;
     std::array<double,12> sampled{};
@@ -248,7 +238,6 @@ inline bool Authored(Family family,const authoring::Curves& curves,double frame,
         if(!StoreFloat(value,out[i]))return false;
     }
     return Finite(out)&&(family!=Family::Bone||bone_scale::Valid(Scale(out)));
-#endif
 }
 }
 inline bool Point(Family family,const Key& key,Result& out) noexcept {

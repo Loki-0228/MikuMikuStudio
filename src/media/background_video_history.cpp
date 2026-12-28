@@ -1,5 +1,4 @@
 #include "background_video_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "../io/cache_source_capture.hpp"
@@ -242,4 +241,3 @@ bool TryCommitBackgroundVideoHistory(
 }
 
 }  // namespace mikumikustudio::media
-#endif

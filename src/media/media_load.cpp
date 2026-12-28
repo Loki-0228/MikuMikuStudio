@@ -32,7 +32,6 @@
 #include <cmath>
 #include <utility>
 #include <Windows.h>
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/background_identity.hpp"
 #include "../plugins/native_picture_gesture.hpp"
 #include "../io/cache_source_capture.hpp"
@@ -42,7 +41,6 @@
 #include "mikumikustudio/background_picture_policy.hpp"
 #include "mikumikustudio/background_picture_load.hpp"
 #include "background_picture_decode.hpp"
-#endif
 #include <d3d9.h>
 #include <vfw.h>
 
@@ -208,9 +206,7 @@ void ClearVideoSurface(MMDApp& app) {
 
 void ClearProjectVideo(MMDApp& app) {
     media::ReleaseVideo(&app);
-#if !MMD_ORIGINAL_PROFILE
     media::ClearCurrentBackgroundVideoAsset(&app);
-#endif
     AviInput retired;
     SwapAviInput(app, retired);
     ClearVideoSurface(app);
@@ -252,7 +248,6 @@ AviOpen PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width
     const auto* frame = input.reader
         ? static_cast<const BITMAPINFOHEADER*>(AVIStreamGetFrame(input.reader, AVIStreamStart(input.stream)))
         : nullptr;
-#if !MMD_ORIGINAL_PROFILE
     // VFW can enumerate a valid video stream but fail to expose a usable
     // bottom-up DIB (e.g. top-down RGB). Keep the active clip until the
     // normal asynchronous decoder has prepared a replacement.
@@ -260,7 +255,6 @@ AviOpen PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width
         input.Reset();
         return AviOpen::TryMediaDecoder;
     }
-#endif
     if (!frame || frame->biWidth <= 0 || frame->biHeight <= 0)
         return fail(L"AVI ファイルを開けません。", L"Cannot open AVI file", L"无法打开 AVI 文件。");
     width = frame->biWidth;
@@ -268,7 +262,6 @@ AviOpen PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width
     return AviOpen::Ready;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 media::BackgroundVideoStateSnapshot CaptureCurrentVideoSnapshot(MMDApp& app) noexcept {
     media::BackgroundVideoStateSnapshot snap;
     snap.isModern = media::HasVideo(&app);
@@ -286,30 +279,13 @@ media::BackgroundVideoStateSnapshot CaptureCurrentVideoSnapshot(MMDApp& app) noe
     snap.enabled = app.AviBackgroundEnabled();
     return snap;
 }
-#endif
 
 bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory = false, bool allowCachedReopen = false) {
-#if MMD_ORIGINAL_PROFILE
-    (void)recordHistory;
-    (void)allowCachedReopen;
-    if (!original_import::Reference(input, app.Hwnd(), app.EnglishUI())) return false;
-#endif
     auto paths = app.PathWorkspace();
     const wchar_t* path = ResolveUserFilePath(paths, input);
     // Keep the requested extension when the resolver finds no file, so the
     // corresponding importer can report the failure.
     if (!*path) path = input;
-#if MMD_ORIGINAL_PROFILE
-    if (!original_import::Reference(path, app.Hwnd(), app.EnglishUI())) return false;
-    if (!media::IsVideoPath(path)) {
-        ShowUiMessageBox(&app, app.MainWindow(), UiText3(&app,
-            L"この MMD 9.32 プロファイルは AVI 背景のみ対応しています。",
-            L"This MMD 9.32 profile supports AVI backgrounds only.",
-            L"当前 MMD 9.32 配置仅支持 AVI 背景视频。"),
-            UiText3(&app, L"AVI 読込", L"AVI import", L"视频导入"), MB_OK | MB_ICONERROR);
-        return false;
-    }
-#endif
 
     int width = 0, height = 0;
     LONG start = 0, end = 0;
@@ -318,7 +294,6 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
     const auto opened = media::IsModernVideoPath(path) ? AviOpen::TryMediaDecoder :
         PrepareAvi(app, path, avi, width, height);
     if (opened == AviOpen::Failed) return false;
-#if !MMD_ORIGINAL_PROFILE
     const bool modern = opened == AviOpen::TryMediaDecoder;
     media::PreparedVideo preparedVideo;
     std::shared_ptr<media::BackgroundVideoAsset> candidateAsset;
@@ -413,14 +388,12 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
             if (refused) return false;
         }
     } else
-#endif
     {
         start = AVIStreamStart(avi.stream);
         end = start + AVIStreamLength(avi.stream);
         thirtyFps = AVIStreamSampleToTime(avi.stream, 1) == 33;
     }
 
-#if !MMD_ORIGINAL_PROFILE
     plugins::background_identity::Mutation mutation(&app, false, true);
     plugins::CancelPictureGesture(app);
     if (modern) {
@@ -437,7 +410,6 @@ bool ReplaceVideoCandidate(MMDApp& app, const wchar_t* input, bool recordHistory
         media::ReleaseVideo(&app);
         media::ClearCurrentBackgroundVideoAsset(&app);
     }
-#endif
     SwapAviInput(app, avi);
     ClearVideoSurface(app);
     CopyPathW(app.AviBackgroundPath(), path);
@@ -475,10 +447,8 @@ bool TryReplaceBackgroundVideo(MMDApp* app, const wchar_t* path) {
 void LoadAviFile(MMDApp* app) {
     wchar_t path[kPathFieldCapacity];
     CopyPathW(path, app->AviBackgroundPath());
-#if !MMD_ORIGINAL_PROFILE
     plugins::background_identity::Mutation mutation(app, false, true);
     plugins::CancelPictureGesture(*app);
-#endif
     ClearProjectVideo(*app);
     ReplaceVideoCandidate(*app, path, /*recordHistory=*/false, /*allowCachedReopen=*/true);
 }
@@ -488,7 +458,6 @@ void LoadAviFile(MMDApp* app) {
 // app+0x9E448 after UserFile resolution; D3DX texture at app+0x9E42C.
 // (Supersedes the was-Sub4337A0 stub, since deleted from stubs.cpp.)
 // ---------------------------------------------------------------------------
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 struct ProjectPicturePlacement { std::int32_t x, y; float scale; bool visible, resolutionFailed; };
 bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPicturePlacement* project) {
@@ -688,12 +657,9 @@ bool LoadProjectBackgroundPicture(MMDApp* app, const wchar_t* path,
     const ProjectPicturePlacement placement{x, y, scale, visible, resolutionFailed};
     return ReplacePictureCandidate(app, path, &placement);
 }
-#endif
 void LoadBackgroundPicture(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     plugins::CancelPictureGesture(*app);
     plugins::background_identity::Mutation mediaMutation(app, true, false);
-#endif
     auto& s = *app;
     HWND hwnd = static_cast<HWND>(s.Hwnd());
     wchar_t* stored = s.PictureBackgroundPath();

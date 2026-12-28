@@ -1,4 +1,3 @@
-#if !MMD_ORIGINAL_PROFILE
 // Include after bone_evaluation_host_checks.inc and the scene API helpers.
 namespace scene_unsupported_abi_probe {
 using namespace mikumikustudio::plugins;
@@ -186,4 +185,3 @@ void Run(MMDApp* app) {
     std::puts("Production scene unsupported-morph checks passed");
 }
 }
-#endif

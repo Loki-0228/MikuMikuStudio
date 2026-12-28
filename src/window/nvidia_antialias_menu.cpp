@@ -1,7 +1,6 @@
 #include "mikumikustudio/nvidia_antialias_menu.hpp"
 #include "mikumikustudio/nvidia_antialias_fix.hpp"
 #include "mikumikustudio/mmd_app.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "nvidia_antialias_uninstall_dialog.hpp"
 #include <cwchar>
 #include <iterator>
@@ -233,12 +232,12 @@ std::wstring ResultText(int language, bool uninstall, bool wasInstalled) {
 }
 
 void RefreshMenu(MMDApp* app) {
-    if (build_profile::original || !app || !app->MainWindow()) return;
+    if (!app || !app->MainWindow()) return;
     Refresh(app);
 }
 
 bool HandleMessage(MMDApp* app, UINT message, WPARAM wp, LPARAM lp) {
-    if (build_profile::original || !app || !app->MainWindow()) return false;
+    if (!app || !app->MainWindow()) return false;
     if (message == WM_COMMAND && HIWORD(wp) == 0 && lp == 0 &&
         (LOWORD(wp) == kInstallCommand || LOWORD(wp) == kUninstallCommand)) {
         const bool uninstall = LOWORD(wp) == kUninstallCommand;

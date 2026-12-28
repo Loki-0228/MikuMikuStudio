@@ -1,7 +1,6 @@
 // Include after slider_paint_trace_host_checks.inc in the disposable full host.
 // Diagnostic only: do not substitute this supplied-HDC paint for production paint.
 #include "../slider_paint_trace.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include <array>
@@ -10,7 +9,6 @@
 #include <fstream>
 #include <vector>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace light_slider_native_surface_checks {
 namespace trace = slider_paint_trace;
 namespace prior = slider_paint_trace_host_checks;
@@ -288,4 +286,3 @@ static void Run(MMDApp* app, const std::filesystem::path& outputDirectory) {
         "all six actual lighting native surfaces must initialize completely, match actual-window RGB exactly and leave that window unchanged");
 }
 } // namespace light_slider_native_surface_checks
-#endif

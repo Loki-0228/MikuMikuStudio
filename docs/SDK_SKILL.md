@@ -10,7 +10,7 @@ description: 使用 MikuMikuStudio（MMS）原生插件 SDK（C ABI 1.0 与 C++1
 ## 开发插件的四个基本原则
 
 1. **只用 C ABI 1.0。** 宿主通过 `MMSPluginGetApi` 与插件握手，向 `create` 传入 `MmsHostV1`。查询所有服务统一传 `major=1, minor=0` 及完整结构体大小，不链接宿主 EXE，不使用历史次版本或前缀回退。清单中的 `abi.minMinor` 和 `requiresServices[*].minMinor` 固定为 `0`。
-2. **先查能力再调用。** 服务是否可用取决于宿主构建档（Windows x64 完整档开放原生 ABI；`mmd932` 精简档不启用）、当前渲染后端（DX9/DX12）、设备状态和编辑门禁。查询或调用返回 `MMS_E_UNSUPPORTED`、`MMS_E_NOT_FOUND`、`MMS_E_NOT_READY` 或函数指针为 `NULL` 时，必须走降级路径，不得假定成功。
+2. **先查能力再调用。** 服务是否可用取决于宿主构建配置、当前渲染后端（DX9/DX12）、设备状态和编辑门禁。查询或调用返回 `MMS_E_UNSUPPORTED`、`MMS_E_NOT_FOUND`、`MMS_E_NOT_READY` 或函数指针为 `NULL` 时，必须走降级路径，不得假定成功。
 3. **严守线程、内存与生命周期边界。** `create`、`start`、`onEvent`、`stop`、`destroy` 与绝大多数服务均在宿主 UI 线程调用；工作线程通过 `MmsHostV1::enqueueUi` 回到 UI 线程。禁止在 `DllMain` 请求宿主服务；禁止跨 DLL 释放内存、传递 STL 对象或抛出 C++ 异常；所有租约、快照、刷新票据和订阅句柄必须在 `stop` 成功前释放，未排空后台任务时 `stop` 应返回 `MMS_E_BUSY`。
 4. **C11 布局与 `/MT` 独立构建。** Windows x64 插件使用 MSVC（C++17 / C11）和 CMake 3.21+，默认 `/MT` 运行库，结构体按 `#pragma pack(8)` 对齐。所有带 `MmsHeader h` 的输入/输出结构体必须先初始化 `h = {sizeof(T), 1, 0}`。
 

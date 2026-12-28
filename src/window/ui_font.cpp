@@ -31,11 +31,8 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_language.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/ui_scale.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/ui_control_layout.hpp"
-#endif
 namespace mikumikustudio {
 
 void CreateUiFont(MMDApp* app, HWND hwnd) {
@@ -117,15 +114,10 @@ HFONT UiFontForControl(MMDApp* app, HWND control, int id) {
 void ApplyUiFontToControl(MMDApp* app, HWND control, int id) {
     if (!control || KeepClassFont(id)) return;
     const auto font = UiFontForControl(app, control, id);
-#if MMD_ORIGINAL_PROFILE
-    SendMessageA(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-#else
     ui::SetLayoutFont(control, font);
-#endif
 }
 
 void ApplyTemplateUiFont(MMDApp* app, HWND control, int percent, int buttonWidth) {
-#if !MMD_ORIGINAL_PROFILE
     if (!control) return;
     // Each shared base font and percentage has a stable handle for controls
     // that may keep borrowing it when another window changes layout.
@@ -251,7 +243,6 @@ void ApplyTemplateUiFont(MMDApp* app, HWND control, int percent, int buttonWidth
         fonts.push_back({base, percent, scaled});
         ui::SetLayoutFont(control, scaled);
     }
-#endif
 }
 
 }  // namespace mikumikustudio

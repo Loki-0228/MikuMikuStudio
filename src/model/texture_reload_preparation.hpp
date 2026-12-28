@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/import_texture_cache.hpp"
 #include <array>
 #include <cstdint>
@@ -29,4 +27,3 @@ MmsResult PrepareCacheTexture(IDirect3DDevice9*, const wchar_t*,
     import_texture_cache::TextureLoader, PreparedCacheTexture&) noexcept;
 }
 }
-#endif

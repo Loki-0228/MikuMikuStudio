@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <vector>
 namespace mikumikustudio::plugins {
@@ -16,4 +14,3 @@ struct RangeScaleResult {
     std::vector<unsigned> markedSlots;
 };
 }
-#endif

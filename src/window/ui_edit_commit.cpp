@@ -81,7 +81,6 @@
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/bone_scale.hpp"
 #include "transform_edit_layout.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/plugin_scene.hpp"
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/history_runtime.hpp"
@@ -89,7 +88,6 @@
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/native_morph_commands.hpp"
 #include "bottom_panel_control_paint.hpp"
-#endif
 
 namespace mikumikustudio {
 
@@ -129,13 +127,11 @@ struct BoneReadoutDraft {
     unsigned char* model;
     const mdl::BoneRecord* table = nullptr;
     int bone = -1;
-#if !MMD_ORIGINAL_PROFILE
     MmsObjectRef identity{};
     std::vector<unsigned char> selection;
     bool selectionCaptured = true;
     std::optional<bool> quaternionInput;
     std::optional<int> scaleCoordinates;
-#endif
 
     bool Current(MMDApp& live) const noexcept {
         if (app != &live || live.CameraMode() || live.sceneRecoveryPending ||
@@ -144,7 +140,6 @@ struct BoneReadoutDraft {
             live.SelectedModel() != model || !model || !table || bone < 0 ||
             owner != (live.FloatingWindow() ? live.FloatingWindow() : live.MainWindow()))
             return false;
-#if !MMD_ORIGINAL_PROFILE
         if ((quaternionInput && *quaternionInput != rotation_edit::QuaternionInput()) ||
             (scaleCoordinates && *scaleCoordinates != EffectiveCoordinateState(&live)))
             return false;
@@ -154,19 +149,13 @@ struct BoneReadoutDraft {
                 current.id.hi != identity.id.hi || current.generation != identity.generation)
                 return false;
         }
-#endif
         const auto& native = *mdl::Mdl(model);
-#if !MMD_ORIGINAL_PROFILE
         if (!selectionCaptured || (!selection.empty() ?
             (!native.boneSelection || selection.size() != native.boneCount ||
                 !std::equal(selection.begin(), selection.end(), native.boneSelection)) :
             plugins::HasBoneBatch(live))) return false;
         return native.boneTable == table && plugins::BoneReadoutIndex(native) == bone &&
             static_cast<unsigned>(bone) < native.boneCount;
-#else
-        return native.boneTable == table && native.selectedBone == bone &&
-            static_cast<unsigned>(bone) < native.boneCount;
-#endif
     }
 };
 
@@ -183,7 +172,6 @@ void BeginBoneReadoutDraft(MMDApp& app, HWND field, int id) {
         const auto& native = *mdl::Mdl(model);
         draft.table = native.boneTable;
         draft.bone = native.selectedBone;
-#if !MMD_ORIGINAL_PROFILE
         draft.bone = plugins::BoneReadoutIndex(native);
         plugins::FindSceneObjectIdentity(model, draft.identity);
         if (plugins::HasBoneBatch(app)) {
@@ -194,7 +182,6 @@ void BeginBoneReadoutDraft(MMDApp& app, HWND field, int id) {
             try { draft.selection.assign(native.boneSelection, native.boneSelection + native.boneCount); }
             catch (...) { draft.selectionCaptured = false; }
         }
-#endif
     }
     boneReadoutDraft = std::move(draft);
 }
@@ -244,7 +231,6 @@ void ComposeEulerToBone(MMDApp* app, unsigned char* model, int sel) {
     mikumikustudio::mdl::Mdl(model)->bonePhysicsState[sel] = 1;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 MmsResult ApplyBoundPoseNumber(MMDApp& app,plugins::SharedHistory& history,int kind,int axis,float value,
     plugins::NativePoseScope& scope, bool& changed) {
     changed=false;
@@ -507,7 +493,6 @@ bool CommitBoundPoseNumber(MMDApp* app,HWND edit,HWND base) {
     plugins::RefreshBoundPoseReadout(*app);
     return true;
 }
-#endif
 
 }  // namespace
 
@@ -519,13 +504,11 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
     if (base == nullptr)
         base = app->MainWindow();
     const bool cameraMode = app->CameraMode() != 0;
-#if !MMD_ORIGINAL_PROFILE
     int batchKind = -1, batchAxis = -1;
     if (FindBoneBatchNumber(*app, edit, base, batchKind, batchAxis)) {
         CommitBoneBatchNumber(*app, edit, batchKind, batchAxis);
         return;
     }
-#endif
     if (!cameraMode && edit && IsBoneReadout(GetDlgCtrlID(edit)) &&
         GetParent(edit) == base) {
         if (app->SelectedModelSlot() >= kModelSlotCount) return;
@@ -535,7 +518,6 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
             native->selectedBone < 0 || static_cast<unsigned>(native->selectedBone) >= native->boneCount)
             return;
     }
-#if !MMD_ORIGINAL_PROFILE
     if(CommitBoundCameraNumber(app,edit,base))return;
     if (rotation_edit::CommitComponent(app, edit)) return;
     if(CommitBoundPoseNumber(app,edit,base))return;
@@ -564,7 +546,6 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
             return;
         }
     }
-#endif
 
     if (edit == GetDlgItem(base, panel::kReadoutPosXEdit)) {           // 0x44BF31
         char text[256];
@@ -762,13 +743,11 @@ void CommitEditControl(MMDApp* app, HWND edit) {  // was Sub463640
     // Commit consumes the Enter press. A focus-change commit must not create
     // a fresh press for the frame pump's key-registration path.
     s.state.enterKeyState = 3;
-#if !MMD_ORIGINAL_PROFILE
     if (CommitBoundMorphNumber(app, edit)) return;
     if (CommitBoundShadowNumber(app, edit)) return;
     if (CommitBoundAccessoryNumber(app, edit)) return;
     if (CommitBoundFovNumber(app, edit)) return;
     if (CommitBoundLightNumber(app, edit)) return;
-#endif
 
     if (edit == GetDlgItem(main, panel::kCurrentFrameEdit)) {            // frame number
         char text[256];
@@ -821,11 +800,7 @@ void CommitEditControl(MMDApp* app, HWND edit) {  // was Sub463640
         // Defect B1-01.
         s.ApplyTimelineLightState();
         s.Renderer()->device->SetLight(0, &s.SceneLight());
-#if MMD_ORIGINAL_PROFILE
-        const int tick = static_cast<int>(v * 100.0);
-#else
         const int tick = ui::HundredthTick(s.LightDirection()[id - 464]);
-#endif
         SendMessageA(GetDlgItem(main, 458 + (id - 464)), TBM_SETPOS, 1, tick);
         RefreshRequest(-2);
         CommitEditControlTail(app, edit);
@@ -906,11 +881,7 @@ void CommitEditControl(MMDApp* app, HWND edit) {  // was Sub463640
         char text[256];
         GetWindowTextA(edit, text, 8);
         const double v = atof(text);
-#if MMD_ORIGINAL_PROFILE
-        s.state.physicsInterval = static_cast<float>((10000.0 - v) / 100000.0);
-#else
         SetShadowSliderPosition(app, static_cast<int>(v));
-#endif
         SendMessageA(GetDlgItem(main, panel::kSelfShadowRangeSlider), TBM_SETPOS, 1,
                      static_cast<LPARAM>(static_cast<int>(v)));
         RefreshRequest(-3);
@@ -937,11 +908,7 @@ void CommitEditControl(MMDApp* app, HWND edit) {  // was Sub463640
             if (mikumikustudio::mdl::Morphs(model) != nullptr && selector >= 0)
                 mikumikustudio::mdl::Morphs(model)[selector].value =
                     static_cast<float>(v);
-#if MMD_ORIGINAL_PROFILE
-            const int tick = static_cast<int>(v * 100.0);
-#else
             const int tick = ui::HundredthTick(static_cast<float>(v));
-#endif
             SendMessageA(GetDlgItem(main, morphEdit - 1), TBM_SETPOS, 1, tick);
             CommitEditControlTail(app, edit);
             return;
@@ -964,7 +931,6 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
     const auto windowProc = prefixMessage ? GetWindowLongPtrW(hWnd, GWLP_WNDPROC) : 0;
     const DWORD thread = prefixMessage ? GetWindowThreadProcessId(hWnd, nullptr) : 0;
 
-#if !MMD_ORIGINAL_PROFILE
     if ((Msg == WM_KEYDOWN && wParam == VK_RETURN) || Msg == WM_LBUTTONDBLCLK ||
         (Msg == WM_CHAR && wParam == VK_RETURN)) {
         const HWND base = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
@@ -1009,7 +975,6 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
             return 0;
         }
     }
-#endif
     if (Msg == WM_SETFOCUS) {
         BeginBoneReadoutDraft(*app, hWnd, controlId);
     } else if (Msg == WM_NCDESTROY) {
@@ -1029,7 +994,6 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
         bool boundPose=false;
         bool shouldCommit = !DiscardStaleBoneReadout(*app, hWnd);
         if (g_Block != app || !IsWindow(hWnd)) return 0;
-#if !MMD_ORIGINAL_PROFILE
         HWND base=app->FloatingWindow()?app->FloatingWindow():app->MainWindow();
         int kind=-1,axis=-1;
         // Ordinary startup and explicit bindings both use the numeric commit
@@ -1051,7 +1015,6 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
            FindPoseNumber(hWnd,base,kind,axis) &&
            !SendMessageA(hWnd,EM_GETMODIFY,0,0))
             shouldCommit=false;
-#endif
         // The bound pose route consumes this flag itself, before changing any
         // model state. Legacy controls retain their existing commit behavior.
         const int field = GetDlgCtrlID(hWnd);
@@ -1094,17 +1057,6 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
 // ---------------------------------------------------------------------------
 // VA 0x0040EC90 - trackbar subclass proc.
 // ---------------------------------------------------------------------------
-#if MMD_ORIGINAL_PROFILE
-LRESULT CALLBACK TrackbarSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam,
-                                      LPARAM lParam) {
-    MMDApp* app = g_Block;
-    if (Msg == WM_LBUTTONUP)
-        SetFocus(app->MainWindow());
-    return CallWindowProcA(
-        app->OriginalTrackbarProc(),
-        hWnd, Msg, wParam, lParam);
-}
-#endif
 
 // ---------------------------------------------------------------------------
 // The 42 SetWindowLongPtrA(GWLP_WNDPROC) install sites of sub_466D20
@@ -1120,12 +1072,6 @@ void InstallControlSubclasses(MMDApp* app, HWND hwnd) {
         506, 511, 516, 521, 544, 545, 546, 547, 548, 549, 550, 554, 561,
         572, 575, 577,
     };
-#if MMD_ORIGINAL_PROFILE
-    static const int kTrackIds[] = {
-        447, 455, 456, 457, 458, 459, 460,
-        505, 510, 515, 520, 534, 560,
-    };
-#endif
 
     HWND firstEdit = GetDlgItem(hwnd, panel::kCurrentFrameEdit);
     app->OriginalEditProc() = reinterpret_cast<WNDPROC>(
@@ -1133,13 +1079,6 @@ void InstallControlSubclasses(MMDApp* app, HWND hwnd) {
     SetWindowLongPtrA(firstEdit, GWLP_WNDPROC,
                    reinterpret_cast<LONG_PTR>(EditSubclassProc));
 
-#if MMD_ORIGINAL_PROFILE
-    HWND firstTrack = GetDlgItem(hwnd, panel::kFovSlider);
-    app->OriginalTrackbarProc() = reinterpret_cast<WNDPROC>(
-        GetWindowLongPtrA(firstTrack, GWLP_WNDPROC));    // 0x4686E2
-    SetWindowLongPtrA(firstTrack, GWLP_WNDPROC,
-                   reinterpret_cast<LONG_PTR>(TrackbarSubclassProc));
-#endif
 
     for (int id : kEditIds) {
         if (id == 417)
@@ -1147,17 +1086,8 @@ void InstallControlSubclasses(MMDApp* app, HWND hwnd) {
         SetWindowLongPtrA(GetDlgItem(hwnd, id), GWLP_WNDPROC,
                        reinterpret_cast<LONG_PTR>(EditSubclassProc));
     }
-#if MMD_ORIGINAL_PROFILE
-    for (int id : kTrackIds) {
-        if (id == 447)
-            continue;
-        SetWindowLongPtrA(GetDlgItem(hwnd, id), GWLP_WNDPROC,
-                       reinterpret_cast<LONG_PTR>(TrackbarSubclassProc));
-    }
-#else
     for (HWND control = GetWindow(hwnd, GW_CHILD); control; control = GetWindow(control, GW_HWNDNEXT))
         ui::AttachBottomTrackbar(*app, control);
-#endif
 }
 
 void InstallControlSubclass(MMDApp* app, HWND control, int id) {
@@ -1167,12 +1097,6 @@ void InstallControlSubclass(MMDApp* app, HWND control, int id) {
         506, 511, 516, 521, 544, 545, 546, 547, 548, 549, 550, 554, 561,
         572, 575, 577,
     };
-#if MMD_ORIGINAL_PROFILE
-    static const int kTrackIds[] = {
-        447, 455, 456, 457, 458, 459, 460,
-        505, 510, 515, 520, 534, 560,
-    };
-#endif
     if (control == nullptr)
         return;
     for (int editId : kEditIds) {
@@ -1186,21 +1110,7 @@ void InstallControlSubclass(MMDApp* app, HWND control, int id) {
                        reinterpret_cast<LONG_PTR>(EditSubclassProc));
         return;
     }
-#if MMD_ORIGINAL_PROFILE
-    for (int trackId : kTrackIds) {
-        if (id != trackId)
-            continue;
-        if (id == 447) {
-            app->OriginalTrackbarProc() = reinterpret_cast<WNDPROC>(
-                GetWindowLongPtrA(control, GWLP_WNDPROC));
-        }
-        SetWindowLongPtrA(control, GWLP_WNDPROC,
-                       reinterpret_cast<LONG_PTR>(TrackbarSubclassProc));
-        return;
-    }
-#else
     ui::AttachBottomTrackbar(*app, control);
-#endif
 }
 
 }  // namespace mikumikustudio

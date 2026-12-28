@@ -39,7 +39,6 @@
 #include "mikumikustudio/window_dpi_scope.hpp"
 #include "mikumikustudio/plugin_runtime.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
 #include "mikumikustudio/viewport_composition.hpp"
@@ -557,7 +556,7 @@ void RefreshMainWindowViewport(MMDApp* app) {  // was Sub42C810
     if(FrameEditorViewportRebuilding(app))return;
     auto& s = *app;
     RECT& view = s.ViewportRect();                     // 0xA0D40
-    const bool editor=!build_profile::original&&!s.RecordingWindow();
+    const bool editor=!s.RecordingWindow();
     const EditorRefreshCompletion completion{app,editor};
     const HWND hwnd = app->MainWindow();
     if (hwnd == nullptr){
@@ -718,7 +717,7 @@ void RefreshSeparateWindowViewport(MMDApp* app) {  // was Sub4290F0, 0x4290F0..0
     if(FrameEditorViewportRebuilding(app))return;
     auto& s = *app;
     RECT& view = s.ViewportRect();
-    const bool editor=!build_profile::original&&!s.RecordingWindow();
+    const bool editor=!s.RecordingWindow();
     const EditorRefreshCompletion completion{app,editor};
     const int renderWidth = s.RenderWidth();
     const int renderHeight = s.RenderHeight();

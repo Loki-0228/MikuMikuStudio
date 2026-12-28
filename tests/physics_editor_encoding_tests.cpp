@@ -15,10 +15,8 @@
 #include "mikumikustudio/path_workspace.hpp"
 #include "mikumikustudio/physics_scene.hpp"
 #include "mikumikustudio/d3d_wrapper.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/dynamics_world.hpp"
 #include "mikumikustudio/history_physics.hpp"
-#endif
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/owned_text.hpp"
@@ -132,7 +130,7 @@ Names UnicodeNames() {
 Names LegacyNames() {
     // The minimal profile's PMD editor reserves a terminating byte. The full
     // profile also exercises a valid character ending at the 20-byte boundary.
-    constexpr unsigned prefix = MMD_ORIGINAL_PROFILE ? 17 : 18;
+    constexpr unsigned prefix = 18;
     return {{{std::wstring(prefix, L'A') + L"塔", L"右腕"}},
             {{std::wstring(prefix, L'J') + L"塔", L"左腕接点"}},
             {{L"センター", L"右腕"}}};
@@ -226,22 +224,12 @@ Bytes Pmd(const Names& names) {
 struct World {
     btDefaultCollisionConfiguration config;
     btCollisionDispatcher dispatcher{&config};
-#if MMD_ORIGINAL_PROFILE
-    btDbvtBroadphase broadphase;
-#else
     history_physics::Broadphase broadphase{btVector3(-100,-100,-100),btVector3(100,100,100),256};
-#endif
     btSequentialImpulseConstraintSolver solver;
-#if MMD_ORIGINAL_PROFILE
-    btDiscreteDynamicsWorld world{&dispatcher, &broadphase, &solver, &config};
-#else
     DynamicsWorld world{&dispatcher, &broadphase, &solver, &config};
-#endif
     PhysicsScene scene{};
     World() { scene.world = &world; world.setGravity(btVector3(0,0,0));
-#if !MMD_ORIGINAL_PROFILE
         scene.broadphase=&broadphase;scene.dispatcher=&dispatcher;scene.solver=&solver;scene.collisionConfig=&config;
-#endif
     }
 };
 template<class Record> void SetLegacyName(Record& record, const std::wstring& name) {
@@ -263,25 +251,16 @@ struct NameState {
     template<class Record> explicit NameState(const Record& record) : jp(record.jpText), en(record.enText),
         jpValue(jp ? jp : L""), enValue(en ? en : L"") {
         std::memcpy(raw.data(), record.name, raw.size());
-#if !MMD_ORIGINAL_PROFILE
         for(auto pair : {std::pair{jp,&jpAllocation},std::pair{en,&enAllocation}})if(pair.first) {
             owned_text::Allocation info;
             if(Check(owned_text::Find(pair.first,info),"formal source name has registered complete allocation")) {
                 const auto* first=reinterpret_cast<const unsigned char*>(pair.first);pair.second->assign(first,first+info.bytes);
             }
         }
-#endif
     }
     template<class Record> void ExpectUnchanged(const Record& record, const char* label,
                                                Storage storage=Storage::FormalRetained) const {
         Check(!std::memcmp(raw.data(), record.name, raw.size()), label);
-#if MMD_ORIGINAL_PROFILE
-        // This profile has no owned_text capacity registry. Its legacy editor
-        // borrows/transfers the same pointers; only the terminated text is
-        // observable here. Do not infer allocation capacity from its length.
-        Check(storage==Storage::FormalRetained,"original editor retains legacy name storage rather than claiming registered version ownership");
-        Check(record.jpText==jp&&record.enText==en,"original editor preserves the exact borrowed or transferred wide pointers");
-#else
         const wchar_t* actual[]{record.jpText,record.enText};
         const wchar_t* source[]{jp,en};
         const std::vector<unsigned char>* allocation[]{&jpAllocation,&enAllocation};
@@ -305,7 +284,6 @@ struct NameState {
                     "formal name retains registered exact allocation capacity and all tail bytes");
             }
         }
-#endif
         ExpectText(record.jpText ? record.jpText : L"", jpValue, "original full Japanese text survives");
         ExpectText(record.enText ? record.enText : L"", enValue, "original full English text survives");
     }
@@ -392,55 +370,6 @@ struct Fixture {
     mdl::JointRecord* Joints() { return static_cast<mdl::JointRecord*>(app->state.jointScratchArray); }
 };
 
-#if MMD_ORIGINAL_PROFILE
-void ExpectEditorRefused(Fixture& fixture,const char* label) {
-    Check(!original_import::CanEdit(*fixture.model),label);
-    auto* const bodies=fixture.model->rigidTable;auto* const joints=fixture.model->jointTable;
-    std::array<unsigned char,sizeof(mdl::RigidRecord)*2> bodyBytes{};
-    std::array<unsigned char,sizeof(mdl::JointRecord)*2> jointBytes{};
-    std::array<unsigned char,sizeof(mdl::BoneRecord)*2> boneBytes{};
-    std::memcpy(bodyBytes.data(),bodies,bodyBytes.size());std::memcpy(jointBytes.data(),joints,jointBytes.size());
-    std::memcpy(boneBytes.data(),fixture.model->boneTable,boneBytes.size());
-    const std::array<NameState,2> bodyNames{{NameState(bodies[0]),NameState(bodies[1])}};
-    const std::array<NameState,2> jointNames{{NameState(joints[0]),NameState(joints[1])}};
-    const std::array<btCollisionObject*,2> objects{{fixture.world.world.getCollisionObjectArray()[0],fixture.world.world.getCollisionObjectArray()[1]}};
-    const std::array<btTypedConstraint*,2> constraints{{fixture.world.world.getConstraint(0),fixture.world.world.getConstraint(1)}};
-    const auto texts=owned_text::Count();const auto time=fixture.app->state.timeNowHigh;
-    const std::uint8_t dirty=fixture.app->SceneModified(),enhanced=fixture.app->EnhancedModelDirty(),reset=fixture.app->PhysicsResetPending();
-    for(unsigned char language:{kUiJapanese,kUiEnglish,kUiChinese}) {
-        const auto warnings=messages;fixture.app->EnglishUI()=language;
-        CommandDispatch(nullptr,MAKEWPARAM(262,0));
-        Check(messages==warnings+1,"unsupported original-profile editor request emits one explicit compatibility refusal");
-        Check(!fixture.app->state.frameCopyDialog&&!fixture.app->state.rigidScratchArray&&!fixture.app->state.jointScratchArray&&
-            fixture.model->rigidTable==bodies&&fixture.model->jointTable==joints&&
-            !std::memcmp(bodyBytes.data(),bodies,sizeof(bodyBytes))&&!std::memcmp(jointBytes.data(),joints,sizeof(jointBytes))&&
-            !std::memcmp(boneBytes.data(),fixture.model->boneTable,sizeof(boneBytes))&&owned_text::Count()==texts&&
-            fixture.app->state.timeNowHigh==time&&fixture.app->SceneModified()==dirty&&
-            fixture.app->EnhancedModelDirty()==enhanced&&fixture.app->PhysicsResetPending()==reset,
-            "compatibility refusal creates no editor or scratch and leaves formal records, pose, ownership and flags intact");
-        Check(fixture.world.world.getNumCollisionObjects()==2&&fixture.world.world.getNumConstraints()==2&&
-            fixture.world.world.getCollisionObjectArray()[0]==objects[0]&&fixture.world.world.getCollisionObjectArray()[1]==objects[1]&&
-            fixture.world.world.getConstraint(0)==constraints[0]&&fixture.world.world.getConstraint(1)==constraints[1],
-            "refused editor request leaves exact live Bullet members and order intact");
-        for(unsigned i=0;i<2;++i) {
-            bodyNames[i].ExpectUnchanged(bodies[i],"refused edit retains every body-name byte and original allocation");
-            jointNames[i].ExpectUnchanged(joints[i],"refused edit retains every joint-name byte and original allocation");
-        }
-    }
-}
-void OriginalRefusals() {
-    context="original-reject-PMX";
-    { Fixture fixture(false);if(fixture.ready)ExpectEditorRefused(fixture,"PMX source is outside the original-profile PMD-only editor contract"); }
-    context="original-reject-PMD-full-width-name";
-    {
-        Fixture fixture(true);if(!fixture.ready)return;
-        SetLegacyName(fixture.model->rigidTable[0],std::wstring(18,L'A')+L"塔");
-        Check(strnlen_s(fixture.model->rigidTable[0].name,20)==20,
-            "rejection boundary is a complete valid 20-byte CP932 raw name, not broken DBCS");
-        ExpectEditorRefused(fixture,"minimal PMD editor refuses a full-width raw name that leaves no terminator for its standard writer");
-    }
-}
-#endif
 
 void Lists(Fixture& fixture, HWND dialog, const Names& names, unsigned char language) {
     const wchar_t* caption = language == kUiJapanese ? L"物理演算モデル" :
@@ -477,7 +406,6 @@ void Lists(Fixture& fixture, HWND dialog, const Names& names, unsigned char lang
           !(GetWindowLongPtrW(GetDlgItem(dialog,734),GWL_STYLE)&WS_VISIBLE),"sphere hides height and depth labels");
 }
 void Unchanged(Fixture& fixture) {
-#if !MMD_ORIGINAL_PROFILE
     {
         auto* const rigids=fixture.model->rigidTable;auto* const joints=fixture.model->jointTable;
         auto* const body=rigids[0].body;
@@ -491,7 +419,6 @@ void Unchanged(Fixture& fixture) {
             jointName.ExpectUnchanged(fixture.model->jointTable[0],"no-op OK retains original joint name storage");
         }
     }
-#endif
     for (unsigned char language : {kUiJapanese, kUiEnglish, kUiChinese}) {
         const std::array<NameState,2> body{{NameState(fixture.model->rigidTable[0]),NameState(fixture.model->rigidTable[1])}};
         const std::array<NameState,2> joint{{NameState(fixture.model->jointTable[0]),NameState(fixture.model->jointTable[1])}};
@@ -503,7 +430,7 @@ void Unchanged(Fixture& fixture) {
             ExpectText(WindowText(GetDlgItem(dialog,740)), fixture.names.joints[i], "joint edit preserves full original name");
             Enter(dialog,705); Enter(dialog,740);
             Command(dialog,801); Command(dialog,800); // both production Collect paths
-            constexpr auto scratchStorage=MMD_ORIGINAL_PROFILE?NameState::Storage::FormalRetained:NameState::Storage::PrivateScratch;
+            constexpr auto scratchStorage=NameState::Storage::PrivateScratch;
             body[i].ExpectUnchanged(fixture.Bodies()[i], "unchanged Enter/Collect preserves every body-name byte",scratchStorage);
             joint[i].ExpectUnchanged(fixture.Joints()[i], "unchanged Enter/Collect preserves every joint-name byte",scratchStorage);
         }
@@ -519,7 +446,7 @@ void Unchanged(Fixture& fixture) {
         ExpectText(WindowText(GetDlgItem(dialog,740)), fixture.names.joints[0], "joint parameter paste keeps destination name");
         fixture.Close(true);
         for (int i=0;i<2;++i) {
-            constexpr auto publishedStorage=MMD_ORIGINAL_PROFILE?NameState::Storage::FormalRetained:NameState::Storage::FormalVersion;
+            constexpr auto publishedStorage=NameState::Storage::FormalVersion;
             body[i].ExpectUnchanged(fixture.model->rigidTable[i], "OK preserves unchanged body raw name",publishedStorage);
             joint[i].ExpectUnchanged(fixture.model->jointTable[i], "OK preserves unchanged joint raw name",publishedStorage);
         }
@@ -542,53 +469,37 @@ void Renames(Fixture& fixture) {
     oldJoint.ExpectUnchanged(fixture.model->jointTable[0], "Cancel preserves joint name and wide ownership");
 
     dialog = fixture.Open(kUiJapanese); if (!dialog) return;
-    const std::wstring full = std::wstring(MMD_ORIGINAL_PROFILE?17:18,L'R') + L"塔";
+    const std::wstring full = std::wstring(18,L'R') + L"塔";
     std::string fullBytes; text_encoding::EncodeExact(full.c_str(),932,fullBytes);
-    Check(fullBytes.size()==(MMD_ORIGINAL_PROFILE?19u:20u) && static_cast<unsigned char>(fullBytes.back())==0x83,
+    Check(fullBytes.size()==20u && static_cast<unsigned char>(fullBytes.back())==0x83,
         "accepted boundary fixture ends with a complete DBCS character whose trail byte is in the lead-byte range");
     Type(dialog,705,full); Enter(dialog,705);
     Check(RawName(fixture.Bodies()[0].name)==fullBytes, "Enter stores the complete accepted CP932 name without splitting its DBCS pair");
-#if MMD_ORIGINAL_PROFILE
-    Check(!fixture.Bodies()[0].jpText && !fixture.Bodies()[0].enText, "rename clears stale wide aliases only in scratch");
-#else
     ExpectText(fixture.Bodies()[0].jpText,full,"private rename retains the full Unicode name alongside its CP932 mirror");
     Check(!fixture.Bodies()[0].enText,"a real rename clears the old English alias in private scratch");
-#endif
     for (int id:{704,741,742}) ExpectText(ItemText(dialog,id,0),full,"Enter updates rigid list and joint A/B names");
     const int beforeBodyWarning=messages;
     Type(dialog,705,L"无法保存_😀"); Enter(dialog,705);
-#if MMD_ORIGINAL_PROFILE
-    Check(messages>beforeBodyWarning,"unrepresentable body rename reports rejection");
-    Check(RawName(fixture.Bodies()[0].name)==fullBytes,"rejected body rename retains old bytes");
-    ExpectText(WindowText(GetDlgItem(dialog,705)),full,"rejected body input restores previous displayed name");
-#else
     Check(messages==beforeBodyWarning&&RawName(fixture.Bodies()[0].name)==fullBytes,
           "Unicode body rename keeps the valid legacy mirror without claiming a lossy replacement");
     ExpectText(fixture.Bodies()[0].jpText,L"无法保存_😀","private Unicode body rename retains non-BMP characters");
     ExpectText(WindowText(GetDlgItem(dialog,705)),L"无法保存_😀","body input displays its actual Unicode draft");
     Type(dialog,705,full); Enter(dialog,705);
-#endif
 
     Type(dialog,740,L"関節_塔"); Enter(dialog,740);
     std::string jointBytes; text_encoding::EncodeExact(L"関節_塔",932,jointBytes);
     const int beforeJointWarning=messages;
     Type(dialog,740,L"拒否_🦴"); Command(dialog,800); // CollectJointEdits, not only Enter
-#if MMD_ORIGINAL_PROFILE
-    Check(messages>beforeJointWarning,"unrepresentable joint Collect reports rejection");
-    Check(RawName(fixture.Joints()[0].name)==jointBytes,"rejected joint Collect retains old bytes");
-    ExpectText(WindowText(GetDlgItem(dialog,740)),L"関節_塔","rejected joint input restores previous displayed name");
-#else
     Check(messages==beforeJointWarning&&RawName(fixture.Joints()[0].name)==jointBytes,
           "Unicode joint collection keeps its original representable mirror");
     ExpectText(fixture.Joints()[0].jpText,L"拒否_🦴","joint Collect retains its complete Unicode draft");
     ExpectText(WindowText(GetDlgItem(dialog,740)),L"拒否_🦴","joint input displays the Unicode draft after page collection");
     Type(dialog,740,L"関節_塔"); Enter(dialog,740);
-#endif
     Select(dialog,704,1);
     Type(dialog,705,std::wstring(19,L'T')+L"塔"); Enter(dialog,705);
     Check(RawName(fixture.Bodies()[1].name)==std::string(19,'T'),"overlong CP932 rename truncates at a complete character boundary");
     ExpectText(WindowText(GetDlgItem(dialog,705)),std::wstring(19,L'T')+
-        (MMD_ORIGINAL_PROFILE?L"":L"塔"),"display follows the active profile's stored name representation");
+        L"塔","display follows the active profile's stored name representation");
     Select(dialog,704,0); Select(dialog,736,1); Select(dialog,736,0);
     ExpectText(WindowText(GetDlgItem(dialog,705)),full,"selection round trip keeps the complete accepted renamed body");
     ExpectText(WindowText(GetDlgItem(dialog,740)),L"関節_塔","selection round trip keeps renamed joint");
@@ -598,17 +509,11 @@ void Renames(Fixture& fixture) {
     Check(RawName(fixture.model->rigidTable[0].name)==fullBytes,"OK commits the complete accepted CP932 body name");
     Check(RawName(fixture.model->rigidTable[1].name)==std::string(19,'T'),"OK commits truncated name at a complete character boundary");
     Check(RawName(fixture.model->jointTable[0].name)==finalJoint,"OK directly collects and commits renamed joint");
-#if MMD_ORIGINAL_PROFILE
-    Check(!fixture.model->rigidTable[0].jpText && !fixture.model->rigidTable[0].enText &&
-          !fixture.model->jointTable[0].jpText && !fixture.model->jointTable[0].enText,
-          "OK removes stale wide aliases for renamed records");
-#else
     ExpectText(fixture.model->rigidTable[0].jpText,full,"OK commits the renamed body's full Unicode allocation");
     ExpectText(fixture.model->rigidTable[1].jpText,std::wstring(19,L'T')+L"塔","OK keeps the Unicode suffix beyond its legacy mirror");
     ExpectText(fixture.model->jointTable[0].jpText,L"確定_塔","OK collects the final Unicode joint name");
     Check(!fixture.model->rigidTable[0].enText&&!fixture.model->jointTable[0].enText,
           "OK never restores obsolete English aliases after real renames");
-#endif
     dialog=fixture.Open(kUiChinese); if (!dialog) return;
     ExpectText(WindowText(GetDlgItem(dialog,705)),full,"reopening uses committed body name");
     ExpectText(WindowText(GetDlgItem(dialog,740)),L"確定_塔","reopening uses committed joint name");
@@ -836,7 +741,7 @@ void TopologyAndModes(bool legacy) {
               fixture.model->jointTable[0].rigidA == 0 && fixture.model->jointTable[0].rigidB == 0 &&
               fixture.model->jointTable[0].position[0] == 4.75f,
               "surviving independent joint compacts and retains its actual edit");
-        constexpr auto publishedStorage=MMD_ORIGINAL_PROFILE?NameState::Storage::FormalRetained:NameState::Storage::FormalVersion;
+        constexpr auto publishedStorage=NameState::Storage::FormalVersion;
         survivingBody.ExpectUnchanged(fixture.model->rigidTable[0],"body compaction retains surviving wide text",publishedStorage);
         survivingJoint.ExpectUnchanged(fixture.model->jointTable[0],"joint compaction retains surviving wide text",publishedStorage);
     }
@@ -926,12 +831,7 @@ int main(int argc,char** argv) {
     SetModelNameAutoTranslation(false);
     if(benchmark)Benchmark(iterations);
     else {
-#if MMD_ORIGINAL_PROFILE
-        OriginalRefusals();
-        constexpr bool formats[]{true};
-#else
         constexpr bool formats[]{false,true};
-#endif
         for(bool legacy:formats) {
             context=legacy?"PMD-CP932-loader":"PMX-Unicode";
             { Fixture fixture(legacy); if(fixture.ready){Unchanged(fixture);Renames(fixture);} }

@@ -1,4 +1,3 @@
-#include "mikumikustudio/build_profile.hpp"
 // ===========================================================================
 // VA 0x004398B0 - HandleNotify  (original: sub_4398B0, 0x3D5 bytes)
 // ===========================================================================
@@ -81,9 +80,7 @@
 #include "bottom_panel_control_paint.hpp"
 #include "light_slider_paint_buffer.hpp"
 #include "mikumikustudio/bottom_panel_layout.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <native_ui/win32_host.hpp>
-#endif
 
 namespace mikumikustudio {
 
@@ -237,7 +234,6 @@ LRESULT CALLBACK WhiteReferenceCheckboxProc(HWND hwnd, UINT message,
 
 }  // namespace
 
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 
 struct TrackbarGeometry {
@@ -493,10 +489,8 @@ bool ui::AttachBottomTrackbar(MMDApp& app, HWND child) {
     InvalidateRect(child, nullptr, TRUE);
     return true;
 }
-#endif
 
 void ui::InvalidateBottomTrackbars(MMDApp& app) {
-    if (build_profile::original) return;
     const HWND main = app.MainWindow();
     for (HWND child = GetWindow(main, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
         if (IsNativeTrackbar(child) && BottomPanelControlSurface::Find(app, child))
@@ -514,7 +508,7 @@ LRESULT HandleNotify(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (cd->hdr.code != NM_CUSTOMDRAW || cd->dwDrawStage != CDDS_PREPAINT)
         return DefWindowProcA(h, m, w, l);
 
-    if (!build_profile::original && GetParent(cd->hdr.hwndFrom) == mainHwnd && IsNativeTrackbar(cd->hdr.hwndFrom)) {
+    if (GetParent(cd->hdr.hwndFrom) == mainHwnd && IsNativeTrackbar(cd->hdr.hwndFrom)) {
         PaintBottomControlBackground(cd->hdr.hwndFrom, cd->hdc);
         return CDRF_DODEFAULT;
     }
@@ -548,8 +542,8 @@ LRESULT HandleNotify(HWND h, UINT m, WPARAM w, LPARAM l) {
         // MMS: 490 is the merged select / box-select cycle, so it stays
         // highlighted in both of its states; 491 is the bone scale mode
         // (ViewportEditMode::Scale = 6).
-        | (ctrlId == 491) & (editMode == (MMD_ORIGINAL_PROFILE ? 1 : 6))
-        | (ctrlId == 490) & ((editMode == 0) | (!MMD_ORIGINAL_PROFILE && editMode == 1))
+        | (ctrlId == 491) & (editMode == 6)
+        | (ctrlId == 490) & ((editMode == 0) | (editMode == 1))
         | (ctrlId == 552) & app->FrameVolumeControlEnabled()  // 672800
         | (ctrlId == 557) & app->state.groundGridEnabled  // 797
         | (ctrlId == 564) & (shadowMode == 2)

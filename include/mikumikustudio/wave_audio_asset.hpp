@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/wave_audio_context.hpp"
 #include <memory>
 #include <new>
@@ -56,4 +54,3 @@ void Refreshed(const WaveAudioContext*) noexcept;
 void Forget(WaveAudioContext*) noexcept;
 bool Stopped(const WaveAudioContext&) noexcept;
 }
-#endif

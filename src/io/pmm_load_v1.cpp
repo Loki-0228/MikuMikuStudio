@@ -111,11 +111,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/background_identity.hpp"
 #include "../plugins/native_picture_gesture.hpp"
 #include "mikumikustudio/background_picture_load.hpp"
-#endif
 #include <commdlg.h>
 #include <commctrl.h>
 #include <btBulletDynamicsCommon.h>
@@ -853,11 +851,7 @@ static void LoadSceneV1_RegisterCombo(PmmV1LoadContext& ctx) {
         }
         SendMessageA(GetDlgItem(main, panel::kMainComboModel), CB_SETCURSEL, 0, 0);// 0x45A8DE
     }
-#if !MMD_ORIGINAL_PROFILE
     curve_host::ResetInterpolationChannel(*s);
-#else
-    SendMessageA(GetDlgItem(main, panel::kInterpCurveCombo), CB_SETCURSEL, 3, 0);    // 0x45AA86
-#endif
 
 }
 
@@ -970,9 +964,7 @@ static void LoadSceneV1_CameraTrack(PmmV1LoadContext& ctx, int fd) {
         sprintf_s(text, 0x100, "%3d", frame);                    // 0x45B022
         SendMessageA(item, EM_REPLACESEL, 0,
                      reinterpret_cast<LPARAM>(text));
-#if !MMD_ORIGINAL_PROFILE
         SendDlgItemMessageA(main, panel::kFovEdit, EM_SETMODIFY, FALSE, 0);
-#endif
         // v1 checks the box when 0x31C == 0 (v2 uses != 0).
         SendMessageA(GetDlgItem(main, panel::kPerspectiveCheckbox), BM_SETCHECK,
                      s->state.cameraPerspective == 0 ? 1 : 0,
@@ -1047,9 +1039,7 @@ static void LoadSceneV1_LightTrack(PmmV1LoadContext& ctx, int fd) {
                 ui::FormatLightDirection(text, sizeof(text), values[k]);
             SendMessageA(item, EM_REPLACESEL, 0,
                          reinterpret_cast<LPARAM>(text));
-#if !MMD_ORIGINAL_PROFILE
             SendMessageA(item, EM_SETMODIFY, FALSE, 0);
-#endif
         }
     }
 
@@ -1233,9 +1223,7 @@ static bool LoadSceneV1_AccessoryBlock(PmmV1LoadContext& ctx, pmm_io::Input& inp
 // bytes, wave/AVI/picture blocks, menu checks, FPS + capture-mode
 // switches, physics defaults --------------------------------------------
 static void LoadSceneV1_ConfigBlock(PmmV1LoadContext& ctx, int fd
-#if !MMD_ORIGINAL_PROFILE
     , const plugins::background_identity::Mutation& projectScope, std::uint64_t expectedScene
-#endif
 ) {
     auto* const s = ctx.s;
     HWND const main = ctx.main;
@@ -1368,7 +1356,6 @@ static void LoadSceneV1_ConfigBlock(PmmV1LoadContext& ctx, int fd
         Rd(fd, &p2, 4);                                          // 0x45CC70
         Rd(fd, &p3, 4);                                          // 0x45CC84
         pmm_io::ReadText(fd, mbPath, 0x100, 255);                                   // 0x45CC9B
-#if !MMD_ORIGINAL_PROFILE
         Rd(fd, &b, 1);                                           // 0x45CCF6
         wchar_t pictureRequest[256]{};
         const bool pictureResolved = mbPath[0] == 0 ||
@@ -1377,32 +1364,6 @@ static void LoadSceneV1_ConfigBlock(PmmV1LoadContext& ctx, int fd
         float pictureScale = 0;
         std::memcpy(&pictureScale, &p3, sizeof p3);
         (void)LoadProjectBackgroundPicture(s, pictureRequest, p1, p2, pictureScale, b != 0, projectScope, expectedScene, !pictureResolved);
-#else
-        ResolveAnsiUserFile(reinterpret_cast<unsigned char*>(wrap),
-                            mbPath,
-                            s->PictureBackgroundPath(),
-                            0x100, paths);                        // 0x45CCC4
-        s->PictureBackgroundEnabled() = 0;
-        if (mbPath[0] != 0)
-            LoadBackgroundPicture(s);                            // 0x45CCDC
-        if (s->PictureBackgroundEnabled() == 0) {
-            Rd(fd, &b, 1);                                       // 0x45CCF6
-            s->PictureBackgroundEnabled() = 0;
-            CheckMenuItem(GetMenu(main), 0xE9, 0);               // 0x45CD7D
-        } else {
-            Rd(fd, &b, 1);                                       // 0x45CCF6
-            s->PictureOffsetX() = p1;
-            s->PictureOffsetY() = p2;
-            std::memcpy(&s->PictureScale(), &p3, sizeof p3);
-            s->PictureBackgroundEnabled() = b ? 1 : 0;
-            if (b != 0) {
-                CheckMenuItem(GetMenu(main), 0xE9, 8);
-                PicBgOverlayRefresh(s);                                    // 0x45CD4E
-            } else {
-                CheckMenuItem(GetMenu(main), 0xE9, 0);           // 0x45CD7D
-            }
-        }
-#endif
     }
     // 0x31E / 0x31D / 0x918 menu checks (0x45CD95..0x45CF2C)
     {
@@ -2120,16 +2081,12 @@ bool TryLoadSceneV1(MMDApp* app, pmm_io::Input& input, bool& replaced) {
     PmmV1LoadContext ctx(app, input.CandidatePath());
     if (!PreflightV1(ctx, fd)) return false;
     if (!plugins::BeginProjectSceneReplacement(app)) throw std::runtime_error("history scene replacement refused");
-#if !MMD_ORIGINAL_PROFILE
     plugins::CancelPictureGesture(*app);
     plugins::background_identity::Mutation mediaMutation(app, true, true);
-#endif
     replaced = true;
     AcceptProjectSceneReplacement(app, input.CandidatePath());
     ctx.relocation = project_relocation::LoadScope::Accepted(*app);
-#if !MMD_ORIGINAL_PROFILE
     const auto pictureProjectScene = app->SceneGeneration();
-#endif
     pmm_settings::Reset(*app);
     input.EnableReadAhead();
 
@@ -2161,9 +2118,7 @@ bool TryLoadSceneV1(MMDApp* app, pmm_io::Input& input, bool& replaced) {
     if (!LoadSceneV1_AccessoryBlock(ctx, input)) return false; // 0x45B761..0x45C479
     LogV1Stage("accessories-done", Tell(fd));
     LoadSceneV1_ConfigBlock(ctx, fd
-#if !MMD_ORIGINAL_PROFILE
         , mediaMutation, pictureProjectScene
-#endif
     );                                               // 0x45C48C..0x45D278
     }
     LoadSceneV1_ReadGatedTail(ctx, fd);               // 0x45D278..0x45E117

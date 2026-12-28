@@ -1,5 +1,4 @@
 #include "native_viewport_reset_camera.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -212,4 +211,3 @@ MmsResult CaptureViewportResetCamera(MMDApp& app, std::shared_ptr<ViewportResetC
     });
 }
 }
-#endif

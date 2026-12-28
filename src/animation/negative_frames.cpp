@@ -28,7 +28,6 @@
 #include "negative_key_data.hpp"
 #include "negative_history.hpp"
 #include "mikumikustudio/legacy_undo_cursor.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "accessory_key_sampling.hpp"
 #include "negative_camera_author_codec.hpp"
 #include "negative_environment_author_codec.hpp"
@@ -65,7 +64,6 @@
 #include "../plugins/native_object_commands.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
 #include "mikumikustudio/runtime_log.hpp"
-#endif
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bake_ui_lock.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
@@ -94,9 +92,7 @@ void RegisterAccessoryKey(MMDApp*,int,int);
 }
 
 namespace mikumikustudio::negative_frames {
-#if !MMD_ORIGINAL_PROFILE
 static bool RememberCameraParents(MMDApp&,const detail::Key&,std::array<bool,kModelSlotCount>&);
-#endif
 namespace {
 using Values=std::array<double,16>;
 using Key=detail::Key;
@@ -114,11 +110,7 @@ struct State {
     struct Snapshot {
         std::vector<Key> keys;
         const unsigned char* model = nullptr;
-#if MMD_ORIGINAL_PROFILE
-        unsigned nativeCursor = 0;
-#else
         legacy_undo::Receipt nativeCursor;
-#endif
         bool drag = false;
         std::uint64_t legacyCursor = 0;
     };
@@ -132,14 +124,12 @@ struct State {
     // the value it planned against; Drag refuses stale positions once they no
     // longer describe that vector.
     std::uint64_t keysGeneration=0,dragGeneration=0;
-#if !MMD_ORIGINAL_PROFILE
     struct {
         std::uint64_t generation = 0;
         const unsigned char* model = nullptr;
         std::vector<std::size_t> indices;
         bool valid = false;
     } rateOrder;
-#endif
     std::uint64_t legacyCursor = 0, legacySerial = 0;
 };
 std::map<const MMDApp*,State> states;
@@ -170,11 +160,7 @@ MMDApp* Owner(unsigned char* model) {
 }
 State::Snapshot Snapshot(const State& state) {
     const auto* model=g_Block && !g_Block->CameraMode() ? g_Block->SelectedModel() : nullptr;
-#if MMD_ORIGINAL_PROFILE
-    const auto cursor = model ? mdl::Mdl(model)->undoState[0] : 0;
-#else
     const auto cursor = model ? legacy_undo::Capture(*mdl::Mdl(model)) : legacy_undo::Receipt{};
-#endif
     return {state.keys,model,cursor,false,state.legacyCursor};
 }
 void History(State& state) {
@@ -296,31 +282,22 @@ int GlobalRow(MMDApp& app,const Key& key) {
 struct KeyRows {
     const mdl::ModelRecord* model;
     morph_display::Rows morphs;
-#if !MMD_ORIGINAL_PROFILE
     std::optional<timeline_rows::BoneRows> bones;
-#endif
     explicit KeyRows(MMDApp* app)
         : model(app->CameraMode() ? nullptr : mdl::Mdl(app->SelectedModel())), morphs(model) {
-#if !MMD_ORIGINAL_PROFILE
         if(model && timeline_rows::Current(app)) bones.emplace(app,model);
-#endif
     }
 };
 bool VisibleRow(const Key& key,int row) {
     if(row<0||row>=200)return false;
     if(row||!key.model||key.target<0)return true;
-#if MMD_ORIGINAL_PROFILE
-    return false;
-#else
     return !key.morph && unsigned(key.target)==mdl::Mdl(key.model)->displayRootBone;
-#endif
 }
 template<class Function>
 void ForEachRow(MMDApp& app,const Key& key,const KeyRows& rows,Function function) {
     if(!key.model) { function(GlobalRow(app,key)); return; }
     if(!rows.model || mdl::Mdl(key.model)!=rows.model) return;
     if(key.target<0) {
-#if !MMD_ORIGINAL_PROFILE
         // In a published tree row zero belongs to the root bone. The
         // display/IK row can be scrolled out of view.
         if(rows.bones) {
@@ -328,15 +305,12 @@ void ForEachRow(MMDApp& app,const Key& key,const KeyRows& rows,Function function
             if(line>0 && line<200)function(line);
             return;
         }
-#endif
         function(0);
         return;
     }
     const auto emit=[&](int link){ function(link<0 ? -link : link); };
     if(key.morph) { rows.morphs.ForEach(key.target,emit); return; }
-#if !MMD_ORIGINAL_PROFILE
     if(rows.bones) { rows.bones->ForEach(key.target,emit); return; }
-#endif
     // Before the first panel publication keep the legacy single-link lookup.
     const auto* links=rows.model->boneKeyIndices;
     const auto link=links ? static_cast<std::int32_t>(links[key.target]) : 0;
@@ -370,15 +344,11 @@ void ApplyGlobal(MMDApp* app,int kind,const Values& values) {
     if(kind>=1000) {
         const auto slot=unsigned(kind-1000);
         auto* object=app->AccessorySlot(slot);if(!object)return;
-#if !MMD_ORIGINAL_PROFILE
         plugins::AccessoryAttachmentEvaluation attachment(app,slot);
-#endif
         for(int i=0;i<3;++i){object->position[i]=values[i];object->rotation[i]=values[3+i];}
         object->scale=values[6];object->opacity=values[7];object->visible=values[8]!=0;object->shadowEnabled=values[9]!=0;
         object->parentModel=int(values[10]);object->parentBone=int(values[11]);
-#if !MMD_ORIGINAL_PROFILE
         attachment.Complete({object->parentModel,object->parentBone});
-#endif
     } else if(kind==2) {
         for(int i=0;i<3;++i){app->CameraPositionAxis(i)=values[i];app->CameraRotation()[i]=values[3+i];}
         app->CameraDistance()=values[6];app->CameraFov()=float(values[7]);app->CameraPerspective()=values[8]!=0;
@@ -428,7 +398,6 @@ bool SameKeys(const std::vector<Key>& left,const std::vector<Key>& right) noexce
     }
     return true;
 }
-#if !MMD_ORIGINAL_PROFILE
 // A retained scene object can be absent while unrelated tracks are edited.
 // Its dormant keys must survive unchanged, but cannot themselves be edited.
 // Comparing the dormant subsequences also handles active inserts/removals
@@ -1413,7 +1382,6 @@ public:
             flags_->before.capacity()*sizeof(flags_->before[0]):0);
     }
 };
-#endif
 bool CommitRegistration(MMDApp* app,State& state,std::vector<Key> keys,unsigned char* model=nullptr,
                         const char* label="Register negative keys",bool trackTimeline=false,
                         const std::array<bool,kModelSlotCount>* cameraParents=nullptr) {
@@ -1421,7 +1389,6 @@ bool CommitRegistration(MMDApp* app,State& state,std::vector<Key> keys,unsigned 
     if(model) {const auto& record=*mdl::Mdl(model);if(record.bonePhysicsState)for(unsigned bone=0;bone<record.boneCount;++bone)
         physicsChange|=record.boneSelection[bone] && record.bonePhysicsState[bone]!=0;}
     if(!physicsChange && SameKeys(state.keys,keys)){state.keys.swap(keys);return true;}
-#if !MMD_ORIGINAL_PROFILE
     if(auto* history=plugins::BoundNativePoseHistory(app)) {
         try {
             auto change=std::make_shared<NegativeChange>(*app,state,std::move(keys),model,trackTimeline);
@@ -1432,7 +1399,6 @@ bool CommitRegistration(MMDApp* app,State& state,std::vector<Key> keys,unsigned 
             plugins::PublishBoundPoseEdit(*app,*history);return true;
         } catch(...) {return false;}
     }
-#endif
     History(state);state.keys.swap(keys);++state.keysGeneration;app->SceneModified()=1;return true;
 }
 void PreserveZeroIncoming(const State& state,Key& row) {
@@ -1443,15 +1409,12 @@ void PreserveZeroIncoming(const State& state,Key& row) {
     row.zeroIncoming=old->zeroIncoming;
     row.zeroIncomingFrom=old->zeroIncomingFrom;
 }
-#if !MMD_ORIGINAL_PROFILE
 #include "negative_camera_registration.inc"
-#endif
 bool RegisterGlobalImpl(MMDApp* app,Global kind,int frame) try {
     if(!app || frame>=0 || frame<frame_limits::minimum)return false;
     auto values=GlobalPose(app,int(kind));if(!GlobalValid(values,int(kind)))return false;
     auto& state=states[app];AbortDrag(state);State pending;pending.keys=state.keys;
     Key row{nullptr,app,int(kind),frame,false,true,values};
-#if !MMD_ORIGINAL_PROFILE
     if(kind==Global::Camera) {
         for(auto& previous:pending.keys) {
             if(previous.model||previous.identity!=app||previous.target!=int(kind)||previous.frame!=frame)continue;
@@ -1467,7 +1430,6 @@ bool RegisterGlobalImpl(MMDApp* app,Global kind,int frame) try {
         pending.keys.push_back(std::move(row));
         return CommitRegistration(app,state,std::move(pending.keys));
     }
-#endif
     if(kind==Global::Light||kind==Global::Shadow||kind==Global::Gravity)PreserveZeroIncoming(state,row);
     Upsert(pending,row,true);return CommitRegistration(app,state,std::move(pending.keys));
 } catch(...) {
@@ -1499,7 +1461,6 @@ constexpr std::size_t kNativeBoneStride=28;
 constexpr char kPmmNativeCamera[]="org.mikudancestudio.timeline.negative_camera_native.v1";
 constexpr std::size_t kNativeCameraStride=28;
 constexpr std::size_t kPmmKeyStride=164;
-#if !MMD_ORIGINAL_PROFILE
 constexpr char kPmmAuthoredCamera[]="org.mikudancestudio.timeline.negative_camera_authored.v1";
 constexpr char kPmmAuthoredEnvironment[]="org.mikudancestudio.timeline.negative_environment_authored.v1";
 constexpr char kPmmAuthoredAccessory[]="org.mikudancestudio.timeline.negative_accessory_authored.v1";
@@ -1629,7 +1590,6 @@ void RemapGlobalAuthorParents(const MMDApp& app,const std::vector<PmmModelAdapta
         entry.data=authoring::Make(source.family,authoring::Mode::Authored,entry.data->Native(),authoring::Freeze(curves));
     }
 }
-#endif
 const std::uint8_t* SelectionFlags(const pmm_extension::Document& document,
                                  const std::vector<std::uint8_t>& keys,std::uint32_t count) {
     const auto* record=pmm_extension::Find(document,kPmmSelectionKey);
@@ -1791,15 +1751,12 @@ int NativeSelectionFirst(MMDApp* app,bool* any=nullptr) {
     return first;
 }
 #include "negative_bound_commands.inc"
-#if !MMD_ORIGINAL_PROFILE
 plugins::SharedHistory* TimelineMoveHistory(MMDApp& app) noexcept {
     if (auto* bound = plugins::BoundNativePoseHistory(&app)) return bound;
     return plugins::NativeHistory(&app);
 }
-#endif
 #include "negative_bound_drag.inc"
 }
-#if !MMD_ORIGINAL_PROFILE
 bool DeletionInteractionReady(MMDApp& app,bool historyTraversal) noexcept try {
     const auto found=states.find(&app);
     const State* state=found==states.end()?nullptr:&found->second;
@@ -3472,7 +3429,6 @@ bool GlobalReplaySource::Sample(int frame,const std::array<double,12>& zero,std:
     }
     return true;
 }
-#endif
 bool RegisterGlobal(MMDApp* app,Global kind,int frame) {return RegisterGlobalImpl(app,kind,frame);}
 void EvaluateGlobals(MMDApp* app,double frame) {EvaluateGlobalsImpl(app,frame);}
 bool RegisterAccessory(MMDApp* app,int slot,int frame) try {
@@ -3550,7 +3506,6 @@ void EvaluateModel(unsigned char* model,double frame) {
         }
     }
 }
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 constexpr int kFirstIkTarget = -2;
 constexpr int kFirstSelectorTarget = -1000000;
@@ -3709,12 +3664,9 @@ bool ModelSamplingState::ParentTargetsValid(void* context, bool (*validate)(void
         if (row.target <= kFirstSelectorTarget && !validate(context, int(row.values[0]), int(row.values[1]))) return false;
     return true;
 }
-#endif
 
 void Reset(MMDApp* app) {
-#if !MMD_ORIGINAL_PROFILE
     if(app)app->RetireFrameCopies();
-#endif
     states.erase(app);
 }
 void ClearClipboard(MMDApp* app) noexcept {
@@ -3737,7 +3689,6 @@ void RefreshControls(MMDApp* app) {
     const auto& state=found->second;
     const bool selected=std::any_of(state.keys.begin(),state.keys.end(),[&](const Key& key){return key.selected && Current(*app,key);});
     bool pasted=!state.clipboard.empty();
-#if !MMD_ORIGINAL_PROFILE
     if(plugins::BoundNativePoseHistory(app)) {
         const auto mode=app->CameraMode()?frame_clipboard::CopyMode::Global:frame_clipboard::CopyMode::Model;
         std::shared_ptr<const plugins::FrameCopyBatch> batch;
@@ -3747,7 +3698,6 @@ void RefreshControls(MMDApp* app) {
                 (batch->hasNative || plugins::FrameCopyBatchCurrent(*app,*batch));
         }
     }
-#endif
     const bool undo=!state.undo.empty(),redo=!state.redo.empty();
     const bool history=app->CurrentFrame()<0 || (undo && state.undo.back().drag) || (redo && state.redo.back().drag);
     const auto window=app->MainWindow();
@@ -3755,12 +3705,10 @@ void RefreshControls(MMDApp* app) {
     if(selected){EnableWindow(GetDlgItem(window,420),TRUE);EnableWindow(GetDlgItem(window,423),TRUE);}
     if(pasted)EnableWindow(GetDlgItem(window,421),TRUE);
     if(history) {
-#if !MMD_ORIGINAL_PROFILE
         if (auto* journal = plugins::NativeHistory(app); journal && !plugins::BoundNativePoseHistory(app)) {
             plugins::SetHistoryButtons(*app, *journal);
             return;
         }
-#endif
         if(undo)EnableWindow(GetDlgItem(window,400),TRUE);
         if(redo)EnableWindow(GetDlgItem(window,401),TRUE);
     }
@@ -3826,7 +3774,6 @@ void VisitRegisteredCameraKeys(const MMDApp& app, void* context,
     }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 void VisitRegisteredEnvironmentKeys(const MMDApp& app, void* context, void (*visit)(void*, const detail::Key&)) {
     const auto found = states.find(&app);
     if (found == states.end()) return;
@@ -3847,7 +3794,6 @@ void VisitRegisteredAccessoryKeys(const MMDApp& app, unsigned slot, void* contex
         if (!key.model && key.target == target && key.frame < 0 && Current(app, key)) visit(context, key);
     }
 }
-#endif
 
 int Earliest(const MMDApp* app) {
     auto found=states.find(app);int first=0;
@@ -3875,7 +3821,6 @@ void Capture(const MMDApp& app,pmm_extension::Document& document) {
     std::vector<std::uint8_t> nativeBone;U32(nativeBone,1);U32(nativeBone,0);U32(nativeBone,0);
     std::vector<std::uint8_t> nativeCamera;U32(nativeCamera,1);U32(nativeCamera,0);U32(nativeCamera,0);
     uint32_t nativeCount=0,nativeCameraCount=0;
-#if !MMD_ORIGINAL_PROFILE
     static_assert(kNativeBoneStride==value_codec::kNativeBytes && kNativeCameraStride==value_codec::kNativeBytes);
     static_assert(kPmmKeyStride==value_codec::kIdentityBytes+16*sizeof(double));
     value_codec::Encoder valueOverrides;
@@ -3890,7 +3835,6 @@ void Capture(const MMDApp& app,pmm_extension::Document& document) {
     std::vector<uint8_t> accessoryTail;
     U32(accessoryTail,1);U32(accessoryTail,0);U32(accessoryTail,0);
     uint32_t authoredCameraCount=0,authoredEnvironmentCount=0,authoredAccessoryCount=0,environmentTailCount=0,accessoryTailCount=0;
-#endif
     if(found!=states.end())for(const auto& key:found->second.keys)if(Current(app,key)) {
         int slot=255;if(key.model){slot=0;while(slot<255 && app.ModelSlot(slot)!=key.model)++slot;}
         U32(bytes,unsigned(slot));U32(bytes,!key.model?2:key.target<0?3:key.morph?1:0);U32(bytes,unsigned(key.target));U32(bytes,std::uint32_t(key.frame));
@@ -3918,7 +3862,6 @@ void Capture(const MMDApp& app,pmm_extension::Document& document) {
             nativeCamera.insert(nativeCamera.end(),controls.begin(),controls.end());
             ++nativeCameraCount;
         }
-#if !MMD_ORIGINAL_PROFILE
         if(sparse) {
             const auto* companion=writeBone?nativeBone.data()+nativeBone.size()-kNativeBoneStride:
                 writeCamera?nativeCamera.data()+nativeCamera.size()-kNativeCameraStride:nullptr;
@@ -3953,18 +3896,15 @@ void Capture(const MMDApp& app,pmm_extension::Document& document) {
                 ++accessoryTailCount;
             }
         }
-#endif
         selection.push_back(key.selected?1:0);++count;
     }
     if(!count){pmm_extension::Erase(document,kPmmKey);pmm_extension::Erase(document,kPmmSelectionKey);
-#if !MMD_ORIGINAL_PROFILE
         pmm_extension::Erase(document,value_codec::kPmmKey);
         pmm_extension::Erase(document,kPmmAuthoredCamera);
         pmm_extension::Erase(document,kPmmAuthoredEnvironment);
         pmm_extension::Erase(document,kPmmAuthoredAccessory);
         pmm_extension::Erase(document,kPmmEnvironmentTail);
         pmm_extension::Erase(document,kPmmAccessoryTail);
-#endif
         pmm_extension::Erase(document,kPmmNativeBone);pmm_extension::Erase(document,kPmmNativeCamera);return;}
     for(int i=0;i<4;++i)bytes[4+i]=selection[4+i]=std::uint8_t(count>>(8*i));
     const auto crc=PayloadCrc32(bytes);
@@ -3977,7 +3917,6 @@ void Capture(const MMDApp& app,pmm_extension::Document& document) {
         for(int i=0;i<4;++i){nativeCamera[4+i]=std::uint8_t(nativeCameraCount>>(8*i));nativeCamera[8+i]=std::uint8_t(crc>>(8*i));}
         pmm_extension::Set(document,kPmmNativeCamera,std::move(nativeCamera));
     } else pmm_extension::Erase(document,kPmmNativeCamera);
-#if !MMD_ORIGINAL_PROFILE
     auto valueBytes=std::move(valueOverrides).Finish(crc);
     if(valueBytes.empty())pmm_extension::Erase(document,value_codec::kPmmKey);
     else pmm_extension::Set(document,value_codec::kPmmKey,std::move(valueBytes));
@@ -3986,7 +3925,6 @@ void Capture(const MMDApp& app,pmm_extension::Document& document) {
     StoreGlobalAuthors(document,kPmmAuthoredAccessory,std::move(authoredAccessory),authoredAccessoryCount,crc);
     StoreGlobalAuthors(document,kPmmEnvironmentTail,std::move(environmentTail),environmentTailCount,crc);
     StoreGlobalAuthors(document,kPmmAccessoryTail,std::move(accessoryTail),accessoryTailCount,crc);
-#endif
     pmm_extension::Set(document,kPmmKey,std::move(bytes));
     pmm_extension::Set(document,kPmmSelectionKey,std::move(selection));
 }
@@ -4016,14 +3954,9 @@ static void RestoreMetadata(MMDApp& app,const pmm_extension::Document& document)
     }
 }
 bool Load(MMDApp& app,const pmm_extension::Document& document,const std::vector<PmmModelAdaptation>& adaptations) {
-#if MMD_ORIGINAL_PROFILE
-    (void)adaptations;
-#endif
     const auto* payload=pmm_extension::Find(document,kPmmKey);
-#if !MMD_ORIGINAL_PROFILE
     const auto* valueRecord=pmm_extension::Find(document,value_codec::kPmmKey);
     if(valueRecord&&!payload)return false;
-#endif
     if(!payload){Reset(&app);RestoreMetadata(app,document);return true;}
     const auto& bytes=payload->value;constexpr auto stride=kPmmKeyStride;
     if(bytes.size()<8 || Read32(bytes.data())!=1)return false;
@@ -4069,7 +4002,6 @@ bool Load(MMDApp& app,const pmm_extension::Document& document,const std::vector<
             }
         }
     }
-#if !MMD_ORIGINAL_PROFILE
     value_codec::Decoder valueOverrides;
     if(valueRecord&&!valueOverrides.Begin(valueRecord->value,PayloadCrc32(bytes),count))return false;
     std::vector<GlobalAuthorEntry> cameraAuthors;
@@ -4108,7 +4040,6 @@ bool Load(MMDApp& app,const pmm_extension::Document& document,const std::vector<
         }
     }
     size_t nextAuthor=0,nextEnvironmentAuthor=0,nextAccessoryAuthor=0,nextEnvironmentTail=0,nextAccessoryTail=0;
-#endif
     State pending;
     std::set<std::tuple<unsigned,unsigned,unsigned,int>> unique;
     for(unsigned i=0;i<count;++i) {
@@ -4122,15 +4053,12 @@ bool Load(MMDApp& app,const pmm_extension::Document& document,const std::vector<
         if(cameraRemaining&&Read32(cameraNative)==i){nativeCameraKey=cameraNative;cameraNative+=kNativeCameraStride;--cameraRemaining;}
         if(!unique.emplace(slot,kind,target,frame).second)return false;
         authoring::CurvesPtr valueCurves;
-#if !MMD_ORIGINAL_PROFILE
         if(valueRecord&&!valueOverrides.Consume(i,row,nativeCameraKey?nativeCameraKey:nativeKey,valueCurves))return false;
         if(valueCurves&&nextAuthor<cameraAuthors.size()&&cameraAuthors[nextAuthor].row==i)return false;
-#endif
         if(kind==2) {
             if(slot!=255 || !((target>=2 && target<=5)||(target>=1000 && target<1255)) || frame>=0 || frame<frame_limits::minimum)return false;
             Values values{};for(unsigned j=0;j<16;++j){std::uint64_t bits=0;for(int k=0;k<8;++k)bits|=std::uint64_t(row[36+j*8+k])<<(8*k);std::memcpy(&values[j],&bits,8);if(!std::isfinite(values[j]))return false;}
             if(!GlobalValid(values,int(target)))return false;
-#if !MMD_ORIGINAL_PROFILE
             authoring::Ptr accessoryAuthor,accessoryTail;
             // Consume the entry even if this accessory did not load. Later
             // entries still bind their original file row indices.
@@ -4138,7 +4066,6 @@ bool Load(MMDApp& app,const pmm_extension::Document& document,const std::vector<
                 accessoryAuthor=std::move(accessoryAuthors[nextAccessoryAuthor++].data);
             if(nextAccessoryTail<accessoryTails.size()&&accessoryTails[nextAccessoryTail].row==i)
                 accessoryTail=std::move(accessoryTails[nextAccessoryTail++].data);
-#endif
             const void* identity=target>=1000 ? static_cast<const void*>(app.AccessorySlot(target-1000)) : &app;
             if(identity) {
                 Key key{nullptr,identity,int(target),frame,false,selected,values};
@@ -4151,7 +4078,6 @@ bool Load(MMDApp& app,const pmm_extension::Document& document,const std::vector<
                     const auto mode=valueCurves?authoring::Mode::Authored:authoring::Mode::Native;
                     key.author=authoring::Make(authoring::Family::Camera,mode,data,std::move(valueCurves));
                 }
-#if !MMD_ORIGINAL_PROFILE
                 if(target==2) key.values[10]=curve_host::RemapPmmParentBone(app,adaptations,key.values[9],key.values[10]);
                 if(nextAuthor<cameraAuthors.size()&&cameraAuthors[nextAuthor].row==i)
                     key.author=std::move(cameraAuthors[nextAuthor++].data);
@@ -4169,7 +4095,6 @@ bool Load(MMDApp& app,const pmm_extension::Document& document,const std::vector<
                     key.zeroIncoming=std::move(environmentTails[nextEnvironmentTail++].data);
                     key.zeroIncomingFrom=frame;
                 }
-#endif
                 Upsert(pending,key);
             }
             continue;
@@ -4182,10 +4107,8 @@ bool Load(MMDApp& app,const pmm_extension::Document& document,const std::vector<
             Key key{model,mdl::Mdl(model)->boneTable,static_cast<std::int32_t>(target),frame,false,selected,values};
             if(key.target<=-1000000) {
                 if(!Integer(values[0],-2,254) || !Integer(values[1],-1,frame_limits::maximum))return false;
-#if !MMD_ORIGINAL_PROFILE
                 if (values[0] >= 0)
                     key.values[1] = curve_host::RemapPmmParentBone(app, adaptations, values[0], values[1]);
-#endif
             } else if(!Integer(values[0],0,1))return false;
             if(Current(app,key))Upsert(pending,key);continue;
         }
@@ -4211,13 +4134,9 @@ bool Load(MMDApp& app,const pmm_extension::Document& document,const std::vector<
         }
         const auto before=pending.keys.size();Upsert(pending,key);if(pending.keys.size()==before)return false;
     }
-#if !MMD_ORIGINAL_PROFILE
     if(!valueOverrides.Complete())return false;
-#endif
     states[&app]=std::move(pending);
-#if !MMD_ORIGINAL_PROFILE
     app.RetireFrameCopies();
-#endif
     RestoreMetadata(app,document);return true;
 }
 void SelectRange(MMDApp* app,int first,int last) {
@@ -4284,11 +4203,7 @@ CopyResult CopySelected(MMDApp* app, bool refreshControls) noexcept try {
 }
 bool Command(MMDApp* app,unsigned id,bool useCopyReceipt) try {
     if(id==420)return CopySelected(app)!=CopyResult::Empty;
-#if !MMD_ORIGINAL_PROFILE
     if(TryBoundNegativeCommand(app,id,useCopyReceipt))return true;
-#else
-    (void)useCopyReceipt;
-#endif
     if(id==421 && app->CurrentFrame()<0) {
         auto& state=states[app];if(state.clipboard.empty()) {
             state.clipboard=NativeClipboard(app);
@@ -4338,11 +4253,7 @@ bool Command(MMDApp* app,unsigned id,bool useCopyReceipt) try {
         if(app->CurrentFrame()>=0 && !from.back().drag)return false;
         auto now=Snapshot(state);now.drag=from.back().drag;
         const auto& prior=from.back();
-#if MMD_ORIGINAL_PROFILE
-        const bool nativeCurrent=!now.model || now.nativeCursor==prior.nativeCursor;
-#else
         const bool nativeCurrent=!now.model || legacy_undo::Matches(*mdl::Mdl(now.model),prior.nativeCursor);
-#endif
         if(now.model!=prior.model || !nativeCurrent) {
             if(id==401)state.redo.clear();
             return false;
@@ -4411,37 +4322,27 @@ void PrepareDragSelection(MMDApp* app,State& state) {
 }
 }
 
-#if !MMD_ORIGINAL_PROFILE
 #include "negative_timeline_draft.inc"
 #include "negative_rate.inc"
 #include "negative_value.inc"
-#endif
 void BeginDrag(MMDApp* app) {
     if(!app)return;
     auto found=states.find(app);
-#if !MMD_ORIGINAL_PROFILE
     if(found==states.end()&&TimelineMoveHistory(*app)) {
         try {found=states.try_emplace(app).first;}catch(...) {return;}
     }
-#endif
     if(found==states.end())return;
     auto& state=found->second;
-#if !MMD_ORIGINAL_PROFILE
     if(state.boundDrag && state.boundDrag->pluginGesture)return;
-#endif
     AbortDrag(state);
     try {
         PrepareDragSelection(app,state);
-#if !MMD_ORIGINAL_PROFILE
         BeginBoundDrag(*app, state);
-#endif
     } catch (...) {
         AbortDrag(state);
-#if !MMD_ORIGINAL_PROFILE
         // A failed press must keep ownership until release. Otherwise the UI
         // could continue through the native write path without a journal entry.
         if (TimelineMoveHistory(*app)) { state.boundDragOwned = true; return; }
-#endif
         throw;
     }
 }
@@ -4449,12 +4350,10 @@ void BeginDrag(MMDApp* app) {
 void Drag(MMDApp* app,int offset) {
     auto found=states.find(app);if(found==states.end())return;
     auto& state=found->second;
-#if !MMD_ORIGINAL_PROFILE
     if (state.boundDragOwned) {
         if (state.boundDrag && !state.boundDrag->pluginGesture) SampleBoundDrag(*app, state, offset);
         return;
     }
-#endif
     if(state.dragging.empty())return;
     // The plan stores positions from the press-time key vector. If any command
     // inserted, removed or replaced keys since then, those positions are stale:
@@ -4475,13 +4374,11 @@ void Drag(MMDApp* app,int offset) {
 }
 void EndDrag(MMDApp* app) {
     auto found=states.find(app);if(found==states.end())return;
-#if !MMD_ORIGINAL_PROFILE
     if (found->second.boundDragOwned) {
         if (!found->second.boundDrag || !found->second.boundDrag->pluginGesture)
             FinishBoundDrag(*app, found->second);
         return;
     }
-#endif
     AbortDrag(found->second);
 }
 void CancelDrag(MMDApp* app) noexcept {
@@ -4491,20 +4388,16 @@ void CancelDrag(MMDApp* app) noexcept {
 bool BoundDragActive(MMDApp* app) noexcept {
     const auto found = states.find(app);
     if(found != states.end() && found->second.boundDragOwned)return true;
-#if !MMD_ORIGINAL_PROFILE
     // Even failure to allocate the very first private state must own the UI
     // route until release, so a positive-only drag cannot fall into old writes.
     if(app&&TimelineMoveHistory(*app)&&app->SelectionBoxDragging()&&app->TimelineSelectionChanged())return true;
-#endif
     return false;
 }
 int NativeDragOffset(MMDApp* app) noexcept {
-#if !MMD_ORIGINAL_PROFILE
     const auto found=states.find(app);
     if(found!=states.end()&&found->second.boundDragOwned&&found->second.boundDrag&&
         (found->second.boundDrag->transaction||found->second.boundDrag->deferred))
         return found->second.dragOffset;
-#endif
     return 0;
 }
 void SelectBox(MMDApp* app,std::int64_t first,std::int64_t last,int top,int bottom,bool selected,bool additive) {

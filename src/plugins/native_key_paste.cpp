@@ -1,5 +1,4 @@
 #include "native_key_paste.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_bone_registration.hpp"
 #include "native_morph_keys.hpp"
 #include "native_display_keys.hpp"
@@ -204,4 +203,3 @@ bool TryPasteBoundKeys(MMDApp* app, HWND window, bool mirror, bool* missingTrack
     return true;
 }
 }
-#endif

@@ -1,5 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/animation_curve_editor.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 #include "mikumikustudio/pmm_model_adaptation.hpp"
@@ -14,7 +13,6 @@ namespace mikumikustudio::interpolation_ui { class Publication; }
 namespace mikumikustudio::plugins::resource_budget { class Collector; }
 namespace mikumikustudio::curve_host {
 enum class Kind { Camera, Light, Shadow, Gravity, Accessory };
-#if !MMD_ORIGINAL_PROFILE
 struct CopyAuthoringTarget { Kind kind = Kind::Camera; int slot = 0; };
 struct CopyAuthoring {
     Kind kind = Kind::Camera;
@@ -61,7 +59,6 @@ bool RemapPmmParentTracks(const MMDApp&, const animation_curve::Track& models,
                          const animation_curve::Track& bones, const std::vector<PmmModelAdaptation>&,
                          animation_curve::Track& mappedBones);
 double RemapPmmParentBone(const MMDApp&, const std::vector<PmmModelAdaptation>&, double model, double bone) noexcept;
-#endif
 bool Read(MMDApp&, Kind, int slot, std::vector<curve_editor::Channel>&, std::wstring&);
 // Reconcile a copy without flushing pending registrations or changing the author.
 bool ReadCameraView(MMDApp&, std::vector<curve_editor::Channel>&, std::wstring&);
@@ -120,10 +117,8 @@ class LegacyRegistrationBatch {
     void Flush() noexcept;
     friend void NotifyLegacyRegistered(MMDApp*, Kind, int, int) noexcept;
     friend void FlushLegacyRegistrations(MMDApp*) noexcept;
-#if !MMD_ORIGINAL_PROFILE
     friend bool CaptureCopyAuthoring(MMDApp&, const std::vector<CopyAuthoringTarget>&,
                                      std::vector<CopyAuthoring>&, std::wstring&);
-#endif
 public:
     explicit LegacyRegistrationBatch(MMDApp*) noexcept;
     ~LegacyRegistrationBatch() noexcept;
@@ -160,9 +155,7 @@ public:
     AccessoryAuthoring(const AccessoryAuthoring&) = delete;
     AccessoryAuthoring& operator=(const AccessoryAuthoring&) = delete;
     std::unique_ptr<Exchange> Prepare(bool present);
-#if !MMD_ORIGINAL_PROFILE
     void MeasureResources(plugins::resource_budget::Collector&) const;
-#endif
 };
 void Capture(MMDApp&, pmm_extension::Document&);
 void Load(MMDApp&, const pmm_extension::Document&,
@@ -331,7 +324,6 @@ void SwapAuthoring(MMDApp& app, AuthoringTable& table) noexcept;
 // True while the live authoring still carries exactly what `table` holds and
 // the native pools it was captured against are unchanged.
 bool AuthoringUnchanged(MMDApp& app, const AuthoringTable& table);
-#if !MMD_ORIGINAL_PROFILE
 // Read-only access to a privately planned native track. Every returned record
 // has the layout of kind; pointers remain valid through target preparation.
 struct NativeKeyView {
@@ -454,5 +446,4 @@ private:
     std::unique_ptr<Target> PrepareRegistration(const NativeKeyView&,const std::vector<int>& frames,
         bool forward,bool preserveScalarLanes) const;
 };
-#endif
 }

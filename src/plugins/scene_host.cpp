@@ -13,8 +13,6 @@
 #include "mikumikustudio/texture_lookup.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
 #include "mikumikustudio/runtime_log.hpp"
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 #include "native_pose_scope.hpp"
 #include "local_pose_host.hpp"
@@ -64,7 +62,6 @@
 #include "../animation/camera_distance.hpp"
 #include "../animation/negative_history.hpp"
 #include "../animation/accessory_key_sampling.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -74,17 +71,14 @@
 #include <new>
 #include <set>
 #include <tuple>
-#if !MMD_ORIGINAL_PROFILE
 #include "timeline_view_host.inc"
 #include "timeline_selection_host.inc"
-#endif
 
 namespace mikumikustudio::plugins {
 namespace {
 constexpr char identityKey[] = "org.mikumikustudio.plugin.objectIdentity.v1";
 SceneIdentity identities;
 uint64_t revision = 1;
-#if !MMD_ORIGINAL_PROFILE
 MmsResult ReadEditRevision(MMDApp* app, uint64_t& revision) {
     if (auto* history = BoneCommandHistory(app)) return history->Revision(revision);
     return MMS_OK;
@@ -1769,7 +1763,6 @@ MmsResult ReplaceCapturedPositiveCameraCurves(MMDApp& app, const CameraMotionDat
     if (auto status = PlanPositiveCameraCurveWrite(app,channels,restore,budget,change)) return status;
     return CommitMotionChange(app,*history,kPositiveCameraCurveHistoryLabel,std::move(change));
 }
-#endif
 bool opaqueIdentity = false;
 
 struct BindCounts {
@@ -2150,15 +2143,12 @@ MmsResult Capture(MMDApp* app, const MmsSceneQueryV1& query, std::shared_ptr<con
     if (pending->next.objects.size() != bindBaseline.objects.size()) pending->version = revision + 1;
     data->revision = data->structure = pending->version;
     data->pose = 1;
-#if !MMD_ORIGINAL_PROFILE
     // Transactions begin against the published history revision. Per-object
     // structural and mesh revisions still track the bind-geometry fingerprint.
     if (auto result = ReadEditRevision(app, data->revision)) return result;
-#endif
     data->publication = std::move(pending);
     out = std::move(data); return MMS_OK;
 }
-#if !MMD_ORIGINAL_PROFILE
 void ChargeSceneEvaluation(uint64_t& bytes, uint64_t count, uint64_t stride, uint64_t limit) {
     if (bytes > limit || (stride && count > (limit - bytes) / stride))
         throw std::length_error("scene evaluation host budget");
@@ -2663,7 +2653,6 @@ MmsResult CaptureEvaluationMeshScene(MMDApp* app, uint64_t limit,
     data->evaluatePhysics = std::move(evaluate);
     out = std::move(data); return MMS_OK;
 }
-#endif
 }
 std::shared_ptr<SceneStore> CreateSceneStore(MMDApp* app) {
     const auto live = std::make_shared<SceneLiveIndex>(app,
@@ -2683,7 +2672,6 @@ std::shared_ptr<SceneStore> CreateSceneStore(MMDApp* app) {
         [app](MmsObjectRef object, uint32_t kind, uint32_t slot, MmsSceneRevisionsV1& out) {
             return QueryBindRevisions(app, object, kind, slot, out);
         }};
-#if !MMD_ORIGINAL_PROFILE
     access.timeline = [app](MmsTimelineViewV1& out, std::vector<MmsTimelineKeyV1>* keys) {
         return CaptureTimelineView(app, out, keys);
     };
@@ -2725,7 +2713,6 @@ std::shared_ptr<SceneStore> CreateSceneStore(MMDApp* app) {
         }
         return MMS_OK;
     };
-#endif
     return std::make_shared<SceneStore>([app](const auto& query, auto& out) { return Capture(app, query, out); },
         [](MmsId id) { return identities.Known(id); },
         [app](uint64_t generation, const MmsTextureV1& texture, const MmsRenderImageApiV1& images, MmsHandle* out) {
@@ -2754,7 +2741,6 @@ std::shared_ptr<SceneStore> CreateSceneStore(MMDApp* app) {
             return MMS_OK;
         }, std::move(access));
 }
-#if !MMD_ORIGINAL_PROFILE
 MmsResult CapturePhysicsProject(MMDApp* app, uint32_t maxBodies, uint32_t maxJoints,
     physics_simulation::ProjectCapture& out) {
     if (!app || !app->WindowLayoutReady() || app->SceneMutationInProgress() || app->sceneRecoveryPending ||
@@ -2817,12 +2803,8 @@ MmsResult CapturePhysicsProject(MMDApp* app, uint32_t maxBodies, uint32_t maxJoi
     out = std::move(data);
     return MMS_OK;
 }
-#endif
 
 std::shared_ptr<EvaluationStore> CreateEvaluationStore(MMDApp* app) {
-#if MMD_ORIGINAL_PROFILE
-    return {};
-#else
     return std::make_shared<EvaluationStore>([app](const MmsEvaluationSourceQueryV1& query,
         uint32_t channels, uint64_t limit, std::shared_ptr<const EvaluationData>& out) -> MmsResult {
         if (!app || app->SceneMutationInProgress() || !app->WindowLayoutReady()) return MMS_E_NOT_READY;
@@ -3123,7 +3105,6 @@ std::shared_ptr<EvaluationStore> CreateEvaluationStore(MMDApp* app) {
                 MmsBoneCurvePreviewV1& preview, std::shared_ptr<HistoryChange>* staged) {
            return app ? EditCapturedBoneCurve(*app, source, bone, request, preview, staged) : MMS_E_NOT_READY;
        });
-#endif
 }
 void RefreshSceneBindCounts(const MMDApp& app) noexcept {
     if (bindBaseline.app == &app) bindBaseline.counts = BindCounts(app);
@@ -3153,10 +3134,9 @@ void ForgetSceneObject(const void* token) {
     const bool visible = (entry && entry->present) || bindBaseline.objects.count(token) != 0;
     bindBaseline.Forget(token);
     identities.Forget(token);
-    if (visible && !build_profile::original) ++revision;
+    if (visible) ++revision;
 }
 MmsObjectRef SceneObjectIdentity(const void* token) { return identities.Get(token).object; }
-#if !MMD_ORIGINAL_PROFILE
 #include "local_pose_host.inc"
 void RememberBoneFocus(const void* model, int index) noexcept {
     if (index < 0) return;
@@ -3171,7 +3151,6 @@ int LastBoneFocus(const void* model) noexcept {
 MmsResult MeasureSceneObjectIdentityPreparation(const void* token,std::uint64_t& bytes) noexcept {
     return identities.MeasureGetPreparation(token,bytes);
 }
-#endif
 bool FindSceneObjectIdentity(const void* token, MmsObjectRef& out) noexcept {
     const auto* entry = identities.Retained(token);
     if (!entry || !entry->present || !entry->published) return false;
@@ -3221,7 +3200,7 @@ std::unique_ptr<PreparedHistoryChange> PrepareObjectPresence(const void* token, 
 }
 void ResetSceneIdentity() { bindBaseline.Clear(); identities.Clear(); opaqueIdentity = false; ++revision; }
 void SaveSceneIdentity(const MMDApp& app, pmm_extension::Document& document) {
-    if (build_profile::original || opaqueIdentity) return;
+    if (opaqueIdentity) return;
     std::vector<uint8_t> bytes;
     Append(bytes, uint32_t(1)); const size_t countOffset = bytes.size(); Append(bytes, uint32_t(0)); uint32_t count = 0;
     for (uint32_t kind : {MMS_OBJECT_MODEL, MMS_OBJECT_ACCESSORY}) for (uint32_t slot = 0; slot < (kind == MMS_OBJECT_MODEL ? kModelSlotCount : 255u); ++slot) {
@@ -3236,7 +3215,6 @@ void SaveSceneIdentity(const MMDApp& app, pmm_extension::Document& document) {
 }
 void LoadSceneIdentity(MMDApp& app, const pmm_extension::Document& document,
                        const std::vector<int>& adaptedModelSlots) {
-    if (build_profile::original) return;
     const auto* record = pmm_extension::Find(document, identityKey); if (!record) return;
     auto result = Boundary([&]() -> MmsResult {
         Reader reader{record->value}; if (reader.Get<uint32_t>() != 1) return MMS_E_VERSION;

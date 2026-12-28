@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <mms/plugin.h>
 #include <array>
 #include <cstdint>
@@ -27,4 +25,3 @@ MmsResult JoinRateEdit(MMDApp&, unsigned slot, unsigned channels, unsigned handl
                        bool link, const RateControl*, std::shared_ptr<plugins::HistoryChange>&) noexcept;
 }
 }
-#endif

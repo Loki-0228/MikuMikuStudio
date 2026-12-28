@@ -551,11 +551,9 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         wchar_t directory[1000];
         wcscpy_s(app->DirUser(), 0x3E8, ExtractDirFromPath(directory, startupProject, 1000));
     }
-#if !MMD_ORIGINAL_PROFILE
     else if (!*startupProject) {
         default_scene_preset::ApplyPresetOnNewOrStartup(app);
     }
-#endif
     InvalidateRect(static_cast<HWND>(s.Hwnd()), nullptr, FALSE);
     return true;
 }

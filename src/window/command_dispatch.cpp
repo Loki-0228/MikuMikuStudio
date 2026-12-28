@@ -79,9 +79,7 @@
 #include "mikumikustudio/ui_language.hpp"
 #include "viewport_corner_menu.hpp"
 #include "mikumikustudio/ui_scale.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../plugins/native_global_commands.hpp"
-#endif
 
 namespace mikumikustudio {
 
@@ -201,9 +199,7 @@ bool DefaultSelChangeChain(MMDApp* app, HWND hwnd, HWND ctrl) {
             }
         }
         if (found) {
-#if !MMD_ORIGINAL_PROFILE
             if (app->selectionAnchor.mode == 1) app->selectionAnchor.nameRow = -1;
-#endif
             app->GlobalTrackSelected(GlobalTimelineTrack::Camera) = 0;
             app->GlobalTrackSelected(GlobalTimelineTrack::Light) = 0;
             app->GlobalTrackSelected(GlobalTimelineTrack::SelfShadow) = 0;
@@ -233,9 +229,7 @@ bool DefaultSelChangeChain(MMDApp* app, HWND hwnd, HWND ctrl) {
     // and setting the distance to -20.0f (0x52F0B4).  Tail:
     // RefreshRequest(-1) + PostViewRefresh.
     if (ctrl == GetDlgItem(hwnd, panel::kMainComboNormal)) {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySelectBoundCameraParentModel(app, ctrl)) return true;
-#endif
         try {
         const LRESULT sel = SendMessageA(GetDlgItem(hwnd, panel::kMainComboNormal),
                                          CB_GETCURSEL, 0, 0);
@@ -371,9 +365,7 @@ bool DefaultSelChangeChain(MMDApp* app, HWND hwnd, HWND ctrl) {
     // item data stores the bone index into the parent-bone field (0xA0434) and
     // refreshes the timeline row selection.
     if (ctrl == GetDlgItem(hwnd, panel::kBoneRegisterCombo)) {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySelectBoundCameraParentBone(app, ctrl)) return true;
-#endif
         const std::int32_t parent = app->CameraParentModel();
         if (parent >= 0 && parent < kModelSlotCount) {
             const std::int32_t index =
@@ -393,9 +385,7 @@ bool DefaultSelChangeChain(MMDApp* app, HWND hwnd, HWND ctrl) {
     // detaches (parentModel = -1).  With no selected accessory the whole
     // handler bails without touching the focus (0x48f2e0).
     if (ctrl == GetDlgItem(hwnd, panel::kMainComboGround)) {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySelectBoundAccessoryParentModel(app, ctrl)) return true;
-#endif
         mdl::AccessoryRecord* acc =
             app->AccessorySlot(app->SelectedAccessorySlot());
         if (acc == nullptr) {
@@ -426,9 +416,7 @@ bool DefaultSelChangeChain(MMDApp* app, HWND hwnd, HWND ctrl) {
     // ---- 0x1DB (0x48e8fd): accessory parent BONE combo. Item data stores
     // the bone index into acc+0x234, independent of duplicate/translated names.
     if (ctrl == GetDlgItem(hwnd, panel::kAttachBoneCombo)) {
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TrySelectBoundAccessoryParentBone(app, ctrl)) return true;
-#endif
         mdl::AccessoryRecord* acc =
             app->AccessorySlot(app->SelectedAccessorySlot());
         if (acc != nullptr && acc->parentModel >= 0 && acc->parentModel < kModelSlotCount) {
@@ -508,11 +496,9 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
     } curveSync{hwnd};
     const std::uint16_t id = LOWORD(wParam);
     const std::uint16_t notification = HIWORD(wParam);
-#if !MMD_ORIGINAL_PROFILE
     if (ctrl == nullptr && notification <= 1 && audio_menu::HandleCommand(app, id)) return;
     if (ctrl == nullptr && notification <= 1 && model_duplicate::HandleCommand(app, id)) return;
     if (ctrl == nullptr && notification <= 1 && picture_menu::HandleCommand(app, id)) return;
-#endif
     if (ctrl == nullptr && notification == 0 && system_settings_ui::HandleCommand(app, id)) return;
     if (ctrl == nullptr && notification <= 1 && image_sequence::HandleCommand(app, id)) return;
     if (ctrl == nullptr && notification <= 1 && plugin_menu::HandleCommand(app, id)) return;
@@ -532,9 +518,7 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
     if (ctrl == nullptr && notification == 0 && viewport_corner_menu::HandleCommand(app, id)) return;
     if (ctrl == nullptr && notification == 0 && ui_scale::HandleCommand(app, id)) return;
     if (ctrl == nullptr && notification == 0 && autosave::HandleCommand(app, id)) return;
-#if !MMD_ORIGINAL_PROFILE
     if (ctrl == nullptr && notification == 0 && cache_manager_ui::HandleCommand(app, id)) return;
-#endif
     if (ctrl == nullptr && notification == 0 && viewport_render_scale::HandleCommand(app, id)) return;
 
     if (ctrl == nullptr && notification == 0 && rotation_edit::HandleCommand(app, id)) return;
@@ -626,9 +610,7 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
         break;
     }
     case 0xD7: {    // View: coordinate axis display (0x47FBF5)
-#if !MMD_ORIGINAL_PROFILE
         if (plugins::TryToggleBoundGridDisplay(app)) break;
-#endif
         auto& flag = s.state.groundGridEnabled;
         flag = flag ? 0 : 1;
         CheckMenuItem(GetMenu(hwnd), 0xD7, flag ? MF_CHECKED : MF_UNCHECKED);
@@ -683,11 +665,9 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
         if (id >= 200 && id <= 250) {
             CmdFileMenu(app, hwnd, id, notification);
         } else if (id >= 251 && id <= 311) {  // includes model-language settings
-#if !MMD_ORIGINAL_PROFILE
             // Model source saving and texture reload own their refresh effects.
             // Refusal and cancellation likewise do not change curve data.
             if (id == 263 || id == 278) curveSync.enabled = false;
-#endif
             CmdViewMenu(app, hwnd, id, notification);
         } else if (id >= 400 && id <= 449) {
             CmdControl400(app, hwnd, id, notification);

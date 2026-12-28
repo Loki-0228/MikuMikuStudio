@@ -1,5 +1,4 @@
 #include "native_camera_follow_sample.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "scene_object_history.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/animation_curve_host.hpp"
@@ -212,4 +211,3 @@ MmsResult CaptureCameraFollowSamples(MMDApp& app,std::shared_ptr<CameraFollowSam
     });
 }
 }
-#endif

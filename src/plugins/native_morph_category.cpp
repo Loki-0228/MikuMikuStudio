@@ -1,5 +1,4 @@
 #include "native_morph_category.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_history_commands.hpp"
 #include "native_object_commands.hpp"
@@ -415,4 +414,3 @@ bool TryPurgeBoundMorphCategory(MMDApp* app, unsigned panel) noexcept {
     return true;
 }
 }
-#endif

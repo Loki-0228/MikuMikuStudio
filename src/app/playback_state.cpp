@@ -280,9 +280,7 @@ void InitAccessoryTracks(MMDApp* app, double frame) {
         mdl::AccessoryRecord* accessory = app->AccessorySlot(i);
         if (accessory == nullptr)
             continue;
-#if !MMD_ORIGINAL_PROFILE
         plugins::AccessoryAttachmentEvaluation attachment(app, unsigned(i));
-#endif
 
         app->AccessoryTrackActive(i) = 1;
         mdl::AccessoryKey* keys = app->AccessoryKeys(i);
@@ -311,9 +309,7 @@ void InitAccessoryTracks(MMDApp* app, double frame) {
             accessory->shadowEnabled = rec.shadowEnabled;
             accessory->parentModel = rec.parentModel;
             accessory->parentBone = rec.parentBone;
-#if !MMD_ORIGINAL_PROFILE
             attachment.Complete({rec.parentModel, rec.parentBone});
-#endif
             std::memcpy(accessory->rotation, rec.rotation,
                         sizeof accessory->rotation);
             std::memcpy(accessory->position, rec.position,
@@ -399,7 +395,7 @@ void UpdateBoneFrames(MMDApp* app) {
     const double currentFrameSec =
         static_cast<double>((std::max)(0, app->CurrentFrame())) / 30.0;
     const bool sameFrameStart = std::abs(cursor - currentFrameSec) < 1.0 / 60.0;
-    const bool continueLivePhysics = !MMD_ORIGINAL_PROFILE &&
+    const bool continueLivePhysics = 
         (app->NativePhysicsMode() == 2 || app->NativePhysicsMode() == 3) &&
         !app->FrameStepPlayback() && !app->state.playbackAlwaysOnOffMode &&
         !app->PhysicsResetPending() && sameFrameStart;
@@ -574,7 +570,7 @@ void StopPlayback(MMDApp* app) {  // was Sub4341E0
     SyncAccessoryEditPanel(app);
     if (app->AviBackgroundEnabled() != 0)
         AviBgOverlayRefresh(app);
-    if (MMD_ORIGINAL_PROFILE ||
+    if (
         (app->PlaybackPhysicsMode() != 2 && app->PlaybackPhysicsMode() != 3))
         app->PhysicsResetPending() = 1;
     PostViewRefresh(app);

@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 #include <Windows.h>
 #include <cstdint>
@@ -20,4 +18,3 @@ bool TrySelectBoundCameraParentModel(MMDApp*, HWND combo) noexcept;
 // Derived 449/450 readout only. Preserves every other selection and EDIT draft.
 void RefreshBoundCameraParentBoneReadout(MMDApp&) noexcept;
 }
-#endif

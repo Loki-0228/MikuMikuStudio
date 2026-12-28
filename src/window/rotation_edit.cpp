@@ -1,6 +1,5 @@
 #define NOMINMAX
 #include "mikumikustudio/rotation_edit.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/bone_curve.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "../plugins/native_pose_scope.hpp"
@@ -35,13 +34,10 @@ mdl::BoneRecord* Selected(MMDApp* app) {
 }
 void Store(MMDApp* app, const float* q) {
     if (!Selected(app)) return;
-#if !MMD_ORIGINAL_PROFILE
     plugins::ApplyQuaternionPose(app, q);
-#endif
 }
 }
 bool QuaternionInput() {
-    if (build_profile::original) return false;
     if (!loaded) {
         loaded = true;
         const auto path = local_data::File(L"rotation.ini");
@@ -66,9 +62,7 @@ bool CommitComponent(MMDApp* app, HWND edit) {
     if (GetParent(edit) != owner) return false;
     const int axis = GetDlgCtrlID(edit) - panel::kReadoutRotXEdit;
     if (axis < 0 || axis > 3) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::BoneCommandHistory(app) && !SendMessageW(edit, EM_GETMODIFY, 0, 0)) return true;
-#endif
     SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
     auto* bone = Selected(app);
     if (bone) {
@@ -91,10 +85,8 @@ bool CommitComponent(MMDApp* app, HWND edit) {
 }
 bool ResetComponent(MMDApp* app, int axis) {
     if (!QuaternionInput() || app->CameraMode() || axis < 0 || axis > 3) return false;
-#if !MMD_ORIGINAL_PROFILE
     if (plugins::HasBoneBatch(*app))
         return plugins::TryResetBoundPoseAxis(app, plugins::NativePoseAxisKind::Rotation, axis);
-#endif
     if (auto* bone = Selected(app)) {
         const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
         SendDlgItemMessageW(owner, panel::kReadoutRotXEdit + axis, EM_SETMODIFY, FALSE, 0);
@@ -141,7 +133,7 @@ void ConfigureDialog(HWND dialog, MMDApp* app) {
     }
 }
 void RefreshMenu(MMDApp* app) {
-    if (!app || build_profile::original) return;
+    if (!app) return;
     HMENU bar=GetMenu(app->MainWindow()), popup=nullptr;
     for(int i=0;i<GetMenuItemCount(bar);++i) {
         HMENU sub=GetSubMenu(bar,i);
@@ -164,7 +156,6 @@ void RefreshMenu(MMDApp* app) {
 }
 bool HandleCommand(MMDApp* app, unsigned id) {
     if (id!=kInputCommand && id!=kInterpolationCommand) return false;
-    if (build_profile::original) return true;
     if (id==kInputCommand) {
         // Commit the focused field using its old representation before switching.
         SetFocus(app->MainWindow());
@@ -180,7 +171,6 @@ bool HandleCommand(MMDApp* app, unsigned id) {
         auto* model=app->SelectedModel(); const int index=mdl::Mdl(model)->selectedBone;
         if (bone_curve::Has(model,index)) {
             const bool enabled = !bone_curve::QuaternionInterpolation(model,index);
-#if !MMD_ORIGINAL_PROFILE
             if (plugins::BoundNativePoseHistory(app)) {
                 plugins::BoneCurveEdit edit;
                 edit.bone = unsigned(index);
@@ -191,7 +181,6 @@ bool HandleCommand(MMDApp* app, unsigned id) {
                 RefreshMenu(app);
                 return true;
             }
-#endif
             PushBoneEditUndo(app);
             bone_curve::SetQuaternionInterpolation(model,index,enabled);
             app->SceneModified()=1;

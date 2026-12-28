@@ -1,5 +1,4 @@
 #include "native_morph_tools.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
@@ -318,4 +317,3 @@ MmsResult NativeMorphToolsPlan::Take(std::shared_ptr<HistoryChange>& out)noexcep
 }
 unsigned NativeMorphToolsPlan::BlinkCount()const noexcept{return state_?state_->blinkCount:0;}
 }
-#endif

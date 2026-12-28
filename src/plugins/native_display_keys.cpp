@@ -2,7 +2,6 @@
 #include "local_pose_host.hpp"
 #include "native_key_move_source.hpp"
 #include "native_key_selection.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_display_draft.hpp"
 #include "native_display_draft_pose.hpp"
 #include "scene_element_identity.hpp"
@@ -1337,4 +1336,3 @@ MmsResult PlanDisplayRangeScale(MMDApp& app,unsigned slot,const BoneRangeScaleOp
     });
 }
 }
-#endif

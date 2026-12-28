@@ -1,5 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -10,7 +9,6 @@ namespace mikumikustudio {
 bool TryUndoModelEdit(unsigned char*, std::int32_t*, int physicsMode = 2);
 bool TryRedoModelEdit(unsigned char*, std::int32_t*, int physicsMode = 2);
 
-#if !MMD_ORIGINAL_PROFILE
 namespace native_history {
 struct RingStep { unsigned slot; bool redo; };
 // Internal prepared side-table exchange. Callers retain the live model and
@@ -99,5 +97,4 @@ namespace sequence_scatter {
 bool PrepareHistory(unsigned char*, const void*, std::vector<mdl::MorphKey>&,
                     std::unique_ptr<native_history::SideState>&, std::uint32_t&, std::int32_t&);
 }
-#endif
 }

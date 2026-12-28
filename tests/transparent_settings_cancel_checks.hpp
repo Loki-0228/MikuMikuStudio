@@ -3,7 +3,6 @@
 // Include inside transparent_sort_settings_tests.cpp's anonymous namespace,
 // after ProjectChecks. Add mikumikustudio/ui_translation.hpp at file scope.
 // Uses the existing isolated project host and MinHook lifetime, never global input.
-#if !MMD_ORIGINAL_PROFILE
 namespace transparent_settings_cancel {
 
 struct Entry {
@@ -102,10 +101,8 @@ struct Picker {
     }
 };
 } // namespace transparent_settings_cancel
-#endif
 
 void SettingsCancelChecks(MMDApp& app,const fs::path& out) {
-#if !MMD_ORIGINAL_PROFILE
     using namespace transparent_settings_cancel;
     Check(out.is_absolute() && fs::is_directory(out),"cancel case requires the existing owned absolute projects directory");
     const auto folder=out/L"save-as-cancel";
@@ -163,9 +160,4 @@ void SettingsCancelChecks(MMDApp& app,const fs::path& out) {
     Check(Bytes(path)==pmm && Bytes(sidecar)==side,"cancel preserves exact PMM and paired identity/payload bytes");
     SameDirectory(folder,files);
     HiddenWindows();
-#else
-    // The original profile has no enhanced sorting state or plugin sidecar.
-    // Its existing real project roundtrips remain the profile-specific evidence.
-    (void)app; (void)out;
-#endif
 }

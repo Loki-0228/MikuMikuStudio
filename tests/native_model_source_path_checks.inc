@@ -14,7 +14,6 @@
 #include <type_traits>
 #include <vector>
 
-#if !MMD_ORIGINAL_PROFILE
 namespace model_source_checks {
 using namespace plugins;
 using Path = std::array<wchar_t, 256>;
@@ -480,4 +479,3 @@ void NativeModelSourcePathChecks() {
     model_source_checks::UnboundAndBoundaries();
     model_source_checks::MixedPluginAggregate();
 }
-#endif

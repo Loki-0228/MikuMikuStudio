@@ -627,36 +627,14 @@ void BoneTransform_PhysicsSweptLocals(D3& d3, mdl::BoneRecord* boneRecords,
             ValidBoneIndex(bone.tailIdx, boneCount)) {
             mdl::BoneRecord& src = boneRecords[bone.tailIdx];
             const float r = bone.inheritRatio;
-#if MMD_ORIGINAL_PROFILE
-            D3DXMATRIXF tmp, cur;
-            d3.translation(&tmp, src.physicsOffset[0] * r, src.physicsOffset[1] * r,
-                           src.physicsOffset[2] * r);
-            std::memcpy(&cur, bone.matLocal, sizeof(cur));
-            d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
-#else
             bone.matLocal[12] += src.physicsOffset[0] * r;
             bone.matLocal[13] += src.physicsOffset[1] * r;
             bone.matLocal[14] += src.physicsOffset[2] * r;
-#endif
         }
-#if MMD_ORIGINAL_PROFILE
-        D3DXMATRIXF tmp, cur;
-        d3.translation(&tmp, -bone.position[0], -bone.position[1],
-                       -bone.position[2]);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.mul(&cur, &tmp, &cur);
-        d3.translation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.translation(&tmp, bone.position[0], bone.position[1],
-                       bone.position[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
-#else
         const float px = bone.position[0], py = bone.position[1], pz = bone.position[2];
         bone.matLocal[12] = (bone.matLocal[12] - (px * bone.matLocal[0] + py * bone.matLocal[4] + pz * bone.matLocal[8])) + bone.physicsOffset[0] + px;
         bone.matLocal[13] = (bone.matLocal[13] - (px * bone.matLocal[1] + py * bone.matLocal[5] + pz * bone.matLocal[9])) + bone.physicsOffset[1] + py;
         bone.matLocal[14] = (bone.matLocal[14] - (px * bone.matLocal[2] + py * bone.matLocal[6] + pz * bone.matLocal[10])) + bone.physicsOffset[2] + pz;
-#endif
     }
 }
 
@@ -727,35 +705,14 @@ void BoneTransform_StandardLocals(D3& d3, mdl::BoneRecord* boneRecords,
             inhX = src.physicsOffset[0] * r;
             inhY = src.physicsOffset[1] * r;
             inhZ = src.physicsOffset[2] * r;
-#if MMD_ORIGINAL_PROFILE
-            D3DXMATRIXF tmp, cur;
-            d3.translation(&tmp, inhX, inhY, inhZ);
-            std::memcpy(&cur, bone.matLocal, sizeof(cur));
-            d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
-#else
             bone.matLocal[12] += inhX;
             bone.matLocal[13] += inhY;
             bone.matLocal[14] += inhZ;
-#endif
         }
-#if MMD_ORIGINAL_PROFILE
-        D3DXMATRIXF tmp, cur;
-        d3.translation(&tmp, -bone.position[0], -bone.position[1],
-                       -bone.position[2]);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.mul(&cur, &tmp, &cur);
-        d3.translation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.translation(&tmp, bone.position[0], bone.position[1],
-                       bone.position[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
-#else
         const float px = bone.position[0], py = bone.position[1], pz = bone.position[2];
         bone.matLocal[12] = (bone.matLocal[12] - (px * bone.matLocal[0] + py * bone.matLocal[4] + pz * bone.matLocal[8])) + bone.physicsOffset[0] + px;
         bone.matLocal[13] = (bone.matLocal[13] - (px * bone.matLocal[1] + py * bone.matLocal[5] + pz * bone.matLocal[9])) + bone.physicsOffset[1] + py;
         bone.matLocal[14] = (bone.matLocal[14] - (px * bone.matLocal[2] + py * bone.matLocal[6] + pz * bone.matLocal[10])) + bone.physicsOffset[2] + pz;
-#endif
         if ((bone.flags & mdl::kBoneFlagTransInherit) &&
             ValidBoneIndex(bone.tailIdx, boneCount)) { // 0x4944F0
             bone.physicsOffset[0] += inhX;
@@ -1289,9 +1246,7 @@ void BoneTransform_CcdIk(D3& d3, unsigned char* m,
                 break;
             ++iter;
         }
-#if !MMD_ORIGINAL_PROFILE
         if (ikPolesEnabled) ApplyIkPoles(d3, ik, boneRecords, boneCount, physicsMode, pmx2);
-#endif
     }
 }
 
@@ -1367,35 +1322,14 @@ void BoneTransform_PostIkPass(D3& d3, mdl::BoneRecord* boneRecords,
             inhX = src.physicsOffset[0] * r;
             inhY = src.physicsOffset[1] * r;
             inhZ = src.physicsOffset[2] * r;
-#if MMD_ORIGINAL_PROFILE
-            D3DXMATRIXF tmp, cur;
-            d3.translation(&tmp, inhX, inhY, inhZ);
-            std::memcpy(&cur, bone.matLocal, sizeof(cur));
-            d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
-#else
             bone.matLocal[12] += inhX;
             bone.matLocal[13] += inhY;
             bone.matLocal[14] += inhZ;
-#endif
         }
-#if MMD_ORIGINAL_PROFILE
-        D3DXMATRIXF tmp, cur;
-        d3.translation(&tmp, -bone.position[0], -bone.position[1],
-                       -bone.position[2]);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.mul(&cur, &tmp, &cur);
-        d3.translation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.translation(&tmp, bone.position[0], bone.position[1],
-                       bone.position[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
-#else
         const float px = bone.position[0], py = bone.position[1], pz = bone.position[2];
         bone.matLocal[12] = (bone.matLocal[12] - (px * bone.matLocal[0] + py * bone.matLocal[4] + pz * bone.matLocal[8])) + bone.physicsOffset[0] + px;
         bone.matLocal[13] = (bone.matLocal[13] - (px * bone.matLocal[1] + py * bone.matLocal[5] + pz * bone.matLocal[9])) + bone.physicsOffset[1] + py;
         bone.matLocal[14] = (bone.matLocal[14] - (px * bone.matLocal[2] + py * bone.matLocal[6] + pz * bone.matLocal[10])) + bone.physicsOffset[2] + pz;
-#endif
         if ((bone.flags & mdl::kBoneFlagTransInherit) &&
             ValidBoneIndex(bone.tailIdx, boneCount)) {
             bone.physicsOffset[0] += inhX;
@@ -1557,11 +1491,7 @@ void BoneFrameTransform(unsigned char* m, unsigned char afterPhysics,
                         int physicsMode) {                             // 0x493A60
     D3 d3;
     bone_scale::RestoreTransforms(m);
-#if MMD_ORIGINAL_PROFILE
-    constexpr bool ikPolesEnabled = false;
-#else
     const bool ikPolesEnabled = viewport_corner_settings::LegIkPoleEnabled();
-#endif
     RunFivePhases(d3, m, afterPhysics, layer, modelSlots, physicsMode,
                   /*allowDiagnostics=*/true, ikPolesEnabled);
 }

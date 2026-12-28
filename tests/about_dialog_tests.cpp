@@ -90,7 +90,6 @@ int main() {
     const auto* smaa = FindLicense(L"SMAA");
     Check(smaa && Contains(smaa->text, L"Jorge Jimenez"), "SMAA license present");
 
-#if !MMD_ORIGINAL_PROFILE
     const auto* alembic = FindLicense(L"Alembic");
     Check(alembic && Contains(alembic->text, L"Lucasfilm") &&
               Contains(alembic->text, L"Boost Software License"),
@@ -101,11 +100,6 @@ int main() {
 
     const auto* ufbx = FindLicense(L"ufbx");
     Check(ufbx && Contains(ufbx->text, L"Samuli Raivio"), "ufbx license present in full profile");
-#else
-    Check(FindLicense(L"Alembic") == nullptr, "Alembic omitted in mmd932 profile");
-    Check(FindLicense(L"Imath") == nullptr, "Imath omitted in mmd932 profile");
-    Check(FindLicense(L"ufbx") == nullptr, "ufbx omitted in mmd932 profile");
-#endif
 
     // 3. No plugin-only licenses in host About dialog.
     for (std::size_t i = 0; i < count; ++i) {

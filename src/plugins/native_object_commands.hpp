@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <Windows.h>
 #include <mms/plugin.h>
 #include <memory>
@@ -63,4 +61,3 @@ bool RefreshBoundHistoryUi(MMDApp&, SharedHistory&, HistoryEffects) noexcept;
 bool NativeObjectUiPending(const MMDApp*) noexcept;
 void ForgetBoundObjectUi(const MMDApp*) noexcept;
 }
-#endif

@@ -24,7 +24,6 @@
 #include <vector>
 #include "mikumikustudio/autosave.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/display_capacity.hpp"
 #include "mikumikustudio/extended_names.hpp"
 #include "mikumikustudio/frame_limits.hpp"
@@ -39,7 +38,6 @@
 #include "mikumikustudio/skinning_backend.hpp"
 #include "mikumikustudio/system_settings.hpp"
 #include "mikumikustudio/text_encoding.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include <commctrl.h>
 #include <MinHook.h>
 #include <cmath>
@@ -52,14 +50,7 @@
 #include "mikumikustudio/bottom_panel_resize.hpp"
 #include "mikumikustudio/morph_curve.hpp"
 #include "mikumikustudio/plugin_scene.hpp"
-#endif
 
-#if MMD_ORIGINAL_PROFILE
-int wmain() {
-    std::puts("SKIP: this suite verifies full-profile MMS project extensions and identities");
-    return 77;
-}
-#else
 #include "pmm_selection_restore_checks.inc"
 using namespace mikumikustudio;
 namespace fs = std::filesystem;
@@ -599,4 +590,3 @@ int wmain(int argc,wchar_t** argv) {
         return pmm_expression_checks::Run(argv[2]);
     return RunExistingPmmCases(argc,argv);
 }
-#endif

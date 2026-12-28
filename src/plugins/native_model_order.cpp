@@ -1,5 +1,4 @@
 #include "native_model_order.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "history_runtime.hpp"
 #include "native_pose_scope.hpp"
 #include "native_object_commands.hpp"
@@ -189,4 +188,3 @@ MmsResult NativeModelOrderPlan::Take(std::shared_ptr<HistoryChange>& out) noexce
     return MMS_OK;
 }
 }
-#endif

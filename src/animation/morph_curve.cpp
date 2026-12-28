@@ -804,7 +804,6 @@ bool Read(const unsigned char* model, int morph, ac::Track& out, std::string& er
     return ReadSynced(model, Current(model), morph, out, error);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 bool ReadSelectedPreview(const unsigned char* model, ac::Track& interval) {
     auto* state = Lookup(model);
     if (!state) return false;
@@ -853,7 +852,6 @@ bool ReadSelectedPreview(const unsigned char* model, ac::Track& interval) {
     interval.keys.assign(end - 1, end + 1);
     return true;
 }
-#endif
 
 bool Read(const MMDApp& app, int morph, ac::Track& out, std::wstring& error) {
     unsigned char* const model = app.SelectedModel();
@@ -1956,7 +1954,6 @@ bool LayersUnchanged(const unsigned char* model, const AuthoredLayers& layers) {
     return LayersDigest(found->second) == LayersDigest(layers.impl_->state);
 }
 
-#if !MMD_ORIGINAL_PROFILE
 std::unique_ptr<native_history::SideState> PrepareLayerRestore(unsigned char* model, const AuthoredLayers& saved) {
     if (!model || !saved.impl_ || saved.impl_->model != model ||
         (saved.impl_->present && !Matches(saved.impl_->state.identity, model)))
@@ -1991,7 +1988,6 @@ std::unique_ptr<native_history::SideState> PrepareLayerRestore(unsigned char* mo
     };
     return std::make_unique<Restore>(model, saved.impl_->present ? &saved.impl_->state : nullptr);
 }
-#endif
 
 bool SampleLayersTarget(const AuthoredLayers& layers,const NativeKeyView& view,
     int morph,int frame,float& out,std::string& error) {
@@ -2038,7 +2034,6 @@ bool SampleLayersTarget(const AuthoredLayers& layers,const NativeKeyView& view,
     out=result;return true;
 }
 
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 using MorphPool=std::vector<mdl::MorphKey>;
 NativeKeyView PoolView(const MorphPool& pool){return {&pool,[](const void* p,std::uint32_t i)noexcept{const auto& v=*static_cast<const MorphPool*>(p);return i<v.size()?&v[i]:nullptr;},pool.size()};}
@@ -2490,9 +2485,7 @@ bool AuthoredImport::IsCurrent()const noexcept{return transition_->IsCurrent();}
 const std::vector<unsigned>& AuthoredImport::ChangedMorphs()const noexcept{return transition_->ChangedMorphs();}
 std::uint64_t AuthoredImport::RetainedBytes()const noexcept{std::uint64_t bytes=sizeof(*this);LayerAdd(bytes,transition_->RetainedBytes());return bytes;}
 std::unique_ptr<AuthoredImport::Target> AuthoredImport::Prepare(const NativeKeyView& keys,bool forward)const{return transition_->Prepare(keys,forward);}
-#endif
 
-#if !MMD_ORIGINAL_PROFILE
 namespace {
 
 // One reachable native morph key reduced to what sampling needs.  The export
@@ -2773,12 +2766,10 @@ bool SamplingState::Sample(int morph, double frame, float& out) const noexcept {
     out = value;
     return true;
 }
-#endif
 
 }  // namespace mikumikustudio::morph_curve
 
 #include "../plugins/scene_resource_budget.hpp"
-#if !MMD_ORIGINAL_PROFILE
 namespace mikumikustudio::morph_curve {
 void MeasureResources(const unsigned char* model, plugins::resource_budget::Collector& out) {
     const auto found = States().find(model); if (found == States().end()) return;
@@ -2791,4 +2782,3 @@ void MeasureResources(const unsigned char* model, plugins::resource_budget::Coll
     for (const auto& e : s.observed) out.Vector(e.second);
 }
 }
-#endif

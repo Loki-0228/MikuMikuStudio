@@ -1,5 +1,4 @@
 #include "mikumikustudio/bone_key_pool.hpp"
-#if !MMD_ORIGINAL_PROFILE
 namespace evaluation_display_host_checks {
 void Run(MMDApp* app, bool requireIk = false) {
     using namespace mikumikustudio::plugins;
@@ -185,4 +184,3 @@ void Run(MMDApp* app, bool requireIk = false) {
         "Production evaluation 1.0: stable parent identities, channel isolation and replacement lifetime passed");
 }
 }
-#endif

@@ -166,7 +166,6 @@ void NativeParity(const BoneTransformContext& context) {
     });
     Pair(context, "selector minus one global fallback", [](Fixture& f) { f.selectors[0].linkedModel = 0; f.bones[9].slotIndex = 1; });
 }
-#if !MMD_ORIGINAL_PROFILE
 void LegPoleChecks(const BoneTransformContext& context, bool testSwitch) {
     using Point = std::array<float,3>;
     const auto position = [](const mdl::BoneRecord& bone) {
@@ -278,7 +277,6 @@ void LegPoleChecks(const BoneTransformContext& context, bool testSwitch) {
     }
 
 }
-#endif
 void PhysicsGates(const BoneTransformContext& context) {
     struct Case { int mode; uint8_t rigid, disabled; bool motion, copies; };
     const Case cases[]{{0,1,0,true,true}, {1,1,1,false,false}, {2,1,0,false,false}, {2,1,1,true,true}, {3,1,1,true,true}, {3,2,0,true,true}};
@@ -369,9 +367,7 @@ void ConcurrentWorkspaces(const std::shared_ptr<const BoneTransformContext>& con
 int main(int argc, char** argv) {
     try {
         const auto context = BoneTransformContext::Create(); CHECK(bool(context));
-#if !MMD_ORIGINAL_PROFILE
         LegPoleChecks(*context,argc==2 && std::strcmp(argv[1],"--test-leg-pole-switch")==0);
-#endif
         NativeParity(*context); PhysicsGates(*context); ConcurrentWorkspaces(context);
         // No legacy calibration or worker may run while the global table is poisoned.
         GlobalApiIsolation(context);

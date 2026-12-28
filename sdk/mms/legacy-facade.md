@@ -1,6 +1,6 @@
 # MMDFacade 与旧版 MMD 插件兼容性说明
 
-[SDK 总览](README.md) · [插件开发 Skill](SKILL.md)
+[SDK 总览](README.md) · 插件开发 Skill（SDK 发布包根目录 `SKILL.md`）
 
 本页面向同时接触旧版 MMD 插件（`MMEffect`、`MMDPlugin`）与新版原生 MMS ABI 1.0 插件的开发者，说明 `MMDFacade.dll` 的兼容机制、9.26 / 9.32 双布局目录隔离规则、已知限制以及与原生插件共存时的注意事项。
 

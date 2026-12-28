@@ -89,13 +89,8 @@ void Reject(const Bytes& bytes, const wchar_t* boneName = nullptr) {
     Check(!LoadPMX(raw, &renderer, 0, 0, paths, fd), "reject malformed text");
     if (boneName) {
         Check(model->boneTable != nullptr, "valid preceding bone retained");
-#if MMD_ORIGINAL_PROFILE
-        Check(wcscmp(model->boneTable[0].jpText, boneName) == 0, "single code unit or empty-name fallback");
-        Check(wcscmp(model->boneTable[0].enText, boneName) == 0, "empty English name uses Japanese fallback");
-#else
         Check(!model->boneTable[0].jpText && !model->boneTable[0].enText,
             "rejected load releases preceding owned names and leaves disposable null fields");
-#endif
     }
     Check(owned_text::Count() == baseline, "malformed PMX leaves no registered text");
     ModelDispose(raw);
@@ -128,9 +123,7 @@ void ExpandedDisplay() {
     Check(mdl::FrameGroupIndex(model->displayFrames[599])==299,"last facial item retains its custom display group above the byte limit");
     Check(text_encoding::DisplayGroupName(mdl::DisplayGroups(raw)[300],false)==L"显示分组_299","custom display groups preserve complete Unicode names");
     Check(text_encoding::BoneName(model->boneTable[0],false)==L"超过十四字符的完整骨骼名称_左侧_\U0001f31f","PMX preserves complete Unicode bone identity");
-#if !MMD_ORIGINAL_PROFILE
     Check(owned_text::Count() == baseline + 8, "display frame temporary text registrations are released after load");
-#endif
     ModelDispose(raw);Check(DeleteFileW(path)!=FALSE,"expanded PMX is closed and disposable");
     Check(owned_text::Count() == baseline, "successful PMX disposal releases all text registrations");
 }
@@ -194,7 +187,6 @@ void CustomMorphDisplay() {
     Check(DeleteFileW(path) != FALSE, "grouped PMX fixture remains disposable");
 }
 void TextCapacityAndRetry() {
-#if !MMD_ORIGINAL_PROFILE
     const auto baseline = owned_text::Count();
     auto open = [](const Bytes& bytes, wchar_t (&path)[MAX_PATH]) {
         wchar_t directory[MAX_PATH]{};
@@ -273,7 +265,6 @@ void TextCapacityAndRetry() {
         ModelDispose(raw);
         Check(owned_text::Count() == baseline, "malformed and exceptional retries remain safely disposable");
     }
-#endif
 }
 void OwnToonBoundaries() {
     const auto baseline = owned_text::Count();

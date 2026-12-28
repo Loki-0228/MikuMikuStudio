@@ -631,9 +631,7 @@ void LoadBackgroundPicture(MMDApp* app);          // VA 0x004337A0 (real; the
                                                   //  was-Sub4337A0 stub decl
                                                   //  above was superseded and
                                                   //  removed)
-#if !MMD_ORIGINAL_PROFILE
 bool TryReplaceBackgroundPicture(MMDApp* app, const wchar_t* path);
-#endif
 void CopyPathW(wchar_t* dest, const wchar_t* src);  // VA 0x0042AE40 (real; the
                                                     //  Sub42AE40 stub decl in
                                                     //  stubs.cpp is unreferenced)

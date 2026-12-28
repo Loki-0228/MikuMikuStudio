@@ -1,6 +1,5 @@
 // Included inside mikumikustudio, after the legacy snapshot helpers. The
 // original-profile build retains its original undo implementation below.
-#if !MMD_ORIGINAL_PROFILE
 namespace native_history {
 void MeasureResources(const mdl::ModelRecord& model, plugins::resource_budget::Collector& out) {
     const auto buffer = [&out](const void* pointer) {
@@ -454,23 +453,14 @@ void ModelEdit::Refresh(int physicsMode) {
     }
 }
 }
-#endif
 
 bool TryUndoModelEdit(unsigned char* model,std::int32_t* frame,int physicsMode) {
-#if MMD_ORIGINAL_PROFILE
-    if(!model||!frame)return false;UndoModelEdit(model,frame,physicsMode);return true;
-#else
     if(!frame)return false;native_history::ModelEdit edit;
     if(edit.Prepare(model,*frame,false)!=native_history::Result::Ready||!edit.Publish(*frame))return false;
     edit.Refresh(physicsMode);return true;
-#endif
 }
 bool TryRedoModelEdit(unsigned char* model,std::int32_t* frame,int physicsMode) {
-#if MMD_ORIGINAL_PROFILE
-    if(!model||!frame)return false;RedoModelEdit(model,frame,physicsMode);return true;
-#else
     if(!frame)return false;native_history::ModelEdit edit;
     if(edit.Prepare(model,*frame,true)!=native_history::Result::Ready||!edit.Publish(*frame))return false;
     edit.Refresh(physicsMode);return true;
-#endif
 }

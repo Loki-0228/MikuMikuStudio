@@ -555,7 +555,6 @@ void Run(MMDApp* app,const wchar_t* effect,bool effekseerOnly) {
     const std::wstring savedPath = mdl::Mdl(raw)->path;
     Check(drop ? savedPath == std::wstring(effect) + L".pmd.efk" : savedPath == effect,
           "saved model path matches the original file callback result");
-#if !MMD_ORIGINAL_PROFILE
     if (GetEnvironmentVariableW(L"MMDFACADE_TEST_PREPARE", nullptr, 0)) {
         Check(drop && !phaseLength && !plugins::LegacyMmeStatus().loaded, "detached import setup");
         const auto cwd = std::filesystem::current_path();
@@ -576,7 +575,6 @@ void Run(MMDApp* app,const wchar_t* effect,bool effekseerOnly) {
               std::filesystem::current_path() == cwd, "detached import leaves active scene alone");
         std::puts("PASS detached preparation of callback-backed model");
     }
-#endif
     int autoplay=-1, loop=-1;
     for(unsigned i=0;i<mdl::Mdl(raw)->morphCount;++i)
         if(text_encoding::MorphName(mdl::Morphs(raw)[i],false)==L"オート再生") autoplay=int(i);

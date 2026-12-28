@@ -147,16 +147,10 @@ void CheckModelLoadErrors(HWND owner, unsigned char language) {
     static constexpr const wchar_t* messages[][3] = {
         {L"このファイルは有効な PMD または PMX モデルではありません。",
          L"This file is not for Ploygon Movie Maker !!", L"此文件不是有效的 PMD 或 PMX 模型。"},
-#if MMD_ORIGINAL_PROFILE
-        {L"PMX 2.0 のファイルのみ読み込めます。", L"PMX files version is different from 2.0.", L"仅支持 PMX 2.0 格式。"},
-        {L"UTF-16 でエンコードされた PMX のみ読み込めます。", L"Only UTF-16 encoded PMX files are supported.",
-         L"仅支持 UTF-16 编码的 PMX 文件。"},
-#else
         {L"対応する PMX バージョンは 2.0 と 2.1 です。", L"Supported PMX versions: 2.0 and 2.1.",
          L"支持的 PMX 版本为 2.0 和 2.1。"},
         {L"PMX の文字コードが無効です。UTF-16 または UTF-8 が必要です。",
          L"Invalid PMX text encoding. Expected UTF-16 or UTF-8.", L"PMX 文本编码无效。请使用 UTF-16 或 UTF-8。"},
-#endif
     };
     wchar_t directory[MAX_PATH]{}, path[MAX_PATH]{}, previous[32768]{};
     const auto cwdLength = GetCurrentDirectoryW(_countof(previous), previous);

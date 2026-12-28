@@ -7,9 +7,7 @@
 #include "model_initial_keys.hpp"
 #include "pmd_geometry_wire.hpp"
 #include "mikumikustudio/text_encoding.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "../physics/mesh_hull_source.hpp"
-#endif
 // ===========================================================================
 // VA 0x004BF3E0 - ModelLoadPMD  (original: sub_4BF3E0, 0x2C95 bytes)
 // ===========================================================================
@@ -200,9 +198,7 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
     const auto readRequired = [&](void* destination, unsigned size) {
         const int count = file.Read(destination, size);
         if (count != static_cast<int>(size) && input.Routed()) throw RoutedReadFailure{};
-#if !MMD_ORIGINAL_PROFILE
         if (count != static_cast<int>(size)) sourceComplete = false;
-#endif
         return count;
     };
     bool textFits = true;
@@ -210,10 +206,6 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
     const auto readName = [&](char* destination, unsigned capacity, unsigned maximum) {
         const int count = readRequired(destination, capacity);
         textComplete = textComplete && count == static_cast<int>(capacity);
-#if MMD_ORIGINAL_PROFILE
-        textFits = textFits && count == static_cast<int>(capacity) &&
-            original_import::Legacy(destination, capacity, maximum);
-#endif
         return count;
     };
 
@@ -293,11 +285,9 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
     readName(model.comment, sizeof(model.comment), 255);
     bool deferredJpInfo = false;
     if (!enData && boxGate) {
-#if !MMD_ORIGINAL_PROFILE
         if (!hasCommentTextA(model.comment)) {
             deferredJpInfo = true;
         } else
-#endif
         if (model_import::MessageA(hwnd, model.comment,
                     kTitleModelInfoJp, 0x40001u) != 1) {
             file.Close();
@@ -316,7 +306,7 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
     // Never read or populate the physical-file geometry cache for that stream.
     const auto vertexStart = input.Routed() ? -1 : _telli64(fh);
     auto geometryCache = model_geometry_cache::Session::BeginPmd(fh, vertCount, vertexStart,
-        nullptr, MMD_ORIGINAL_PROFILE != 0 || !sourceComplete || input.Routed());
+        nullptr, !sourceComplete || input.Routed());
     model_geometry_cache::HitCopy<mdl::PmdVertex> cachedGeometry(geometryCache, vertCount);
     bool geometryHit = cachedGeometry.Ready();
     if (geometryHit && _lseeki64(fh, geometryCache.IndexEnd(), SEEK_SET) != geometryCache.IndexEnd()) {
@@ -340,7 +330,7 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
             file.Close();
             return false;
         }
-        if (FAILED(dev->CreateVertexBuffer(16 * vertCount, MMD_ORIGINAL_PROFILE ? D3DUSAGE_WRITEONLY : 0, 66 /*FVF*/,
+        if (FAILED(dev->CreateVertexBuffer(16 * vertCount, 0, 66 /*FVF*/,
                                           SceneResourcePool(dev),
                                           &mdl::ResourceAs<IDirect3DVertexBuffer9>(
                                               mdl::Mdl(m)->vertexBuffer2),
@@ -787,10 +777,8 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
         readName(model.commentEn, sizeof(model.commentEn), 255);
         model.commentEn[255] = 0;
         const char* infoText = model.commentEn;
-#if !MMD_ORIGINAL_PROFILE
         if (!hasCommentTextA(model.commentEn) && hasCommentTextA(model.comment))
             infoText = model.comment;
-#endif
         if (model.physicsFlags != 0 && boxGate &&
             model_import::MessageA(hwnd, infoText,
                         "model infomation", 0x40001u) != 1) {
@@ -852,7 +840,6 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
                     matched = 1;
             }
             if (!matched) {
-#if !MMD_ORIGINAL_PROFILE
                 // PMD filename fields are CP932 even on a non-Japanese ACP.
                 // Match the renderer/private editor's exact source identity.
                 // The fixed field may use all 100 bytes without a terminator.
@@ -864,16 +851,6 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
                 std::wstring path = valid ? std::wstring(model.modelDirectory) + decoded : std::wstring{};
                 if (!valid || !LoadTextureShared(reinterpret_cast<unsigned char*>(sub), path.data()))
                     strcpy_s(toon[i], sizeof(toon[i]), text);
-#else
-                ConvertAnsiToWide(reinterpret_cast<unsigned char*>(sub),
-                                  toon[i], wide1, 0x100);
-                swprintf_s(wide2, 0x180, L"%s%s",
-                           model.modelDirectory,
-                           wide1);
-                if (!LoadTextureShared(
-                        reinterpret_cast<unsigned char*>(sub), wide2))
-                    strcpy_s(toon[i], sizeof(toon[i]), text);
-#endif
             }
         }
     } else {
@@ -1010,9 +987,7 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
         mdl::Joints(m) = joints;
         std::memset(joints, 0, sizeof(mdl::JointRecord) *
                                   (jointCount ? jointCount : 1));
-#if !MMD_ORIGINAL_PROFILE
         for (std::uint32_t i = 0; i < jointCount; ++i) joints[i].constraint = -1;
-#endif
         for (std::uint32_t i = 0; i < jointCount; ++i) {
             mdl::JointRecord& joint = joints[i];
             readName(joint.name, sizeof(joint.name), 19);
@@ -1036,11 +1011,9 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
                 mdl::RigidRecord* rigids2 = mdl::Rigids(m);
                 const std::int32_t a = joint.rigidA;
                 const std::int32_t b = joint.rigidB;
-#if !MMD_ORIGINAL_PROFILE
                 if (a < 0 || b < 0 || std::uint32_t(a) >= model.rigidCount ||
                     std::uint32_t(b) >= model.rigidCount || !rigids2 || !rigids2[a].body || !rigids2[b].body)
                     return false;
-#endif
                 mdl::RigidRecord& rigidA = rigids2[a];
                 mdl::RigidRecord& rigidB = rigids2[b];
                 D3DXMATRIXF ma, mb, rot;
@@ -1101,9 +1074,7 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
                     joint.springs[5]);  // 0x406010
             }
         }
-#if !MMD_ORIGINAL_PROFILE
         mesh_hull_source::PrecomputeModel(&model);
-#endif
     }
 
     file.Close();
@@ -1156,9 +1127,6 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
             row.rotation[3] = 1.0f;
         }
     }
-#if MMD_ORIGINAL_PROFILE
-    if (!textComplete) return false;
-#endif
     if (model.materialCount) {
         try {
             auto companion = std::filesystem::path(model.path);

@@ -1,6 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "shared_history.hpp"
 namespace mikumikustudio { class MMDApp; }
 namespace mikumikustudio::plugins {
@@ -25,4 +23,3 @@ bool TryClearBoundPicture(MMDApp*) noexcept;
 bool RefreshBoundPictureUi(MMDApp&) noexcept;
 void ClearLegacyPicture(MMDApp*) noexcept;
 }
-#endif

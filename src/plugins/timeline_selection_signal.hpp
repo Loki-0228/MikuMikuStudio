@@ -1,5 +1,4 @@
 #pragma once
-#include "mikumikustudio/build_profile.hpp"
 
 namespace mikumikustudio {
 class MMDApp;
@@ -24,17 +23,10 @@ struct TimelineMarqueeCells {
             globalBands == other.globalBands && select == other.select && additive == other.additive;
     }
 };
-#if MMD_ORIGINAL_PROFILE
-inline void InvalidateTimelineSnapshot(MMDApp*, const TimelineMarqueeCells* = nullptr) noexcept {}
-inline void NotifyTimelineSelectionChanged(MMDApp*) noexcept {}
-inline void NotifyModelSelectionChanged(MMDApp*) noexcept {}
-inline void NotifyRowSelectionChanged(MMDApp*) noexcept {}
-#else
 bool TrackingTimelineSnapshots(const MMDApp*) noexcept;
 void InvalidateTimelineSnapshot(MMDApp*, const TimelineMarqueeCells* = nullptr) noexcept;
 void NotifyTimelineSelectionChanged(MMDApp*) noexcept;
 void NotifyModelSelectionChanged(MMDApp*) noexcept;
 void NotifyRowSelectionChanged(MMDApp*) noexcept;
-#endif
 }
 }

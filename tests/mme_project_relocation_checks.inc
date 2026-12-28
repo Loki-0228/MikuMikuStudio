@@ -1269,12 +1269,10 @@ void RunVersionEntries(MMDApp* app, const fs::path& root) {
         DropVersionedProject(main, versions[i].project);
         verify(versions[i], "drop");
     }
-#if !MMD_ORIGINAL_PROFILE
     for (std::size_t i = 1; i < versions.size(); ++i) {
         SendMessageW(main, WM_COMMAND, VersionedRecentCommand(main, versions[i].project), 0);
         verify(versions[i], "recent");
     }
-#endif
     Check(pickerCalls == 2, "only the two File Open actions invoke the picker");
     for (const auto& [path, bytes] : inputs)
         Check(read(path) == bytes, "opening backup generations leaves all source PMMs, EMMs and assets unchanged");

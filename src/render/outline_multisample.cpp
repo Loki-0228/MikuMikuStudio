@@ -1,6 +1,5 @@
 #include "outline_multisample.hpp"
 #include "outline_multisample_shader.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/deformed_mesh_capture.hpp"
 #include "mikumikustudio/graphics_runtime.hpp"
 #include "mikumikustudio/mmd_app.hpp"
@@ -454,7 +453,7 @@ std::unordered_map<MMDApp*,std::unique_ptr<State>> states;
 State* Find(MMDApp* app) {const auto it=states.find(app);return it==states.end()?nullptr:it->second.get();}
 }
 bool Begin(MMDApp* app,IDirect3DDevice9* device,IDirect3DSurface9* scene,const D3DVIEWPORT9& viewport) {
-    if(build_profile::original||!app||!device||!scene)return false;
+    if(!app||!device||!scene)return false;
     auto& pointer=states[app];if(!pointer)pointer=std::make_unique<State>(app);
     try{pointer->Begin(device,scene,viewport);return true;}
     catch(const std::exception& e){pointer->Reject(e.what());pointer->Pause();}

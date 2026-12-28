@@ -1,5 +1,4 @@
 #include "mikumikustudio/display_motion_snapshot.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/key_pool.hpp"
@@ -339,4 +338,3 @@ DisplayMotionStatus DisplayMotionSnapshot::SampleSelector(
 }
 
 }  // namespace mikumikustudio
-#endif

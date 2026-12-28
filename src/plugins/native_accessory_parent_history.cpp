@@ -1,5 +1,4 @@
 #include "native_accessory_parent_history.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "native_history_commands.hpp"
 #include "history_runtime.hpp"
 #include "native_object_commands.hpp"
@@ -1448,4 +1447,3 @@ bool TrySelectBoundAccessoryParentModel(MMDApp* app, HWND combo) noexcept { retu
 bool TrySelectBoundAccessoryParentBone(MMDApp* app, HWND combo) noexcept { return Select(app, combo, false); }
 void RefreshBoundAccessoryParentReadout(MMDApp& app) noexcept { if (Journal(app)) Readout(app); }
 }
-#endif

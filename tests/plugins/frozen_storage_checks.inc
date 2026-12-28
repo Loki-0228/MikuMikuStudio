@@ -8,7 +8,6 @@ namespace frozen_storage_checks {
 namespace save = mikumikustudio::effect_save;
 using mikumikustudio::pmm_paths::Effect;
 
-#if !MMD_ORIGINAL_PROFILE
 static fs::path backupWithFailedRetirement;
 static decltype(&SetFileInformationByHandle) setFileInformation;
 enum class RetirementFailure { StageMain, RestoreEffect, DiscardSidecar };
@@ -95,7 +94,6 @@ static void CheckBackupRetirement(const fs::path& target, const fs::path& staged
     CHECK(!fs::exists(target) && !fs::exists(PluginSidecar(target)) && ReadFile(Effect(target)) == "independent effect");
     std::cout << "PASS backup retirement resumes rollback and cleanup without replacing external files\n";
 }
-#endif
 
 static std::unique_ptr<const save::CapturedEffects> Capture(const fs::path& target,
     const std::string& bytes,save::SaveKind kind=save::SaveKind::Manual,bool wrongDigest=false) {
@@ -293,10 +291,8 @@ static void Run(const fs::path& root) {
     CHECK(Throws([&]{PublishFrozenProjectPair(target,staged,*frozen,nullptr,true,true);}));
     CHECK(FileHash(target)==proof.pmmSha256 && ReadFile(Effect(target))==newEmm);
     CheckGuardedArchiveAndFallback(directory,staged,oldEmm,newEmm);
-#if !MMD_ORIGINAL_PROFILE
     const auto backup = directory / L"retired-backup.pmm";
     CheckBackupRetirement(backup, staged, *Capture(backup, newEmm, save::SaveKind::Backup));
-#endif
     std::cout<<"SAVE-02 Windows disk transaction and legacy lock coexistence PASS\n";
 }
 } // namespace frozen_storage_checks

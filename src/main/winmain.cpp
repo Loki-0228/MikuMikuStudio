@@ -51,13 +51,10 @@
 #include "../window/interpolation_curve_handles.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
-#if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/image_sequence_export.hpp"
 #include "mikumikustudio/d3d_wrapper.hpp"
-#endif
 #include "../app/playback_wait_audit.hpp"
 #include "../app/playback_message_batch.hpp"
-#include "mikumikustudio/build_profile.hpp"
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/cache_manager.hpp"
 #include "mikumikustudio/ui_scale.hpp"
@@ -125,12 +122,11 @@ struct StartupFiles {
     DWORD Add(const wchar_t* argument) {
         using namespace mikumikustudio;
         if (!*argument) return ERROR_SUCCESS;
-        if (build_profile::original && !project.empty()) return ERROR_SUCCESS;
         wchar_t path[kPathFieldCapacity]{};
         const DWORD length = GetFullPathNameW(argument, _countof(path), path, nullptr);
         if (!length) return ERROR_INVALID_NAME;
         if (length >= _countof(path)) return ERROR_FILENAME_EXCED_RANGE;
-        if (build_profile::original || (project.empty() && imports.empty() && pmm_paths::IsProject(path))) {
+        if ((project.empty() && imports.empty() && pmm_paths::IsProject(path))) {
             project.assign(path, length);
         } else {
             imports.append(path, length + 1);
@@ -223,17 +219,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     (void)lpCmdLine;
     StartupFiles startup;
     bool forceDx9 = false, useCpu = false, bullet275 = false, positional = false;
-#if !MMD_ORIGINAL_PROFILE
     std::wstring cliExportPath;
     bool cliHasFrame = false;
     int cliFrame = 0;
-#endif
     try {
         for (int i = 1; i < argc; ++i) {
             const auto* arg = argv[i];
             if (!positional && *arg == L'-') {
                 if (!wcscmp(arg, L"--")) positional = true;
-#if !MMD_ORIGINAL_PROFILE
                 else if (!wcscmp(arg, L"--safe-ui")) plugins::RequestSafeUi();
                 else if (!wcsncmp(arg, L"--export-frame=", 15)) {
                     const wchar_t* value = arg + 15;
@@ -253,7 +246,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                     cliHasFrame = true;
                     cliFrame = static_cast<int>(parsed);
                 }
-#endif
                 else if (!wcscmp(arg, L"--dx9")) forceDx9 = true;
                 else if (!wcscmp(arg, L"--dx12-cpu")) useCpu = true;
                 else if (!wcscmp(arg, L"--bullet275")) bullet275 = true;
@@ -404,7 +396,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     const bool traceNavigation = GetEnvironmentVariableW(L"MIKUMIKUSTUDIO_GESTURE_TRACE_FILE", nullptr, 0) > 1;
     if (traceNavigation) runtime_log::Trace("GESTURE queue ready");
 #endif
-#if !MMD_ORIGINAL_PROFILE
     enum class CliExportState { Disabled, WaitingScene, WaitingFrame, Exporting, Done };
     CliExportState cliExportState = cliExportPath.empty() ? CliExportState::Disabled : CliExportState::WaitingScene;
     std::uint64_t cliFrameWaitBefore = 0;
@@ -457,20 +448,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         cliExportStartedAt = GetTickCount64();
         return true;
     };
-#endif
     while (msg.message != WM_QUIT) {       // 18
         runtime_log::SetPhase("message loop");
         frame_rate::audit::PlaybackWaitLog::Interruption interruption;
         // Never hold a removed input message across a render. Start timing
         // the next batch after the safe point, including its first Peek.
-        if (!build_profile::original) {
-            if (!batch.removed) {
-                batch.Begin(app);
-            } else if (batch.ShouldYield(app)) {
-                interruption.Begin(batch.removed < updates::MessageBatch::limit);
-                safePoint();
-                batch.Begin(app);
-            }
+        if (!batch.removed) {
+            batch.Begin(app);
+        } else if (batch.ShouldYield(app)) {
+            interruption.Begin(batch.removed < updates::MessageBatch::limit);
+            safePoint();
+            batch.Begin(app);
         }
         frame_rate::audit::PlaybackWaitLog::Pump pump(interruption);
         if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -478,12 +466,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             if (traceNavigation) TraceNavigationMessage(msg);
 #endif
             pump.Removed(msg);
-            if (!build_profile::original) ++batch.removed;
+            ++batch.removed;
             runtime_log::SetPhase("dispatch window message");
             if (msg.message == WM_CLOSE || msg.message == WM_QUIT)
                 runtime_log::Write("EXIT_MESSAGE message=0x%04X code=%llu", msg.message,
                     static_cast<unsigned long long>(msg.wParam));
-#if !MMD_ORIGINAL_PROFILE
             // Give a captured gesture first refusal of Escape, before either
             // shortcut table. Child editors and their IME retain their keys.
             if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
@@ -495,15 +482,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                 if (cancelled && msg.hwnd == app->MainWindow()) continue;
             }
             shortcut_settings::ObserveFunctionKey(msg, false);
-#endif
             if (!bake::UiLocked() && msg.message==WM_KEYDOWN && !(msg.lParam&(1LL<<30)) &&
                 (msg.hwnd==app->MainWindow()||IsChild(app->MainWindow(),msg.hwnd)) &&
                 !plugins::OwnsPropertyInput(msg.hwnd) &&
                 (plugin_menu::HandleShortcut(app,unsigned(msg.wParam)) ||
                  plugins::HandleShortcut(unsigned(msg.wParam), msg.hwnd == app->MainWindow()))) {
-#if !MMD_ORIGINAL_PROFILE
                 shortcut_settings::ObserveFunctionKey(msg, true);
-#endif
                 continue;
             }
             // Forward system shortcuts from focused child/floating controls.
@@ -515,45 +499,29 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                 continue;
             }
             if (plugins::HandleDialogMessage(&msg)) {
-#if !MMD_ORIGINAL_PROFILE
                 shortcut_settings::ObserveFunctionKey(msg, true);
-#endif
                 continue;
             }
-#if !MMD_ORIGINAL_PROFILE
             if (msg.message == WM_KEYDOWN && !bake::UiLocked() &&
                 !plugins::OwnsPropertyInput(msg.hwnd) && shortcut_settings::Handle(app,msg)) {
                 shortcut_settings::ObserveFunctionKey(msg, true);
                 continue;
             }
-#endif
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (pumpStats != nullptr) ++statsMsgs;
         } else {
             pump.Finish();
-            if (!build_profile::original) {
-                batch.removed = 0;
-                safePoint();
-#if !MMD_ORIGINAL_PROFILE
-                if (cliExportState != CliExportState::Disabled && cliExportState != CliExportState::Done) {
-                    const auto completed = CompletedEditorScenes();
-                    if (cliExportState == CliExportState::WaitingScene && completed >= 2 && startup.imports.empty()) {
-                        if (cliHasFrame) {
-                            app->CurrentFrame() = cliFrame;
-                            cliFrameWaitBefore = completed;
-                            cliExportState = CliExportState::WaitingFrame;
-                        } else {
-                            if (beginCliExport()) {
-                                cliExportState = CliExportState::Exporting;
-                            } else {
-                                runtime_log::Write("CLI_EXPORT failed to start: %ls", cliExportPath.c_str());
-                                cliExportExitCode = ERROR_FUNCTION_FAILED;
-                                cliExportState = CliExportState::Done;
-                                PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
-                            }
-                        }
-                    } else if (cliExportState == CliExportState::WaitingFrame && completed > cliFrameWaitBefore) {
+            batch.removed = 0;
+            safePoint();
+            if (cliExportState != CliExportState::Disabled && cliExportState != CliExportState::Done) {
+                const auto completed = CompletedEditorScenes();
+                if (cliExportState == CliExportState::WaitingScene && completed >= 2 && startup.imports.empty()) {
+                    if (cliHasFrame) {
+                        app->CurrentFrame() = cliFrame;
+                        cliFrameWaitBefore = completed;
+                        cliExportState = CliExportState::WaitingFrame;
+                    } else {
                         if (beginCliExport()) {
                             cliExportState = CliExportState::Exporting;
                         } else {
@@ -562,99 +530,36 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                             cliExportState = CliExportState::Done;
                             PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
                         }
-                    } else if (cliExportState == CliExportState::Exporting) {
-                        if (!image_sequence::StillActive(app) && !app->RecordingWindow()) {
-                            WIN32_FILE_ATTRIBUTE_DATA info{};
-                            const bool ok = GetFileAttributesExW(cliExportPath.c_str(), GetFileExInfoStandard, &info) &&
-                                (info.nFileSizeHigh > 0 || info.nFileSizeLow > 0);
-                            runtime_log::Write("CLI_EXPORT finished ok=%d path=%ls", ok ? 1 : 0, cliExportPath.c_str());
-                            cliExportExitCode = ok ? 0 : ERROR_FUNCTION_FAILED;
-                            cliExportState = CliExportState::Done;
-                            PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
-                        } else if (GetTickCount64() - cliExportStartedAt > 60000ULL) {
-                            runtime_log::Write("CLI_EXPORT timed out: %ls", cliExportPath.c_str());
-                            image_sequence::CancelStillCapture(app);
-                            cliExportExitCode = ERROR_TIMEOUT;
-                            cliExportState = CliExportState::Done;
-                            PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
-                        }
+                    }
+                } else if (cliExportState == CliExportState::WaitingFrame && completed > cliFrameWaitBefore) {
+                    if (beginCliExport()) {
+                        cliExportState = CliExportState::Exporting;
+                    } else {
+                        runtime_log::Write("CLI_EXPORT failed to start: %ls", cliExportPath.c_str());
+                        cliExportExitCode = ERROR_FUNCTION_FAILED;
+                        cliExportState = CliExportState::Done;
+                        PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
+                    }
+                } else if (cliExportState == CliExportState::Exporting) {
+                    if (!image_sequence::StillActive(app) && !app->RecordingWindow()) {
+                        WIN32_FILE_ATTRIBUTE_DATA info{};
+                        const bool ok = GetFileAttributesExW(cliExportPath.c_str(), GetFileExInfoStandard, &info) &&
+                            (info.nFileSizeHigh > 0 || info.nFileSizeLow > 0);
+                        runtime_log::Write("CLI_EXPORT finished ok=%d path=%ls", ok ? 1 : 0, cliExportPath.c_str());
+                        cliExportExitCode = ok ? 0 : ERROR_FUNCTION_FAILED;
+                        cliExportState = CliExportState::Done;
+                        PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
+                    } else if (GetTickCount64() - cliExportStartedAt > 60000ULL) {
+                        runtime_log::Write("CLI_EXPORT timed out: %ls", cliExportPath.c_str());
+                        image_sequence::CancelStillCapture(app);
+                        cliExportExitCode = ERROR_TIMEOUT;
+                        cliExportState = CliExportState::Done;
+                        PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
                     }
                 }
-#endif
-                updates::WaitForWork(app);
-                continue;
             }
-            const auto backupTick = GetTickCount64();
-            autosave::RefreshCrashBackup(app, backupTick);
-            autosave::Tick(app, backupTick);
-            std::uint32_t nowLow = timeGetTime();           // v9
-            std::uint32_t nowHigh = 0;                       // v10
-            // v13 = (now - last) * 0.001.  x64 0x7FF7CB4FB4B0..0x7FF7CB4FB4B8:
-            // the subtraction runs against the FULL 64-bit last tick
-            // (sub rax, rdi), then one cvtsi2ss and a single-precision
-            // mulss by the 0.001f slot (xmm7, same bits as MilliToSec).
-            // The old port multiplied in double.
-            const std::int64_t lastTick =
-                (static_cast<std::int64_t>(timeHigh) << 32) | timeLow;
-            float delta = static_cast<float>(
-                static_cast<std::int64_t>(nowLow) - lastTick) * 0.001f;
-            app->DeltaTime() = delta;                        // [Block+0xA077C]
-
-            // v14 = 1/fpsLimit - delta (divss + subss, both float);
-            // Sleep when cap enabled and positive.
-            float sleepSec = 1.0f / app->EffectiveDisplayFps() - delta;
-            if (app->RecordingWindow() == nullptr && sleepSec > 0.0f) {
-                DWORD pre = timeGetTime();
-                Sleep(static_cast<DWORD>(sleepSec * 1000.0f));
-                // x64 0x7FF7CB4FB4FD: divss by the same 0.001f slot, then
-                // cvttss2si r64.  Float division, not double: the last-ulp
-                // difference is magnified by the truncation below.
-                const std::uint64_t addMs = static_cast<std::uint64_t>(
-                    static_cast<std::int64_t>(sleepSec / 0.001f));
-                // The original keeps the tick in one 64-bit register and adds the
-                // compensation with a single instruction (add rbx, rax at
-                // 0x7FF7CB4FB516, on the value stored at Block+0xA1BB8), so a
-                // carry out of the low word propagates to the high word. Writing
-                // the two halves separately lost that carry, so the tick no longer
-                // matched the value the original stores.
-                // Defect AB-04.
-                const std::uint64_t tick =
-                    (static_cast<std::uint64_t>(nowHigh) << 32) + nowLow +
-                    addMs;
-                nowLow = static_cast<std::uint32_t>(tick);
-                nowHigh = static_cast<std::uint32_t>(tick >> 32);
-                app->DeltaTime() = sleepSec + app->DeltaTime();
-                if (pumpStats != nullptr) statsSleepMs += timeGetTime() - pre;
-            }
-            app->TimeNowLow() = nowLow;                      // [Block+0xA0B68]
-            app->TimeNowHigh() = nowHigh;                    // [Block+0xA0B6C]
-            timeLow = nowLow;
-            timeHigh = nowHigh;
-
-            DWORD pumpT0 = pumpStats != nullptr ? timeGetTime() : 0;
-            runtime_log::SetPhase("FrameDriver");
-            FrameDriver(g_Block);                            // 0x46B090
-            runtime_log::SetPhase("message loop");
-            runtime_log::Heartbeat(app->CurrentFrame());
-            if (pumpStats != nullptr) {
-                statsPumpMs += timeGetTime() - pumpT0;
-                ++statsPumps;
-                ++statsLoops;
-                DWORD elapsed = timeGetTime() - statsT0;
-                if (elapsed >= 1000) {
-                    std::fprintf(pumpStats,
-                        "loops=%llu msgs=%llu pump=%llu pumpMs=%.0f "
-                        "sleepMs=%.0f fpsLimit=%.2f\n",
-                        (unsigned long long)statsLoops,
-                        (unsigned long long)statsMsgs,
-                        (unsigned long long)statsPumps,
-                        statsPumpMs, statsSleepMs, app->EffectiveDisplayFps());
-                    std::fflush(pumpStats);
-                    statsT0 += elapsed;
-                    statsLoops = statsMsgs = statsPumps = 0;
-                    statsSleepMs = statsPumpMs = 0.0;
-                }
-            }
+            updates::WaitForWork(app);
+            continue;
         }
     }
     if (pumpStats != nullptr) std::fclose(pumpStats);
@@ -676,8 +581,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
     ui_metrics::Write();
     runtime_log::NormalExit(static_cast<int>(msg.wParam));
-#if !MMD_ORIGINAL_PROFILE
     if (cliExportExitCode != 0) return cliExportExitCode;
-#endif
     return static_cast<int>(msg.wParam);
 }

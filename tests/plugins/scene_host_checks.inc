@@ -1,12 +1,9 @@
-#if !MMD_ORIGINAL_PROFILE
 #include "../../src/animation/negative_authoring.hpp"
 #include "../../src/animation/negative_history.hpp"
 #include "../../src/plugins/evaluation_store.hpp"
 #include "../../src/plugins/native_signed_key_delete.hpp"
-#endif
 
 namespace scene_host_checks {
-#if !MMD_ORIGINAL_PROFILE
 void FrozenCameraValues(MMDApp& app) {
     using namespace mikumikustudio::plugins;
     namespace nf = negative_frames;
@@ -149,7 +146,6 @@ void FrozenCameraValues(MMDApp& app) {
           api.release(api.context, frozen) == MMS_OK && api.release(api.context, base) == MMS_OK &&
           !store->HasLeases(client), "release frozen camera sampling sources");
 }
-#endif
 
 void Run(MMDApp* app) {
     using namespace mikumikustudio::plugins;
@@ -204,9 +200,7 @@ void Run(MMDApp* app) {
     MmsResult read=MMS_E_FAILED;std::thread worker([&]{MmsSpan records{};read=api.objects(api.context,old.handle,&records);api.release(api.context,old.handle);});worker.join();
     Check(read==MMS_OK,"old snapshot can be read and released on a worker");
     api.release(api.context,reopened.handle);Check(!store->HasLeases(client),"all scene leases released");
-#if !MMD_ORIGINAL_PROFILE
     FrozenCameraValues(*app);
-#endif
     ResetAppState(app);
     std::puts("Production scene snapshot, identity and PMM round-trip checks passed");
 }
