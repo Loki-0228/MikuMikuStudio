@@ -47,6 +47,7 @@ REPO_FILES = (
 DEFAULT_BUILD = Path("build/cmake")
 DEFAULT_RELEASE = Path("build/release")
 DEFAULT_TEMPLATE = Path("build/packages/mms-adaptive-ui-template.zip")
+DEFAULT_SDK = Path("build/packages/mms-sdk.zip")
 PACKAGE_FILES = frozenset((*BUILD_FILES, *REPO_FILES, *EXTRA_FILES))
 PACKAGE_DIRS = frozenset(("plugins", "licenses"))
 # Recognize only previous package-owned paths when rebuilding staging.
@@ -55,7 +56,7 @@ PREVIOUS_PROVIDER_DIRS = ("PLUGINS/legacy-mmdplugin", "legacy-mmdplugin")
 PREVIOUS_CAMERA_DIRS = ("PLUGINS/first-person-camera", "optional-plugins/first-person-camera")
 PREVIOUS_PACKAGE_DIRS = frozenset(("PLUGINS", *PREVIOUS_PROVIDER_DIRS, "optional-plugins", *PREVIOUS_CAMERA_DIRS))
 PREVIOUS_PACKAGE_FILES = frozenset(
-    ["MikuMikuDance.exe", "MMHack.dll", "PLUGINS/config.json", DEFAULT_TEMPLATE.name] +
+    ["MikuMikuDance.exe", "MMHack.dll", "PLUGINS/config.json", DEFAULT_TEMPLATE.name, DEFAULT_SDK.name] +
     [f"{directory}/MMDPlugin.dll" for directory in PREVIOUS_PROVIDER_DIRS] +
     [f"{folder}/{name}" for folder in PREVIOUS_CAMERA_DIRS for name in ("MMSFirstPersonCamera.dll", "plugin.json", "LICENSE", "README.md")])
 
@@ -152,6 +153,17 @@ def require_template(repo: Path, template: Path) -> None:
         raise ValueError(f"GUI 模块源码包不是 ZIP：{template}")
 
 
+def require_sdk(repo: Path, sdk: Path) -> None:
+    if sdk == (repo / DEFAULT_SDK).resolve():
+        command = [sys.executable, str(repo / "tools/package-mms-sdk.py")]
+        if sdk.with_suffix("").exists() or sdk.exists():
+            command.append("--refresh")
+        subprocess.run(command, check=True)
+    require_file(sdk)
+    if not zipfile.is_zipfile(sdk):
+        raise ValueError(f"插件 SDK 包不是 ZIP：{sdk}")
+
+
 def file_digest(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -161,7 +173,8 @@ def file_digest(path: Path) -> str:
 
 
 def stage_package(repo: Path, build: Path, release: Path,
-                  template: Path | None = None, force: bool = False) -> None:
+                  template: Path | None = None, force: bool = False,
+                  sdk: Path | None = None) -> None:
     build = (repo / build).resolve()
     release = repo / release
     if is_link(release):
@@ -169,8 +182,12 @@ def stage_package(repo: Path, build: Path, release: Path,
     release = release.resolve()
     if template is not None:
         template = (repo / template).resolve()
+    if sdk is not None:
+        sdk = (repo / sdk).resolve()
     if (repo.is_relative_to(release) or build.is_relative_to(release)
-            or release.is_relative_to(build) or (template is not None and template.is_relative_to(release))):
+            or release.is_relative_to(build)
+            or (template is not None and template.is_relative_to(release))
+            or (sdk is not None and sdk.is_relative_to(release))):
         raise ValueError(f"发布目录不能与源码根、构建目录或模板文件重叠：{release}")
     check_release(release, force)
 
@@ -202,6 +219,9 @@ def stage_package(repo: Path, build: Path, release: Path,
     if template is not None:
         require_template(repo, template)
         files[DEFAULT_TEMPLATE.name] = template
+    if sdk is not None:
+        require_sdk(repo, sdk)
+        files[DEFAULT_SDK.name] = sdk
 
     release.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".mms-abi-stage-", dir=release.parent))
@@ -245,11 +265,14 @@ def main() -> int:
     parser.add_argument("--release-directory", type=Path, default=DEFAULT_RELEASE)
     parser.add_argument("--ui-template-archive", type=Path,
                         help="Include the optional adaptive UI source ZIP from the specified path.")
+    parser.add_argument("--sdk-archive", type=Path,
+                        help="Include the optional plugin SDK ZIP from the specified path.")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     try:
-        stage_package(repo, args.build_directory, args.release_directory, args.ui_template_archive, args.force)
+        stage_package(repo, args.build_directory, args.release_directory,
+                      args.ui_template_archive, args.force, args.sdk_archive)
     except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
         return 1

@@ -1,3 +1,4 @@
+#include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 // ===========================================================================
 // io_gaps.cpp - assorted gap functions from the 0x403030..0x409700 window
@@ -149,7 +150,12 @@ int StereoActivationToggle(unsigned char* wrapper, std::uint8_t enable) {
 bool DirectShowInit(HWND hWnd) {
     if (CoInitialize(nullptr) >= 0)                              // 0x408EFA
         return true;                                             // 0x408F18
-    LegacyUiMessageBoxA(hWnd, "Failed CoInitialize!", "DirectShowInit", 0);
+    MessageBoxW(hWnd,
+        UiText3(g_Block ? g_Block->EnglishUI() : 1,
+            L"CoInitialize に失敗しました。",
+            L"Failed CoInitialize!",
+            L"CoInitialize 初始化失败。"),
+        L"DirectShowInit", 0);
     return false;                                                // 0x408F15
 }
 

@@ -1,9 +1,11 @@
 #include "mikumikustudio/shortcut_settings.hpp"
+#include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/system_settings.hpp"
+#include "mikumikustudio/viewport_corner_settings.hpp"
 #include "../app/bone_hierarchy_select.hpp"
 #include "../app/settings_json.hpp"
 #include "../plugins/shortcut_conflict.hpp"
@@ -37,7 +39,7 @@ constexpr const wchar_t *kColHeaders[4][3] = {
     {L"操作名", L"Shortcut name", L"快捷键名称"},
     {L"説明", L"Description", L"描述"},
     {L"現在のキー", L"Current key", L"当前按键"},
-    {L"録画", L"Record", L"录制"},
+    {L"", L"", L""},
 };
 constexpr const wchar_t *kRecordBtn[3] = {L"登録", L"Record", L"录制"};
 constexpr const wchar_t *kRecordingBtn[3] = {L"入力待ち…", L"Recording…", L"录制中…"};
@@ -168,6 +170,11 @@ constexpr EditableAction kActions[] = {
      {L"現在の選択を保ったまま、上の親ボーンを追加選択します。",
       L"Add immediate parent bones while keeping current selection.",
       L"保留当前选中状态，追加选中上一级父骨骼。"}},
+    {"viewport.toggleAxisGuide", 0, {L"表示", L"View", L"视图"},
+     {L"操作軸ガイドの表示切替", L"Toggle axis guides", L"切换操作轴辅助线显示"},
+     {L"ボーン操作軸ガイド（回転環・移動矢印・拡大縮小ハンドル・操作軸）の表示を切り替えます。",
+      L"Toggle visibility of bone operation axis guides (rotate ring, move arrow, scale handles, axis mesh).",
+      L"切换骨骼操作轴辅助线（旋转环、移动箭头、缩放手柄、3D 操作轴）的显示与隐藏。"}},
     {"viewport.surfacePick", 0, {L"表示", L"View", L"视图"}, {L"ビューポート表面吸取", L"Viewport surface pick", L"视口表面吸取"},
      {L"キー＋クリックでビューポート上のモデルまたはボーンを選択します。",
       L"Hold key and click a model or bone in the viewport to pick it.",
@@ -504,6 +511,7 @@ struct Editor {
     Config config;
     int selected = 0;
     int recordingRow = -1;
+    HIMAGELIST rowImageList = nullptr;
 };
 
 Editor *g_recordingEditor = nullptr;
@@ -722,26 +730,62 @@ void FillListView(Editor &editor) {
     ListView_SetItemState(editor.list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
 }
 
+int ScalePx(HWND window, int px) {
+    UINT dpi = 96;
+    if (window) {
+        if (HDC dc = GetDC(window)) {
+            dpi = static_cast<UINT>(GetDeviceCaps(dc, LOGPIXELSY));
+            ReleaseDC(window, dc);
+        }
+    }
+    return MulDiv(px, static_cast<int>(dpi ? dpi : 96u), 96);
+}
+
 void DrawRecordButton(const NMLVCUSTOMDRAW *cd, const Editor &editor) {
     const int row = static_cast<int>(cd->nmcd.dwItemSpec);
-    RECT rect = cd->nmcd.rc;
-    InflateRect(&rect, -3, -2);
+    HDC hdc = cd->nmcd.hdc;
+    RECT cell = cd->nmcd.rc;
+    const bool selected = ListView_GetItemState(editor.list, row, LVIS_SELECTED) != 0;
     const bool recording = editor.recordingRow == row;
-    const UINT state = DFCS_BUTTONPUSH | (recording ? DFCS_PUSHED : 0);
-    DrawFrameControl(cd->nmcd.hdc, &rect, DFC_BUTTON, state);
-    if (recording) {
-        RECT inner = rect;
-        InflateRect(&inner, -2, -2);
-        HBRUSH brush = CreateSolidBrush(RGB(255, 224, 178));
-        FillRect(cd->nmcd.hdc, &inner, brush);
-        DeleteObject(brush);
-    }
-    const int oldMode = SetBkMode(cd->nmcd.hdc, TRANSPARENT);
-    const COLORREF oldColor = SetTextColor(cd->nmcd.hdc, recording ? RGB(140, 40, 0) : GetSysColor(COLOR_BTNTEXT));
+
+    // Fill cell background first so rounded corners blend cleanly on selected/normal rows.
+    FillRect(hdc, &cell, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+
+    RECT rect = cell;
+    const int padX = ScalePx(editor.list, 10);
+    const int padY = ScalePx(editor.list, 3);
+    if (rect.right - rect.left > padX * 2 + ScalePx(editor.list, 24))
+        InflateRect(&rect, -padX, 0);
+    else
+        InflateRect(&rect, -ScalePx(editor.list, 3), 0);
+    if (rect.bottom - rect.top > padY * 2 + ScalePx(editor.list, 14))
+        InflateRect(&rect, 0, -padY);
+    else
+        InflateRect(&rect, 0, -ScalePx(editor.list, 2));
+
+    const COLORREF fill = recording ? RGB(255, 243, 224) : RGB(253, 253, 253);
+    const COLORREF border = recording ? RGB(217, 119, 6)
+                          : selected  ? RGB(160, 185, 215)
+                                      : RGB(209, 209, 209);
+    const COLORREF textColor = recording ? RGB(154, 52, 18) : RGB(26, 26, 26);
+
+    const int radius = ScalePx(editor.list, 6);
+    HBRUSH brush = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ oldBrush = SelectObject(hdc, brush);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+    SelectObject(hdc, oldPen);
+    SelectObject(hdc, oldBrush);
+    DeleteObject(pen);
+    DeleteObject(brush);
+
+    const int oldMode = SetBkMode(hdc, TRANSPARENT);
+    const COLORREF oldColor = SetTextColor(hdc, textColor);
     const wchar_t *text = Local(recording ? kRecordingBtn : kRecordBtn, editor.language);
-    DrawTextW(cd->nmcd.hdc, text, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SetTextColor(cd->nmcd.hdc, oldColor);
-    SetBkMode(cd->nmcd.hdc, oldMode);
+    DrawTextW(hdc, text, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SetTextColor(hdc, oldColor);
+    SetBkMode(hdc, oldMode);
 }
 
 INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
@@ -759,6 +803,10 @@ INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         SetDlgItemTextW(w, IDCANCEL, Local(kCancelText, l));
         ListView_SetExtendedListViewStyle(
             s->list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+        // Increase ListView row height so the rounded Record button has comfortable padding.
+        s->rowImageList = ImageList_Create(1, ScalePx(s->list, 26), ILC_COLOR32, 1, 1);
+        if (s->rowImageList)
+            ListView_SetImageList(s->list, s->rowImageList, LVSIL_SMALL);
         SetupColumns(s->list, l);
         FillListView(*s);
         UpdateHint(*s);
@@ -769,6 +817,12 @@ INT_PTR CALLBACK Dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return FALSE;
     if (msg == WM_DESTROY) {
         StopRecording(*s, false);
+        if (s->rowImageList) {
+            if (s->list)
+                ListView_SetImageList(s->list, nullptr, LVSIL_SMALL);
+            ImageList_Destroy(s->rowImageList);
+            s->rowImageList = nullptr;
+        }
         return FALSE;
     }
     if (msg == WM_NOTIFY) {
@@ -858,6 +912,15 @@ void ExportFile(const std::filesystem::path &target, const std::string &text) {
 
 bool DispatchAction(MMDApp *app, HWND main, std::size_t index) {
     const auto &action = kActions[index];
+    if (std::strcmp(action.id, "viewport.toggleAxisGuide") == 0) {
+        if (!viewport_corner_settings::ToggleGuideVisible())
+            return false;
+        if (main) InvalidateRect(main, nullptr, FALSE);
+        if (HWND floating = app->FloatingWindow())
+            InvalidateRect(floating, nullptr, FALSE);
+        PresentViewportPreview(app);
+        return true;
+    }
     if (IsBoneHierarchyId(action.id)) {
         if (app->CameraMode() != 0 || app->PlaybackActive() != 0)
             return false;

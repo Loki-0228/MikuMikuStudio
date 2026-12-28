@@ -2,8 +2,9 @@
 #include <cstddef>
 
 namespace mikumikustudio::plugins {
-// One original MMD x64 layout per host. All in-process legacy consumers
-// share the same addresses, including commands, input and worker snapshots.
+// Original MMD x64 layout version (9.26 or 9.32). Each legacy plugin module
+// binds to its own folder-selected layout view while sharing the host's
+// authoritative scene state and writeback arbitration.
 enum class LegacyMmdVersion { V926, V932 };
 
 struct LegacyMmdLayout {

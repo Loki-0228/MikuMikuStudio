@@ -1,4 +1,5 @@
 #include "mikumikustudio/pmm_paths.hpp"
+#include "mikumikustudio/default_scene_preset.hpp"
 #include "mikumikustudio/legacy_mme_bootstrap.hpp"
 #include "mikumikustudio/legacy_mmd_plugin.hpp"
 #include "mikumikustudio/legacy_playback_map.hpp"
@@ -408,8 +409,9 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         // Original swaps only the caption on JP UI (text stays English):
         // x64 0x7FF7CB54B0E8 = "メインウィンドウ作成".
         ReportWindowFailure("RegisterClassW(Polygon Movie Maker)", "RegisterClass failed",
-                    s.EnglishUI() ? "create main window"
-                                  : kJpCaptionCreateMainWindow);
+                    s.EnglishUI() == 2 ? "创建主窗口"
+                        : s.EnglishUI() ? "create main window"
+                                        : kJpCaptionCreateMainWindow);
         return false;
     }
 
@@ -424,10 +426,12 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         // x64 0x7FF7CB42EBAF: EN keeps "RecWindow failed"/"create main
         // window"; JP swaps both text and caption (0x7FF7CB42EBD2).
         ReportWindowFailure("RegisterClassW(RecWindow)",
-                    s.EnglishUI() ? "RecWindow failed"
-                                  : kJpRecWindowRegFailed,
-                    s.EnglishUI() ? "create main window"
-                                  : kJpCaptionCreateMainWindow);
+                    s.EnglishUI() == 2 ? "RecWindow 注册失败"
+                        : s.EnglishUI() ? "RecWindow failed"
+                                        : kJpRecWindowRegFailed,
+                    s.EnglishUI() == 2 ? "创建主窗口"
+                        : s.EnglishUI() ? "create main window"
+                                        : kJpCaptionCreateMainWindow);
         return false;
     }
 
@@ -441,10 +445,12 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         // x64 0x7FF7CB42EC1B: EN keeps "MicWindow failed"/"create main
         // window"; JP swaps both text and caption (0x7FF7CB42EC3E).
         ReportWindowFailure("RegisterClassA(MicWindow)",
-                    s.EnglishUI() ? "MicWindow failed"
-                                  : kJpMicWindowRegFailed,
-                    s.EnglishUI() ? "create main window"
-                                  : kJpCaptionCreateMainWindow);
+                    s.EnglishUI() == 2 ? "MicWindow 注册失败"
+                        : s.EnglishUI() ? "MicWindow failed"
+                                        : kJpMicWindowRegFailed,
+                    s.EnglishUI() == 2 ? "创建主窗口"
+                        : s.EnglishUI() ? "create main window"
+                                        : kJpCaptionCreateMainWindow);
         return false;
     }
 
@@ -454,7 +460,13 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         X, Y, nWidth, nHeight, nullptr, nullptr, hInstance, nullptr);
     s.Hwnd() = hwnd;
     if (!hwnd) {
-        ReportWindowFailure("CreateWindowExW(Polygon Movie Maker)", "RegisterClass failed", "create main window");
+        ReportWindowFailure("CreateWindowExW(Polygon Movie Maker)",
+                    s.EnglishUI() == 2 ? "创建主窗口失败"
+                        : s.EnglishUI() ? "CreateWindow failed"
+                                        : "メインウィンドウの作成に失敗しました",
+                    s.EnglishUI() == 2 ? "创建主窗口"
+                        : s.EnglishUI() ? "create main window"
+                                        : kJpCaptionCreateMainWindow);
         return false;
     }
 
@@ -539,6 +551,11 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         wchar_t directory[1000];
         wcscpy_s(app->DirUser(), 0x3E8, ExtractDirFromPath(directory, startupProject, 1000));
     }
+#if !MMD_ORIGINAL_PROFILE
+    else if (!*startupProject) {
+        default_scene_preset::ApplyPresetOnNewOrStartup(app);
+    }
+#endif
     InvalidateRect(static_cast<HWND>(s.Hwnd()), nullptr, FALSE);
     return true;
 }

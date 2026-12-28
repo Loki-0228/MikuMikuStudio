@@ -38,7 +38,7 @@ Windows x64 Release 的兼容范围按插件、布局和功能分别判断。安
 
 ### 选择宿主版本
 
-一个进程只有一套[布局](../../src/plugins/legacy_mmd_layout.hpp)。只有 `plugins/legacy926/` 发现旧包而 `plugins/legacy932/` 没有时使用 9.26。缺省和混放均选择 9.32，混放会记录警告。选择来自[目录扫描](../../src/plugins/manifest.cpp#L345)，更换后重启。场景根、键鼠、菜单和工作线程快照共用该布局。公开 MMS ABI 保持 1.0。
+宿主按插件所在目录为每个模块绑定独立[布局](../../src/plugins/legacy_mmd_layout.hpp)（9.26 或 9.32）。仅 `plugins/legacy926/` 有旧包时只启用 9.26；仅 `plugins/legacy932/` 或均无旧包时默认 9.32；两个目录均有旧包时同时启用双布局（`9.26 + 9.32`），两套投影视图、版本/EXE 哈希转发桩与工作线程快照按模块隔离，写回统一经由宿主权威场景与共同历史仲裁。选择来自[目录扫描](../../src/plugins/manifest.cpp#L345)，更换目录后重启。公开 MMS ABI 保持 1.0。
 
 ### 输入、取消和共同历史
 

@@ -583,6 +583,7 @@ add_library(mikumikustudio_core STATIC
     src/render/nvidia_antialias_fix.cpp
     src/window/nvidia_antialias_menu.cpp
     src/window/antialias_menu.cpp
+    src/app/default_scene_preset.cpp
     src/app/viewport_corner_settings.cpp
     src/window/viewport_corner_menu.cpp
     src/window/ui_scale.cpp

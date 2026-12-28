@@ -270,6 +270,92 @@ std::atomic<int>& GuideOpacityValue() {
     static std::atomic<int> opacity{ReadGuideOpacity()};
     return opacity;
 }
+
+bool ReadGuideVisible() noexcept {
+    try {
+        std::string section;
+        if (system_settings::ReadSection("viewport", section) == system_settings::Result::Ok)
+            return settings_json::Bool(settings_json::Object(section), "guideVisible", true);
+    } catch (...) {}
+    return true;
+}
+std::atomic<bool>& GuideVisibleValue() noexcept {
+    static std::atomic<bool> visible{ReadGuideVisible()};
+    return visible;
+}
+
+constexpr std::array<std::uint32_t, 3> kDefaultGuideAxisRgb = {
+    0xFF0000u, 0x00FF00u, 0x0000FFu};
+
+bool ParseHexRgb(const std::string& text, std::uint32_t& out) noexcept {
+    std::size_t start = 0;
+    if (!text.empty() && text[0] == '#') start = 1;
+    if (text.size() - start != 6) return false;
+    std::uint32_t value = 0;
+    for (std::size_t i = start; i < text.size(); ++i) {
+        const char ch = text[i];
+        std::uint32_t nibble = 0;
+        if (ch >= '0' && ch <= '9') nibble = static_cast<std::uint32_t>(ch - '0');
+        else if (ch >= 'a' && ch <= 'f') nibble = static_cast<std::uint32_t>(ch - 'a' + 10);
+        else if (ch >= 'A' && ch <= 'F') nibble = static_cast<std::uint32_t>(ch - 'A' + 10);
+        else return false;
+        value = (value << 4) | nibble;
+    }
+    out = value & 0x00FFFFFFu;
+    return true;
+}
+
+std::string FormatHexRgb(std::uint32_t rgb) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out(7, '#');
+    rgb &= 0x00FFFFFFu;
+    for (int i = 0; i < 6; ++i)
+        out[6 - i] = kHex[(rgb >> (i * 4)) & 0xFu];
+    return out;
+}
+
+std::array<std::uint32_t, 3> ReadGuideAxisColors() noexcept {
+    auto colors = kDefaultGuideAxisRgb;
+    try {
+        std::string body;
+        if (system_settings::ReadSection("viewport", body) != system_settings::Result::Ok)
+            return colors;
+        const auto root = settings_json::Object(body);
+        const auto it = root.object.find("guideAxisColors");
+        if (it == root.object.end() || it->second.kind != plugins::Json::Array ||
+            it->second.array.size() != 3)
+            return colors;
+        for (int axis = 0; axis < 3; ++axis) {
+            const auto& entry = it->second.array[axis];
+            std::uint32_t parsed = colors[axis];
+            if (entry.kind == plugins::Json::StringValue) {
+                if (ParseHexRgb(entry.text, parsed))
+                    colors[axis] = parsed;
+            } else if (entry.kind == plugins::Json::Number) {
+                const auto v = entry.UInt();
+                if (v <= 0x00FFFFFFu)
+                    colors[axis] = static_cast<std::uint32_t>(v);
+            }
+        }
+    } catch (...) {}
+    return colors;
+}
+
+struct GuideAxisColorState {
+    std::array<std::atomic<std::uint32_t>, 3> rgb{
+        kDefaultGuideAxisRgb[0], kDefaultGuideAxisRgb[1], kDefaultGuideAxisRgb[2]};
+    std::atomic<std::uint64_t> revision{1};
+    GuideAxisColorState() noexcept {
+        const auto loaded = ReadGuideAxisColors();
+        for (int i = 0; i < 3; ++i)
+            rgb[i].store(loaded[i], std::memory_order_relaxed);
+    }
+};
+
+GuideAxisColorState& GuideAxisColorsValue() noexcept {
+    static GuideAxisColorState state;
+    return state;
+}
 }
 bool LegIkPoleEnabled() noexcept {
     return LegIkPoleValue().load(std::memory_order_relaxed);
@@ -331,9 +417,66 @@ bool SetVideoExportFrameProgressEnabled(bool enabled) noexcept {
     return true;
 }
 
+bool GuideVisible() noexcept {
+    return GuideVisibleValue().load(std::memory_order_relaxed);
+}
+bool SetGuideVisible(bool visible) noexcept {
+    if (system_settings::WriteSection("viewport", visible
+        ? "{\"guideVisible\":true}" : "{\"guideVisible\":false}") != system_settings::Result::Ok)
+        return false;
+    GuideVisibleValue().store(visible, std::memory_order_relaxed);
+    return true;
+}
+bool ToggleGuideVisible() noexcept {
+    return SetGuideVisible(!GuideVisible());
+}
 int GuideOpacity() { return GuideOpacityValue().load(std::memory_order_relaxed); }
 void PreviewGuideOpacity(int percent) {
     GuideOpacityValue().store(std::clamp(percent, 0, 100), std::memory_order_relaxed);
+}
+std::uint32_t DefaultGuideAxisRgb(int axis) noexcept {
+    return kDefaultGuideAxisRgb[std::clamp(axis, 0, 2)];
+}
+std::uint32_t GuideAxisRgb(int axis) noexcept {
+    return GuideAxisColorsValue().rgb[std::clamp(axis, 0, 2)].load(std::memory_order_relaxed) & 0x00FFFFFFu;
+}
+std::uint32_t GuideAxisColor(int axis) noexcept {
+    return 0xFF000000u | GuideAxisRgb(axis);
+}
+std::array<std::uint32_t, 3> GuideAxisColors() noexcept {
+    auto& state = GuideAxisColorsValue();
+    return {
+        state.rgb[0].load(std::memory_order_relaxed) & 0x00FFFFFFu,
+        state.rgb[1].load(std::memory_order_relaxed) & 0x00FFFFFFu,
+        state.rgb[2].load(std::memory_order_relaxed) & 0x00FFFFFFu};
+}
+bool HasCustomGuideAxisColors() noexcept {
+    const auto colors = GuideAxisColors();
+    return colors[0] != kDefaultGuideAxisRgb[0] ||
+           colors[1] != kDefaultGuideAxisRgb[1] ||
+           colors[2] != kDefaultGuideAxisRgb[2];
+}
+void PreviewGuideAxisColors(const std::array<std::uint32_t, 3>& rgb) noexcept {
+    auto& state = GuideAxisColorsValue();
+    bool changed = false;
+    for (int i = 0; i < 3; ++i) {
+        const std::uint32_t value = rgb[i] & 0x00FFFFFFu;
+        if (state.rgb[i].exchange(value, std::memory_order_relaxed) != value)
+            changed = true;
+    }
+    if (changed)
+        state.revision.fetch_add(1, std::memory_order_relaxed);
+}
+bool SaveGuideAxisColors() noexcept {
+    const auto colors = GuideAxisColors();
+    const std::string json = "{\"guideAxisColors\":[\"" +
+        FormatHexRgb(colors[0]) + "\",\"" +
+        FormatHexRgb(colors[1]) + "\",\"" +
+        FormatHexRgb(colors[2]) + "\"]}";
+    return system_settings::WriteSection("viewport", json) == system_settings::Result::Ok;
+}
+std::uint64_t GuideColorsRevision() noexcept {
+    return GuideAxisColorsValue().revision.load(std::memory_order_relaxed);
 }
 void Reload() {
     {
@@ -342,6 +485,8 @@ void Reload() {
         g_corner = viewport_tool_layout::kDefaultCorner;
     }
     PreviewGuideOpacity(ReadGuideOpacity());
+    GuideVisibleValue().store(ReadGuideVisible(), std::memory_order_relaxed);
+    PreviewGuideAxisColors(ReadGuideAxisColors());
     LegIkPoleValue().store(ReadLegIkPoleEnabled(), std::memory_order_relaxed);
     MultiKeyBatchDragValue().store(ReadMultiKeyBatchDragEnabled(), std::memory_order_relaxed);
     ModelComboViewportPickValue().store(ReadModelComboViewportPickEnabled(), std::memory_order_relaxed);

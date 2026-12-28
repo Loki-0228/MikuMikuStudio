@@ -109,7 +109,14 @@ $helper = Join-Path $output 'MMSNvidiaAAFix.dll'
 Copy-Item -LiteralPath (Join-Path $builds[0].Path 'Release/plugins/MMSNvidiaAAFix.dll') -Destination $helper
 $helperHash = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant()
 $optionalComponents = @([ordered]@{File='MMSNvidiaAAFix.dll'; Bytes=(Get-Item -LiteralPath $helper).Length; SHA256=$helperHash; SourceProfile='full'; Optional=$true})
+# Ship the standalone plugin SDK (including SKILL.md from docs/SDK_SKILL.md) as its own ZIP asset.
+$sdkName = 'MikuMikuStudio-' + $Version + '-sdk'
+$sdkZip = Join-Path $output ($sdkName + '.zip')
+& python (Join-Path $repo 'tools/package-mms-sdk.py') --archive $sdkZip --root-prefix $sdkName
+if ($LASTEXITCODE -ne 0) { throw 'SDK 发布包生成失败。' }
+$sdkHash = (Get-FileHash -LiteralPath $sdkZip -Algorithm SHA256).Hash.ToLowerInvariant()
+$sdkPackage = [ordered]@{File=[IO.Path]::GetFileName($sdkZip); Bytes=(Get-Item -LiteralPath $sdkZip).Length; SHA256=$sdkHash; ContainsSkill=$true}
 # Licenses stay inside packages; the build manifest records asset hashes.
 [IO.File]::WriteAllText((Join-Path $output 'RELEASE_NOTES.md'), $releaseNotes)
-[IO.File]::WriteAllText((Join-Path $output 'RELEASE_BUILD.json'), ([ordered]@{Version=$Version; Commit=$commit; Prerelease=$isPrerelease; Uploaded=$false; Packages=$packages; OptionalComponents=$optionalComponents} | ConvertTo-Json -Depth 6) + "`n")
+[IO.File]::WriteAllText((Join-Path $output 'RELEASE_BUILD.json'), ([ordered]@{Version=$Version; Commit=$commit; Prerelease=$isPrerelease; Uploaded=$false; Packages=$packages; OptionalComponents=$optionalComponents; SdkPackage=$sdkPackage} | ConvertTo-Json -Depth 6) + "`n")
 Write-Output "发布包已生成：$output"

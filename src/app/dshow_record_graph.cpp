@@ -527,8 +527,12 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     if (CoCreateInstance(CLSID_SystemDeviceEnum, nullptr,
                          CLSCTX_INPROC_SERVER, IID_ICreateDevEnum,
                          reinterpret_cast<void**>(&devEnum)) < 0) {
-        LegacyUiMessageBoxA(hCombo, "Failed to create system enumerator",
-                    "DirectShow", 0);
+        MessageBoxW(hCombo,
+            UiText3(static_cast<unsigned char>(english),
+                L"システム列挙子の作成に失敗しました。",
+                L"Failed to create system enumerator",
+                L"创建系统设备枚举器失败。"),
+            L"DirectShow", 0);
 #if MMD_ORIGINAL_PROFILE
         return selectRaw();
 #else
@@ -547,8 +551,12 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     if (devEnum->CreateClassEnumerator(CLSID_VideoCompressorCategory,
                                        &enumMon, 0) < 0 ||
         enumMon == nullptr) {
-        LegacyUiMessageBoxA(hCombo, "Failed to create class enumerator",
-                    "DirectShow", 0);
+        MessageBoxW(hCombo,
+            UiText3(static_cast<unsigned char>(english),
+                L"クラス列挙子の作成に失敗しました。",
+                L"Failed to create class enumerator",
+                L"创建类别枚举器失败。"),
+            L"DirectShow", 0);
         devEnum->Release();
 #if MMD_ORIGINAL_PROFILE
         return selectRaw();
@@ -732,11 +740,13 @@ void RebindCodecOnComboChange(DShowRecorder* rec, int sel, HWND hButton,
                 vfw->Release();
                 rec->compressorDialogs = nullptr;
             }
-        } else if (english) {
-            LegacyUiMessageBoxA(hButton, "This codec cannot use in DirectShow.",
-                        "DirectShow", 0);
         } else {
-            LegacyUiMessageBoxA(hButton, JP_CANNOT_DS, "DirectShow", 0);
+            MessageBoxW(hButton,
+                UiText3(static_cast<unsigned char>(english),
+                    L"このコーデックは DirectShow では使用できません。",
+                    L"This codec cannot be used in DirectShow.",
+                    L"此编解码器无法在 DirectShow 中使用。"),
+                L"DirectShow", 0);
         }
     }
     EnableWindow(hButton, FALSE);                                // 0x4092D0
@@ -918,8 +928,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                      IID_IGraphBuilder, reinterpret_cast<void**>(&rec->graph));
     IGraphBuilder* graph = rec->graph;
     if (graph == nullptr) {
-        LegacyUiMessageBoxA(hwnd, english ? "failed create a filter graph"
-                                  : JP_FILTERGRAPH, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"フィルターグラフの作成に失敗しました。",
+                L"failed create a filter graph",
+                L"创建滤镜图失败。"),
+            L"DirectShow", 0);
         return false;
     }
     CreateEmbeddedPushSource(&rec->videoSource);
@@ -934,10 +948,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         return false;
     }
     if (graph->AddFilter(source, L"File Source") < 0) {
-        LegacyUiMessageBoxA(hwnd, english
-                    ? "Could not add DIB Sequential source filter to the "
-                      "graph."
-                    : JP_DIB_ADD, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"DIB Sequential ソースフィルターをグラフに追加できませんでした。",
+                L"Could not add DIB Sequential source filter to the graph.",
+                L"无法将 DIB Sequential 源滤镜添加到滤镜图。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -946,10 +962,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     IPushSource* push = nullptr;
     if (source->QueryInterface(kIidPushSource,
                                reinterpret_cast<void**>(&push)) < 0) {
-        LegacyUiMessageBoxA(hwnd, english
-                    ? "Could not get DIB Sequential source filter "
-                      "interface."
-                    : JP_DIB_IF, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"DIB Sequential ソースフィルターインターフェースを取得できませんでした。",
+                L"Could not get DIB Sequential source filter interface.",
+                L"无法获取 DIB Sequential 源滤镜接口。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -979,9 +997,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
 
     IBaseFilter* comp = rec->compressor;
     if (comp != nullptr && graph->AddFilter(comp, L"Compressor") < 0) {
-        LegacyUiMessageBoxA(hwnd, english
-                    ? "Could not add selected compressor to the graph."
-                    : JP_DRIVER, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"選択した圧縮フィルターをグラフに追加できませんでした。",
+                L"Could not add selected compressor to the graph.",
+                L"无法将所选压缩器添加到滤镜图。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -993,8 +1014,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     // 3: SampleGrabber with the video media type
     if (CoCreateInstance(kClsidSampleGrabber, nullptr, CLSCTX_INPROC_SERVER,
                          IID_IBaseFilter, reinterpret_cast<void**>(&rec->videoGrabber)) < 0) {
-        LegacyUiMessageBoxA(hwnd, english ? "Failed create a SampleGrabber filter"
-                                  : JP_SG_FILTER, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"SampleGrabber フィルターの作成に失敗しました。",
+                L"Failed create a SampleGrabber filter",
+                L"创建 SampleGrabber 滤镜失败。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -1002,8 +1027,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     ISampleGrabber* sg = nullptr;
     if (grabber->QueryInterface(kIidISampleGrabber,
                                 reinterpret_cast<void**>(&sg)) < 0) {
-        LegacyUiMessageBoxA(hwnd, english ? "Failed create a SampleGrabber Interface"
-                                  : JP_SG_IF, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"SampleGrabber インターフェースの作成に失敗しました。",
+                L"Failed create a SampleGrabber Interface",
+                L"创建 SampleGrabber 接口失败。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -1021,17 +1050,24 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         else
             mt.subtype = MEDIASUBTYPE_RGB24;                     // 0x53CEF0
         if (sg->SetMediaType(&mt) < 0) {                         // SetMediaType
-            LegacyUiMessageBoxA(hwnd, english ? "Failed insert a SampleGrabber"
-                                      : JP_SG_INSERT, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"SampleGrabber の設定に失敗しました。",
+                    L"Failed insert a SampleGrabber",
+                    L"插入 SampleGrabber 失败。"),
+                L"DirectShow", 0);
             TeardownDShowGraph(rec);
             sg->Release();
             return false;
         }
     }
     if (graph->AddFilter(grabber, L"Sample Grabber") < 0) {
-        LegacyUiMessageBoxA(hwnd, english
-                    ? "Could not add Sample Grabber filter to the graph."
-                    : JP_SG_ADD, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"Sample Grabber フィルターをグラフに追加できませんでした。",
+                L"Could not add Sample Grabber filter to the graph.",
+                L"无法将 Sample Grabber 滤镜添加到滤镜图。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         if (sg != nullptr)
             sg->Release();
@@ -1046,14 +1082,22 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                          CLSCTX_INPROC_SERVER, IID_ICaptureGraphBuilder2,
                          reinterpret_cast<void**>(&builder)) < 0 ||
         builder == nullptr) {
-        LegacyUiMessageBoxA(hwnd, english ? "failed create a CaptureGraphBuilder"
-                                  : JP_CGB, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"CaptureGraphBuilder の作成に失敗しました。",
+                L"failed create a CaptureGraphBuilder",
+                L"创建 CaptureGraphBuilder 失败。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
     if (builder->SetFiltergraph(graph) < 0) {
-        LegacyUiMessageBoxA(hwnd, english ? "failed set a filter graph"
-                                  : JP_SET_GRAPH, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"フィルターグラフの設定に失敗しました。",
+                L"failed set a filter graph",
+                L"设置滤镜图失败。"),
+            L"DirectShow", 0);
         builder->Release();
         TeardownDShowGraph(rec);
         return false;
@@ -1061,8 +1105,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     if (builder->SetOutputFileName(
             &MEDIASUBTYPE_Avi, static_cast<LPCOLESTR>(outPath),
             &rec->aviMux, &rec->fileWriter) < 0) {
-        LegacyUiMessageBoxA(hwnd, english ? "Cannot set up MUX and File Writer"
-                                  : JP_MUX, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"MUX およびファイルライターを設定できません。",
+                L"Cannot set up MUX and File Writer",
+                L"无法设置 MUX 和文件写入器。"),
+            L"DirectShow", 0);
         builder->Release();
         TeardownDShowGraph(rec);
         return false;
@@ -1086,9 +1134,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     hr = compressorType ? graph->ConnectDirect(srcOut, grabIn, compressorType.get())
                : graph->Connect(srcOut, grabIn);
     if (FAILED(hr)) {
-        LegacyUiMessageBoxA(hwnd, english
-                    ? "Could not connect SourcePin to pVideoIn."
-                    : JP_SRC_PIN, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"SourcePin を pVideoIn に接続できませんでした。",
+                L"Could not connect SourcePin to pVideoIn.",
+                L"无法将 SourcePin 连接到 pVideoIn。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -1108,9 +1159,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
             return false;
         }
         if (graph->Connect(compOut, muxIn) < 0) {
-            LegacyUiMessageBoxA(hwnd, english
-                        ? "Could not use selected compressor"
-                        : JP_CANNOT_USE, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"選択した圧縮フィルターを使用できません。",
+                    L"Could not use selected compressor",
+                    L"无法使用所选压缩器。"),
+                L"DirectShow", 0);
             TeardownDShowGraph(rec);
             return false;
         }
@@ -1125,9 +1179,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                 rec->compressorStateSize);
         }
     } else if (graph->Connect(grabOut, muxIn) < 0) {
-        LegacyUiMessageBoxA(hwnd, english
-                    ? "Could not connect pVideoOut to pMuxIn1."
-                    : JP_MUX_IN1, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"pVideoOut を pMuxIn1 に接続できませんでした。",
+                L"Could not connect pVideoOut to pMuxIn1.",
+                L"无法将 pVideoOut 连接到 pMuxIn1。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -1164,10 +1221,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         graph->AddSourceFilter(sourcePath, L"Source", &waveSrc);
         rec->waveSource = waveSrc;
         if (waveSrc == nullptr) {
-            LegacyUiMessageBoxA(hwnd, english
-                        ? "Could not read WAVE file.\n\nTrying output "
-                          "only movie."
-                        : JP_WAVE_READ, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"WAVE ファイルを読み込めませんでした。\n\n映像のみ出力を試みます。",
+                    L"Could not read WAVE file.\n\nTrying output only movie.",
+                    L"无法读取 WAVE 文件。\n\n将尝试仅输出视频。"),
+                L"DirectShow", 0);
         } else {
             rec->waveOutput = FindOutputPin(rec, waveSrc, 0);
             rec->muxAudioInput = FindInputPin(rec, mux, 1);
@@ -1228,10 +1287,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                     aviMux->Release();
                 }
             } else {
-                LegacyUiMessageBoxA(hwnd, english
-                            ? "Could not out Wave file.\n\nTrying "
-                              "output only movie."
-                            : JP_WAVE_OUT, "DirectShow", 0);
+                MessageBoxW(hwnd,
+                    UiText3(uiLanguage,
+                        L"WAVE ファイルを出力できませんでした。\n\n映像のみ出力を試みます。",
+                        L"Could not out Wave file.\n\nTrying output only movie.",
+                        L"无法输出 WAVE 文件。\n\n将尝试仅输出视频。"),
+                    L"DirectShow", 0);
             }
         }
     }
@@ -1242,9 +1303,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                           reinterpret_cast<void**>(&mediaFilter));
     if (mediaFilter != nullptr) {
         if (mediaFilter->SetSyncSource(nullptr) < 0)
-            LegacyUiMessageBoxA(hwnd, english
-                        ? "Could not SetSyncSource NULL on the graph"
-                        : JP_SYNC, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"グラフに SetSyncSource(NULL) を設定できませんでした。",
+                    L"Could not SetSyncSource NULL on the graph",
+                    L"无法对滤镜图调用 SetSyncSource(NULL)。"),
+                L"DirectShow", 0);
         mediaFilter->Release();
     }
     IConfigInterleaving* interleave = nullptr;
@@ -1255,15 +1319,22 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     if (interleave != nullptr) {
         if (interleave->put_Mode(
                 static_cast<InterleavingMode>(2)) < 0) {
-            LegacyUiMessageBoxA(hwnd, english ? "Could not set interleaving mode"
-                                      : JP_ILV_MODE, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"インターリーブモードを設定できませんでした。",
+                    L"Could not set interleaving mode",
+                    L"无法设置交错模式。"),
+                L"DirectShow", 0);
         } else {
             // 0x40A620: 1s interleave / 0.75s preroll on the mux
             REFERENCE_TIME full = 10000000, cap = 7500000;
             if (interleave->put_Interleaving(&full, &cap) < 0) {
-                LegacyUiMessageBoxA(hwnd, english
-                            ? "Could not put interleave time"
-                            : JP_ILV_TIME, "DirectShow", 0);
+                MessageBoxW(hwnd,
+                    UiText3(uiLanguage,
+                        L"インターリーブ時間を設定できませんでした。",
+                        L"Could not put interleave time",
+                        L"无法设置交错时间。"),
+                    L"DirectShow", 0);
             } else {
                 interleaveOk = true;
             }

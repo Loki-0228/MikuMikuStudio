@@ -359,12 +359,16 @@ void InitFlagSubsystem(MMDApp* app) {
     s.FloatingWindow() = mic;                                     // 0x461E44
     if (!mic) {
         HWND main = s.MainWindow();
-        if (s.EnglishUI())                                        // 0xA0B4C
-            LegacyUiMessageBoxA(main, "CreateWindow failed",
-                        "create separate window", 0);
-        else
-            LegacyUiMessageBoxA(main, "CreateWindow failed",
-                        "\x95\xca\x91\x8b\x8d\xec\x90\xac", 0);  // 0x52E640 JP caption
+        MessageBoxW(main,
+            UiText3(s.EnglishUI(),
+                L"ウィンドウの作成に失敗しました。",
+                L"CreateWindow failed",
+                L"创建窗口失败。"),
+            UiText3(s.EnglishUI(),
+                L"別窓作成",
+                L"create separate window",
+                L"创建独立窗口"),
+            0);
         return;
     }
 

@@ -355,7 +355,12 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
                                 runtime_log::Write("Direct3D CreateDevice failed: hr=0x%08lx adapter=%u attempts=%d",
                                                    static_cast<unsigned long>(hr), adapterOrdinal, attemptCount);
                                 if (runtime_log::ErrorDialogsEnabled())
-                                    LegacyUiMessageBoxA(hwnd, "CreateDevice Failed!", "Direct3D::Init", MB_OK);
+                                    MessageBoxW(hwnd,
+                                        UiText3(g_Block ? g_Block->EnglishUI() : 1,
+                                            L"CreateDevice に失敗しました。",
+                                            L"CreateDevice Failed!",
+                                            L"CreateDevice 创建设备失败。"),
+                                        L"Direct3D::Init", MB_OK);
                                 // Nothing runs on any adapter: report the
                                 // failure so no preselected GPU is displayed
                                 // as running.

@@ -8,6 +8,7 @@
 | DX12 资源与导出 | [材质](dx12-material.md) · [默认采样器](dx12-sampler-defaults.md) · [深度交接](dx12-depth-transfer.md) · [静帧导出历史](dx12-export-history.md) · [网格导出](mesh-export.md) |
 | 输入与手势 | [指针输入](ui-input.md) · [HUD 交互与模型拾取](ui-hud.md) · [Windows 手势](../../docs/abi/windows-gestures.md) · [示例面板](examples/gesture_panel/README.md) |
 | 计算与仿真 | [求解器与软体步进](physics-backend.md) · [独立刚体仿真](physics-simulation.md) · [MMV4MMS 旧接口快照](../mmv4mms/README.md) |
+| 旧版兼容 | [MMDFacade 与旧版 MMD 插件兼容性说明](legacy-facade.md)（9.26 / 9.32 双布局目录隔离、写回仲裁与共存注意） |
 
 可以使用本 SDK 制作、发布和销售 MMS-ABI 插件。随插件分发 SDK 接口或封装，以及使用其他插件或素材时的商用条件，见[本体许可](../../LICENSE)。
 
@@ -15,7 +16,7 @@
 
 Windows 完整宿主面向 x64。公共入口、CPU 变形表和物理表可在 64 位 Linux 原生编译，调用约定随目标确定。[独立加载器](../../docs/development/linux-build.md#原生求解器模块)已实测同源码编译的 DLL 与 SO。桌面与设备服务各自依赖对应平台。只使用 CPU 变形时包含 `<mms/compute_deformer.h>`。访问 DX12 帧和资源时使用 `<mms/dx12_deformer.h>`，它同时包含公共表。
 
-Windows 档保持 Win32 与 DirectX，旧 MMD 插件通过 [Facade 9.32 或 9.26](../../docs/MMDFACADE.md)运行。Linux 与 macOS 原生桌面插件仍在[分平台设计](../../docs/development/pipeline-and-platforms.md)阶段。
+Windows 档保持 Win32 与 DirectX，旧 MMD 插件通过 [MMDFacade（支持 9.32 / 9.26 按目录隔离并行）](legacy-facade.md) 运行；旧 MME 仍为每进程单套。Linux 与 macOS 原生桌面插件仍在[分平台设计](../../docs/development/pipeline-and-platforms.md)阶段。
 
 [脚本桥](../../docs/development/script-providers.md)和[小屏界面语言包](../../docs/development/ui-language-packs.md)是独立设计。前者由可选插件承载，后者参考现有 [mms.localization](include/mms/localization.h) 语义。拟定接口不在当前宿主服务表中。
 
@@ -152,20 +153,30 @@ mms_embed_plugin_manifest(my_plugin "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json")
 | `mms.ui.refresh.property` 1.0 | [属性刷新](include/mms/property_refresh.h)支持 INPUT、共同历史跟随和独立种子范围，成员显式绑定优先。 |
 | `mms.ui.refresh.bind` 1.0 | 本插件不可变来源、来源版本、目标绑定、只读显示准备及显示租约；工作线程发布，原刷新队列消费。 |
 | `mms.ui.refresh.state` 1.0 | 本插件已有宿主按钮及 INPUT 的文案、说明及禁用原因；INPUT 可进一步限制启用、只读与可见状态。短命 builder 单次复制，在原 STATE 阶段应用，原 LAYOUT 使用已发布文案量测。附加服务表不改变旧刷新 ABI。 |
+| `mms.ui.geometry`、`mms.ui.input`、`mms.ui.pointer`、`mms.ui.gesture`、`mms.ui.hud` 1.0 | [组件几何](ui-geometry.md)、[指针捕获与触控/笔/触控板手势](ui-input.md)及[主视口 HUD 交互与拾取](ui-hud.md)（[ui_geometry.h](include/mms/ui_geometry.h)、[ui_input.h](include/mms/ui_input.h)、[ui_pointer.h](include/mms/ui_pointer.h)、[ui_gesture.h](include/mms/ui_gesture.h)、[ui_hud.h](include/mms/ui_hud.h)）。 |
+| `mms.ui.paint`、`mms.ui.canvas`、`mms.ui.workspace`、`mms.ui.canvas.geometry` 1.0 | [绘制层与拖动预览](ui-paint.md)、[离屏画布](include/mms/ui_canvas.h)、[工作区画布接管与手柄只读几何](ui-workspace.md)。 |
+| `mms.ui.style`、`mms.ui.keymap`、`mms.ui.overlay`、`mms.ui.progress`、`mms.ui.shell` 1.0 | [样式与主题令牌](include/mms/ui_style.h)、[快捷键映射](include/mms/ui_keymap.h)、[透明浮层/桌宠](include/mms/ui_overlay.h)、[进度反馈](include/mms/ui_progress.h)及[壳层与视口托管](include/mms/ui_shell.h)。 |
+| `mms.localization` 1.0 | [界面本地化、语言注册与文本翻译](include/mms/localization.h)（支持语言切换订阅、词条表注册与可见文本采集）。 |
+| `mms.ui.timeline`、`mms.ui.timeline.edit`、`mms.ui.display.edit`、`mms.ui.curve`、`mms.ui.curve.edit` 1.0 | [时间轴坐标](ui-timeline.md)、[选区拖动](ui-timeline-edit.md)、[显示键拖动](ui-display-edit.md)、[插值曲线查询](ui-curve.md)与[曲线指针编辑](ui-curve-edit.md)。 |
+| `mms.timeline`、`mms.selection`、`mms.pose` 1.0 | [时间轴视图与轨道读取](include/mms/timeline.h)、[时间轴选区](selection.md)与[局部姿态/播放状态/关键帧命令](pose.md)。 |
+| `mms.animation.time`、`mms.animation.layers`、`mms.animation.bone_curve` 1.0 | [帧与时间换算](include/mms/animation_time.h)、[动画层与片段权重](include/mms/animation_layers.h)及[按骨骼与轴编辑曲线手柄](bone-curve-edit.md)。 |
 | `mms.scene` 1.0 | 当前唯一 112 字节表提供阶段 0 的不可变对象及通道快照、[按对象探测修订号](#绑定快照的修订号)、PMM 身份、具名纹理的[独立 CPU 图像](render-image.md#读取场景纹理)、当前编辑器开关、[实时对象枚举和附件父绑定](#实时对象枚举与附件父绑定)，以及按稳定引用复制 UTF-8 的[名称服务 `readName`](scene-names.md)和[原始来源路径 `readSourcePath`](source-paths.md)。阶段 1–4 返回 UNSUPPORTED。 |
 | `mms.scene.edit` 1.0 | [当前唯一的完整 72 字节函数表](edit.md#场景对象编辑-10)提供[删除附件](edit.md#附件删除)、[导入附件](edit.md#附件导入)、[删除模型并解除相关外亲](edit.md#模型删除)、[按 UTF-8 路径导入模型](edit.md#模型导入)、[单项父绑定](edit.md#附件父绑定编辑)及[整批父绑定原子编辑](edit.md#附件父绑定批量编辑)。`setAccessoryAttachments:56`、`readEditSource:64`；后者只供宿主内部桥读取借用来源，不授予 UI 写权限。批量／来源路径已在[受控旧命令父字段范围](../../docs/abi/facade-parent-write.md)完成 CPU 与普通宿主验证，不代表任意旧字段写入或完整插件兼容。 |
-| `mms.scene.evaluate` 1.0 | [冻结动作与场景帧](include/mms/evaluation.h)，骨骼、表情、相机、灯光、自阴影、重力、附件、帧冲量及可用范围编辑。 |
-| `mms.render` 1.0 | [设备代次、租约和帧回调](include/mms/render.h)。区分 DX9 通知和原生 DX12 视口。 |
+| `mms.scene.evaluate`、`mms.scene.topology` 1.0 | [冻结动作与场景帧](include/mms/evaluation.h)（骨骼、表情、相机、灯光、自阴影、重力、附件、帧冲量及范围编辑）与[拓扑映射与派生 ID](include/mms/topology.h)。 |
+| `mms.render`、`mms.render.viewport-backend` 1.0 | [设备代次、租约和帧回调](include/mms/render.h)（区分 DX9 通知和原生 DX12 视口）及[视口后端查询与偏好切换](include/mms/viewport_backend.h)。 |
 | `mms.render.dx12.viewport` 1.0 | [视口、命名图层和导出](dx12-viewport.md)。仅图层生产者无法独立启动原生导出。 |
 | `mms.render.dx12.postprocess` 1.0 | [有序后期](dx12-viewport.md#编辑预览有序后期)在预览和选入的导出路径使用独立命令列表，导出只在最后一次采样后运行。 |
-| `mms.compute.deformer` 1.0 | [公共表](include/mms/compute_deformer.h)与 [DX12 变形器](include/mms/dx12_deformer.h)按阶段与优先级执行。原生 DX12 的 `POST_SKIN` 回调按原始索引改写同拓扑顶点，透明排序使用变形后的深度。`range.object` 与 `mms.scene` 共用完整 ID 和代次，`modelSlot` 只表示当前槽位。复用顶点掩码前应校验对象引用和顶点数。索引缓冲使用整帧顶点编号，不能再次叠加 `vertexOffset`。可按需[借用蒙皮输入](#dx12-变形器蒙皮输入)和[原始索引与材质区间](#dx12-变形器材质区间)。[执行顺序与范围](../../docs/abi/compute.md#同拓扑变形与透明排序) |
+| `mms.render.dx12.material`、`mms.render.dx12.depth-transfer`、`mms.render.dx12.sampler-defaults`、`mms.render.dx12.sampler-snapshot`、`mms.render.dx12.export-history` 1.0 | [DX12 材质选择](dx12-material.md)、[深度交接策略](dx12-depth-transfer.md)、[默认采样器与快照](dx12-sampler-defaults.md)及[静帧导出历史](dx12-export-history.md)。 |
+| `mms.render.dx9.material`、`mms.render.dx9.scene`、`mms.render.dx9.validation-context`、`mms.render.dx9.export-context` 1.0 | [DX9 材质与场景回调](include/mms/dx9_material.h)、[D3D9 验证上下文](dx9-validation-context.md)及[DX9 导出上下文](include/mms/dx9_export_context.h)。 |
+| `mms.compute.deformer`、`mms.compute.parameters` 1.0 | [公共变形表](include/mms/compute_deformer.h)、[DX12 变形器](include/mms/dx12_deformer.h)与[参数轨道求值](include/mms/parameter_tracks.h)。原生 DX12 的 `POST_SKIN` 回调按原始索引改写同拓扑顶点，透明排序使用变形后的深度。`range.object` 与 `mms.scene` 共用完整 ID 和代次，`modelSlot` 只表示当前槽位。复用顶点掩码前应校验对象引用和顶点数。索引缓冲使用整帧顶点编号，不能再次叠加 `vertexOffset`。可按需[借用蒙皮输入](#dx12-变形器蒙皮输入)和[原始索引与材质区间](#dx12-变形器材质区间)。[执行顺序与范围](../../docs/abi/compute.md#同拓扑变形与透明排序) |
 | `mms.render.dx12.readback` 1.0 | 在当前命令列表上排入缓冲区读回，随后按票据查询或复制完整的 CPU 字节。[调用契约与额度](dx12-readback.md) |
 | `mms.render.image` 1.0 | [CPU 图像租约](render-image.md)提供不可变像素复制及映射/释放；不是 GPU 互操作或最终渲染器。 |
 | `mms.physics.backend` 1.0 | [求解器](physics-backend.md)按能力登记刚体、软体、时序、引擎设置、凸包及增量同步。混合分派限制见[管线审查](../../docs/development/pipeline-and-platforms.md)。 |
 | `mms.physics.simulation` 1.0 | [独立刚体仿真](physics-simulation.md)支持固定步长、冲量、运动学驱动、候选提交或丢弃、物理后求值及后台刚体烘焙。 |
 | `mms.mesh.export` 1.0 | [冻结网格导出与工程缓存](include/mms/mesh_export.h)覆盖同步与后台 ABC、取消、模型与附件的缓存候选和可撤销发布。 |
 | `mms.settings` 1.0 | [插件全局设置](settings.md)：可选能力 `settings.global`，按清单 ID 隔离，在安装目录的 MMS 设置中进行只读复制和带基线的增量合并。C++17 `mms::sdk::SettingsServices` 调用同一服务。 |
-| `mms.storage` 1.0 | 任意插件通过 `mms.serializer` 与工程同步保存和恢复数据。可选的事务回调提供保存路径、保存类型和提交结果。[插件工程数据](storage.md) |
+| `mms.cache` 1.0 | [宿主缓存策略与命名空间目录](include/mms/cache.h)：读取磁盘/纯内存缓存策略、按命名空间获取宿主托管的插件缓存目录并上报访问时间。 |
+| `mms.storage`、`mms.project-effects` 1.0 | 任意插件通过 `mms.serializer` 与工程同步保存和恢复数据（[插件工程数据](storage.md)），可选事务回调提供保存路径、保存类型和提交结果；[工程特效提供者](include/mms/project_effects.h)用于工程级特效分配协作。 |
 | `mms.recovery` 1.0 | 插件状态尚不稳定时，可请求稍后再刷新崩溃恢复快照。[恢复快照](storage.md#崩溃恢复快照) |
 | `mms.edit` 1.0 | [编辑事务与撤销](edit.md)，写入须处于获准的命令或任务中。 |
 | `mms.events`、`mms.tasks` 1.0 | [事件](include/mms/events.h)和[任务](include/mms/tasks.h)。设备通知及 UI 嵌套消息的待修项见[管线审查](../../docs/development/pipeline-and-platforms.md)。 |
@@ -381,7 +392,7 @@ flags 中 `MMS_MORPH_PANEL_MASK` 对应原生面板分类，右移 `MMS_MORPH_PA
 
 ## 工程数据
 
-编辑事务和插件可选择的单次/多次撤销规则见[编辑事务参考](edit.md)。该服务尚未向宿主插件开放；工程序列化服务已可使用。
+编辑事务和插件可选择的单次/多次撤销规则见[编辑事务参考](edit.md)。完整配置普通宿主已开放 `mms.edit` 1.0；工程序列化服务已可使用。
 
 完整接口见 [storage.h](include/mms/storage.h)，注册和回调约束见[工程序列化参考](storage.md)。插件通过 `registerProvider("mms.serializer", pluginId, &table, sizeof table, &handle)` 注册自己的 `MmsSerializerV1`，不直接写 PMM 或配套文件。每个插件 ID 只允许一个序列化器。
 

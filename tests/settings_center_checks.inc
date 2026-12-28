@@ -1,5 +1,6 @@
 #include <commctrl.h>
 #include "mikumikustudio/antialias.hpp"
+#include "mikumikustudio/default_scene_preset.hpp"
 #include "mikumikustudio/nvidia_antialias_menu.hpp"
 #include "mikumikustudio/viewport_corner_settings.hpp"
 #include "../src/plugins/localization_service.hpp"
@@ -20,7 +21,54 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 SendMessageW(nav, LB_SETCURSEL, page, 0);
                 SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(601, LBN_SELCHANGE), reinterpret_cast<LPARAM>(nav));
             };
-            const auto row = [&](int id, wchar_t* text) { GetDlgItemTextW(dialog, id, text, 128); };
+            HWND scrollHost = GetDlgItem(dialog, 607);
+            Check(scrollHost != nullptr, "settings center creates dedicated scrollable content host");
+            Check(GetDlgItem(dialog, 603) == nullptr, "redundant page subtitle slop is removed");
+            const auto findCtrl = [&](int id) -> HWND {
+                if (HWND direct = GetDlgItem(dialog, id)) return direct;
+                return scrollHost ? GetDlgItem(scrollHost, id) : nullptr;
+            };
+            const auto isChecked = [&](int id) -> bool {
+                HWND c = findCtrl(id);
+                return c && SendMessageW(c, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            };
+            const auto row = [&](int id, wchar_t* text) {
+                HWND c = findCtrl(id);
+                if (c) GetWindowTextW(c, text, 128);
+                else text[0] = L'\0';
+            };
+            const auto checkLayoutBounds = [&]() {
+                RECT topDiv{}, botDiv{}, hostRc{};
+                GetWindowRect(GetDlgItem(dialog, 604), &topDiv);
+                GetWindowRect(GetDlgItem(dialog, 605), &botDiv);
+                GetWindowRect(scrollHost, &hostRc);
+                Check(hostRc.top >= topDiv.bottom && hostRc.bottom <= botDiv.top,
+                      "scroll host stays cleanly between header divider and bottom divider");
+                std::vector<RECT> groupRects;
+                std::vector<RECT> itemRects;
+                for (HWND child = GetWindow(scrollHost, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                    RECT rc{};
+                    GetWindowRect(child, &rc);
+                    wchar_t cls[32]{};
+                    GetClassNameW(child, cls, 32);
+                    const bool isGroup = wcscmp(cls, L"Button") == 0 &&
+                        (GetWindowLongW(child, GWL_STYLE) & BS_TYPEMASK) == BS_GROUPBOX;
+                    if (isGroup) groupRects.push_back(rc);
+                    else itemRects.push_back(rc);
+                }
+                for (const RECT& item : itemRects) {
+                    if (groupRects.empty()) continue;
+                    bool insideAny = false;
+                    for (const RECT& grp : groupRects) {
+                        if (item.left >= grp.left && item.right <= grp.right &&
+                            item.top >= grp.top && item.bottom <= grp.bottom) {
+                            insideAny = true;
+                            break;
+                        }
+                    }
+                    Check(insideAny, "every control is strictly contained within its groupbox");
+                }
+            };
             wchar_t text[128]{};
             if (centerVisits == 1) {
                 Check(SendMessageW(nav, LB_GETCURSEL, 0, 0) == 0, "initial open starts on General & Interface");
@@ -37,7 +85,7 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 }, &changes, &subscription) == MMS_OK, "observe actual language changes");
                 const auto selectLanguage = [&](const wchar_t* label, const char* code) {
                     const auto expectedChanges = changes + unsigned(languages.CurrentLanguage() != code);
-                    HWND combo = GetDlgItem(dialog, 620);
+                    HWND combo = findCtrl(620);
                     const LRESULT index = SendMessageW(combo, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(label));
                     Check(index != CB_ERR, "the language list contains the registered display name");
                     SendMessageW(combo, CB_SETCURSEL, index, 0);
@@ -52,26 +100,31 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 Check(wcsstr(text, L"Language Packs") != nullptr, "general page exposes built-in language pack reload button");
                 row(622, text);
                 Check(wcsstr(text, L"Export Language Template") != nullptr, "general page exposes built-in language template export button");
-                const HWND prevDir = GetDlgItem(dialog, 623);
+                const HWND prevDir = findCtrl(623);
                 Check(prevDir != nullptr, "general page keeps the previous-directory row");
                 row(623, text);
                 Check(wcsstr(text, L"Previous directory") != nullptr && wcsstr(text, L"✓") == nullptr,
                       "toggleable menu setting renders without fake checkmark prefix");
                 Check((GetWindowLongW(prevDir, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX &&
-                      IsDlgButtonChecked(dialog, 623) == BST_CHECKED,
+                      isChecked(623),
                       "toggleable menu setting renders as a checked native checkbox");
+                checkLayoutBounds();
 
                 selectPage(1);
+                checkLayoutBounds();
                 row(602, text);
                 Check(wcsstr(text, L"Viewport") != nullptr, "viewport page updates header title");
-                row(620, text);
+                const HWND guideVis = findCtrl(620);
+                Check(guideVis != nullptr && (GetWindowLongW(guideVis, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX,
+                      "viewport guides section keeps the axis guide visibility checkbox");
+                row(621, text);
                 Check(wcsstr(text, L"opacity") != nullptr, "viewport guides section keeps the axis guide opacity row");
-                const HWND pole = GetDlgItem(dialog, 621);
+                const HWND pole = findCtrl(622);
                 Check(pole != nullptr, "bone & pose editing section has the IK pole checkbox");
-                Check(IsDlgButtonChecked(dialog, 621) == BST_UNCHECKED && !viewport_corner_settings::LegIkPoleEnabled(),
+                Check(!isChecked(622) && !viewport_corner_settings::LegIkPoleEnabled(),
                       "IK poles default to off");
                 SendMessageW(pole, BM_CLICK, 0, 0);
-                Check(IsDlgButtonChecked(dialog, 621) == BST_CHECKED && viewport_corner_settings::LegIkPoleEnabled() &&
+                Check(isChecked(622) && viewport_corner_settings::LegIkPoleEnabled() &&
                           Section("viewport").At("legIkPoleEnabled").text == "true", "explicit opt-in persists immediately");
                 viewport_corner_settings::Reload();
                 Check(viewport_corner_settings::LegIkPoleEnabled(), "explicit opt-in survives settings reload");
@@ -79,32 +132,34 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 Check(!viewport_corner_settings::LegIkPoleEnabled(), "disable IK poles through settings");
 
                 selectPage(2);
+                checkLayoutBounds();
                 row(620, text);
                 Check(wcsstr(text, L"Processors") != nullptr, "rendering page retains the processor submenu");
                 row(621, text);
-                const HWND silHull = GetDlgItem(dialog, 621);
+                const HWND silHull = findCtrl(621);
                 Check(silHull && (GetWindowLongW(silHull, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX &&
                       wcscmp(text, L"Fit outlines") == 0, "rendering page has the inline fit outlines switch");
-                Check(!GetDlgItem(dialog, 622), "rendering page removes vector outlines and does not duplicate NVIDIA commands");
-                Check(IsDlgButtonChecked(dialog, 621) == BST_UNCHECKED && !centerApp->antialiasing.silhouetteHullEnabled,
+                Check(!findCtrl(622), "rendering page removes vector outlines and does not duplicate NVIDIA commands");
+                Check(!isChecked(621) && !centerApp->antialiasing.silhouetteHullEnabled,
                       "original MMD outlines are the default");
                 SendMessageW(silHull, BM_CLICK, 0, 0);
-                Check(IsDlgButtonChecked(dialog, 621) == BST_CHECKED &&
+                Check(isChecked(621) &&
                       centerApp->antialiasing.silhouetteHullEnabled &&
                       Section("outlineHull").At("mode").UInt() == 0 &&
                       Section("outlineHull").At("silhouetteHull").text == "true",
                       "enabling silhouette hull saves setting");
                 selectPage(1);
                 selectPage(2);
-                Check(IsDlgButtonChecked(dialog, 621) == BST_CHECKED,
+                Check(isChecked(621),
                       "the rendering page restores the saved silhouette hull switch");
-                SendMessageW(GetDlgItem(dialog, 621), BM_CLICK, 0, 0);
-                Check(IsDlgButtonChecked(dialog, 621) == BST_UNCHECKED && !centerApp->antialiasing.silhouetteHullEnabled &&
+                SendMessageW(findCtrl(621), BM_CLICK, 0, 0);
+                Check(!isChecked(621) && !centerApp->antialiasing.silhouetteHullEnabled &&
                       Section("outlineHull").At("mode").UInt() == 0 &&
                       Section("outlineHull").At("silhouetteHull").text == "false",
                       "clearing Fit outlines restores original MMD outlines");
 
                 selectPage(4);
+                checkLayoutBounds();
                 row(620, text);
                 Check(wcsstr(text, L"Undo history") != nullptr, "backup page starts with the undo/history row");
                 row(621, text);
@@ -113,16 +168,24 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 Check(wcsstr(text, L"Import all") != nullptr, "backup page has the import all settings button");
                 row(623, text);
                 Check(wcsstr(text, L"Export all") != nullptr, "backup page has the export all settings button");
+                row(624, text);
+                Check(wcsstr(text, L"default preset") != nullptr, "backup page has the save default blank scene preset button");
+                row(625, text);
+                Check(wcsstr(text, L"Reset default") != nullptr && !IsWindowEnabled(findCtrl(625)),
+                      "reset default blank scene preset button starts disabled when no preset exists");
+                Check(default_scene_preset::ValidateBlankScene(centerApp) == default_scene_preset::BlankCheck::Ok,
+                      "empty test app passes blank scene validation");
 
                 // Leave on Keyboard Shortcuts (page 3) before closing to verify reopen persistence.
                 selectPage(3);
+                checkLayoutBounds();
                 row(620, text);
                 Check(wcsstr(text, L"Configure shortcuts") != nullptr, "shortcut page keeps the edit button");
                 row(621, text);
                 Check(wcsstr(text, L"Import shortcuts") != nullptr, "shortcut page shows the import button inline");
                 row(622, text);
                 Check(wcsstr(text, L"Export shortcuts") != nullptr, "shortcut page shows the export button inline");
-                const HWND catalog = GetDlgItem(dialog, 60012);
+                const HWND catalog = findCtrl(60012);
                 Check(catalog != nullptr, "shortcuts page lists the complete catalog");
                 const LRESULT count = SendMessageW(catalog, LB_GETCOUNT, 0, 0);
                 Check(count == static_cast<LRESULT>(2 + shortcut_settings::EditableActions().size() + 1 +
@@ -153,7 +216,7 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                       "reopening settings after closing restores the last active page");
                 row(602, text);
                 Check(wcsstr(text, L"Keyboard") != nullptr, "reopened header matches remembered page");
-                Check(GetDlgItem(dialog, 60012) != nullptr, "reopened shortcuts page renders its catalog immediately");
+                Check(findCtrl(60012) != nullptr, "reopened shortcuts page renders its catalog immediately");
                 PostMessageW(dialog, WM_CLOSE, 0, 0);
             }
         }

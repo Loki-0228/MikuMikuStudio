@@ -300,6 +300,11 @@ void AaPrepare(MMDApp* app,Frame& frame) {
             (temporal?"#define MMS_SMAA_TEMPORAL 1\n":"#define MMS_SMAA_TEMPORAL 0\n")+ModernShader(antialias::kSmaaShader);
         const char* entries[]={"smaaEdges","smaaWeights","smaaResolve","smaaTemporal"};
         for(unsigned i=0;i<(temporal?4u:3u);++i)AaPipeline(aaSmaa[preset][i],shader.c_str(),entries[i]);
+        if(temporal) {
+            const auto spatialShader=std::string(enhanced?"#define MMS_SMAA_ENHANCED 1\n":"#define MMS_SMAA_ENHANCED 0\n")+
+                "#define MMS_SMAA_TEMPORAL 0\n"+ModernShader(antialias::kSmaaShader);
+            for(unsigned i=0;i<3u;++i)AaPipeline(aaSmaa[unsigned(enhanced)][i],spatialShader.c_str(),entries[i]);
+        }
         AaLookup(aaArea,frame,antialias::kSmaaArea);
         AaLookup(aaSearch,frame,antialias::kSmaaSearch);
     }
@@ -444,7 +449,8 @@ ID3D12Resource* PresentSceneColor(ID3D12GraphicsCommandList* list, unsigned slot
 }
 
 bool AaFinish(ID3D12GraphicsCommandList* list, unsigned slot, bool sceneTargets, ID3D12Resource*& beautyOutline) {
-    if (!aaEnabled || (sceneTargets && AaTemporalMode(aaAlgorithm))) return false;
+    if (!aaEnabled) return false;
+    const bool allowTemporal = !sceneTargets;
     auto& f=aaFrames[slot];auto& old=aaFrames[aaSamples?aaLastSlot:slot];auto* source=f.source.Get();
     AaCopyResource(list,source,frames[slot].color.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
     float values[24]{};values[0]=1.f/width;values[1]=1.f/height;
@@ -460,14 +466,14 @@ bool AaFinish(ID3D12GraphicsCommandList* list, unsigned slot, bool sceneTargets,
     }
     if(aaAlgorithm==antialias::Algorithm::Fxaa || aaAlgorithm==antialias::Algorithm::Taa) {
         AaDraw(list,slot,0,f.spatial.Get(),aaFxaa.Get(),inputs(source),values);
-        if(aaAlgorithm==antialias::Algorithm::Taa) {
+        if(allowTemporal && aaAlgorithm==antialias::Algorithm::Taa) {
             values[2]=aaSamples?std::min(.95f,float(aaSamples)/(aaSamples+1)):0;
             values[8]=f.jitter[0];values[9]=f.jitter[1];values[10]=values[11]=.002f;
             values[12]=old.jitter[0];values[13]=old.jitter[1];
             AaDraw(list,slot,1,f.resolved.Get(),aaTemporal.Get(),inputs(f.spatial.Get(),aaSamples?old.resolved.Get():source,f.motion.Get(),aaSamples?old.motion.Get():f.motion.Get()),values);
         } else AaCopyResource(list,f.resolved.Get(),f.spatial.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     } else {
-        const bool temporal=AaTemporalMode(aaAlgorithm);
+        const bool temporal=allowTemporal && AaTemporalMode(aaAlgorithm);
         const bool enhanced=aaAlgorithm==antialias::Algorithm::Smaa || aaAlgorithm==antialias::Algorithm::SmaaT2xEnhanced;
         auto& pipeline=aaSmaa[unsigned(enhanced)+2*unsigned(temporal)];
         values[2]=float(width);values[3]=float(height);
@@ -490,8 +496,8 @@ bool AaFinish(ID3D12GraphicsCommandList* list, unsigned slot, bool sceneTargets,
             beautyOutline, beautyOutline, beautyOutline, beautyOutline), values);
         beautyOutline = f.source.Get();
     }
-    // Postprocessing still borrows the last presented frame.
-    return true;
+    // Only advance temporal history when temporal accumulation actually ran.
+    return allowTemporal || !AaTemporalMode(aaAlgorithm);
 }
 
 static DXGI_FORMAT NamedLayerSrvFormat(DXGI_FORMAT fmt) noexcept {

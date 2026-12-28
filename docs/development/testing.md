@@ -88,6 +88,21 @@ $env:MMS_PPF_DEVICE = 'cpu'
 | `--test-ui=taskbar` | 最小化到任务栏，主 UI 线程拒绝激活和键盘焦点请求 | 本机允许保留任务栏窗口的测试 |
 | `--test-ui=isolated` | 在独立的非输入桌面运行完整界面，主窗口与插件工作线程共享该桌面 | 文件选择、模态对话框、第三方插件界面和窗口布局 |
 
+### 命令行静帧导出
+
+完整档支持通过以下参数复用现有静帧导出管道，**推荐与 `--test-ui=isolated`（独立非输入桌面）组合使用**（`--test-ui=hidden` 下视口不会主动触发绘制），也可配合 `--dx9` 和工程路径：
+
+| 参数 | 说明 |
+| --- | --- |
+| `--export-frame=<路径>` | 载入工程并完成首帧后，直接将当前视口渲染导出为指定图片（支持 `.png` / `.bmp` / `.jpg` / `.dds` / `.dib` / `.pfm` / `.hdr`），导出完毕自动发送 `WM_CLOSE` 正常退出 |
+| `--frame=<帧号>` | 可选，指定导出目标帧号（非负整数，默认当前帧 `0`） |
+
+```powershell
+MikuMikuStudio.exe --test-ui=isolated --export-frame=D:\out\preview.png --frame=0 path\to\scene.pmm
+```
+
+导出成功返回退出码 `0`；参数无效返回 `87`（`ERROR_INVALID_PARAMETER`）；启动或写出失败返回非零退出码（超时为 `1460`）。
+
 直接运行 `MikuMikuStudio.exe --test-ui=isolated` 即可。启动进程创建独立桌面，等待实际 MMS 子进程并传回退出码。终止启动进程时，Windows 作业对象会回收其子进程。已有独立桌面的自动化运行器可通过 `tests/private_ui_desktop.py` 取得实际窗口的进程 ID、主线程 ID 和桌面名，并传入 `--test-desktop=<桌面名>` 核对归属。宿主在创建界面前同时核对主线程和新线程；桌面不符时返回 87。测试始终通过指定桌面上的窗口句柄发送消息。
 
 测试只涉及插件启动、窗口或退出时，可在启动宿主的环境中设置 `MMS_TEST_DISABLE_IME=1`。宿主核实 `--test-ui=isolated` 的桌面后，在创建首个窗口前关闭当前 UI 线程的输入法。Windows 文本服务仍可能在销毁窗口或释放 COM 时等待。验证正常退出时，需等到实际宿主进程返回退出码 0。若已超时，请保留 trace 和等待栈。验证输入法组合文本时请使用默认环境。

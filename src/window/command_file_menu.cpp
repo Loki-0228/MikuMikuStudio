@@ -630,8 +630,14 @@ static bool TryBoundMorphTool(MMDApp* app,plugins::NativeMorphTool tool) noexcep
     const auto result=plugins::Boundary([&]()->MmsResult{
         plugins::NativeMorphToolsPlan plan;const auto begin=plan.Begin(*app,tool);
         if(begin==MMS_E_NOT_FOUND&&tool==plugins::NativeMorphTool::RandomBlink){
-            LegacyUiMessageBoxA(MainHwnd(app),app->EnglishUI()?"You cannot register blinking because this model has not facial motion of 'blink'.":kMsgNoBlinkMorphJp,
-                app->EnglishUI()?"randomly register blinking":kCaptionRegBlinkJp,MB_TOPMOST);return MMS_OK;}
+            MessageBoxW(MainHwnd(app),
+                UiText3(app,
+                    L"このモデルには「まばたき」モーフがないため、まばたきを登録できません。",
+                    L"You cannot register blinking because this model has no 'blink' morph.",
+                    L"该模型没有「眨眼」表情，无法登记眨眼。"),
+                UiText3(app, L"まばたき登録", L"randomly register blinking", L"随机登记眨眼"),
+                MB_TOPMOST);
+            return MMS_OK;}
         if(begin!=MMS_OK)return begin;const auto binding=bound?plugins::BoundNativePoseGeneration(app):0;
         const unsigned slot=app->SelectedModelSlot();
         struct Scope{bool& active;Scope(bool& value):active(value){active=true;}~Scope(){active=false;}} scope(dialogActive);
@@ -730,7 +736,7 @@ bool ChooseVideoDestination(MMDApp* app, HWND owner, wchar_t (&path)[kPathFieldC
     picker.lpstrInitialDir = (GetMenuState(GetMenu(MainHwnd(app)), 0x12D, 0) & MF_CHECKED)
         ? app->DirUser() : L"UserFile";
     picker.nFilterIndex = 1;
-    picker.lpstrTitle = app->EnglishUI() ? L"output video file" : L"動画出力";
+    picker.lpstrTitle = UiText3(app, L"動画出力", L"output video file", L"输出视频文件");
 #if MMD_ORIGINAL_PROFILE
     picker.lpstrFilter = L"AVI files (*.avi)\0*.avi\0";
     picker.Flags = OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY;
@@ -1025,11 +1031,13 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                     L"Resolution must be between 2 and 16384.",
                     L"分辨率必须在 2 到 16384 之间。"),
                     UiText3(app, L"出力設定", L"Export settings", L"导出设置"), MB_OK | MB_ICONWARNING);
-            } else if (app->EnglishUI() != 0) {
-                LegacyUiMessageBoxA(hDlg, "End frame is less than start frame!",
-                            "WARNING", 0);
             } else {
-                MessageBoxW(hDlg, L"終了フレームが開始フレームより前にあります！", L"警告", 0);
+                MessageBoxW(hDlg,
+                    UiText3(app,
+                        L"終了フレームが開始フレームより前にあります！",
+                        L"End frame is less than start frame!",
+                        L"结束帧早于开始帧！"),
+                    UiText3(app, L"警告", L"WARNING", L"警告"), 0);
             }
         } else if (LOWORD(wParam) == 2) {  // IDCANCEL
             EndDialog(hDlg, 2);

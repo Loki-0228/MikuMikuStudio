@@ -1,22 +1,23 @@
 # MikuMikuStudio (MMS)
 
-当前 Windows ABI 完整档使用同一构建的 `MikuMikuStudio.exe` 和一个 `MMDFacade.dll`。原版插件仅支持 9.32、9.26 两种 x64 布局，每进程一种。见 [Facade 安装](docs/MMDFACADE.md)与[分平台构建设计](docs/development/pipeline-and-platforms.md)。
+[English](#english) | [中文](#中文) | [日本語](#日本語) · [Releases](https://github.com/Loki-0228/MikuMikuStudio/releases) · [Docs](docs/README.md)
 
-Windows ABI builds pair `MikuMikuStudio.exe` with a single matching `MMDFacade.dll`. Legacy plugins share one MMD x64 layout per process, 9.32 or 9.26. See [installation](docs/MMDFACADE.md).
+Windows ABI builds pair `MikuMikuStudio.exe` with a matching `MMDFacade.dll` (legacy MMD x64 plugins support 9.32 or 9.26 per process).
 
-Windows ABI 完全版では、同じビルドの `MikuMikuStudio.exe` と `MMDFacade.dll` を組み合わせます。旧プラグインの MMD x64 レイアウトは、プロセスごとに 9.32 または 9.26 のどちらか一方です。[導入方法](docs/MMDFACADE.md)
+当前 Windows ABI 完整档由同一构建的 `MikuMikuStudio.exe` 与配套 `MMDFacade.dll` 组成（原版插件每进程支持 9.32 或 9.26 两种 x64 布局）。
 
-[English](#english) | [中文](#中文) | [日本語](#日本語)
+Windows ABI 完全版は、同一ビルドの `MikuMikuStudio.exe` と `MMDFacade.dll` を組み合わせて使用します（旧プラグインはプロセスごとに 9.32 または 9.26 の x64 レイアウトに対応）。
 
-[Release notes / 发布日志 / リリースノート](https://github.com/Loki-0228/MikuMikuStudio/releases/latest)
+<details>
+<summary>Developer &amp; platform docs / 开发与平台文档 / 開発・プラットフォーム資料</summary>
 
-[Documentation / 文档导航 / ドキュメント](docs/README.md) · [Agent guide / 架构与需求查询 / 設計と要件の検索](docs/SKILL.md)
+- [Facade installation / Facade 安装 / 導入方法](docs/MMDFACADE.md)
+- [Agent guide / 架构与需求查询 / 設計と要件の検索](docs/SKILL.md)
+- [Platform builds / 分平台编译与验收 / プラットフォーム別ビルド](docs/development/pipeline-and-platforms.md)
+- [Linux builds / Linux 无界面与 GPU 构建设计 / Linux ビルド](docs/development/linux-build.md)
+- [Compact editor prototype / 小屏编辑原型 / 小画面向け試作](docs/ui/compact-editor.html) · [Design spec / 设计规范](docs/ui/compact-editor.md)
 
-[Linux builds / Linux 无界面与 GPU 构建设计 / Linux ビルド](docs/development/linux-build.md)
-
-[Platform builds / 分平台编译与验收 / プラットフォーム別ビルド](docs/development/pipeline-and-platforms.md)
-
-[Compact editor prototype / 小屏编辑原型 / 小画面向け試作](docs/ui/compact-editor.html) · [设计规范](docs/ui/compact-editor.md)
+</details>
 
 ## Downloads and package differences
 
@@ -181,6 +182,7 @@ MikuMikuStudio (MMS) is a Windows desktop application for creating and editing M
 - **Per-model hybrid physics routing**: Per-model backend assignment with proxy isolation and UI, allowing external physics plugins (Bullet3, PPFBone, PhysX 5, Nedo) to coexist with the built-in Bullet 2.75 solver.
 - **Fitted outline hull**: DX9/DX12 renderers use a fitted outline hull and remove the old vector outline path.
 - **Unified touchpad gestures & HUD**: Precision touchpad and touch gestures route to the unified camera with live readout alongside two-finger pan/pinch in the viewport, timeline, and curve editor.
+- **Enhanced camera**: Supports expanded camera workflows including multi-camera management alongside the existing camera controls.
 - **Legacy config import & managed cache**: Imports `MMV.Deformer` v2–v4 (`.vmm`) and `MMV.Preset` v1 (`.vem`) configs via `mms.data.schema` with strict float validation; moves `video_source_index.dat` into the managed cache directory with safe inspection/clearing in the cache manager.
 - **Cross-zero & signed history editing**: Supports cross-zero signed paste for global and model keys (421 display and 422 mirror paste, rejecting ambiguous duplicate bone names) and HIS-02 pass-over/exact overwrite relinking for signed key moves.
 
@@ -421,6 +423,7 @@ MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌�
 - **每模型混合物理路由**：支持按模型指定物理后端并做代理隔离与 UI 配置，外部插件（Bullet3、PPFBone、PhysX 5、Nedo 等）可与内置 Bullet 2.75 共存。
 - **贴合轮廓壳渲染**：DX9/DX12 渲染器采用贴合轮廓壳方案，并移除旧矢量轮廓线路径。
 - **触控板手势与统一相机/HUD**：精密触控板与触屏手势路由到统一相机并带实时读数，主视口、时间轴与曲线编辑器支持双指平移与捏合缩放。
+- **增强摄像机**：在原有镜头控制基础上提供多摄像机等扩展镜头工作流。
 - **旧版配置导入与缓存管理**：通过 `mms.data.schema` 解析 `MMV.Deformer` v2–v4（`.vmm`）与 `MMV.Preset` v1（`.vem`）配置并做严格浮点校验；`video_source_index.dat` 纳入受管缓存目录，缓存管理器支持查看与安全清理。
 - **跨零点与有符号历史编辑**：支持全局与模型关键帧跨零点有符号粘贴、421 显示与 422 镜像粘贴（拒绝歧义重名骨骼），以及 HIS-02 有符号移动的越过与精确覆盖重链。
 
@@ -649,6 +652,7 @@ MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・�
 - **モデル単位のハイブリッド物理ルーティング**：プロキシ分離と UI を備え、内蔵 Bullet 2.75 と外部物理プラグイン（Bullet3 / PPFBone / PhysX 5 / Nedo）をモデル単位で混在可能。
 - **フィット輪郭線シェル**：DX9/DX12 レンダラーでフィット輪郭線シェルを採用し、旧ベクター輪郭線パスを廃止。
 - **タッチパッドジェスチャーと統合カメラ／HUD**：高精度タッチパッド／タッチ操作を統合カメラへルーティングし、ライブ表示とともにビューポート・タイムライン・カーブエディターでの 2 本指操作に対応。
+- **拡張カメラ**：既存のカメラ制御に加え、マルチカメラを含む拡張カメラワークフローに対応。
 - **旧設定インポートと管理キャッシュ**：`mms.data.schema` 経由で `MMV.Deformer` v2–v4（`.vmm`）および `MMV.Preset` v1（`.vem`）を厳格な検証付きで読み込み。`video_source_index.dat` を管理キャッシュへ移行し、安全な確認・削除に対応。
 - **ゼロ跨ぎ編集と符号付き履歴操作**：グローバル／モデルキーのゼロ跨ぎ貼り付け、421 表示／422 ミラー貼り付け（曖昧な同名ボーンを拒否）、HIS-02 の追い越し／上書き再リンクに対応。
 

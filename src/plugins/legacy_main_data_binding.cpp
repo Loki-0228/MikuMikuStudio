@@ -94,10 +94,43 @@ struct Image {
 struct AnchorRegistry {
     std::mutex mutex;
     std::map<uintptr_t, LegacyAnchorInfo> entries;
+    std::map<uintptr_t, double> moduleVersions;
     double lastVersion = 9.32;
     static AnchorRegistry& Instance() noexcept {
         static auto* inst = new AnchorRegistry();
         return *inst;
+    }
+    void RegisterModule(HMODULE module, LegacyMmdVersion version) noexcept {
+        if (!module) return;
+        const double ver = LegacyMmdLayout{version}.VersionDouble();
+        try {
+            std::lock_guard<std::mutex> lock(mutex);
+            moduleVersions[reinterpret_cast<uintptr_t>(module)] = ver;
+            lastVersion = ver;
+        } catch (...) {}
+    }
+    void UnregisterModule(HMODULE module) noexcept {
+        if (!module) return;
+        try {
+            std::lock_guard<std::mutex> lock(mutex);
+            moduleVersions.erase(reinterpret_cast<uintptr_t>(module));
+        } catch (...) {}
+    }
+    double VersionForCaller(LPCVOID callerAddress) noexcept {
+        if (callerAddress) {
+            HMODULE caller = nullptr;
+            if (::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                         GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                     reinterpret_cast<LPCWSTR>(callerAddress), &caller) &&
+                caller) {
+                try {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    const auto it = moduleVersions.find(reinterpret_cast<uintptr_t>(caller));
+                    if (it != moduleVersions.end()) return it->second;
+                } catch (...) {}
+            }
+        }
+        return ActiveVersion();
     }
     void Add(void* base, size_t sizeOfImage, size_t entryRva, double version) noexcept {
         if (!base) return;
@@ -488,7 +521,12 @@ struct LegacyMainDataBinding::State {
     // The registry retains failed restorations, including their module pin.
     static std::mutex& mutex;
     static std::map<uintptr_t, std::shared_ptr<State>>& bindings;
-    ~State() { if (module) FreeLibrary(module); }
+    ~State() {
+        if (module) {
+            AnchorRegistry::Instance().UnregisterModule(module);
+            FreeLibrary(module);
+        }
+    }
     GetterKind Getter(const void* address, const char*& reason) const noexcept {
         const auto value = reinterpret_cast<uintptr_t>(address);
         for (const auto& range : codeRanges) {
@@ -741,6 +779,7 @@ LegacyMainDataBinding::LegacyMainDataBinding(HMODULE plugin, bool allowMissingIm
     Require(plugin && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
         reinterpret_cast<LPCWSTR>(plugin), &state->module) && state->module == plugin,
         "legacy getter: invalid module");
+    AnchorRegistry::Instance().RegisterModule(plugin, version);
     MODULEINFO info{};
     Require(GetModuleInformation(GetCurrentProcess(), plugin, &info, sizeof(info)) != 0,
             "legacy getter: cannot inspect module");
@@ -888,8 +927,20 @@ bool LegacyMainDataBinding::Unbind() noexcept {
     return restored;
 }
 
+void RegisterLegacyModuleVersion(HMODULE module, LegacyMmdVersion version) noexcept {
+    AnchorRegistry::Instance().RegisterModule(module, version);
+}
+
+void UnregisterLegacyModuleVersion(HMODULE module) noexcept {
+    AnchorRegistry::Instance().UnregisterModule(module);
+}
+
 double QueryActiveLegacyVersion() noexcept {
     return AnchorRegistry::Instance().ActiveVersion();
+}
+
+double QueryLegacyVersionForCaller(LPCVOID callerAddress) noexcept {
+    return AnchorRegistry::Instance().VersionForCaller(callerAddress);
 }
 
 bool QueryLegacyAnchor(HMODULE module, LegacyAnchorInfo& out) noexcept {

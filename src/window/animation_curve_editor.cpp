@@ -209,7 +209,7 @@ constexpr int kMargin = 8;
 constexpr int kGap = 6;             // never below the 4 logical pixel minimum
 constexpr int kRowHeight = 22;
 constexpr int kButtonHeight = 24;
-constexpr int kStatusHeight = 20;
+constexpr int kStatusHeight = 24;
 constexpr int kHintHeight = 20;
 constexpr int kChannelWidth = 210;
 constexpr int kBarThickness = 36;   // time bar at the bottom, value bar at the right
@@ -314,7 +314,7 @@ enum Str {
     StrReady, StrNoSource, StrNoRead, StrNoApply, StrReadFailed, StrApplyRejected, StrSourceChanged, StrSelectionChanged,
     StrInvalidTrack, StrNeedChannel, StrNoSelection, StrFrameExists, StrFrameSelected,
     StrInvalidFrame,
-    StrInvalidNumber, StrDragConflict, StrAdded, StrDeleted, StrMoved, StrSelectedKeys,
+    StrInvalidNumber, StrDragConflict, StrDragNativeValueLocked, StrDragNativeFrameZeroLocked, StrAdded, StrDeleted, StrMoved, StrSelectedKeys,
     StrUndone, StrRedone, StrNothingUndo, StrNothingRedo, StrBakeDone, StrBakeFailed,
     StrNoChannels, StrMotionReadDone, StrMotionWriteDone, StrMotionFailed,
     StrMmdNoInterval, StrMmdDiscrete, StrMmdStep, StrMmdEqual, StrMmdOvershoot,
@@ -406,6 +406,8 @@ const wchar_t *T(unsigned language, Str id) {
         return zh ? L"该帧已有关键帧，已选中它：帧 " : en ? L"A key already exists at frame " : L"このフレームには既にキーがあります。選択しました：フレーム ";
     case StrInvalidNumber: return zh ? L"请输入有效数字。" : en ? L"Enter a valid number." : L"有効な数値を入力してください。";
     case StrDragConflict: return zh ? L"拖动被拒绝：目标帧与现有键冲突，关键帧未移动。" : en ? L"Drag rejected: the target frames collide with existing keys; no key moved." : L"ドラッグは拒否されました。移動先が既存のキーと衝突するため、キーは移動していません。";
+    case StrDragNativeValueLocked: return zh ? L"原生插值模式仅支持左右拖动关键帧的帧号，不支持上下拖动修改单轴数值。修改独立通道数值请切换自由曲线。" : en ? L"Native interpolation only allows dragging frame timing; vertical value dragging is disabled. Switch to Free Curves to edit a single channel value." : L"ネイティブ補間ではフレームの左右移動のみ可能です。単軸の値を上下ドラッグで変更するには自由曲線に切り替えてください。";
+    case StrDragNativeFrameZeroLocked: return zh ? L"原生插值模式下零帧关键帧不能拖动。修改独立通道数值请切换自由曲线。" : en ? L"Native interpolation does not allow dragging frame 0. Switch to Free Curves to edit a single channel value." : L"ネイティブ補間ではフレーム 0 のキーは移動できません。単軸の値を編集するには自由曲線に切り替えてください。";
     case StrAdded: return zh ? L"已添加关键帧，帧 " : en ? L"Key added at frame " : L"キーを追加しました：フレーム ";
     case StrDeleted: return zh ? L"已删除关键帧，数量 " : en ? L"Keys deleted: " : L"キーを削除しました：";
     case StrMoved: return zh ? L"已移动关键帧，数量 " : en ? L"Keys moved: " : L"キーを移動しました：";
@@ -883,6 +885,7 @@ struct Editor {
     long long dragFrameDelta = 0;
     double dragValueDelta = 0;
     bool dragMoved = false;
+    bool dragValueLockedNotified = false;
     bool rubberAdd = false;
     RECT rubber = {};
     bool spaceDown = false;
@@ -4960,6 +4963,7 @@ void CancelDrag(Editor &editor) {
     }
     editor.drag = Drag::None;
     editor.dragMoved = false;
+    editor.dragValueLockedNotified = false;
     editor.dragSelection.clear();
     editor.dragFrameDelta = 0;
     editor.dragValueDelta = 0;
@@ -5250,6 +5254,7 @@ void CanvasMouseDown(Editor &editor, UINT flags, POINT point) {
         }
         editor.dragOrigin = point;
         editor.dragMoved = false;
+        editor.dragValueLockedNotified = false;
         editor.dragFrameDelta = 0;
         editor.dragValueDelta = 0;
         SetCapture(editor.canvas);
@@ -5384,18 +5389,29 @@ void CanvasMouseMove(Editor &editor, POINT point) {
         return;
     }
     if (editor.drag == Drag::Keys) {
-        if(editor.dragSelection.empty())return;
+        const auto* channel=ActiveChannel(editor);
+        const bool linkedNative=channel&&!channel->keyFrameGroup.empty();
+        if(editor.dragSelection.empty()){
+            if(linkedNative && !editor.dragValueLockedNotified &&
+               (std::abs(point.x - editor.dragOrigin.x) >= 4 || std::abs(point.y - editor.dragOrigin.y) >= 4)){
+                editor.dragValueLockedNotified = true;
+                SetStatus(editor, T(editor.session->language, StrDragNativeFrameZeroLocked), true);
+            }
+            return;
+        }
         double startFrame = 0, currentFrame = 0;
         if(!XToTime(editor, editor.dragOrigin.x, startFrame)||!XToTime(editor, point.x, currentFrame))return;
         long long deltaFrame = static_cast<long long>(std::llround(currentFrame - startFrame));
         double deltaValue = 0;
-        const auto* channel=ActiveChannel(editor);
-        const bool linkedNative=channel&&!channel->keyFrameGroup.empty();
         if (editor.viewMode == 0 && !linkedNative) {
             double startValue = 0, currentValue = 0;
             YToValue(editor, editor.dragOrigin.y, startValue);
             YToValue(editor, point.y, currentValue);
             deltaValue = currentValue - startValue;
+        } else if (editor.viewMode == 0 && linkedNative && !editor.dragValueLockedNotified &&
+                   std::abs(point.y - editor.dragOrigin.y) >= 4) {
+            editor.dragValueLockedNotified = true;
+            SetStatus(editor, T(editor.session->language, StrDragNativeValueLocked), true);
         }
         long long minimumDelta = -static_cast<long long>(kMaximumFrame);
         long long maximumDelta = static_cast<long long>(kMaximumFrame);
@@ -5495,7 +5511,7 @@ void CanvasMouseUp(Editor &editor, POINT point) {
         }
     } else if (drag == Drag::Keys) {
         if (editor.dragMoved) CommitKeyDrag(editor);
-        else if (editor.singleClickFrame >= 0) {
+        else if (editor.singleClickFrame >= 0 && !editor.dragValueLockedNotified) {
             const Track* track = ActiveTrack(editor);
             if (track) {
                 const auto key = std::lower_bound(track->keys.begin(), track->keys.end(), editor.singleClickFrame,
@@ -5526,6 +5542,7 @@ void CanvasMouseUp(Editor &editor, POINT point) {
     }
     editor.drag = Drag::None;
     editor.dragMoved = false;
+    editor.dragValueLockedNotified = false;
     editor.dragSelection.clear();
     editor.dragFrameDelta = 0;
     editor.dragValueDelta = 0;
@@ -6831,6 +6848,26 @@ void ApplyEditorScale(Editor& editor, int dpi, int percent, const RECT* dpiBound
         RevealLayoutControl(editor, focused);
 }
 
+LRESULT CALLBACK StatusBarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    auto* editor = reinterpret_cast<Editor*>(data);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, StatusBarProc, id);
+    if (editor && CurrentState(*editor).statusError) {
+        if (msg == WM_PAINT) {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(hwnd, &ps);
+            curve_editor_theme::PaintErrorBanner(hwnd, dc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        if (msg == WM_PRINTCLIENT) {
+            curve_editor_theme::PaintErrorBanner(hwnd, reinterpret_cast<HDC>(wp));
+            return 0;
+        }
+        if (msg == WM_ERASEBKGND) return 1;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 void CreateControls(Editor &editor) {
     EditorLease construction(editor);
     const unsigned language = editor.session->language;
@@ -6936,7 +6973,8 @@ void CreateControls(Editor &editor) {
     MakeControl(editor,L"BUTTON",L"收起斜率与权重",WS_TABSTOP|BS_PUSHBUTTON,1090);
     MakeControl(editor,L"STATIC",L"上下拖动 · Ctrl 精调 · Shift 快调",SS_LEFT,1094);
     MakeControl(editor, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, kIdHoverHint);
-    MakeControl(editor, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, kIdStatus);
+    HWND statusControl = MakeControl(editor, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdStatus);
+    SetWindowSubclass(statusControl, StatusBarProc, 0x53544154, reinterpret_cast<DWORD_PTR>(&editor));
     MakeControl(editor, L"STATIC", L"", SS_RIGHT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdMouseReadout);
 
     FillCombos(editor);
@@ -7978,7 +8016,7 @@ LRESULT CALLBACK EditorProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         const bool field=message==WM_CTLCOLOREDIT||message==WM_CTLCOLORLISTBOX;
         SetBkColor(dc,field?curve_editor_theme::paper:curve_editor_theme::shell);
         if (field&&curve_editor_theme::paperBrush)return reinterpret_cast<LRESULT>(curve_editor_theme::paperBrush);
-        if (control == GetDlgItem(hwnd, kIdStatus) && CurrentState(*editor).statusError) SetTextColor(dc, curve_editor_theme::error);
+        if (control == GetDlgItem(hwnd, kIdStatus) && CurrentState(*editor).statusError) SetTextColor(dc, curve_editor_theme::errorText);
         // The hover hint is grey helper text, never an error line.
         else if (control == GetDlgItem(hwnd, kIdHoverHint)) SetTextColor(dc, curve_editor_theme::muted);
         return reinterpret_cast<LRESULT>(editor->themeShell?editor->themeShell:GetSysColorBrush(COLOR_BTNFACE));

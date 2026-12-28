@@ -217,12 +217,9 @@ void HandleDropFiles(HDROP hDrop) {
         if (wcsstr(szFile, L".vpd") || wcsstr(szFile, L".VPD") ||
             wcsstr(szFile, L".Vpd")) {
             if (app->state.optflag[0] != 0) {  // 760
-                if (app->EnglishUI())
-                    LegacyUiMessageBoxA(MainHwnd(app), "Not selected model!",
-                                "open pose data", MB_OK);
-                else
-                    LegacyUiMessageBoxA(MainHwnd(app), kJpPoseText, kJpPoseCaption,
-                                MB_OK);
+                MessageBoxW(MainHwnd(app),
+                    UiText3(app->EnglishUI(), L"モデルが選択されていません！", L"Not selected model!", L"未选择模型！"),
+                    UiText3(app->EnglishUI(), L"ポーズデータ読込", L"open pose data", L"打开姿势数据"), MB_OK);
             } else {
 #if !MMD_ORIGINAL_PROFILE
                 if (plugins::TryLoadBoundVpd(app, szFile, DirMenuChecked(app))) continue;
@@ -313,12 +310,9 @@ void HandleDropFiles(HDROP hDrop) {
                 if (wcsstr(szFile, L".vsq") || wcsstr(szFile, L".VSQ") ||
                     wcsstr(szFile, L".Vsq")) {
                     if (app->state.optflag[0] != 0) {
-                        if (app->EnglishUI())
-                            LegacyUiMessageBoxA(MainHwnd(app), "Not selected model!",
-                                        "open vsq data", MB_OK);
-                        else
-                            LegacyUiMessageBoxA(MainHwnd(app), kJpVsqText, "vsq",
-                                        MB_OK);
+                        MessageBoxW(MainHwnd(app),
+                            UiText3(app->EnglishUI(), L"モデルが選択されていません！", L"Not selected model!", L"未选择模型！"),
+                            UiText3(app->EnglishUI(), L"vsq", L"open vsq data", L"打开 VSQ 数据"), MB_OK);
                     } else {
                         LoadVsqFile(app, szFile);                   // 0x435FE0
                     }
@@ -327,12 +321,9 @@ void HandleDropFiles(HDROP hDrop) {
                     if (wcsstr(szFile, L".oni") || wcsstr(szFile, L".ONI") ||
                         wcsstr(szFile, L".Oni")) {
                         if (app->state.optflag[0] != 0) {
-                            if (app->EnglishUI())
-                                LegacyUiMessageBoxA(MainHwnd(app), "Please select model!",
-                                            "open oni data", MB_OK);
-                            else
-                                LegacyUiMessageBoxA(MainHwnd(app), kJpOniText, "oni",
-                                            MB_OK);
+                            MessageBoxW(MainHwnd(app),
+                                UiText3(app->EnglishUI(), L"モデルを選択してください！", L"Please select model!", L"请先选择模型！"),
+                                UiText3(app->EnglishUI(), L"oni", L"open oni data", L"打开 ONI 数据"), MB_OK);
                         } else {
                             if (app->state.depthDeviceEnabled != 0)
                                 DisableKinect(app);                // 0x42A020

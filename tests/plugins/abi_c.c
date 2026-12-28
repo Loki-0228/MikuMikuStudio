@@ -216,6 +216,10 @@ _Static_assert(sizeof(MmsUiRefreshApiV1) == 64, "refresh API");
 #include <mms/parameter_tracks.h>
 #include <mms/scene.h>
 #include <mms/storage.h>
+#include <mms/cache.h>
+_Static_assert(sizeof(MmsCachePolicyV1) == 16 && offsetof(MmsCachePolicyV1, flags) == 8, "cache policy layout");
+_Static_assert(sizeof(MmsCacheApiV1) == 40 && offsetof(MmsCacheApiV1, queryPolicy) == 16 &&
+    offsetof(MmsCacheApiV1, getDirectory) == 24 && offsetof(MmsCacheApiV1, touch) == 32, "cache api layout");
 #include <mms/recovery.h>
 _Static_assert(sizeof(MmsRecoveryApiV1) == 24 && offsetof(MmsRecoveryApiV1, setRefreshCheck) == 16, "recovery");
 _Static_assert(sizeof(MmsSerializerV1) == 72 && offsetof(MmsSerializerV1, captureProject) == 56, "unified serializer 1.0");

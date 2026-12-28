@@ -8,8 +8,10 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <new>
+#include <vector>
 
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
@@ -19,6 +21,7 @@
 #include "mikumikustudio/bone_projection.hpp"
 #include "mikumikustudio/bone_edit_axes.hpp"
 #include "mikumikustudio/bone_scale.hpp"
+#include "mikumikustudio/hud_axis_tint.hpp"
 #include "mikumikustudio/viewport_corner_settings.hpp"
 #include "mikumikustudio/viewport_tool_layout.hpp"
 #include "vb_dump.hpp"
@@ -296,6 +299,60 @@ void AppendLine(LineVertex*& out, int startX, int startY,
 
 }  // namespace
 
+#if !MMD_ORIGINAL_PROFILE
+namespace {
+void EnsureHudAtlasAxisColors(IDirect3DTexture9* texture) {
+        if (!texture) return;
+        D3DSURFACE_DESC desc{};
+        if (FAILED(texture->GetLevelDesc(0, &desc))) return;
+        if (desc.Format != D3DFMT_A8R8G8B8 && desc.Format != D3DFMT_X8R8G8B8) return;
+        if (desc.Width < 161 || desc.Height < 461) return;
+
+        struct AtlasBackup {
+            IDirect3DTexture9* texture = nullptr;
+            unsigned width = 0;
+            unsigned height = 0;
+            std::uint64_t revision = 0;
+            std::vector<unsigned char> pixels;
+        };
+        static AtlasBackup backup;
+        const std::uint64_t revision = viewport_corner_settings::GuideColorsRevision();
+        if (backup.texture == texture && backup.width == desc.Width &&
+            backup.height == desc.Height && backup.revision == revision)
+            return;
+
+        const bool needBackup = backup.texture != texture ||
+                                backup.width != desc.Width ||
+                                backup.height != desc.Height ||
+                                backup.pixels.empty();
+        if (needBackup && !viewport_corner_settings::HasCustomGuideAxisColors())
+            return;
+
+        D3DLOCKED_RECT locked{};
+        if (FAILED(texture->LockRect(0, &locked, nullptr, 0))) return;
+        const std::size_t rowBytes = static_cast<std::size_t>(desc.Width) * 4;
+        if (needBackup) {
+            backup.texture = texture;
+            backup.width = desc.Width;
+            backup.height = desc.Height;
+            backup.pixels.resize(rowBytes * desc.Height);
+            for (unsigned y = 0; y < desc.Height; ++y)
+                std::memcpy(backup.pixels.data() + static_cast<std::size_t>(y) * rowBytes,
+                            static_cast<const unsigned char*>(locked.pBits) + static_cast<std::size_t>(y) * locked.Pitch,
+                            rowBytes);
+        }
+        hud_axis_tint::ApplyToAtlas(backup.pixels.data(), rowBytes,
+                                    static_cast<unsigned char*>(locked.pBits),
+                                    static_cast<std::size_t>(locked.Pitch),
+                                    static_cast<int>(desc.Width),
+                                    static_cast<int>(desc.Height),
+                                    viewport_corner_settings::GuideAxisColors());
+        texture->UnlockRect(0);
+        backup.revision = revision;
+    }
+}  // namespace
+#endif
+
 void PrepareFrameSpriteOverlay(MMDApp* app) {
     app->hudSprites = {};
     if (app->RecordingWindow() != nullptr)
@@ -308,6 +365,7 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
         app->SpriteOverlayPrimitiveCount() = 0;
         return;
     }
+    EnsureHudAtlasAxisColors(app->OverlayTexture());
 #endif
     auto* vb = app->SpriteOverlayVertices();
     if (vb == nullptr)

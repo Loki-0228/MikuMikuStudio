@@ -5,12 +5,15 @@
 #include "mikumikustudio/trackbar_wheel.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include <commctrl.h>
+#include <commdlg.h>
+#include <array>
 
 namespace mikumikustudio::viewport_corner_settings {
 namespace {
 struct OpacityDialog {
     MMDApp *app;
     int initial;
+    std::array<std::uint32_t, 3> initialColors;
     bool syncing = false;
 };
 
@@ -18,14 +21,36 @@ const wchar_t *Caption(MMDApp &app, const wchar_t *en, const wchar_t *zh, const 
     return app.EnglishUI() == 2 ? zh : app.EnglishUI() ? en : ja;
 }
 
+COLORREF RgbToColorRef(std::uint32_t rgb) {
+    return RGB((rgb >> 16) & 0xFFu, (rgb >> 8) & 0xFFu, rgb & 0xFFu);
+}
+
+std::uint32_t ColorRefToRgb(COLORREF color) {
+    return (std::uint32_t(GetRValue(color)) << 16) |
+           (std::uint32_t(GetGValue(color)) << 8) |
+           std::uint32_t(GetBValue(color));
+}
+
+void RedrawPreview(MMDApp *app) {
+    if (HWND window = app->MainWindow())
+        InvalidateRect(window, nullptr, FALSE);
+    if (HWND floating = app->FloatingWindow())
+        InvalidateRect(floating, nullptr, FALSE);
+    PresentViewportPreview(app);
+}
+
 INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
     auto *state = reinterpret_cast<OpacityDialog *>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (message == WM_INITDIALOG) {
         state = reinterpret_cast<OpacityDialog *>(lParam);
         SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
-        SetWindowTextW(dialog, Caption(*state->app, L"Axis guide opacity", L"操作轴辅助线不透明度",
-                                       L"操作軸ガイドの不透明度"));
+        SetWindowTextW(dialog, Caption(*state->app, L"Axis guide appearance", L"操作轴辅助线外观",
+                                       L"操作軸ガイドの外観"));
         SetDlgItemTextW(dialog, 101, Caption(*state->app, L"Opacity", L"不透明度", L"不透明度"));
+        SetDlgItemTextW(dialog, 105, Caption(*state->app, L"X Color…", L"X 轴颜色…", L"X 軸の色…"));
+        SetDlgItemTextW(dialog, 106, Caption(*state->app, L"Y Color…", L"Y 轴颜色…", L"Y 軸の色…"));
+        SetDlgItemTextW(dialog, 107, Caption(*state->app, L"Z Color…", L"Z 轴颜色…", L"Z 軸の色…"));
+        SetDlgItemTextW(dialog, 108, Caption(*state->app, L"Reset", L"恢复默认", L"既定色"));
         SetDlgItemTextW(dialog, IDOK, Caption(*state->app, L"OK", L"确定", L"決定"));
         SetDlgItemTextW(dialog, IDCANCEL, Caption(*state->app, L"Cancel", L"取消", L"キャンセル"));
         SendDlgItemMessageW(dialog, 102, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
@@ -43,9 +68,9 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         auto &item = *reinterpret_cast<DRAWITEMSTRUCT *>(lParam);
         const COLORREF background = GetSysColor(COLOR_WINDOW);
         FillRect(item.hDC, &item.rcItem, GetSysColorBrush(COLOR_WINDOW));
-        const auto blend = [&](int axis, int component, BYTE base) {
-            const int percent = GuideOpacity();
-            return ((axis == component ? 255 : 0) * percent + base * (100 - percent)) / 100;
+        const int percent = GuideOpacity();
+        const auto blend = [percent](int channel, int base) {
+            return (channel * percent + base * (100 - percent)) / 100;
         };
         SetBkMode(item.hDC, TRANSPARENT);
         SetTextColor(item.hDC, GetSysColor(COLOR_WINDOWTEXT));
@@ -53,9 +78,11 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         const int mid = (item.rcItem.top + item.rcItem.bottom) / 2;
         for (int axis = 0; axis < 3; ++axis) {
             const int x = item.rcItem.left + axis * width;
-            const COLORREF color =
-                RGB(blend(axis, 0, GetRValue(background)), blend(axis, 1, GetGValue(background)),
-                    blend(axis, 2, GetBValue(background)));
+            const std::uint32_t rgb = GuideAxisRgb(axis);
+            const COLORREF color = RGB(
+                blend(static_cast<int>((rgb >> 16) & 0xFFu), GetRValue(background)),
+                blend(static_cast<int>((rgb >> 8) & 0xFFu), GetGValue(background)),
+                blend(static_cast<int>(rgb & 0xFFu), GetBValue(background)));
             RECT label{x + 4, item.rcItem.top, x + width / 4, item.rcItem.bottom};
             const wchar_t letter = L"XYZ"[axis];
             DrawTextW(item.hDC, &letter, 1, &label, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
@@ -70,12 +97,32 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
     }
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wParam) == IDCANCEL)) {
         PreviewGuideOpacity(state->initial);
-        if (HWND window = state->app->MainWindow())
-            InvalidateRect(window, nullptr, FALSE);
-        if (HWND floating = state->app->FloatingWindow())
-            InvalidateRect(floating, nullptr, FALSE);
-        PresentViewportPreview(state->app);
+        PreviewGuideAxisColors(state->initialColors);
+        RedrawPreview(state->app);
         EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (message == WM_COMMAND && LOWORD(wParam) >= 105 && LOWORD(wParam) <= 107) {
+        const int axis = static_cast<int>(LOWORD(wParam) - 105);
+        static COLORREF customColors[16]{};
+        CHOOSECOLORW cc{sizeof(cc)};
+        cc.hwndOwner = dialog;
+        cc.rgbResult = RgbToColorRef(GuideAxisRgb(axis));
+        cc.lpCustColors = customColors;
+        cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+        if (ChooseColorW(&cc)) {
+            auto colors = GuideAxisColors();
+            colors[axis] = ColorRefToRgb(cc.rgbResult);
+            PreviewGuideAxisColors(colors);
+            InvalidateRect(GetDlgItem(dialog, 104), nullptr, FALSE);
+            RedrawPreview(state->app);
+        }
+        return TRUE;
+    }
+    if (message == WM_COMMAND && LOWORD(wParam) == 108) {
+        PreviewGuideAxisColors({DefaultGuideAxisRgb(0), DefaultGuideAxisRgb(1), DefaultGuideAxisRgb(2)});
+        InvalidateRect(GetDlgItem(dialog, 104), nullptr, FALSE);
+        RedrawPreview(state->app);
         return TRUE;
     }
     if (message == WM_COMMAND && LOWORD(wParam) == IDOK) {
@@ -86,7 +133,7 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
             SendDlgItemMessageW(dialog, 103, EM_SETSEL, 0, -1);
             return TRUE;
         }
-        if (!SaveGuideOpacity()) {
+        if (!SaveGuideOpacity() || !SaveGuideAxisColors()) {
             MessageBoxW(dialog,
                         Caption(*state->app, L"Could not save settings.", L"设置保存失败。",
                                 L"設定を保存できませんでした。"),
@@ -115,16 +162,12 @@ INT_PTR CALLBACK OpacityProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lP
         return FALSE;
     PreviewGuideOpacity(value);
     InvalidateRect(GetDlgItem(dialog, 104), nullptr, FALSE);
-    if (HWND window = state->app->MainWindow())
-        InvalidateRect(window, nullptr, FALSE);
-    if (HWND floating = state->app->FloatingWindow())
-        InvalidateRect(floating, nullptr, FALSE);
-    PresentViewportPreview(state->app);
+    RedrawPreview(state->app);
     return TRUE;
 }
 } // namespace
 void ShowGuideOpacityDialog(MMDApp *app, HWND parent) {
-    OpacityDialog state{app, GuideOpacity()};
+    OpacityDialog state{app, GuideOpacity(), GuideAxisColors()};
     UiDialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(9198), parent, OpacityProc,
                       reinterpret_cast<LPARAM>(&state));
 }

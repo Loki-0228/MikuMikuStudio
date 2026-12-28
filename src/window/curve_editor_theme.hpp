@@ -16,6 +16,7 @@ inline COLORREF selection=RGB(219,230,243), accent=RGB(61,132,219), accentText=R
 inline COLORREF arm=RGB(175,182,193), track=RGB(240,243,247), grip=RGB(125,154,192);
 inline COLORREF mmdLink=RGB(65,79,109), mmdHandle=RGB(158,54,68);
 inline COLORREF error=RGB(168,0,0);
+inline COLORREF errorBack=RGB(253,232,232), errorBorder=RGB(210,56,64), errorAccent=RGB(210,38,48), errorText=RGB(140,18,24);
 inline bool loaded=false;
 inline HBRUSH paperBrush=nullptr;
 
@@ -56,7 +57,19 @@ inline void Load(const mikumikustudio::curve_editor::Theme& theme) {
     accentText=(GetRValue(accent)*299+GetGValue(accent)*587+GetBValue(accent)*114)>145000
         ?RGB(20,24,30):RGB(255,255,255);
     arm=Mix(paper,text,0.55);track=colors[23];grip=Mix(control,text,0.50);
-    error=Mix(shell,RGB(255,100,110),0.9);
+    if (Luminance(shell) < 0.25) {
+        errorBack=Mix(shell,RGB(145,26,34),0.72);
+        errorBorder=RGB(235,88,96);
+        errorAccent=RGB(255,96,106);
+        errorText=RGB(255,238,240);
+        error=errorAccent;
+    } else {
+        errorBack=Mix(shell,RGB(255,220,222),0.85);
+        errorBorder=RGB(204,52,62);
+        errorAccent=RGB(204,34,46);
+        errorText=RGB(130,14,22);
+        error=errorAccent;
+    }
     if(paperBrush)DeleteObject(paperBrush);
     paperBrush=CreateSolidBrush(paper);
 }
@@ -168,5 +181,43 @@ inline BOOL CALLBACK ApplyControl(HWND hwnd,LPARAM) {
     return TRUE;
 }
 inline void Apply(HWND root) {if(loaded)EnumChildWindows(root,ApplyControl,0);}
+inline void PaintErrorBanner(HWND hwnd,HDC dc) {
+    RECT r{};GetClientRect(hwnd,&r);
+    if(r.right<=r.left||r.bottom<=r.top)return;
+    int saved=SaveDC(dc);
+    Fill(dc,r,errorBack);
+    Frame(dc,r,errorBorder);
+    RECT bar=r;bar.right=std::min(bar.left+4,r.right);
+    Fill(dc,bar,errorAccent);
+    const int iconSize=std::clamp(int(r.bottom-r.top)-8,12,16);
+    const int iconX=bar.right+7;
+    const int iconY=(r.top+r.bottom-iconSize)/2;
+    HBRUSH iconBrush=CreateSolidBrush(errorAccent);
+    auto oldBrush=SelectObject(dc,iconBrush);
+    auto oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
+    Ellipse(dc,iconX,iconY,iconX+iconSize,iconY+iconSize);
+    SelectObject(dc,oldPen);SelectObject(dc,oldBrush);DeleteObject(iconBrush);
+    const int cx=iconX+iconSize/2;
+    const COLORREF glyphColor=Luminance(errorAccent)>0.35?RGB(28,16,18):RGB(255,255,255);
+    HPEN glyphPen=CreatePen(PS_SOLID,2,glyphColor);
+    oldPen=SelectObject(dc,glyphPen);
+    MoveToEx(dc,cx,iconY+3,nullptr);LineTo(dc,cx,iconY+iconSize-6);
+    SelectObject(dc,oldPen);DeleteObject(glyphPen);
+    HBRUSH dotBrush=CreateSolidBrush(glyphColor);
+    RECT dot{cx-1,iconY+iconSize-4,cx+1,iconY+iconSize-2};
+    FillRect(dc,&dot,dotBrush);DeleteObject(dotBrush);
+    HFONT font=reinterpret_cast<HFONT>(SendMessageW(hwnd,WM_GETFONT,0,0));
+    if(font)SelectObject(dc,font);
+    const int len=GetWindowTextLengthW(hwnd);
+    if(len>0) {
+        std::wstring caption(static_cast<std::size_t>(len),L'\0');
+        GetWindowTextW(hwnd,caption.data(),len+1);
+        RECT label{iconX+iconSize+6,r.top+1,std::max(iconX+iconSize+6,int(r.right)-8),r.bottom-1};
+        SetBkMode(dc,TRANSPARENT);
+        SetTextColor(dc,errorText);
+        DrawTextW(dc,caption.c_str(),len,&label,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+    }
+    RestoreDC(dc,saved);
+}
 inline void Release(){if(paperBrush){DeleteObject(paperBrush);paperBrush=nullptr;}}
 }

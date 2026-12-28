@@ -222,26 +222,26 @@ void ClearProjectVideo(MMDApp& app) {
 enum class AviOpen { Ready, TryMediaDecoder, Failed };
 
 AviOpen PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width, int& height) {
-    const bool english = app.EnglishUI() != 0;
-    const auto fail = [&](const char* en, const char* jp) {
-        LegacyUiMessageBoxA(app.MainWindow(), english ? en : jp, english ? "open AVI file" : kMsgAviCaptionJp, 0);
+    const auto fail = [&](const wchar_t* jp, const wchar_t* en, const wchar_t* zh) {
+        MessageBoxW(app.MainWindow(), UiText3(app.EnglishUI(), jp, en, zh),
+            UiText3(app.EnglishUI(), L"AVI ファイル読込", L"open AVI file", L"打开 AVI 文件"), 0);
         return AviOpen::Failed;
     };
     if (AVIFileOpenW(&input.file, path, OF_READ | OF_SHARE_DENY_NONE, nullptr) != 0)
-        return fail("Cannot open AVI file!!", kMsgAviOpenFailJp);
+        return fail(L"AVI ファイルを開けません。", L"Cannot open AVI file!!", L"无法打开 AVI 文件！");
     AVIFILEINFOA info{};
     if (AVIFileInfoA(input.file, &info, sizeof(info)) != 0)
-        return fail("Cannot read AVIFILEINFO!!", kMsgAviInfoFailJp);
+        return fail(L"AVIFILEINFO を読み込めません。", L"Cannot read AVIFILEINFO!!", L"无法读取 AVIFILEINFO！");
 
     // Keep the video stream with the lowest priority value.
     unsigned short priority = 0xFFFF;
     for (DWORD i = 0; i < info.dwStreams; ++i) {
         AviInput candidate;
         if (AVIFileGetStream(input.file, &candidate.stream, 0, i) != 0)
-            return fail("Failed AVIFileGetStream", kMsgAviGetStreamFailJp);
+            return fail(L"AVIFileGetStream に失敗しました。", L"Failed AVIFileGetStream", L"AVIFileGetStream 调用失败。");
         AVISTREAMINFOA streamInfo{};
         if (AVIStreamInfoA(candidate.stream, &streamInfo, sizeof(streamInfo)) != 0)
-            return fail("Failed AVIStreamInfo", kMsgAviStreamInfoFailJp);
+            return fail(L"AVIStreamInfo に失敗しました。", L"Failed AVIStreamInfo", L"AVIStreamInfo 调用失败。");
         if (streamInfo.fccType == streamtypeVIDEO && (!input.stream || streamInfo.wPriority < priority)) {
             std::swap(input.stream, candidate.stream);
             priority = streamInfo.wPriority;
@@ -262,7 +262,7 @@ AviOpen PrepareAvi(MMDApp& app, const wchar_t* path, AviInput& input, int& width
     }
 #endif
     if (!frame || frame->biWidth <= 0 || frame->biHeight <= 0)
-        return fail("Cannot open AVI file", kMsgAviOpenFail2Jp);
+        return fail(L"AVI ファイルを開けません。", L"Cannot open AVI file", L"无法打开 AVI 文件。");
     width = frame->biWidth;
     height = frame->biHeight;
     return AviOpen::Ready;
@@ -547,8 +547,9 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
     wchar_t path[0x100]{};
     HWND hwnd = static_cast<HWND>(s.Hwnd());
     if (wcscpy_s(path, paths.resolvedPath) != 0 || !path[0]) {
-        LegacyUiMessageBoxA(hwnd, s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
-                    s.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, 0);
+        MessageBoxW(hwnd,
+            UiText3(s.EnglishUI(), L"BMP ファイルを開けません。", L"Cannot open BMP file", L"无法打开 BMP 文件。"),
+            UiText3(s.EnglishUI(), L"BMP ファイル読込", L"open BMP file", L"打开 BMP 文件"), 0);
         return false;
     }
     if (!original_import::Reference(path, hwnd, s.EnglishUI())) return false;
@@ -556,8 +557,9 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
     const bool open = WsOpenOk(path);
     if (!current()) return false;
     if (!open) {
-        LegacyUiMessageBoxA(hwnd, s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
-                    s.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, 0);
+        MessageBoxW(hwnd,
+            UiText3(s.EnglishUI(), L"BMP ファイルを開けません。", L"Cannot open BMP file", L"无法打开 BMP 文件。"),
+            UiText3(s.EnglishUI(), L"BMP ファイル読込", L"open BMP file", L"打开 BMP 文件"), 0);
         return false;
     }
     std::uint64_t sourceLimit = 0;
@@ -593,8 +595,12 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
                 L"背景画像データがメモリ上限を超えたため、元の画像を保持しました。"), L"MMS", MB_OK | MB_ICONWARNING);
             return false;
         }
-        LegacyUiMessageBoxA(hwnd, s.EnglishUI() ? "Cannot retain background picture data" : kMsgBmpFailJp,
-                    s.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, 0);
+        MessageBoxW(hwnd,
+            UiText3(s.EnglishUI(),
+                L"背景画像データを保持できません。",
+                L"Cannot retain background picture data",
+                L"无法保留背景图片数据。"),
+            UiText3(s.EnglishUI(), L"BMP ファイル読込", L"open BMP file", L"打开 BMP 文件"), 0);
         return false;
     }
     auto* const renderer = s.Renderer();
@@ -627,8 +633,9 @@ bool ReplacePictureCandidate(MMDApp* app, const wchar_t* input, const ProjectPic
     }
     if (FAILED(result) || !candidate || !info.Width || !info.Height ||
         info.Width > INT32_MAX || info.Height > INT32_MAX) {
-        LegacyUiMessageBoxA(hwnd, s.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
-                    s.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, 0);
+        MessageBoxW(hwnd,
+            UiText3(s.EnglishUI(), L"BMP ファイルを開けません。", L"Cannot open BMP file", L"无法打开 BMP 文件。"),
+            UiText3(s.EnglishUI(), L"BMP ファイル読込", L"open BMP file", L"打开 BMP 文件"), 0);
         return false;
     }
     if (!current() ||

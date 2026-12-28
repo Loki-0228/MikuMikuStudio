@@ -1,20 +1,20 @@
 # MMDFacade 与 Windows 原版插件兼容
 
-**当前 Windows 完整档只交付一个 `MMDFacade.dll`，支持 MMD 9.32 和 9.26 两种 x64 布局。** 同一进程内的旧插件共享一套布局。Win7 与现代 Windows 是不同的编译目标，Facade 布局由旧插件所在目录选择。原生 MMS 插件统一使用 [MMS ABI 1.0](../sdk/mms/README.md)。
+**当前 Windows 完整档只交付一个 `MMDFacade.dll`，同时支持 MMD 9.32 和 9.26 两种 x64 布局。** 旧版 `MMDPlugin` 按所在目录（`plugins/legacy932/`、`plugins/legacy926/`）分别绑定各自独立的 9.32 / 9.26 投影视图、版本/EXE 哈希转发桩与共同历史写回仲裁，支持同一进程同时启用两套目录。Win7 与现代 Windows 是不同的编译目标。原生 MMS 插件统一使用 [MMS ABI 1.0](../sdk/mms/README.md)。
 
 [架构与需求查询](SKILL.md) · [旧 MME 包](LEGACY_MME_PACKAGES.md) · [原版插件实测](abi/facade-original-plugins.md) · [分类证据](records/legacy-plugins.md)
 
 ## 可选插件安装
 
 1. 将同一构建的 `MikuMikuStudio.exe` 和 `MMDFacade.dll` 放在同一目录。原生插件使用 `plugins/<插件名>/`。
-2. 原版 x64 插件按目标选择下面一个目录。每个包保留原 DLL 及所需资源和依赖。旧 MME 使用兼容的 `MMEffect.dll`，同一进程只启用一套。
-3. 重启 MMS，核对宿主选择的布局和插件实际操作。需要同时使用不同布局时，分别使用独立安装目录与进程。不能仅依靠禁用列表或空目录指定布局。
+2. 原版 x64 插件按目标放入 `plugins/legacy932/` 或 `plugins/legacy926/`。每个包保留原 DLL 及所需资源和依赖。旧版 `MMDPlugin` 允许两套目录在同一进程中同时启用；旧 MME 使用兼容的 `MMEffect.dll`，同一进程仍只启用一套。
+3. 重启 MMS，核对宿主日志中启用的布局（单布局或双布局 `9.26 + 9.32`）和插件实际操作。不能仅依靠禁用列表或空目录指定布局。
 
 | [扫描结果](../src/plugins/manifest.cpp#L315) | 进程采用的布局 |
 | --- | --- |
 | 只有 `plugins/legacy932/` 发现旧包，或两个专用目录均未发现旧包 | 9.32，默认 |
 | 只有 `plugins/legacy926/` 发现旧包 | 9.26 |
-| 两个目录均发现旧包 | 记录冲突警告，全部使用 9.32。将依赖 9.26 的包移到独立安装后再运行。 |
+| 两个目录均发现旧包 | **双布局并行（9.26 + 9.32）**：按插件所属目录分别绑定独立的 `MMDMainData` 投影视图、版本信息及 EXE 哈希兼容层，共用宿主权威场景与写回仲裁。 |
 
 专用目录各自从深度 0 开始扫描。选择取决于发现的旧 MME 或 MMDPlugin 包。顶层 `plugins/legacy/` 已不用于选择布局。`plugins/config.json` 保留启禁列表与扫描深度，`legacyMmdVersion` 不能切换布局。见[发现测试](../tests/plugins/legacy_auto_discovery_tests.cpp#L132)和[布局实现](../src/plugins/legacy_mmd_layout.hpp)。
 

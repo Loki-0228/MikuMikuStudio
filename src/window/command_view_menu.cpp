@@ -2027,8 +2027,8 @@ HRESULT ChooseStillImagePath(MMDApp* app, HWND owner, wchar_t* file, std::size_t
     if (SUCCEEDED(hr)) hr = picker->SetFileTypeIndex(1);
     // Set before Show so the shell updates the extension when the file type changes.
     if (SUCCEEDED(hr)) hr = picker->SetDefaultExtension(L"png");
-    if (SUCCEEDED(hr)) hr = picker->SetTitle(LocalizedUiTextW(
-        app->EnglishUI() ? L"render to picture file" : kTitleRenderJp));
+    if (SUCCEEDED(hr)) hr = picker->SetTitle(UiText3(app->EnglishUI(),
+        L"画像ファイル出力", L"render to picture file", L"导出图片文件"));
     const std::wstring directory = (GetMenuState(GetMenu(owner), 0x12D, 0) & 8) != 0
         ? app->DirUser() : std::wstring(app->ExeDir()) + L"\\UserFile";
     Microsoft::WRL::ComPtr<IShellItem> folder;
@@ -2872,9 +2872,10 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             const DWORD windowError = GetLastError();
             image_sequence::CancelStillCapture(app);
             if (test_window_mode::LogStillFailure("create capture window", windowError ? HRESULT_FROM_WIN32(windowError) : E_FAIL)) return;
-            LegacyUiMessageBoxA(hwnd, "CreateWindow failed",
-                        english ? "create main window" : kCaptionCreateWndJp,
-                        MB_TOPMOST);
+            MessageBoxW(hwnd,
+                UiText3(app->EnglishUI(), L"ウィンドウの作成に失敗しました。", L"CreateWindow failed", L"创建窗口失败。"),
+                UiText3(app->EnglishUI(), L"メインウィンドウ作成", L"create main window", L"创建主窗口"),
+                MB_TOPMOST);
             return;
         }
         if (test_window_mode::background) {
@@ -3266,13 +3267,10 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
     // ------------------------------------------------------------------
     case 296: {
         if (app->state.optflag[0] != 0) {
-            if (english) {
-                LegacyUiMessageBoxA(hwnd, "Please select model!", "open oni data",
-                            MB_TOPMOST);
-            } else {
-                LegacyUiMessageBoxA(hwnd, kMsgOpenOniJp, "oni",
-                            MB_TOPMOST);
-            }
+            MessageBoxW(hwnd,
+                UiText3(app->EnglishUI(), L"モデルを選択してください！", L"Please select model!", L"请先选择模型！"),
+                UiText3(app->EnglishUI(), L"oni", L"open oni data", L"打开 ONI 数据"),
+                MB_TOPMOST);
             return;
         }
         SetCurrentDirectoryW(app->ExeDir());

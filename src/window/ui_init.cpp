@@ -318,7 +318,12 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
         runtime_log::Write("STARTUP DirectShowInit: CoInitialize failed (HRESULT=0x%08lx)", initialized);
         runtime_log::Trace("STARTUP DirectShowInit: CoInitialize failed (HRESULT=0x%08lx)", initialized);
         if (runtime_log::ErrorDialogsEnabled())
-            LegacyUiMessageBoxA(hwnd, "Failed CoInitialize!", "DirectShowInit", 0);
+            MessageBoxW(hwnd,
+                UiText3(s.EnglishUI(),
+                    L"CoInitialize に失敗しました。",
+                    L"Failed CoInitialize!",
+                    L"CoInitialize 初始化失败。"),
+                L"DirectShowInit", 0);
         return false;
     }
 
@@ -394,8 +399,12 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
             runtime_log::Write("STARTUP InitFont: cannot load hud_sprites.png");
             runtime_log::Trace("STARTUP InitFont: cannot load hud_sprites.png");
             if (runtime_log::ErrorDialogsEnabled())
-                LegacyUiMessageBoxA(hwnd, app->EnglishUI() ? "cannot load hud_sprites.png" : kJpHudSheetLoadFailed,
-                                    "InitFont", MB_OK);
+                MessageBoxW(hwnd,
+                    UiText3(app->EnglishUI(),
+                        L"hud_sprites.png の読み込みに失敗しました。",
+                        L"cannot load hud_sprites.png",
+                        L"无法加载 hud_sprites.png。"),
+                    L"InitFont", MB_OK);
         }
         // Repaint the sheet's viewport rotate/move cursor cells (the whole
         // right half) into the left half's icon language: solid fill, a

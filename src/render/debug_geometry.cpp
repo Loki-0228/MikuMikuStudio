@@ -240,15 +240,57 @@ void ReleaseCom(void* object) {
         reinterpret_cast<IUnknown*>(object)->Release();  // vtable slot 2
 }
 
+int AxisIndexForMaterial(DWORD index, const D3DMATERIAL9& mat) {
+    // res/assets/axis.x: 0 = +X (red), 1 = -Z (blue), 2 = +Y (green).
+    if (index == 0 && mat.Diffuse.r > mat.Diffuse.g && mat.Diffuse.r > mat.Diffuse.b) return 0;
+    if (index == 1 && mat.Diffuse.b > mat.Diffuse.r && mat.Diffuse.b > mat.Diffuse.g) return 2;
+    if (index == 2 && mat.Diffuse.g > mat.Diffuse.r && mat.Diffuse.g > mat.Diffuse.b) return 1;
+    return -1;
+}
+
 void DrawAxisMesh(void* axis, IDirect3DDevice9* device) {
     mdl::AccessoryRecord& gizmo = *mdl::Accessory(axis);
     const DWORD count = gizmo.materialCount;
     auto* materials = static_cast<D3DMATERIAL9*>(gizmo.materials);
+    const int opacity = viewport_corner_settings::GuideOpacity();
+    const float alphaScale = opacity / 100.0f;
+    const bool customColors = viewport_corner_settings::HasCustomGuideAxisColors();
+    const bool applyAlpha = opacity < 100;
+    DWORD prevAlphaBlend = FALSE, prevSrcBlend = 0, prevDstBlend = 0;
+    if (applyAlpha) {
+        device->GetRenderState(D3DRS_ALPHABLENDENABLE, &prevAlphaBlend);
+        device->GetRenderState(D3DRS_SRCBLEND, &prevSrcBlend);
+        device->GetRenderState(D3DRS_DESTBLEND, &prevDstBlend);
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+        device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    }
     for (DWORD i = 0; i < count; ++i) {
-        device->SetMaterial(&materials[i]);
+        D3DMATERIAL9 mat = materials[i];
+        const int axisIndex = AxisIndexForMaterial(i, mat);
+        if (customColors && axisIndex >= 0) {
+            const std::uint32_t rgb = viewport_corner_settings::GuideAxisRgb(axisIndex);
+            const float r = ((rgb >> 16) & 0xFFu) / 255.0f;
+            const float g = ((rgb >> 8) & 0xFFu) / 255.0f;
+            const float b = (rgb & 0xFFu) / 255.0f;
+            mat.Diffuse.r = r;
+            mat.Diffuse.g = g;
+            mat.Diffuse.b = b;
+            mat.Ambient.r = r * 0.5f;
+            mat.Ambient.g = g * 0.5f;
+            mat.Ambient.b = b * 0.5f;
+        }
+        if (applyAlpha)
+            mat.Diffuse.a *= alphaScale;
+        device->SetMaterial(&mat);
         device->SetTexture(0, nullptr);
         reinterpret_cast<MeshDrawSubset>(
             (*reinterpret_cast<void***>(gizmo.mesh))[3])(gizmo.mesh, i);
+    }
+    if (applyAlpha) {
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, prevAlphaBlend);
+        device->SetRenderState(D3DRS_SRCBLEND, prevSrcBlend);
+        device->SetRenderState(D3DRS_DESTBLEND, prevDstBlend);
     }
 }
 
@@ -384,7 +426,12 @@ bool InitAxisMesh(MMDApp* app) {
     if (!api.Load() || api.loadMeshFromXInMemory(
             data, size, SceneMeshOptions(device, 544), device, nullptr, &materialBuffer, nullptr,
             &materialCount, &mesh) != D3D_OK) {
-        LegacyUiMessageBoxA(nullptr, "failed load axis.x from memory!", "", MB_OK);
+        MessageBoxW(nullptr,
+            UiText3(app->EnglishUI(),
+                L"メモリから axis.x を読み込めませんでした。",
+                L"failed load axis.x from memory!",
+                L"无法从内存加载 axis.x。"),
+            L"", MB_OK);
         return false;
     }
 
@@ -1046,17 +1093,18 @@ void DrawBoneScaleHandles(MMDApp* app, IDirect3DDevice9* device,
     for (int axis = 0; axis < 3; ++axis) {
         if (endOn[axis])
             continue;
+        const D3DCOLOR axisColor = viewport_corner_settings::GuideAxisColor(axis);
         if (lit.axis[axis])
             drawBoldLine(originX, originY, geometry.endX[axis],
-                         geometry.endY[axis], kScaleAxisColor[axis]);
+                         geometry.endY[axis], axisColor);
         else
             drawLine(originX, originY, geometry.endX[axis],
-                     geometry.endY[axis], kScaleAxisColor[axis]);
+                     geometry.endY[axis], axisColor);
     }
     for (int axis = 0; axis < 3; ++axis)
         drawSquare(geometry.tipX[axis], geometry.tipY[axis], geometry.half,
                    screenDirection[axis][0], screenDirection[axis][1],
-                   kScaleAxisColor[axis]);
+                   viewport_corner_settings::GuideAxisColor(axis));
 
     if (!capture) {
         device->SetRenderState(D3DRS_LIGHTING, previousLighting);
@@ -1369,7 +1417,7 @@ void DrawHudAxisPreview(MMDApp* app, IDirect3DDevice9* device,
         device->SetTexture(0, nullptr);
     }
 
-    const D3DCOLOR axisRgb = kScaleAxisColor[axis] & 0x00FFFFFFu;
+    const D3DCOLOR axisRgb = viewport_corner_settings::GuideAxisRgb(axis);
     const D3DCOLOR axisColor = (secondary ? 0xC0000000u : 0xFF000000u) | axisRgb;
     const D3DCOLOR kOutline = secondary ? 0xC0000000u : 0xFF000000u;
     // Bounded stack storage: no allocation may throw after render-state changes.
@@ -1720,6 +1768,11 @@ void DrawBoneOperationAxis(MMDApp* app, const float frameMatrix[16],
     auto* sub = app->Renderer();
     auto* device = presentationDevice;
     if (!device && sub) device = sub->device;
+    if (!viewport_corner_settings::GuideVisible()) {
+        ClearRotatePreviews();
+        bone_scale::gizmo::Publish(app, {});
+        return;
+    }
     unsigned char* model = CurrentModel(app);
     // Deliberate hardening: the ledger records no VA for this access, and the
     // original call site was never located, so the port adds this guard intentionally

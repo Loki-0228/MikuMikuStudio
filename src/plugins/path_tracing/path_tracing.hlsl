@@ -1638,16 +1638,55 @@ void Denoise(uint3 id : SV_DispatchThreadID)
     float3 albedo = Unpack(center.w, 255, 8);
     const bool diffuse = (center.z & guideLambert) && !(center.x & guideMixed);
     const float3 reflectance = max(albedo, 0.06);
-    float total = 1;
-    float3 sum = color;
     const bool wide = filterAxis != 0;
     // Use consecutive taps over a broader area to remove low-frequency
     // illumination noise without leaving a sampling grid on flat surfaces.
-    const int wideRadius = 14;
+    const int wideRadius = 18;
     const int radiusX = filterAxis == 2 ? 0 : wide ? wideRadius : 2;
     const int radiusY = filterAxis == 1 ? 0 : wide ? wideRadius : 2;
     const float depthTolerance = max(0.05, depth * 0.02) * (wide ? 4 : 1);
     const float localKernel[] = {1.0, 0.667, 0.167};
+
+    // Pass 0 (local 5x5): compute geometry-matched neighborhood mean and standard
+    // deviation to clamp Monte Carlo fireflies before the wide separable passes
+    // can smear a single spike into a 29x29 square patch.
+    float3 clampMax = 65504.0;
+    if (!wide)
+    {
+        float3 m1 = 0, m2 = 0;
+        float mCount = 0;
+        for (int cy = -2; cy <= 2; ++cy)
+        for (int cx = -2; cx <= 2; ++cx)
+        {
+            if (cx == 0 && cy == 0) continue;
+            int2 cpos = int2(id.xy) + int2(cx, cy);
+            if (any(cpos < 0) || any(cpos >= int2(imageSize))) continue;
+            uint cn = uint(cpos.y) * imageSize.x + uint(cpos.x);
+            uint4 cother = guides[cn];
+            if ((cother.x & ~guideMixed) != (center.x & ~guideMixed)) continue;
+            if ((cother.z ^ center.z) & guideToon) continue;
+            if (abs(asfloat(cother.y) - depth) >= depthTolerance) continue;
+            float3 cnrm = Unpack(cother.z, 1023, 10) * 2 - 1;
+            if (dot(normal, cnrm) <= 0.85) continue;
+            float3 ccol = renderedImage[plane + cn];
+            if (diffuse && cother.x == center.x)
+                ccol *= reflectance / max(Unpack(cother.w, 255, 8), 0.06);
+            m1 += ccol;
+            m2 += ccol * ccol;
+            mCount += 1.0;
+        }
+        if (mCount >= 4.0)
+        {
+            float3 mean = m1 / mCount;
+            float3 sigma = sqrt(max(0.0, m2 / mCount - mean * mean));
+            clampMax = mean + max(sigma * 2.0, mean * 0.5 + 0.05);
+            color = min(color, clampMax);
+        }
+    }
+
+    float centerLuma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    float total = 1;
+    float3 sum = color;
     for (int y = -radiusY; y <= radiusY; ++y)
     for (int x = -radiusX; x <= radiusX; ++x)
     {
@@ -1676,9 +1715,14 @@ void Denoise(uint3 id : SV_DispatchThreadID)
         float layerWeight = other.x == center.x ? 1 : 0.4;
         float3 nearColor = renderedImage[plane + neighbor];
         if (filterIllumination) nearColor *= reflectance / max(otherAlbedo, 0.06);
+        if (!wide) nearColor = min(nearColor, clampMax);
         float tap = abs(x + y) / float(wideRadius + 1);
-        float spatialWeight = wide ? 1 - tap * tap : localKernel[abs(x)] * localKernel[abs(y)];
-        float weight = spatialWeight * depthWeight * normalWeight * albedoWeight * coverageWeight * layerWeight;
+        float spatialWeight = wide ? exp(-2.5 * tap * tap) : localKernel[abs(x)] * localKernel[abs(y)];
+        float nearLuma = dot(nearColor, float3(0.2126, 0.7152, 0.0722));
+        float lumaScale = diffuse ? 1.2 : 0.45;
+        float lumaBias = diffuse ? 0.25 : 0.12;
+        float lumaWeight = wide ? exp(-abs(nearLuma - centerLuma) / max(lumaScale * max(centerLuma, nearLuma) + lumaBias, lumaBias)) : 1.0;
+        float weight = spatialWeight * depthWeight * normalWeight * albedoWeight * coverageWeight * layerWeight * lumaWeight;
         total += weight;
         sum += nearColor * weight;
     }

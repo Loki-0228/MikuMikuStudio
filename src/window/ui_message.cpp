@@ -121,12 +121,12 @@ constexpr Text messages[][3] = {
     {{L"キーフレームの貼り付け", L"貼り付け先に対応するボーンまたは表情トラックがありません。同名トラックはモデル内の順番で対応します。キーフレームは変更されていません。"},
      {L"Paste keyframes", L"The target model is missing a matching bone or morph track. Tracks with the same name are matched by their order in the model. Existing keyframes were preserved."},
      {L"粘贴关键帧", L"目标模型缺少对应的骨骼或表情轨道。同名轨道按其在模型中的先后顺序对应。现有关键帧已保留。"}},
-    {{L"プラグインのプロジェクトデータ", L"プラグインの付随ファイルを読み込めません。PMM のみを開きますか？\n編集内容は別のファイルに名前を付けて保存できます。"},
-     {L"Plugin project data", L"The plugin sidecar could not be read. Open the PMM without its plugin data?\nUse Save As to save edits to a different file."},
-     {L"插件工程数据", L"无法读取插件旁车。是否只打开 PMM？\n编辑后可通过“另存为”保存到其他文件。"}},
-    {{L"プラグインのプロジェクトデータ", L"付随ファイルを読み込まずに開いた PMM です。［名前を付けて保存］で別のファイルを選んでください。"},
-     {L"Plugin project data", L"This PMM was opened without its plugin sidecar. Use Save As and choose a different file."},
-     {L"插件工程数据", L"此 PMM 打开时跳过了插件旁车。请通过“另存为”选择其他文件。"}}
+    {{L"プラグインのプロジェクトデータ", L"プラグイン設定ファイル（.mms-plugins.json）を読み込めません。PMM 本体のみを開きますか？\n編集後は元のデータを失わないよう「名前を付けて保存」で別ファイルに保存してください。"},
+     {L"Plugin project data", L"Could not read the companion plugin data file (.mms-plugins.json). Open the PMM without its plugin settings?\nUse Save As afterward to avoid overwriting the original plugin data."},
+     {L"插件工程数据", L"无法读取配套的插件配置文件（.mms-plugins.json）。是否仅打开 PMM 工程本体？\n编辑后请使用「另存为」保存到新文件，避免覆盖原有插件数据。"}},
+    {{L"プラグインのプロジェクトデータ", L"この PMM はプラグイン設定ファイル（.mms-plugins.json）を読み込まずに開いています。\n元のプラグインデータを残すため、「名前を付けて保存」で別ファイルを選んでください。"},
+     {L"Plugin project data", L"This PMM was opened without its companion plugin data file (.mms-plugins.json).\nUse Save As and choose a different file to preserve the original plugin data."},
+     {L"插件工程数据", L"当前 PMM 打开时未加载配套的插件配置文件（.mms-plugins.json）。\n为保留原有插件数据，请使用「另存为」保存到其他文件。"}}
 };
 static_assert(std::size(messages) == static_cast<std::size_t>(UiMessage::Count));
 

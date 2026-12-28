@@ -4,6 +4,7 @@ param(
     [string]$BuildDirectory = 'build/cmake',
     [string]$ReleaseDirectory = 'build/release',
     [string]$UiTemplateArchive,
+    [string]$SdkArchive,
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -15,6 +16,9 @@ $packagerArguments = @(
 )
 if ($PSBoundParameters.ContainsKey('UiTemplateArchive')) {
     $packagerArguments += "--ui-template-archive=$UiTemplateArchive"
+}
+if ($PSBoundParameters.ContainsKey('SdkArchive')) {
+    $packagerArguments += "--sdk-archive=$SdkArchive"
 }
 if ($Force) { $packagerArguments += '--force' }
 & python @packagerArguments

@@ -678,7 +678,8 @@ inline DWORD WINAPI LegacyGetFileVersionInfoSizeExA(DWORD flags, LPCSTR path, LP
 inline BOOL WINAPI LegacyGetFileVersionInfoW(LPCWSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
     if (detail::IsLogicalHostExePathW(path)) {
         if (!data || len < sizeof(detail::SyntheticVersionBlock)) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
-        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data), detail::ActiveLegacyVersionDouble());
+        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data),
+                                          QueryLegacyVersionForCaller(_ReturnAddress()));
         return TRUE;
     }
     return detail::NativeGetFileVersionInfoW(path, handle, len, data);
@@ -686,7 +687,8 @@ inline BOOL WINAPI LegacyGetFileVersionInfoW(LPCWSTR path, DWORD handle, DWORD l
 inline BOOL WINAPI LegacyGetFileVersionInfoA(LPCSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
     if (detail::IsLogicalHostExePathA(path)) {
         if (!data || len < sizeof(detail::SyntheticVersionBlock)) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
-        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data), detail::ActiveLegacyVersionDouble());
+        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data),
+                                          QueryLegacyVersionForCaller(_ReturnAddress()));
         return TRUE;
     }
     return detail::NativeGetFileVersionInfoA(path, handle, len, data);
@@ -694,7 +696,8 @@ inline BOOL WINAPI LegacyGetFileVersionInfoA(LPCSTR path, DWORD handle, DWORD le
 inline BOOL WINAPI LegacyGetFileVersionInfoExW(DWORD flags, LPCWSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
     if (detail::IsLogicalHostExePathW(path)) {
         if (!data || len < sizeof(detail::SyntheticVersionBlock)) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
-        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data), detail::ActiveLegacyVersionDouble());
+        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data),
+                                          QueryLegacyVersionForCaller(_ReturnAddress()));
         return TRUE;
     }
     return detail::NativeGetFileVersionInfoExW(flags, path, handle, len, data);
@@ -702,7 +705,8 @@ inline BOOL WINAPI LegacyGetFileVersionInfoExW(DWORD flags, LPCWSTR path, DWORD 
 inline BOOL WINAPI LegacyGetFileVersionInfoExA(DWORD flags, LPCSTR path, DWORD handle, DWORD len, LPVOID data) noexcept {
     if (detail::IsLogicalHostExePathA(path)) {
         if (!data || len < sizeof(detail::SyntheticVersionBlock)) { ::SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
-        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data), detail::ActiveLegacyVersionDouble());
+        detail::FillSyntheticVersionBlock(*static_cast<detail::SyntheticVersionBlock*>(data),
+                                          QueryLegacyVersionForCaller(_ReturnAddress()));
         return TRUE;
     }
     return detail::NativeGetFileVersionInfoExA(flags, path, handle, len, data);

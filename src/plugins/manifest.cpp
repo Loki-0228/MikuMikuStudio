@@ -348,7 +348,7 @@ Discovery Discover(const fs::path& directory, bool useCache) {
     if (sawLegacy926 && !sawLegacy932) {
         result.config.legacyMmdVersion = LegacyMmdVersion::V926;
     } else if (sawLegacy926 && sawLegacy932) {
-        log("legacy discovery: found plugins in both legacy926 and legacy932; one process shares a single MMDMainData layout, using 9.32");
+        log("legacy discovery: found plugins in both legacy926 and legacy932; enabling isolated per-layout 9.26 and 9.32 Facade views");
     }
     DisambiguateDuplicateIds(result, log);
     automatic.Save();

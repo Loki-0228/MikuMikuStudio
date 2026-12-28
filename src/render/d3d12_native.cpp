@@ -3990,6 +3990,16 @@ struct Native {
             for (unsigned i = 0; i < targets.colorCount; ++i) retain(targets.colors[i]);
             retain(targets.depth);
             BindSceneTargetViews(commands, targets);
+            if (replay.customCamera && defaultFallback && replay.app.GroundGridEnabled() &&
+                !(pass.flags & MMS_DX12_OFFSCREEN_PASS_SHADOW)) {
+                auto* grid = SceneGeometryPipeline(12, targets).pso.Get();
+                commands->SetPipelineState(grid);
+                commands->SetGraphicsRootSignature(gridRoot.Get());
+                commands->SetGraphicsRootShaderResourceView(0, gridVertices->GetGPUVirtualAddress());
+                commands->SetGraphicsRoot32BitConstants(1, 16, replay.worldViewProjection, 0);
+                commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
+                commands->DrawInstanced(static_cast<UINT>(kGroundGrid.size()), 1, 0, 0);
+            }
         } else {
             SetScriptViewport(commands, pass.width, pass.height);
             commands->OMSetRenderTargets(1, &pass.color, FALSE, &pass.depth);

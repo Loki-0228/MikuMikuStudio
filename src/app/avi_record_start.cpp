@@ -622,10 +622,16 @@ void StartAviRecordWindow(MMDApp* app, const recording_output_path::Selection* a
             renderer->screenHeight = s.state.recRTH;
             PostDeviceReset(app);
         }
-        LegacyUiMessageBoxA(main, "CreateWindow failed",
-                    s.EnglishUI() != 0 ? "create main window"
-                                       : kCaptionRecWndJp,
-                    0);                                         // 0x45EA14
+        MessageBoxW(main,
+            UiText3(s.EnglishUI(),
+                L"ウィンドウの作成に失敗しました。",
+                L"CreateWindow failed",
+                L"创建窗口失败。"),
+            UiText3(s.EnglishUI(),
+                L"録画ウィンドウ作成",
+                L"create main window",
+                L"创建录制窗口"),
+            0);                                         // 0x45EA14
         abortStartAttempt();
         return;
     }

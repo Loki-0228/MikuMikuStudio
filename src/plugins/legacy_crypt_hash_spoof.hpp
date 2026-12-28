@@ -8,6 +8,7 @@
 #include "legacy_main_data_binding.hpp"
 #include <windows.h>
 #include <wincrypt.h>
+#include <intrin.h>
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -71,6 +72,7 @@ struct LegacyTrackedCryptHash {
     unsigned long long hashedBytes = 0;
     std::array<unsigned char, kLegacyHostHashPrefixBytes> prefix{};
     std::size_t prefixBytes = 0;
+    double mmdVersion = 0.0;
 };
 
 inline std::mutex& LegacyCryptHashMutex() noexcept {
@@ -152,6 +154,7 @@ inline BOOL WINAPI LegacyCryptCreateHash(HCRYPTPROV hProv, ALG_ID algId, HCRYPTK
         try {
             detail::LegacyTrackedCryptHash tracked;
             tracked.algorithm = algId;
+            tracked.mmdVersion = QueryLegacyVersionForCaller(_ReturnAddress());
             const std::lock_guard<std::mutex> lock(detail::LegacyCryptHashMutex());
             detail::LegacyCryptHashes()[*out] = tracked;
         } catch (...) {
@@ -193,6 +196,7 @@ inline BOOL WINAPI LegacyCryptGetHashParam(HCRYPTHASH hash, DWORD param, BYTE* d
     if (!real) return FALSE;
     if (param == HP_HASHVAL && hash && length) {
         bool matchesHost = false;
+        double trackedVersion = 0.0;
         try {
             const auto& fingerprint = detail::LegacyHostExeFingerprintCache();
             const std::lock_guard<std::mutex> lock(detail::LegacyCryptHashMutex());
@@ -205,12 +209,15 @@ inline BOOL WINAPI LegacyCryptGetHashParam(HCRYPTHASH hash, DWORD param, BYTE* d
                               tracked.prefixBytes == tracked.prefix.size() &&
                               std::memcmp(tracked.prefix.data(), fingerprint.prefix.data(),
                                           tracked.prefix.size()) == 0;
+                trackedVersion = tracked.mmdVersion;
             }
         } catch (...) {
             matchesHost = false;
         }
         if (matchesHost) {
-            const auto& expected = detail::LegacyHostSha256ForVersion(QueryActiveLegacyVersion());
+            const double mmdVersion = trackedVersion > 0.0
+                ? trackedVersion : QueryLegacyVersionForCaller(_ReturnAddress());
+            const auto& expected = detail::LegacyHostSha256ForVersion(mmdVersion);
             if (!data) {
                 *length = static_cast<DWORD>(expected.size());
                 return TRUE;

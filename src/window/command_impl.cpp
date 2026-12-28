@@ -1,4 +1,5 @@
 #include "mikumikustudio/background_save.hpp"
+#include "mikumikustudio/default_scene_preset.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 // ===========================================================================
@@ -364,6 +365,10 @@ void CmdResetState(MMDApp* app) {
         app->EnglishUI() = language;
         if (refused)
             ShowUiMessage(app, MainHwnd(app), UiMessage::NewSceneRefused, MB_OK | MB_ICONWARNING);
+#if !MMD_ORIGINAL_PROFILE
+        else
+            default_scene_preset::ApplyPresetOnNewOrStartup(app);
+#endif
     }
 }
 

@@ -91,7 +91,10 @@ struct LegacyAnchorInfo {
     double version = 0.0;
 };
 
+void RegisterLegacyModuleVersion(HMODULE module, LegacyMmdVersion version) noexcept;
+void UnregisterLegacyModuleVersion(HMODULE module) noexcept;
 double QueryActiveLegacyVersion() noexcept;
+double QueryLegacyVersionForCaller(LPCVOID callerAddress) noexcept;
 bool QueryLegacyAnchor(HMODULE module, LegacyAnchorInfo& out) noexcept;
 bool QueryLegacyAnchorByAddress(LPCVOID address, LegacyAnchorInfo& out) noexcept;
 }

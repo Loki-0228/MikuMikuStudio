@@ -10,6 +10,8 @@
 // 任何工程文件读写，pmm_save / pmm_load / vmd / mmv storage 一行不动。
 // 旧 data/viewport.ini 仅在中央 viewport 节缺失时导入。
 // ===========================================================================
+#include <array>
+#include <cstdint>
 #include <string>
 
 #include "mikumikustudio/viewport_tool_layout.hpp"
@@ -27,9 +29,20 @@ bool ShortcutViewportPickBoneEnabled() noexcept;
 bool SetShortcutViewportPickBoneEnabled(bool enabled) noexcept;
 bool VideoExportFrameProgressEnabled() noexcept;
 bool SetVideoExportFrameProgressEnabled(bool enabled) noexcept;
+bool GuideVisible() noexcept;
+bool SetGuideVisible(bool visible) noexcept;
+bool ToggleGuideVisible() noexcept;
 int GuideOpacity();
 void PreviewGuideOpacity(int percent);
 bool SaveGuideOpacity();
+std::uint32_t DefaultGuideAxisRgb(int axis) noexcept;
+std::uint32_t GuideAxisRgb(int axis) noexcept;
+std::uint32_t GuideAxisColor(int axis) noexcept;
+std::array<std::uint32_t, 3> GuideAxisColors() noexcept;
+bool HasCustomGuideAxisColors() noexcept;
+void PreviewGuideAxisColors(const std::array<std::uint32_t, 3>& rgb) noexcept;
+bool SaveGuideAxisColors() noexcept;
+std::uint64_t GuideColorsRevision() noexcept;
 void Reload();
 void ShowGuideOpacityDialog(MMDApp* app, HWND parent);
 

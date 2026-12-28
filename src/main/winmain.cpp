@@ -51,6 +51,10 @@
 #include "../window/interpolation_curve_handles.hpp"
 #include "mikumikustudio/update_coordinator.hpp"
 #include "mikumikustudio/legacy_mme.hpp"
+#if !MMD_ORIGINAL_PROFILE
+#include "mikumikustudio/image_sequence_export.hpp"
+#include "mikumikustudio/d3d_wrapper.hpp"
+#endif
 #include "../app/playback_wait_audit.hpp"
 #include "../app/playback_message_batch.hpp"
 #include "mikumikustudio/build_profile.hpp"
@@ -219,6 +223,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     (void)lpCmdLine;
     StartupFiles startup;
     bool forceDx9 = false, useCpu = false, bullet275 = false, positional = false;
+#if !MMD_ORIGINAL_PROFILE
+    std::wstring cliExportPath;
+    bool cliHasFrame = false;
+    int cliFrame = 0;
+#endif
     try {
         for (int i = 1; i < argc; ++i) {
             const auto* arg = argv[i];
@@ -226,6 +235,24 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                 if (!wcscmp(arg, L"--")) positional = true;
 #if !MMD_ORIGINAL_PROFILE
                 else if (!wcscmp(arg, L"--safe-ui")) plugins::RequestSafeUi();
+                else if (!wcsncmp(arg, L"--export-frame=", 15)) {
+                    const wchar_t* value = arg + 15;
+                    if (!*value || std::wcslen(value) >= kPathFieldCapacity ||
+                        image_sequence::FormatFromPath(value) < 0) {
+                        LocalFree(argv);
+                        return ERROR_INVALID_PARAMETER;
+                    }
+                    cliExportPath = value;
+                } else if (!wcsncmp(arg, L"--frame=", 8)) {
+                    wchar_t* end = nullptr;
+                    const long parsed = std::wcstol(arg + 8, &end, 10);
+                    if (!arg[8] || !end || *end || parsed < 0 || parsed > 0x7FFFFFF0L) {
+                        LocalFree(argv);
+                        return ERROR_INVALID_PARAMETER;
+                    }
+                    cliHasFrame = true;
+                    cliFrame = static_cast<int>(parsed);
+                }
 #endif
                 else if (!wcscmp(arg, L"--dx9")) forceDx9 = true;
                 else if (!wcscmp(arg, L"--dx12-cpu")) useCpu = true;
@@ -377,6 +404,60 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     const bool traceNavigation = GetEnvironmentVariableW(L"MIKUMIKUSTUDIO_GESTURE_TRACE_FILE", nullptr, 0) > 1;
     if (traceNavigation) runtime_log::Trace("GESTURE queue ready");
 #endif
+#if !MMD_ORIGINAL_PROFILE
+    enum class CliExportState { Disabled, WaitingScene, WaitingFrame, Exporting, Done };
+    CliExportState cliExportState = cliExportPath.empty() ? CliExportState::Disabled : CliExportState::WaitingScene;
+    std::uint64_t cliFrameWaitBefore = 0;
+    ULONGLONG cliExportStartedAt = 0;
+    int cliExportExitCode = 0;
+    const auto beginCliExport = [&]() -> bool {
+        D3DRenderer* locale = app->Renderer();
+        HWND hwnd = app->MainWindow();
+        if (!locale || !hwnd) return false;
+        const int format = image_sequence::FormatFromPath(cliExportPath.c_str());
+        if (format < 0) return false;
+        wcscpy_s(app->CaptureSavePath(), kPathFieldCapacity, cliExportPath.c_str());
+        image_sequence::BeginStill(app, format, std::nullopt);
+        const std::int32_t oldW = locale->screenWidth;
+        const std::int32_t oldH = locale->screenHeight;
+        app->state.recRTW = oldW;
+        app->state.recRTH = oldH;
+        const std::int32_t renderW = app->RenderWidth();
+        const std::int32_t renderH = app->RenderHeight();
+        if (renderW > oldW || renderH > oldH) {
+            locale->presentParameters.BackBufferWidth = renderW;
+            locale->presentParameters.BackBufferHeight = renderH;
+            locale->screenWidth = renderW;
+            locale->screenHeight = renderH;
+            if (!PostDeviceReset(app)) {
+                image_sequence::CancelStillCapture(app);
+                return false;
+            }
+        }
+        RECT rc{0, 0, renderW, renderH};
+        AdjustWindowRect(&rc, WS_POPUP | WS_CAPTION, FALSE);
+        HWND recWnd = CreateWindowExW(
+            0, L"RecWindow", L"MMS CLI Export", 0x80C80000,
+            app->SidebarWidth() + 0x32, 0x64,
+            rc.right - rc.left, rc.bottom - rc.top, hwnd, nullptr, hInstance, nullptr);
+        app->RecordingWindow() = recWnd;
+        if (!recWnd) {
+            image_sequence::CancelStillCapture(app);
+            return false;
+        }
+        if (test_window_mode::background) {
+            runtime_log::Trace("CLI_EXPORT still preview hidden hwnd=%p frame=%d", recWnd, app->CurrentFrame());
+        } else {
+            ShowWindow(recWnd, SW_SHOW);
+            UpdateWindow(recWnd);
+        }
+        RefreshMainWindowViewport(app);
+        InvalidateRect(hwnd, &app->ViewportRect(), FALSE);
+        app->state.timelineAdvanceRequested = 1;
+        cliExportStartedAt = GetTickCount64();
+        return true;
+    };
+#endif
     while (msg.message != WM_QUIT) {       // 18
         runtime_log::SetPhase("message loop");
         frame_rate::audit::PlaybackWaitLog::Interruption interruption;
@@ -454,6 +535,52 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             if (!build_profile::original) {
                 batch.removed = 0;
                 safePoint();
+#if !MMD_ORIGINAL_PROFILE
+                if (cliExportState != CliExportState::Disabled && cliExportState != CliExportState::Done) {
+                    const auto completed = CompletedEditorScenes();
+                    if (cliExportState == CliExportState::WaitingScene && completed >= 2 && startup.imports.empty()) {
+                        if (cliHasFrame) {
+                            app->CurrentFrame() = cliFrame;
+                            cliFrameWaitBefore = completed;
+                            cliExportState = CliExportState::WaitingFrame;
+                        } else {
+                            if (beginCliExport()) {
+                                cliExportState = CliExportState::Exporting;
+                            } else {
+                                runtime_log::Write("CLI_EXPORT failed to start: %ls", cliExportPath.c_str());
+                                cliExportExitCode = ERROR_FUNCTION_FAILED;
+                                cliExportState = CliExportState::Done;
+                                PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
+                            }
+                        }
+                    } else if (cliExportState == CliExportState::WaitingFrame && completed > cliFrameWaitBefore) {
+                        if (beginCliExport()) {
+                            cliExportState = CliExportState::Exporting;
+                        } else {
+                            runtime_log::Write("CLI_EXPORT failed to start: %ls", cliExportPath.c_str());
+                            cliExportExitCode = ERROR_FUNCTION_FAILED;
+                            cliExportState = CliExportState::Done;
+                            PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
+                        }
+                    } else if (cliExportState == CliExportState::Exporting) {
+                        if (!image_sequence::StillActive(app) && !app->RecordingWindow()) {
+                            WIN32_FILE_ATTRIBUTE_DATA info{};
+                            const bool ok = GetFileAttributesExW(cliExportPath.c_str(), GetFileExInfoStandard, &info) &&
+                                (info.nFileSizeHigh > 0 || info.nFileSizeLow > 0);
+                            runtime_log::Write("CLI_EXPORT finished ok=%d path=%ls", ok ? 1 : 0, cliExportPath.c_str());
+                            cliExportExitCode = ok ? 0 : ERROR_FUNCTION_FAILED;
+                            cliExportState = CliExportState::Done;
+                            PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
+                        } else if (GetTickCount64() - cliExportStartedAt > 60000ULL) {
+                            runtime_log::Write("CLI_EXPORT timed out: %ls", cliExportPath.c_str());
+                            image_sequence::CancelStillCapture(app);
+                            cliExportExitCode = ERROR_TIMEOUT;
+                            cliExportState = CliExportState::Done;
+                            PostMessageW(app->MainWindow(), WM_CLOSE, 0, 0);
+                        }
+                    }
+                }
+#endif
                 updates::WaitForWork(app);
                 continue;
             }
@@ -549,5 +676,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
     ui_metrics::Write();
     runtime_log::NormalExit(static_cast<int>(msg.wParam));
+#if !MMD_ORIGINAL_PROFILE
+    if (cliExportExitCode != 0) return cliExportExitCode;
+#endif
     return static_cast<int>(msg.wParam);
 }
