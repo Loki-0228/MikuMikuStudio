@@ -75,6 +75,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstdint>
@@ -82,6 +83,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <optional>
+#include <thread>
 #include <vector>
 
 #include "btBulletDynamicsCommon.h"
@@ -95,6 +97,7 @@
 #include "../app/frame_state_dump.hpp"
 #include "../app/playback_step_audit.hpp"
 #include "playback_constraint.hpp"
+#include "physics_parallel_pool.hpp"
 #include "physics_gravity.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "../plugins/physics_solver_registry.hpp"
@@ -1658,9 +1661,38 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
                                            value, sizeof(value)) > 0 &&
                    value[0] != '\0' && value[0] != '0';
         }();
-        for (std::size_t idx = 0; idx < activeModelCount; ++idx)
-            if (activeModels[idx] != skippedModel && !skipSync)
-                ModelKinematicSyncImpl(activeModels[idx], preSyncedScale);  // 0x46FD4D
+        static const bool parallelModelPhysics = [] {
+            const char* value = std::getenv("MMS_PARALLEL_MODEL_PHYSICS");
+            return !value || value[0] != '0';
+        }();
+        bool anySoftModels = false;
+        bool isHybrid = false;
+#if !MMD_ORIGINAL_PROFILE
+        isHybrid = hybridActive;
+        for (std::size_t idx = 0; idx < activeModelCount; ++idx) {
+            if (pmx21::HasSoftBodies(activeModels[idx])) {
+                anySoftModels = true;
+                break;
+            }
+        }
+#endif
+        const bool canParallelModels = parallelModelPhysics && !anySoftModels && !isHybrid &&
+            preSyncedScale && activeModelCount >= 2;
+        const auto runParallelModels = [&](auto&& fn) {
+            if (!canParallelModels) {
+                for (std::size_t idx = 0; idx < activeModelCount; ++idx) fn(idx);
+                return;
+            }
+            PhysicsParallelPool::Instance().ParallelFor(
+                activeModelCount,
+                [&](std::size_t, std::size_t idx) { fn(idx); });
+        };
+        if (!skipSync) {
+            runParallelModels([&](std::size_t idx) {
+                if (activeModels[idx] != skippedModel)
+                    ModelKinematicSyncImpl(activeModels[idx], preSyncedScale);  // 0x46FD4D
+            });
+        }
 #ifdef MIKUMIKUSTUDIO_DIAG
         if (captureStages)
             DumpRigidBodyState(app, "physics_sync.rigids.json");
@@ -1799,8 +1831,24 @@ static void RunPhysicsFrame(MMDApp* app, unsigned char selActive, float timeline
         // 0x7FF7CB44C85F - PAST the 255-slot readback walk (mov edi,0FFh
         // at 0x7FF7CB44C83C, sub_7FF7CB4E3470 per model) and past the
         // moved clear (`mov byte [app+0xA1678],0` at 0x7FF7CB44C857).
-        for (std::size_t idx = 0; idx < activeModelCount; ++idx)
-            ModelPhysicsReadback(activeModels[idx]);        // 0x46FE49
+        // ModelPhysicsReadback only touches module-level bone_scale::states when
+        // physics_scale::HasScaledState(model) is true. Parallelize when no model
+        // has active scaled rigids; otherwise keep serial.
+        bool anyScaledModels = false;
+        for (std::size_t idx = 0; idx < activeModelCount; ++idx) {
+            if (physics_scale::HasScaledState(activeModels[idx])) {
+                anyScaledModels = true;
+                break;
+            }
+        }
+        if (canParallelModels && !anyScaledModels) {
+            runParallelModels([&](std::size_t idx) {
+                ModelPhysicsReadback(activeModels[idx]);        // 0x46FE49
+            });
+        } else {
+            for (std::size_t idx = 0; idx < activeModelCount; ++idx)
+                ModelPhysicsReadback(activeModels[idx]);        // 0x46FE49
+        }
         if (audit) audit->End(Phase::Readback);
 #ifdef MIKUMIKUSTUDIO_DIAG
         if (captureStages)

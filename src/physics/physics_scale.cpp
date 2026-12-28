@@ -380,6 +380,9 @@ void FinishReadback(unsigned char *model) {
     if (it != states.end())
         it->second.pose = bone_scale::PoseValues(model);
 }
+bool HasScaledState(const unsigned char *model) noexcept {
+    return states.find(model) != states.end();
+}
 #if !MMD_ORIGINAL_PROFILE
 namespace {
 void MeasureState(const State& s, plugins::resource_budget::Collector& out,bool nativeShapes=true) {

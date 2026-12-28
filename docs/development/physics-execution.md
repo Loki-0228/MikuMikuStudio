@@ -28,7 +28,10 @@
 | 不同模型的骨骼 | `bone_transform.cpp` 会读取外亲模型，IK 和继承会回写先前骨骼；`physics_scale.cpp` 使用共享模型状态表 | 逐帧解析外亲关系，冻结输入及缩放状态，只调度无依赖的模型组。循环依赖、重叠写集或动态切换时保留原顺序 |
 | 单模型回写 | 刚体可能共享骨骼，关节链共享端点；局部姿态依赖父骨骼世界矩阵 | 先以独立只读快照验证可并行的矩阵转换，关节修正保持有序，世界矩阵完成后再进入局部阶段 |
 
-当前保留串行求解，不对整个循环直接开启并行。验证并行原型时分别记录骨骼求值、运动学同步、求解、回写耗时，在相同构建、输入和固定步数下做 ABBA 对照。先比较逐步刚体和骨骼输出、重复运行确定性及取消后的场景状态，再判断性能收益。
+**已接入的默认安全并行子集**：
+- [物理岛求解器](../../src/physics/physics_backend.cpp)对 `TunedConstraintSolver` 且**完全无共享刚体（含动态、运动学与静态刚体）**的独立岛启用每线程私有求解器与 `btStackAlloc(2 MiB)` 并行求解，并使用 RAII `JoinGuard` 保证异常安全（`island < 0`、存在 `debugDrawer`、单岛或检测到任何共享刚体时自动回退串行；`MMS_PARALLEL_PHYSICS_ISLANDS=0` 可关闭）。
+- [物理帧](../../src/physics/physics_frame.cpp)在多模型（`activeModelCount >= 2`）、无软体、非混合求解且 `preSyncedScale` 条件下并行执行 `ModelKinematicSyncImpl`（`MMS_PARALLEL_MODEL_PHYSICS=0` 可关闭），并使用 RAII `JoinGuard`。`ModelPhysicsReadback` 因 `bone_scale::ResolvePhysics` 写入模块级 `states` 映射，当前保持串行。
+- 验证并行原型或对比性能时仍应分别记录骨骼求值、运动学同步、求解、回写耗时，在相同构建、输入和固定步数下做 ABBA 对照。
 
 ## 外部求解器联测
 

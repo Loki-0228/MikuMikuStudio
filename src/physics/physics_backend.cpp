@@ -14,20 +14,28 @@
 #include "../plugins/physics_solver_registry.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
 #include "BulletCollision/CollisionDispatch/btSimulationIslandManager.h"
+#include "LinearMath/btStackAlloc.h"
 #include "BulletCollision/CollisionDispatch/btConvexPlaneCollisionAlgorithm.h"
 #include "BulletSoftBody/btSoftBodyRigidBodyCollisionConfiguration.h"
 #include "../app/playback_step_audit.hpp"
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/model.hpp"
 #include "playback_constraint.hpp"
+#include "physics_parallel_pool.hpp"
+#include "tuned_constraint_solver.hpp"
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <memory_resource>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #endif
 
@@ -1443,16 +1451,42 @@ struct IslandSolver final : btSimulationIslandManager::IslandCallback {
     StepAudit* audit;
     int cursor = 0;
 
+    struct IslandWork {
+        std::vector<btCollisionObject*> bodies;
+        std::vector<btPersistentManifold*> contacts;
+        btTypedConstraint** first = nullptr;
+        int count = 0;
+        int islandId = -1;
+    };
+    std::vector<IslandWork>& deferredIslands;
+    bool parallelEligible = false;
+
+    static std::vector<IslandWork>& DeferredScratch() {
+        thread_local std::vector<IslandWork> scratch;
+        return scratch;
+    }
+
+    static bool ParallelIslandsEnabled() noexcept {
+        static const bool enabled = [] {
+            const char* value = std::getenv("MMS_PARALLEL_PHYSICS_ISLANDS");
+            return !value || value[0] != '0';
+        }();
+        return enabled;
+    }
+
     IslandSolver(const btAlignedObjectArray<btTypedConstraint*>& joints, btContactSolverInfo& settings,
                  btConstraintSolver& target, btIDebugDraw* debug, btStackAlloc* allocator,
                  btDispatcher* dispatch, StepAudit* timing)
         : sorted(joints), info(settings), solver(target), draw(debug), stack(allocator),
-          dispatcher(dispatch), audit(timing) {
+          dispatcher(dispatch), audit(timing), deferredIslands(DeferredScratch()) {
+        deferredIslands.clear();
         // Keep Bullet 2.75's exact permutation of equal island keys.
         sorted.quickSort([](const btTypedConstraint* a, const btTypedConstraint* b) {
             return IslandOf(a) < IslandOf(b);
         });
         if (audit) audit->constraints += sorted.size();
+        parallelEligible = !draw && ParallelIslandsEnabled() &&
+            dynamic_cast<TunedConstraintSolver*>(&solver) != nullptr;
     }
 
     void ProcessIsland(btCollisionObject** bodies, int bodyCount, btPersistentManifold** contacts,
@@ -1485,7 +1519,72 @@ struct IslandSolver final : btSimulationIslandManager::IslandCallback {
         }
         if (!count && !contactCount) return;
         if (audit) ++audit->groups;
+        if (parallelEligible && island >= 0) {
+            IslandWork work;
+            work.bodies.assign(bodies, bodies + bodyCount);
+            work.contacts.assign(contacts, contacts + contactCount);
+            work.first = first;
+            work.count = count;
+            work.islandId = island;
+            deferredIslands.push_back(std::move(work));
+            return;
+        }
         solver.solveGroup(bodies, bodyCount, contacts, contactCount, first, count, info, draw, stack, dispatcher);
+    }
+
+    void FinishDeferred() {
+        if (deferredIslands.empty()) return;
+        const auto runSerial = [&] {
+            for (auto& work : deferredIslands) {
+                solver.solveGroup(
+                    work.bodies.empty() ? nullptr : work.bodies.data(),
+                    static_cast<int>(work.bodies.size()),
+                    work.contacts.empty() ? nullptr : work.contacts.data(),
+                    static_cast<int>(work.contacts.size()),
+                    work.first, work.count, info, draw, stack, dispatcher);
+            }
+        };
+        if (deferredIslands.size() < 2) {
+            runSerial();
+            return;
+        }
+        // Guarantee zero body overlap (dynamic, kinematic, or static) across
+        // islands: Bullet 2.75's solver writes m_companionId on every body in
+        // solveGroup(), including static and kinematic anchors.
+        thread_local std::unordered_set<const btCollisionObject*> seenBodies;
+        seenBodies.clear();
+        bool disjoint = true;
+        for (const auto& work : deferredIslands) {
+            for (const auto* obj : work.bodies) {
+                if (!seenBodies.insert(obj).second) {
+                    disjoint = false;
+                    break;
+                }
+            }
+            if (!disjoint) break;
+        }
+        if (!disjoint) {
+            runSerial();
+            return;
+        }
+        struct WorkerScratch {
+            TunedConstraintSolver solver;
+            std::unique_ptr<btStackAlloc> stack = std::make_unique<btStackAlloc>(2 * 1024 * 1024);
+        };
+        static std::array<WorkerScratch, PhysicsParallelPool::kMaxWorkers> s_workerScratch;
+        PhysicsParallelPool::Instance().ParallelFor(
+            deferredIslands.size(),
+            [&](std::size_t workerIndex, std::size_t idx) {
+                auto& ws = s_workerScratch[workerIndex];
+                auto& work = deferredIslands[idx];
+                btContactSolverInfo localInfo = info;
+                ws.solver.solveGroup(
+                    work.bodies.empty() ? nullptr : work.bodies.data(),
+                    static_cast<int>(work.bodies.size()),
+                    work.contacts.empty() ? nullptr : work.contacts.data(),
+                    static_cast<int>(work.contacts.size()),
+                    work.first, work.count, localInfo, nullptr, ws.stack.get(), dispatcher);
+            });
     }
 };
 }
@@ -1629,6 +1728,7 @@ void DynamicsWorld::solveConstraints(btContactSolverInfo& info) {
     IslandSolver callback(m_constraints, info, *m_constraintSolver, m_debugDrawer, m_stackAlloc, m_dispatcher1, audit);
     m_constraintSolver->prepareSolve(getNumCollisionObjects(), m_dispatcher1->getNumManifolds());
     m_islandManager->buildAndProcessIslands(m_dispatcher1, this, &callback);
+    callback.FinishDeferred();
     m_constraintSolver->allSolved(info, m_debugDrawer, m_stackAlloc);
 }
 
