@@ -12,7 +12,6 @@ namespace mikumikustudio {
 void LoadShadowResolutionPreference(MMDApp* app) {
     // The original build never consumes the full build's adaptive preference.
     app->AdaptiveShadowResolution() = false;
-    app->ShadowFilterEnhanced() = false;
 }
 void SaveShadowResolutionPreference(MMDApp*) {}
 std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp*, const float[16]) { return {}; }
@@ -183,7 +182,6 @@ void LoadShadowResolutionPreference(MMDApp* app) {
     // shadow section carries both the dynamic precision switch and the enhanced
     // filter flag; neither changes the project's keyed shadow range.
     app->AdaptiveShadowResolution() = false;
-    app->ShadowFilterEnhanced() = MMDApp::kDefaultShadowFilterEnhanced;
     std::string body;
     const auto result = system_settings::ReadSection("shadow", body);
     if (result != system_settings::Result::Missing) {
@@ -196,7 +194,6 @@ void LoadShadowResolutionPreference(MMDApp* app) {
                     value = it->second.text == "true";
             };
             readSwitch("adaptive", app->AdaptiveShadowResolution());
-            readSwitch("filterEnhanced", app->ShadowFilterEnhanced());
         } catch (...) {}
         return;
     }
@@ -204,24 +201,14 @@ void LoadShadowResolutionPreference(MMDApp* app) {
     if (_wfopen_s(&file, PreferencePath(app).c_str(), L"rt") == 0) {
         if (fscanf_s(file, "%d", &enabled) == 1)
             app->AdaptiveShadowResolution() = enabled == 1;
-        // A numeric second field in old files was a separate precision.
-        // Only a named switch overrides the default filter.
-        char line[128]{};
-        while (fgets(line, sizeof(line), file)) {
-            int enhanced = 0;
-            if (sscanf_s(line, " filter_enhanced = %d", &enhanced) == 1 && (enhanced == 0 || enhanced == 1))
-                app->ShadowFilterEnhanced() = enhanced == 1;
-        }
         fclose(file);
     }
     system_settings::CompareExchangeSection("shadow", nullptr, std::string("{\"adaptive\":") +
-        settings_json::Bool(app->AdaptiveShadowResolution()) + ",\"filterEnhanced\":" +
-        settings_json::Bool(app->ShadowFilterEnhanced()) + "}");
+        settings_json::Bool(app->AdaptiveShadowResolution()) + "}");
 }
 void SaveShadowResolutionPreference(MMDApp* app) {
     system_settings::WriteSection("shadow", std::string("{\"adaptive\":") +
-        settings_json::Bool(app->AdaptiveShadowResolution()) + ",\"filterEnhanced\":" +
-        settings_json::Bool(app->ShadowFilterEnhanced()) + "}");
+        settings_json::Bool(app->AdaptiveShadowResolution()) + "}");
 }
 
 int ShadowSliderPosition(MMDApp* app) {
@@ -397,16 +384,6 @@ std::array<float, 16> UpdateAdaptiveShadowMap(MMDApp* app, const float frame[16]
     // thousands of screen pixels; gradients of offset depth lose significant
     // bits and then amplify that error during receiver-plane correction.
     float derivativeOffset=0.f;
-    if(app->ShadowFilterEnhanced()) {
-        derivativeOffset=.5f;
-        const float w=inverseView.m[3][3];
-        if(std::isfinite(w) && std::fabs(w)>1e-8f) {
-            float z=lightProjection[14];
-            for(int axis=0;axis<3;++axis)
-                z+=inverseView.m[3][axis]/w*lightProjection[axis*4+2];
-            if(std::isfinite(z))derivativeOffset=z;
-        }
-    }
     d3dx::FxSetFloatArray(r->effect,"MdsShadowDerivativeOffset",&derivativeOffset,1);
     // Fixed mode retains the full scene map and adds native-density receiver
     // boxes only where the global texture limit diluted a smaller model.

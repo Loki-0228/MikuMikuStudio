@@ -93,7 +93,7 @@ struct Target {
     // resolution limit change the projected shadow maps the history was drawn
     // against, so a change restarts the sample phase like a timeline or
     // viewport discontinuity. shadowStateValid guards the first frame.
-    bool shadowStateValid=false,adaptiveShadowResolution=false,shadowFilterEnhanced=false;
+    bool shadowStateValid=false,adaptiveShadowResolution=false;
     std::int32_t shadowMode=0;
     float shadowDistance=0;
     unsigned shadowResolutionLimit=0;
@@ -1050,14 +1050,12 @@ FrameScope::FrameScope(MMDApp* app) {
         const auto shadowMode=app->ShadowMode();
         const auto shadowDistance=app->ShadowDistance();
         const auto adaptiveShadowResolution=app->AdaptiveShadowResolution();
-        const auto shadowFilterEnhanced=app->ShadowFilterEnhanced();
         const auto shadowResolutionLimit=app->ShadowResolutionLimit();
         // Compare the fields individually; the owning state carries padding
         // that a whole-structure memcmp would also read.
         const bool shadowStateChanged=t.shadowStateValid &&
             (t.shadowMode!=shadowMode || t.shadowDistance!=shadowDistance ||
              t.adaptiveShadowResolution!=adaptiveShadowResolution ||
-             t.shadowFilterEnhanced!=shadowFilterEnhanced ||
              t.shadowResolutionLimit!=shadowResolutionLimit);
         const auto delta=static_cast<long long>(app->CurrentFrame())-t.frame;
         if(t.samples && (delta<0 || (delta>8 && !app->PlaybackActive() && !app->RecordingWindow()) ||
@@ -1070,7 +1068,7 @@ FrameScope::FrameScope(MMDApp* app) {
         // Record after the comparison so an unchanged configuration keeps the
         // accumulated history while a changed one re-baselines from this frame.
         t.shadowStateValid=true;t.shadowMode=shadowMode;t.shadowDistance=shadowDistance;
-        t.adaptiveShadowResolution=adaptiveShadowResolution;t.shadowFilterEnhanced=shadowFilterEnhanced;
+        t.adaptiveShadowResolution=adaptiveShadowResolution;
         t.shadowResolutionLimit=shadowResolutionLimit;
         const bool twoPhase=SmaaTemporal(app->antialiasing.algorithm);
         const unsigned sample=t.samples%8+1;

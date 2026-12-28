@@ -78,12 +78,8 @@ def main():
     env['MMS_ANTIALIAS_CONFIG'] = str(root / 'aa.ini')
     (root / 'aa.ini').write_text('[Antialias]\nAlgorithm=4\nEnabled=0\n')
 
-    def capture(name, mode, level, native=True, *, tag='', adaptive=0, fine=0, slider=8875, enhanced=None):
+    def capture(name, mode, level, native=True, *, tag='', adaptive=0, fine=0, slider=8875):
         stem = root / f'{name}-mode{mode}-light{level}-dx{12 if native else 9}{tag}'
-        if enhanced is not None:
-            document = json.loads(settings.read_text(encoding='utf-8'))
-            document['sections']['shadow']['filterEnhanced'] = enhanced
-            settings.write_text(json.dumps(document), encoding='utf-8')
         command = [str(executable), str(root / (name + '.pmx')),
                    '--native' if native else '--throughput', '--self-shadow', str(mode),
                    '--light-level', str(level), '--fine-shadow', str(fine), '--adaptive-shadow', str(adaptive),
@@ -99,7 +95,6 @@ def main():
         if not tag:
             return image
         state = json.loads(stem.with_suffix('.json').read_text(encoding='utf-8'))['self_shadow']
-        assert state['filter_enhanced'] is (enhanced is not False), stem.name
         assert state['adaptive_resolution'] == bool(adaptive) and state['shadow_slider'] == slider, stem.name
         assert state['mode'] == mode, stem.name
         return image, state
@@ -114,30 +109,25 @@ def main():
     density = {}
     for adaptive, fine in ((0, 0), (0, 1), (1, 0), (1, 1)):
         label = f'adaptive{adaptive}-fine{fine}'
-        off, raw = controls(label + '-off', adaptive=adaptive, fine=fine, enhanced=False)
-        on, filtered = controls(label + '-on', adaptive=adaptive, fine=fine, enhanced=True)
-        assert grid(raw) == grid(filtered), 'filter changed sampling density or projection'
-        assert np.any(np.abs(off - on) > 2), f'{label}: filter switch had no effect'
-        check_shadow_edge(off, on, label)
+        off, raw = controls(label + '-off', adaptive=adaptive, fine=fine)
         density[adaptive, fine] = raw['texels_per_world_unit']
         if not adaptive and not fine:
-            assert np.array_equal(fresh, on) and grid(initial) == grid(filtered), 'unexpected fresh default'
+            assert np.array_equal(fresh, off) and grid(initial) == grid(raw), 'unexpected fresh default'
     assert np.isclose(density[0, 1], 2 * density[0, 0]), density
     assert np.isclose(density[1, 1], 2 * density[1, 0]), f'fine shadow lost its effect in adaptive mode: {density}'
     for fine in (0, 1):
         assert density[1, fine] >= density[0, fine], f'adaptive precision reduced density: {density}'
     for adaptive in (0, 1):
-        _, coarse = controls(f'coarse-{adaptive}', adaptive=adaptive, slider=9750, enhanced=False)
-        _, precise = controls(f'precise-{adaptive}', adaptive=adaptive, slider=7500, enhanced=False)
+        _, coarse = controls(f'coarse-{adaptive}', adaptive=adaptive, slider=9750)
+        _, precise = controls(f'precise-{adaptive}', adaptive=adaptive, slider=7500)
         assert coarse['texels_per_world_unit'] < precise['texels_per_world_unit'], 'slider direction reversed'
         if not adaptive:
             baseline = coarse
         else:
             assert coarse['texels_per_world_unit'] > baseline['texels_per_world_unit'], 'missing dynamic boost'
-    disabled, no_map = controls('mode-off', mode=0, enhanced=False)
-    disabled_on, no_map_on = controls('mode-on', mode=0, enhanced=True)
-    assert no_map['resolution'] == no_map_on['resolution'] == 0 and np.array_equal(disabled, disabled_on)
-    print('PASS DX12 default, filter isolation, slider, fine shadow, adaptive density and mode off', flush=True)
+    disabled, no_map = controls('mode-off', mode=0)
+    assert no_map['resolution'] == 0
+    print('PASS DX12 default, slider, fine shadow, adaptive density and mode off', flush=True)
     if args.controls_only:
         return
 

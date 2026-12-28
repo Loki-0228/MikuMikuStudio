@@ -193,7 +193,7 @@ void CheckCameraShadows(Host& host) {
     const LayerProbe::FixtureEdit<float> distance(app.ShadowDistance(), .1f);
     const LayerProbe::FixtureEdit<unsigned> limit(app.ShadowResolutionLimit(), 1024);
     const LayerProbe::FixtureEdit<bool> adaptive(app.AdaptiveShadowResolution(), true);
-    const LayerProbe::FixtureEdit<bool> filter(app.ShadowFilterEnhanced(), false);
+    // Enhanced shadow filter removed; keep view shadow checks on standard path.
     const LayerProbe::FixtureEdit<unsigned> quality(app.DynamicShadowQuality(), 0);
     const LayerProbe::FixtureEdit<D3DMATRIX> projection(app.LightViewProjection(), host.identity);
 

@@ -274,7 +274,7 @@ void CheckSize(UINT sample,UINT coarse) {
     const auto size=EffectSize();
     if(size[0]!=float(sample)||size[1]!=float(sample)||size[2]!=float(coarse)||size[3]!=float(coarse))
         std::printf("SIZE expected=%u,%u,%u,%u actual=%.9g,%.9g,%.9g,%.9g enhanced=%d mode=%d caps=%d\n",
-            sample,sample,coarse,coarse,size[0],size[1],size[2],size[3],int(host->ShadowFilterEnhanced()),int(host->ShadowMode()),host->Renderer()->shaderModelCaps);
+            sample,sample,coarse,coarse,size[0],size[1],size[2],size[3],0,int(host->ShadowMode()),host->Renderer()->shaderModelCaps);
     Check(size[0]==float(sample)&&size[1]==float(sample)&&
           size[2]==float(coarse)&&size[3]==float(coarse), "effect dimensions match actual textures and fallback mode");
 }
@@ -339,7 +339,7 @@ void ScopeTests(sf::FineDepthTarget* fine) {
 
 void FixedModelTests() {
     auto* renderer=host->Renderer();
-    host->ShadowFilterEnhanced()=false;host->ShadowMode()=1;
+    host->ShadowMode()=1;
     host->AdaptiveShadowResolution()=false;
     CoarseFixture fixture(512);
     probeSize=1024;
@@ -384,8 +384,8 @@ void FixedModelTests() {
     // change would mask stale per-material filter flags.
     sf::ConfigureEffect(host,renderer->effect);
     const auto beforeDynamic=allocationAttempts;
-    for(bool enhanced:{true,false,true}) {
-        host->ShadowFilterEnhanced()=enhanced;
+    for(bool enhanced:{false}) {
+        (void)enhanced;
         sf::Invalidate(host);
         Check(!rawCoverage(),"invalidation unbinds raw coverage while dynamic precision stays on");
         sf::PlanDetail(host,projection,coverage,coverage.data(),10.f,1024);
@@ -402,7 +402,7 @@ void FixedModelTests() {
               EffectFlag("MdsShadowFilterEnhanced")==enhanced&&EffectFlag("MdsLayerFilterEnhanced")==enhanced,
             "each receiver synchronizes coverage and layer filters with its private sampler");
     }
-    host->ShadowFilterEnhanced()=false;
+    
     host->AdaptiveShadowResolution()=false;sf::Invalidate(host);plan();
     target=sf::PrepareModel(host,&owner,true,result);Check(target!=nullptr,"fixed mode restores allocation");
     died=Life(target->Texture());sf::Invalidate(host);
@@ -443,7 +443,7 @@ void CheckSharedSampling(UINT size) {
 void ApiTests() {
     auto* renderer=host->Renderer();const UINT cap=HardwareLimit(ownedDevice);
     Check(cap>=8192, "acceptance device supports all requested 512..8192 size cases");
-    host->ShadowFilterEnhanced()=true;host->ShadowMode()=2;
+    host->ShadowMode()=2;
     // TargetScope is also used by camera layers and per-model maps. Its state
     // restoration remains required even though shared filtering has no fine pass.
     {
@@ -481,11 +481,11 @@ void ApiTests() {
               "failed native pass keeps raw fallback and performs no allocation");
         sf::Prepare(host,true);FinalizeShared("recover current contents before toggle-off lifetime check");
         died=Life(sf::VisibleTexture(host));
-        host->ShadowFilterEnhanced()=false;sf::Invalidate(host);
+        sf::Invalidate(host);
         Check(died->load()&&sf::VisibleTexture(host)==renderer->hdrTexture,
               "toggle off releases optional shared resources");
         Check(!EffectEnabled(),"toggle off selects original shader branch");
-        host->ShadowFilterEnhanced()=true;sf::Prepare(host,true);
+        sf::Prepare(host,true);
         FinalizeShared("restore shared resources after toggle");
         died=Life(sf::VisibleTexture(host));
         sf::ReleaseRenderer(renderer,true);
@@ -574,14 +574,14 @@ HRESULT WINAPI ObserveDraw(IDirect3DDevice9* device,D3DPRIMITIVETYPE type,INT ba
     if(nativeVisible) {
         ++counts.visible;
         if(host->ActiveRenderObject()==host->AccessorySlot(0))++counts.accessory;
-        const UINT desired=host->ShadowFilterEnhanced()?SharedSize(coarse.Width,deviceLimit):coarse.Width;
+        const UINT desired=coarse.Width;
         const bool fine=texture&&!SameObject(texture.Get(),renderer->hdrTexture);
         counts.fine+=fine;
         ComPtr<IDirect3DBaseTexture9> raw;
         const HRESULT rawResult=device->GetTexture(6,&raw);
         const bool rawBound=SUCCEEDED(rawResult)&&SameObject(raw.Get(),renderer->hdrTexture);
         counts.raw+=rawBound;
-        if(FAILED(rawResult)||(host->ShadowFilterEnhanced()? !rawBound : raw!=nullptr))++counts.bad;
+        if(FAILED(rawResult)||(raw!=nullptr))++counts.bad;
         if(FAILED(result)||sample.Format!=D3DFMT_R32F||sample.Width!=expected.Width||
            sample.Height!=expected.Height||sample.Width!=desired)++counts.bad;
     }
@@ -596,7 +596,7 @@ void ConfigureFrame(bool enhanced,int mode) {
     MSG message{};
     while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
     host->EditMode()=ViewportEditMode::Camera;
-    host->ShadowFilterEnhanced()=enhanced;host->ShadowMode()=mode;
+    (void)enhanced;host->ShadowMode()=mode;
     host->state.selfShadowEnabled=1;host->ShadowDistance()=mode==1?.005f:.001f;
     host->AdaptiveShadowResolution()=false;host->ShadowResolutionLimit()=4096;
     host->NativePhysicsOverridden()=true;host->PlaybackPhysicsMode()=0;
@@ -610,9 +610,8 @@ void Frame(bool enhanced,int mode,const char* tag) {
     Check(counts.visible>0, "actual visible native shadow shader draws were observed");
     Check(counts.accessory>0, "receiving X accessory uses the same correctly sized shadow map");
     Check(counts.bad==0, "actual visible DrawIndexedPrimitive sampled the expected production texture");
-    if(enhanced)Check(counts.fine==counts.visible&&counts.raw==counts.visible,
-        "same frame shares filtered depth on sampler 0 and raw native coverage on sampler 6");
-    else Check(counts.fine==0&&counts.raw==0,"disabled filter uses raw shared map and clears private native sampler");
+    (void)enhanced;
+    Check(counts.fine==0&&counts.raw==0,"disabled filter uses raw shared map and clears private native sampler");
     std::printf("FRAME %s shadow_coarse=%u shadow_fine=%u visible=%u fine_bindings=%u errors=%u\n",
         tag,counts.shadowCoarse,counts.shadowFine,counts.visible,counts.fine,counts.bad);
     summary<<"frame,"<<tag<<','<<counts.visible<<','<<counts.fine<<','<<counts.bad<<"\n";draws.flush();summary.flush();
@@ -632,7 +631,7 @@ HRESULT WINAPI UpProbe(IDirect3DDevice9* d,D3DPRIMITIVETYPE type,UINT count,cons
 }
 void SharedChecks() {
     auto* renderer=host->Renderer();
-    host->ShadowFilterEnhanced()=true;host->ShadowMode()=2;
+    host->ShadowMode()=2;
     CoarseFixture fixture(512);
     sf::Invalidate(host);
     Check(!sf::Prepare(host,true),"shared prefilter consumes current coverage directly");
@@ -697,7 +696,7 @@ void SharedChecks() {
     Check(allocationAttempts==before+3,"changed coverage key allocates fresh scratch and output");
     CheckSharedSampling(1024);
     auto died=Life(sf::VisibleTexture(host));
-    host->ShadowFilterEnhanced()=false;sf::Invalidate(host);
+    sf::Invalidate(host);
     Check(died->load()&&sf::VisibleTexture(host)==renderer->hdrTexture,"toggle off releases shared resources and returns native map");
     sf::ReleaseRenderer(renderer);renderer->hdrTexture=fixture.texture.Get();
     renderer->renderTargetWidth=renderer->renderTargetHeight=512;
@@ -705,7 +704,7 @@ void SharedChecks() {
 }
 
 void SharedSizeChecks() {
-    host->ShadowFilterEnhanced()=true;host->ShadowMode()=2;
+    host->ShadowMode()=2;
     for(UINT coarse:{512u,1024u,2048u,4096u,8192u}) {
         CoarseFixture fixture(coarse);
         sf::Invalidate(host);auto* fine=sf::Prepare(host,true);

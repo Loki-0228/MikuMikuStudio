@@ -69,40 +69,10 @@ void shadowBoundsCS(uint id:SV_DispatchThreadID) {
 float4 shadowVS(uint id:SV_VertexID):SV_Position {
     return float4(fittedShadow(mul(float4(vertices[id].position,1),boundsProjection).xyz),1);
 }
-// Share the built-in SM3 material's receiver-plane and contour reconstruction.
-// Both the native depth and ZPlot targets contain raw texel depths.
-#define sampler Texture2D<float>
-#define tex2Dlod(source, coords) source.SampleLevel(linearClamp, (coords).xy, 0)
-#define MdsShadowToNative shadowToNative
-#define parthf (lighting.z != 0)
-#define SKII1 1500
-#define SKII2 8000
-static const float MdsShadowFilterSideWeight = 0.14195122f;
-static const bool MdsDirectionalShadowFilter = true;
-// MMS_SHARED_SHADOW_KERNEL
-#undef SKII2
-#undef SKII1
-#undef parthf
-#undef MdsShadowToNative
-#undef tex2Dlod
-#undef sampler
-
 float shadowVisibility(float3 base, float3 normal) {
     float3 p=fittedShadow(base);
     bool outside=any(abs(p.xy)>1) || p.z<0 || p.z>1;
     float2 uv=p.xy*float2(.5,-.5)+.5;
-    [branch] if (lighting.w != 0) {
-        // Evaluate gradients before the per-pixel coverage test. The host
-        // fits the projection in b0 and binds an identity box for t6.
-        float2 uvDx=ddx(p.xy)*float2(.5,-.5), uvDy=ddy(p.xy)*float2(.5,-.5);
-        float2 depthDxDy=float2(ddx(p.z),ddy(p.z));
-        float normalVariation=max(length(ddx(normal)),length(ddy(normal)));
-        if (outside) return 1;
-        uint mapW, mapH;
-        shadowMap.GetDimensions(mapW,mapH);
-        return MdsLayerFilteredVisibility(shadowMap, p, uv, 1.0/float2(mapW,mapH),
-            uvDx, uvDy, depthDxDy, normalVariation);
-    }
     if (outside) return 1;
     float3 centre=0,extent=1;shadowBox(centre,extent);
     // Use the same depth ramp as the DX9 built-in effect, after undoing the fit.

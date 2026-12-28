@@ -25,6 +25,8 @@
 #define MMS_DX12_OFFSCREEN_PASS_EDGE 2u
 #define MMS_DX12_OFFSCREEN_PASS_SHADOW 4u
 #define MMS_DX12_OFFSCREEN_PASS_CARRIER 8u
+#define MMS_DX12_OFFSCREEN_PASS_CUSTOM_CAMERA 16u
+#define MMS_DX12_OFFSCREEN_PASS_DEFAULT_FALLBACK 32u /* requires MMS_DX12_OFFSCREEN_PASS_HAS_TARGETS */
 
 #define MMS_DX12_GEOMETRY_OBJECT 0u
 #define MMS_DX12_GEOMETRY_OBJECT_SS 1u
@@ -354,6 +356,12 @@ typedef struct MmsDx12OffscreenDrawV1 {
 typedef MmsResult (MMS_CALL *MmsDx12OffscreenSelectV1)(
     void*, const MmsDx12OffscreenDrawV1*, ID3D12PipelineState**);
 
+#define MMS_DX12_SCENE_VIEW_MAX 16u
+#define MMS_DX12_SCENE_VIEW_EXCLUDE_MAX 512u
+typedef struct MmsDx12SceneViewExcludeV1 {
+    uint32_t objectKind, objectSlot;
+} MmsDx12SceneViewExcludeV1;
+
 /* Unified V1.0 offscreen replay pass request. */
 typedef struct MmsDx12OffscreenPassV1 {
     MmsHeader h;
@@ -365,7 +373,10 @@ typedef struct MmsDx12OffscreenPassV1 {
     uint32_t flags, reserved; /* MMS_DX12_OFFSCREEN_PASS_* */
     MmsDx12SceneTargetsV1 targets;
     float clearColor[4], clearDepth;
-    uint32_t objectKind, objectSlot;
+    uint32_t objectKind, objectSlot, cameraReserved;
+    float view[16], projection[16];
+    const MmsDx12SceneViewExcludeV1* exclude;
+    uint32_t excludeCount, excludeReserved;
 } MmsDx12OffscreenPassV1;
 
 typedef MmsResult (MMS_CALL *MmsDx12QueryFrameDataV1)(
@@ -476,12 +487,6 @@ typedef struct MmsDx12FrameLayerListV1 {
 /* Same-frame stock scene rendering on the current command list. Matrices use
    row vectors and the frame's world transform. No recursive plugin dispatch.
    Exclusions identify model/accessory slots in this frame's object table. */
-#define MMS_DX12_SCENE_VIEW_MAX 16u
-#define MMS_DX12_SCENE_VIEW_EXCLUDE_MAX 512u
-typedef struct MmsDx12SceneViewExcludeV1 {
-    uint32_t objectKind, objectSlot;
-} MmsDx12SceneViewExcludeV1;
-
 typedef struct MmsDx12SceneViewV1 {
     MmsHeader h;
     uint32_t width, height, samples, flags; /* 1/2/4/8 samples, flags = 0 */
@@ -634,6 +639,12 @@ static_assert(sizeof(MmsDx12SceneViewExcludeV1) == 8 && sizeof(MmsDx12SceneViewV
     offsetof(MmsDx12ViewportFrameV1, recordSceneView) == offsetof(MmsDx12ViewportFrameV1, queryData) + sizeof(void*) &&
     sizeof(MmsDx12ViewportFrameV1) == offsetof(MmsDx12ViewportFrameV1, recordSceneView) + sizeof(void*),
     "DX12 scene view layout");
+static_assert(offsetof(MmsDx12OffscreenPassV1, view) == offsetof(MmsDx12OffscreenPassV1, objectSlot) + 8 &&
+    offsetof(MmsDx12OffscreenPassV1, projection) == offsetof(MmsDx12OffscreenPassV1, view) + 64 &&
+    offsetof(MmsDx12OffscreenPassV1, exclude) == offsetof(MmsDx12OffscreenPassV1, projection) + 64 &&
+    offsetof(MmsDx12OffscreenPassV1, excludeCount) == offsetof(MmsDx12OffscreenPassV1, exclude) + sizeof(void*) &&
+    sizeof(MmsDx12OffscreenPassV1) == offsetof(MmsDx12OffscreenPassV1, excludeCount) + 8,
+    "DX12 offscreen pass layout");
 #endif
 
 #endif

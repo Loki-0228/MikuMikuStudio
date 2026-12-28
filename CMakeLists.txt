@@ -233,21 +233,6 @@ if (MIKUMIKUSTUDIO_ENABLE_DX12)
     endif()
     # Optional runtime APIs must never become startup imports in the main EXE.
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/d3d12_native.hlsl" MMD_D3D12_NATIVE_HLSL)
-    # The legacy FX must remain loadable as a standalone file. Embed its
-    # receiver kernel in the native shader so the two backends share one filter.
-    set(shadow_fx "${CMAKE_CURRENT_SOURCE_DIR}/res/assets/skin_effect_sm3.fx")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shadow_fx}")
-    file(READ "${shadow_fx}" shadow_source)
-    string(FIND "${shadow_source}" "// MMS_SHARED_SHADOW_BEGIN" shadow_begin)
-    string(FIND "${shadow_source}" "// MMS_SHARED_SHADOW_END" shadow_end)
-    if(shadow_begin LESS 0 OR shadow_end LESS_EQUAL shadow_begin)
-        message(FATAL_ERROR "Missing shared shadow filter in ${shadow_fx}")
-    endif()
-    math(EXPR shadow_length "${shadow_end} - ${shadow_begin}")
-    string(SUBSTRING "${shadow_source}" ${shadow_begin} ${shadow_length} shadow_kernel)
-    string(REPLACE "// MMS_SHARED_SHADOW_KERNEL" "${shadow_kernel}" MMD_D3D12_NATIVE_HLSL "${MMD_D3D12_NATIVE_HLSL}")
-    unset(shadow_source)
-    unset(shadow_kernel)
     # Keep the embedded HLSL below MSVC's per-literal length limit.
     string(REPLACE "\n\n" "\n)MMD_SHADER\"\nR\"MMD_SHADER(\n" MMD_D3D12_NATIVE_HLSL "${MMD_D3D12_NATIVE_HLSL}")
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/d3d12_sort.hlsl" MMD_D3D12_SORT_HLSL)

@@ -476,7 +476,7 @@ void CheckImageExportRenderState(MMDApp* app) {
     std::wstring error;
     Check(antialias::Select(app, antialias::Algorithm::MmdOriginal, error), "select native AA for exact image target probes");
     app->GroundGridEnabled() = false; app->GroundShadowEnabled() = false;
-    app->ShadowFilterEnhanced() = false; app->AdaptiveShadowResolution() = false;
+    app->AdaptiveShadowResolution() = false;
     app->state.selfShadowEnabled = 1; app->SelfShadowMode() = 1;
     app->ShadowKeys()[0].mode = 1;
     app->CameraMode() = 1;

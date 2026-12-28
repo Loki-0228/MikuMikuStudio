@@ -203,15 +203,18 @@
         api.multiply(&worldView, reinterpret_cast<const Matrix*>(world), reinterpret_cast<const Matrix*>(&view));
         api.multiply(&worldClip, &worldView, &cameraProjection);
         const bool adaptive = app.AdaptiveShadowResolution();
-        const auto baseProjection = NativeShadowProjection(focus, app.LightDirection(), .1f, 1, &scene);
-        const auto coverage = adaptive
-            ? FitVisibleShadowObjects(baseProjection, objects, &worldClip.m[0][0])
-            : baseProjection;
         // The slider and Fine Shadow set the same world-space baseline in both
         // modes. Dynamic precision can spend an extra tier on magnified receivers.
         const unsigned limit = app.ShadowResolutionLimit();
         const unsigned maxMapSize = adaptive ? std::min(8192u, limit * 2u) : limit;
         const float baseline = NativeShadowSamplingDensity(app.LightDirection(), app.ShadowDistance(), app.ShadowMode(), limit);
+        const float halfWidthLimit = (!adaptive && baseline > 0.f && std::isfinite(baseline))
+            ? (std::max)(1.f, limit / (2.f * baseline))
+            : INFINITY;
+        const auto baseProjection = NativeShadowProjection(focus, app.LightDirection(), .1f, 1, &scene, halfWidthLimit);
+        const auto coverage = adaptive
+            ? FitVisibleShadowObjects(baseProjection, objects, &worldClip.m[0][0])
+            : baseProjection;
         if (views && views->shadowSize) {
             views->nativeShadow = NativeShadowComparisonProjection(app.LightDirection(), app.SelfShadowMode());
             views->shadowDensity = baseline;

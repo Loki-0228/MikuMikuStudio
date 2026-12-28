@@ -69,9 +69,7 @@ bool modelShadowsEnabled=true;
 
 bool Enabled(MMDApp* app) {
     if constexpr (build_profile::original) return false;
-    return app && app->ShadowFilterEnhanced() && app->ShadowMode() > 0 &&
-        app->Renderer() && app->Renderer()->device &&
-        app->Renderer()->shaderModelCaps >= 3;
+    return false;
 }
 
 bool ReadCoarse(D3DRenderer* renderer, D3DSURFACE_DESC& desc) {

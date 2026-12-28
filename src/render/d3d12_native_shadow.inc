@@ -12,7 +12,7 @@
     int lastShadowMode=-1;
     unsigned lastShadowResolutionLimit=0;
     float lastShadowDistance=-1.f;
-    bool lastAdaptiveShadow=false, lastShadowFilterEnhanced=false;
+    bool lastAdaptiveShadow=false;
     ComPtr<ID3D12RootSignature> shadowRoot,shadowBoundsRoot;
     ComPtr<ID3D12PipelineState> shadowBoundsPso;
     std::array<ComPtr<ID3D12PipelineState>,2> shadowPso;

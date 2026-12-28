@@ -298,13 +298,12 @@ int wmain(int argc,wchar_t** argv) {
     Require(std::memcmp(modeOne,lastMatrix,sizeof(modeOne))!=0,"mode two changes the native projection supplied to MMV");
     float nearRange[16];std::copy_n(lastMatrix,16,nearRange);app->ShadowDistance()=.03568f;Frame(app,2);
     Require(std::memcmp(nearRange,lastMatrix,sizeof(nearRange))!=0,"range edits update the same-frame native projection");
-    for(bool dynamic:{false,true})for(bool enhanced:{false,true})for(unsigned mode:{1u,2u}) {
-        app->AdaptiveShadowResolution()=dynamic;app->ShadowFilterEnhanced()=enhanced;
+    for(bool dynamic:{false,true})for(unsigned mode:{1u,2u}) {
+        app->AdaptiveShadowResolution()=dynamic;
         app->CameraDistance()=dynamic?-160.f:-45.f;
         Frame(app,mode);
     }
-    app->ShadowFilterEnhanced()=false;
-    app->AdaptiveShadowResolution()=true;app->ShadowFilterEnhanced()=true;
+    app->AdaptiveShadowResolution()=true;
     unsigned farWidth=0,nearWidth=0;
     for(float distance:{-720.f,-12.f,-720.f}) {
         app->CameraDistance()=distance;
@@ -313,8 +312,7 @@ int wmain(int argc,wchar_t** argv) {
         std::printf("DYNAMIC distance=%g size=%u\n",distance,desc.Width);
         if(distance==-12.f)nearWidth=desc.Width;else farWidth=desc.Width;
     }
-    Require(farWidth<nearWidth,"dynamic resolution actually changes while enhanced sampling remains synchronized");
-    app->ShadowFilterEnhanced()=false;
+    Require(farWidth<nearWidth,"dynamic resolution actually changes");
     {
         const State before(app);const unsigned prior=renderCalls,beginCount=begins,endCount=ends;
         float world[16]{};world[0]=world[5]=world[10]=world[15]=1;

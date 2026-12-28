@@ -1,47 +1,47 @@
 bool MdsPmxVertexColor = false;
 bool MdsPmxUnshadowed = false;
-///////////// ƒƒCƒ“ƒvƒƒOƒ‰ƒ€‘¤‚©‚çˆø‚«“n‚³‚ê‚é•Ï” /////////////////
-float4x4 matLightViewProj;	// Œõ•ûŒüƒrƒ…[Ë‰e•ÏŠ·Ï‚İs—ñ
-float4x4 matWorldViewProj;	// ƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·Ï‚İs—ñ
-float4x4 matWorld;			// ƒ[ƒ‹ƒhÀ•W‚Ì‚İs—ñ
-float4x4 matRotate;			// ‰ñ“]‚Ì‚İs—ñ
+///////////// ãƒ¡ã‚¤ãƒ³ãƒ—ãƒ­ã‚°ãƒ©ãƒ å´ã‹ã‚‰å¼•ãæ¸¡ã•ã‚Œã‚‹å¤‰æ•° /////////////////
+float4x4 matLightViewProj;	// å…‰æ–¹å‘ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›æ¸ˆã¿è¡Œåˆ—
+float4x4 matWorldViewProj;	// ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›æ¸ˆã¿è¡Œåˆ—
+float4x4 matWorld;			// ãƒ¯ãƒ¼ãƒ«ãƒ‰åº§æ¨™ã®ã¿è¡Œåˆ—
+float4x4 matRotate;			// å›è»¢ã®ã¿è¡Œåˆ—
 float4x4 matWRotate;		//
-float4	 EgColor;			// ƒGƒbƒWF
-float4	 ToonColor;			// ƒgƒD[ƒ“F
-float4   LightDir;			// Œõ•ûŒü
-float4   SpcColor;			// ƒXƒyƒLƒ…ƒ‰F
-float4   Place;				// ƒJƒƒ‰‚ÌˆÊ’u
-float4   DifColor;			// ƒfƒBƒtƒ…[ƒYF
-float4   TexCAdd;			// ƒeƒNƒXƒ`ƒƒƒpƒŒƒbƒg‰ÁZ’l
-float4   TexCMul;			// ƒeƒNƒXƒ`ƒƒƒpƒŒƒbƒgæZ’l
-float4   SphCAdd;			// ƒXƒtƒBƒAƒeƒNƒXƒ`ƒƒƒpƒŒƒbƒg’l‰ÁZ’l
-float4   SphCMul;			// ƒXƒtƒBƒAƒeƒNƒXƒ`ƒƒƒpƒŒƒbƒg’læZ’l
+float4	 EgColor;			// ã‚¨ãƒƒã‚¸è‰²
+float4	 ToonColor;			// ãƒˆã‚¥ãƒ¼ãƒ³è‰²
+float4   LightDir;			// å…‰æ–¹å‘
+float4   SpcColor;			// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²
+float4   Place;				// ã‚«ãƒ¡ãƒ©ã®ä½ç½®
+float4   DifColor;			// ãƒ‡ã‚£ãƒ•ãƒ¥ãƒ¼ã‚ºè‰²
+float4   TexCAdd;			// ãƒ†ã‚¯ã‚¹ãƒãƒ£ãƒ‘ãƒ¬ãƒƒãƒˆåŠ ç®—å€¤
+float4   TexCMul;			// ãƒ†ã‚¯ã‚¹ãƒãƒ£ãƒ‘ãƒ¬ãƒƒãƒˆä¹—ç®—å€¤
+float4   SphCAdd;			// ã‚¹ãƒ•ã‚£ã‚¢ãƒ†ã‚¯ã‚¹ãƒãƒ£ãƒ‘ãƒ¬ãƒƒãƒˆå€¤åŠ ç®—å€¤
+float4   SphCMul;			// ã‚¹ãƒ•ã‚£ã‚¢ãƒ†ã‚¯ã‚¹ãƒãƒ£ãƒ‘ãƒ¬ãƒƒãƒˆå€¤ä¹—ç®—å€¤
 float4   MatDifColor;
 float4   MatAmbColor;
 float4   MatEmsColor;
 float4   MatSpcColor;
-bool	 parthf;			// ƒp[ƒXƒyƒNƒeƒBƒuƒtƒ‰ƒO
-bool	 spadd;				// ƒXƒtƒBƒAƒ}ƒbƒv‰ÁZ‡¬ƒtƒ‰ƒO
-bool	 transp;			// ”¼“§–¾ƒtƒ‰ƒO
+bool	 parthf;			// ãƒ‘ãƒ¼ã‚¹ãƒšã‚¯ãƒ†ã‚£ãƒ–ãƒ•ãƒ©ã‚°
+bool	 spadd;				// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—åŠ ç®—åˆæˆãƒ•ãƒ©ã‚°
+bool	 transp;			// åŠé€æ˜ãƒ•ãƒ©ã‚°
 
 
-///////////// ’è” ////////////////
+///////////// å®šæ•° ////////////////
 #define SKII1	1500
 #define	SKII2	8000
 #define	Toon	3
 
-///////////// ’PF“h‚è’×‚µƒeƒNƒjƒbƒN ////////////////
+///////////// å˜è‰²å¡—ã‚Šæ½°ã—ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 float4 ColorRender_VS(float4 Pos : POSITION) : POSITION
 {
 	return mul( Pos, matWorldViewProj );
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 ColorRender_PS() : COLOR
 {
-	// EgColorF‚Å“h‚è’×‚µ
+	// EgColorè‰²ã§å¡—ã‚Šæ½°ã—
 	return float4(EgColor.r,EgColor.g,EgColor.b,EgColor.a);
 }
 
@@ -58,30 +58,30 @@ technique ColorRenderTec
 }
 
 
-///////////// Zƒoƒbƒtƒ@ƒvƒƒbƒgƒeƒNƒjƒbƒN ////////////////
+///////////// Zãƒãƒƒãƒ•ã‚¡ãƒ—ãƒ­ãƒƒãƒˆãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
 struct VS_ZValuePlot_OUTPUT
 {
-	float4 Pos : POSITION;				// Ë‰e•ÏŠ·À•W
-	float4 ShadowMapTex : TEXCOORD0;	// Zƒoƒbƒtƒ@ƒeƒNƒXƒ`ƒƒ
+	float4 Pos : POSITION;				// å°„å½±å¤‰æ›åº§æ¨™
+	float4 ShadowMapTex : TEXCOORD0;	// Zãƒãƒƒãƒ•ã‚¡ãƒ†ã‚¯ã‚¹ãƒãƒ£
 };
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 VS_ZValuePlot_OUTPUT ZValuePlot_VS( float4 Pos : POSITION )
 {
 	VS_ZValuePlot_OUTPUT Out = (VS_ZValuePlot_OUTPUT)0;
 
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matLightViewProj );
 
-	// ƒeƒNƒXƒ`ƒƒÀ•W‚ğ’¸“_‚É‡‚í‚¹‚é
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã‚’é ‚ç‚¹ã«åˆã‚ã›ã‚‹
 	Out.ShadowMapTex = Out.Pos;
 
 	return Out;
 }
 
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 ZValuePlot_PS( float4 ShadowMapTex : TEXCOORD0 ) : COLOR
 {
 	return float4(ShadowMapTex.z/ShadowMapTex.w,0,0,1);
@@ -100,11 +100,11 @@ technique ZValuePlotTec
 	}
 }
 
-///////////// •ªUŒõ‚È‚µƒeƒNƒXƒ`ƒƒ‚È‚µƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ãªã—ãƒ†ã‚¯ã‚¹ãƒãƒ£ãªã—ãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
 // MME effects may inherit sampler 0 without declaring filter states.
 // Preserve the native linear-depth sampling for both built-in and MME materials.
-sampler DefSampler = sampler_state	// ƒTƒ“ƒvƒ‰[ƒXƒe[ƒg
+sampler DefSampler = sampler_state	// ã‚µãƒ³ãƒ—ãƒ©ãƒ¼ã‚¹ãƒ†ãƒ¼ãƒˆ
 {
 	AddressU  = Clamp;
 	AddressV  = Clamp;
@@ -321,6 +321,14 @@ float MdsNativeShadowRamp(float3 projected, float depth) {
     float nativeY=(1-receiver.y/receiver.w)*0.5f;
     return 1-saturate(difference*(parthf ? SKII2*nativeY : SKII1)-0.3f);
 }
+// Shared scalar comparison using precomputed receiver projection factors,
+// avoiding repeated 4x4 matrix multiplies across filter taps.
+float MdsCompareShadowDepth(float receiverZ, float depth,
+    float compareScale, float compareWarp, float strength)
+{
+    float gap=receiverZ-depth;
+    return 1-saturate(max(gap*compareScale/(1-gap*compareWarp),0)*strength-0.3f);
+}
 // Horizontal crossings span 7 columns by 8 rows, vertical ones 8 by 7.
 // Taper to zero at the moving boundary without downweighting the middle
 // of a long texel step relative to its two ends.
@@ -333,6 +341,10 @@ void MdsAccumulateShadowCrossing(float first, float second, float2 edgePoint,
         float2 margin=(4-0.5f*axis-abs(edgePoint))*gridTaper;
         float support=saturate(min(margin.x,margin.y));
         float weight=abs(delta)*inverseRange*support;
+        // Mildly favour crossings closer to the receiver so a neighbouring
+        // hair strand cannot dominate the fit of a local edge or tip.
+        float radial=1.0f/(1.0f+0.08f*dot(edgePoint,edgePoint));
+        weight*=radial;
         moments+=weight*float4(1,edgePoint.x,edgePoint.y,edgePoint.x*edgePoint.x);
         moments2+=weight*float2(edgePoint.x*edgePoint.y,edgePoint.y*edgePoint.y);
         // A faint opposite edge at the footprint rim must still veto a
@@ -354,25 +366,50 @@ float MdsLinearShadowDepth(sampler source,float2 uv,float2 texel) {
     float w=tex2Dlod(source,float4(a+texel,0,0)).r;
     return lerp(lerp(x,y,f.x),lerp(z,w,f.x),f.y);
 }
+float MdsFilteredShadowFallback(sampler source,float3 projected,float2 uv,float2 texel,
+    float2 gradient,float uncompSlope) {
+    float2 grid=uv/texel-0.5f;
+    float2 cell=floor(grid),f=grid-cell;
+    float2 a=(cell+0.5f)*texel;
+    float x=tex2Dlod(source,float4(a,0,0)).r-dot(gradient,a-uv);
+    float2 py=a+float2(texel.x,0);
+    float y=tex2Dlod(source,float4(py,0,0)).r-dot(gradient,py-uv);
+    float2 pz=a+float2(0,texel.y);
+    float z=tex2Dlod(source,float4(pz,0,0)).r-dot(gradient,pz-uv);
+    float2 pw=a+texel;
+    float w=tex2Dlod(source,float4(pw,0,0)).r-dot(gradient,pw-uv);
+    float4 receiver=mul(float4(projected,1),MdsShadowToNative);
+    float compareScale=(MdsShadowToNative[2][2]-(receiver.z/receiver.w)*MdsShadowToNative[2][3])/receiver.w;
+    float compareWarp=MdsShadowToNative[2][3]/receiver.w;
+    float strength=parthf ? SKII2*(1-receiver.y/receiver.w)*0.5f : SKII1;
+    float linearVis=MdsCompareShadowDepth(projected.z,lerp(lerp(x,y,f.x),lerp(z,w,f.x),f.y),
+        compareScale,compareWarp,strength);
+    float minD=min(min(x,y),min(z,w));
+    float maxD=max(max(x,y),max(z,w));
+    float scaleStrength=abs(compareScale)*strength;
+    float spread=(maxD-minD)*scaleStrength;
+    // Ignore depth spread explained by uncompensated receiver slope.
+    float selfRange=uncompSlope*scaleStrength;
+    float lo=max(1.0f,selfRange*2.0f+0.5f);
+    float hi=max(3.0f,selfRange*4.0f+1.5f);
+    float edgeMix=smoothstep(lo,hi,spread);
+    [branch] if(edgeMix<=0) return linearVis;
+    float vx=MdsCompareShadowDepth(projected.z,x,compareScale,compareWarp,strength);
+    float vy=MdsCompareShadowDepth(projected.z,y,compareScale,compareWarp,strength);
+    float vz=MdsCompareShadowDepth(projected.z,z,compareScale,compareWarp,strength);
+    float vw=MdsCompareShadowDepth(projected.z,w,compareScale,compareWarp,strength);
+    float pcfVis=lerp(lerp(vx,vy,f.x),lerp(vz,vw,f.x),f.y);
+    return lerp(linearVis,pcfVis,edgeMix);
+}
 float MdsPlanarFilteredVisibility(sampler source, float3 projected, float2 uv,
-    float2 texel, float2 uvDx, float2 uvDy, float2 gradient)
+    float2 texel, float2 uvDx, float2 uvDy, float2 gradient, float fallback)
 {
-    // Compare raw texel centres before reconstruction. Averaging a nearby
-    // caster with a distant surface creates depths that do not exist.
-    // The rows of the screen-to-texel Jacobian are the two projected grid
-    // normals. Project the pixel square onto each before reading any depth.
-    // The fade spans one texel plus the half footprint along that grid axis.
     float2 pixelSpan=(abs(uvDx)+abs(uvDy))/texel;
     float2 gridTaper=1/(1+0.5f*min(pixelSpan,2));
     float2 receiverUV=uv;
     uv=clamp(uv,texel*0.5f,1-texel*0.5f);
     float2 grid=uv/texel-0.5f;
     float2 cell=floor(grid), f=grid-cell;
-    float a=MdsShadowFilterSideWeight, b=1-2*a;
-    // Three depth taps followed by bilinear reconstruction have four weights
-    // per axis. Preserve that footprint, but average native visibility.
-    float4 wx=float4(a*(1-f.x),b*(1-f.x)+a*f.x,a*(1-f.x)+b*f.x,a*f.x);
-    float4 wy=float4(a*(1-f.y),b*(1-f.y)+a*f.y,a*(1-f.y)+b*f.y,a*f.y);
     float4 receiver=mul(float4(projected,1),MdsShadowToNative);
     float compareScale=(MdsShadowToNative[2][2]-(receiver.z/receiver.w)*MdsShadowToNative[2][3])/receiver.w;
     float compareWarp=MdsShadowToNative[2][3]/receiver.w;
@@ -380,31 +417,24 @@ float MdsPlanarFilteredVisibility(sampler source, float3 projected, float2 uv,
     float visibility=0, squareVisibility=0;
     float minimumVisibility=1, maximumVisibility=0;
     [loop] for(int y=0;y<4;++y) {
-        float weightY=y==0?wy.x:(y==1?wy.y:(y==2?wy.z:wy.w));
         [loop] for(int x=0;x<4;++x) {
-            float weightX=x==0?wx.x:(x==1?wx.y:(x==2?wx.z:wx.w));
             float2 sampleUV=clamp((cell+float2(x,y)-0.5f)*texel,texel*0.5f,1-texel*0.5f);
-            float depth=tex2Dlod(source,float4(sampleUV,0,0)).r;
-            // Express the receiver plane at this texel back at the centre,
-            // retaining the original mode strength and comparison bias.
-            depth-=dot(gradient,sampleUV-receiverUV);
-            float gap=projected.z-depth;
-            float compared=1-saturate(max(gap*compareScale/(1-gap*compareWarp),0)*strength-0.3f);
-            float weight=weightX*weightY;
-            visibility+=weight*compared;
-            squareVisibility+=weight*compared*compared;
+            float depth=tex2Dlod(source,float4(sampleUV,0,0)).r-dot(gradient,sampleUV-receiverUV);
+            float compared=MdsCompareShadowDepth(projected.z,depth,compareScale,compareWarp,strength);
+            visibility+=compared;
+            squareVisibility+=compared*compared;
             minimumVisibility=min(minimumVisibility,compared);
             maximumVisibility=max(maximumVisibility,compared);
         }
     }
-    [branch] if(!MdsDirectionalShadowFilter) return saturate(visibility);
+    visibility/=16.0f;
+    squareVisibility/=16.0f;
+    [branch] if(!MdsDirectionalShadowFilter) return saturate(fallback);
     float contrast=sqrt(max(squareVisibility-visibility*visibility,0));
     float contrastWeight=smoothstep(0.03f,0.15f,contrast);
     float visibilityRange=maximumVisibility-minimumVisibility;
-    // Uniform/weak regions keep the 16-tap result. Only visible silhouettes
-    // need the wider neighbourhood; retain the same receiver-plane safeguard.
     [branch] if(!(contrastWeight>0) || !(visibilityRange>1.0e-6f) ||
-        !(dot(abs(gradient),4*texel)<0.25f)) return saturate(visibility);
+        !(dot(abs(gradient),4*texel)<0.25f)) return saturate(fallback);
     {
         float2 screenDx=uvDx/texel, screenDy=uvDy/texel;
         float gramX=screenDx.x*screenDx.x+screenDy.x*screenDy.x;
@@ -412,7 +442,7 @@ float MdsPlanarFilteredVisibility(sampler source, float3 projected, float2 uv,
         float gramXY=screenDx.x*screenDx.y+screenDy.x*screenDy.y;
         float smallestFootprint2=0.5f*(gramX+gramY-
             sqrt((gramX-gramY)*(gramX-gramY)+4*gramXY*gramXY));
-        [branch] if(smallestFootprint2>=2.25f) return saturate(visibility);
+        [branch] if(smallestFootprint2>=2.25f) return saturate(fallback);
     }
 
     // Join horizontal/vertical threshold crossings into one local contour.
@@ -425,82 +455,102 @@ float MdsPlanarFilteredVisibility(sampler source, float3 projected, float2 uv,
     float2 moments2=0; // weighted xy, weighted yy
     float4 signs=0; // signed horizontal/vertical, absolute horizontal/vertical
 
-    [loop] for(int y=0;y<8;++y) {
+#ifdef MMS_SHADOW_ROW_CACHE
+    // SM5.0+/DX12 has ample registers: cache the previous row so the 8x8
+    // crossing pass reads each texel once (64 taps instead of 120).
+    float prevRow[8];
+    [loop] for(int ry=0;ry<8;++ry) {
         float previousValue=0;
-        [loop] for(int x=0;x<8;++x) {
-            float2 sampleUV=clamp((cell+float2(x,y)-2.5f)*texel,texel*0.5f,1-texel*0.5f);
+        [loop] for(int rx=0;rx<8;++rx) {
+            float2 sampleUV=clamp((cell+float2(rx,ry)-2.5f)*texel,texel*0.5f,1-texel*0.5f);
             float depth=tex2Dlod(source,float4(sampleUV,0,0)).r;
             depth-=dot(gradient,sampleUV-receiverUV);
-            float gap=projected.z-depth;
-            float compared=1-saturate(max(gap*compareScale/(1-gap*compareWarp),0)*strength-0.3f);
-            if(x>0) MdsAccumulateShadowCrossing(previousValue,compared,
-                float2(x-3.5f,y-3)-f,float2(1,0),gridTaper,threshold,inverseRange,
+            float compared=MdsCompareShadowDepth(projected.z,depth,compareScale,compareWarp,strength);
+            if(rx>0) MdsAccumulateShadowCrossing(previousValue,compared,
+                float2(rx-3.5f,ry-3)-f,float2(1,0),gridTaper,threshold,inverseRange,
                 moments,moments2,signs);
-            if(y>0) {
-                float2 aboveUV=clamp((cell+float2(x,y-1)-2.5f)*texel,texel*0.5f,1-texel*0.5f);
+            if(ry>0) MdsAccumulateShadowCrossing(prevRow[rx],compared,
+                float2(rx-3,ry-3.5f)-f,float2(0,1),gridTaper,threshold,inverseRange,
+                moments,moments2,signs);
+            previousValue=compared;
+            prevRow[rx]=compared;
+        }
+    }
+#else
+    [loop] for(int ry=0;ry<8;++ry) {
+        float previousValue=0;
+        [loop] for(int rx=0;rx<8;++rx) {
+            float2 sampleUV=clamp((cell+float2(rx,ry)-2.5f)*texel,texel*0.5f,1-texel*0.5f);
+            float depth=tex2Dlod(source,float4(sampleUV,0,0)).r;
+            depth-=dot(gradient,sampleUV-receiverUV);
+            float compared=MdsCompareShadowDepth(projected.z,depth,compareScale,compareWarp,strength);
+            if(rx>0) MdsAccumulateShadowCrossing(previousValue,compared,
+                float2(rx-3.5f,ry-3)-f,float2(1,0),gridTaper,threshold,inverseRange,
+                moments,moments2,signs);
+            if(ry>0) {
+                float2 aboveUV=clamp((cell+float2(rx,ry-1)-2.5f)*texel,texel*0.5f,1-texel*0.5f);
                 float aboveDepth=tex2Dlod(source,float4(aboveUV,0,0)).r-dot(gradient,aboveUV-receiverUV);
-                float aboveGap=projected.z-aboveDepth;
-                float above=1-saturate(max(aboveGap*compareScale/(1-aboveGap*compareWarp),0)*strength-0.3f);
+                float above=MdsCompareShadowDepth(projected.z,aboveDepth,compareScale,compareWarp,strength);
                 MdsAccumulateShadowCrossing(above,compared,
-                    float2(x-3,y-3.5f)-f,float2(0,1),gridTaper,threshold,inverseRange,
+                    float2(rx-3,ry-3.5f)-f,float2(0,1),gridTaper,threshold,inverseRange,
                     moments,moments2,signs);
             }
             previousValue=compared;
 
         }
     }
-    [branch] if(!(moments.x>1.0e-6f)) return saturate(visibility);
+#endif
+    [branch] if(!(moments.x>1.0e-6f)) return saturate(fallback);
     float2 center=moments.yz/moments.x;
     float xx=max(moments.w/moments.x-center.x*center.x,0);
     float yy=max(moments2.y/moments.x-center.y*center.y,0);
     float xy=moments2.x/moments.x-center.x*center.y;
     float spread=sqrt((xx-yy)*(xx-yy)+4*xy*xy);
     float large=0.5f*(xx+yy+spread), small=max(0,0.5f*(xx+yy-spread));
-    [branch] if(!(large>1.0e-6f)) return saturate(visibility);
-    // Stable minor eigenvector: select the component using the larger
-    // diagonal to avoid cancellation on exactly horizontal/vertical contours.
+    [branch] if(!(large>1.0e-6f)) return saturate(fallback);
     float2 edgeNormal=xx>yy?float2(xy,small-xx):float2(small-yy,xy);
     float normalLength=length(edgeNormal);
-    [branch] if(!(normalLength>1.0e-6f)) return saturate(visibility);
+    [branch] if(!(normalLength>1.0e-6f)) return saturate(fallback);
     edgeNormal/=normalLength;
     if(dot(edgeNormal,signs.xy)<0) edgeNormal=-edgeNormal;
     float coherence=abs(dot(edgeNormal,signs.xy))/max(dot(abs(edgeNormal),signs.zw),1.0e-6f);
     float normalTexelsPerPixel=length(float2(dot(uvDx/texel,edgeNormal),dot(uvDy/texel,edgeNormal)));
-    float confidence=smoothstep(0.9f,0.995f,coherence)*
-        (1-smoothstep(0.04f,0.14f,small/large))*
-        smoothstep(0.1f,0.3f,moments.x)*smoothstep(0.05f,0.2f,large)*
-        contrastWeight*(1-smoothstep(0.95f,2.0f,normalTexelsPerPixel));
+    float gradientFade=1-smoothstep(0.10f,0.25f,dot(abs(gradient),4*texel));
+    float confidence=smoothstep(0.84f,0.985f,coherence)*
+        (1-smoothstep(0.06f,0.18f,small/large))*
+        smoothstep(0.08f,0.26f,moments.x)*smoothstep(0.04f,0.18f,large)*
+        contrastWeight*(1-smoothstep(0.95f,2.0f,normalTexelsPerPixel))*
+        gradientFade;
     float signedDistance=-dot(center,edgeNormal);
-    float halfWidth=clamp(max(0.65f*normalTexelsPerPixel,0.35f),0.35f,1.25f);
+    float halfWidth=clamp(max(0.65f*normalTexelsPerPixel,0.45f),0.45f,1.25f);
     float reconstructed=lerp(minimumVisibility,maximumVisibility,
         smoothstep(-halfWidth,halfWidth,signedDistance));
-    return saturate(lerp(visibility,reconstructed,confidence));
+    return saturate(lerp(fallback,reconstructed,confidence));
 }
 
-// Blend the two visibility estimates, never their slopes. On curved faces
-// a single magnified texel may span multiple distinct receiver planes.
+// Direct 2x2 -> 8x8 soft fallback (no 4x4 blur step).
 float MdsLayerFilteredVisibility(sampler source, float3 projected, float2 uv,
     float2 texel, float2 uvDx, float2 uvDy, float2 depthDxDy, float normalVariation)
 {
     float determinant=uvDx.x*uvDy.y-uvDx.y*uvDy.x;
     float conditioning=max(length(uvDx)*length(uvDy),1.0e-20f);
-    float curved=1;
     float2 gradient=0;
-    // Only predict neighbouring depths on a well-conditioned, local plane.
-    // Share the same native lookup for steep, edge-on and curved receivers.
+    float uncompSlope=0;
+    float gate=1.0f;
     if(abs(determinant)>conditioning*0.0001f && conditioning>1.0e-18f) {
-        gradient=float2(depthDxDy.x*uvDy.y-depthDxDy.y*uvDx.y,
+        float2 candidate=float2(depthDxDy.x*uvDy.y-depthDxDy.y*uvDx.y,
             uvDx.x*depthDxDy.y-uvDy.x*depthDxDy.x)/determinant;
         float footprint=max(length(uvDx),length(uvDy))*max(texel.x,texel.y)/abs(determinant);
-        if(dot(abs(gradient),2*texel)<0.25f)
-            curved=smoothstep(0.05f,0.20f,normalVariation*footprint);
+        float slopeFade=1-smoothstep(0.12f,0.35f,dot(abs(candidate),2*texel));
+        float curveFade=1-smoothstep(0.08f,0.35f,normalVariation*footprint);
+        gate=slopeFade*curveFade;
+        gradient=candidate*gate;
+        uncompSlope=dot(abs(candidate-gradient),texel);
     }
-    float nativeVisibility=0;
-    [branch] if(curved>0)
-        nativeVisibility=MdsNativeShadowRamp(projected,MdsLinearShadowDepth(source,uv,texel));
-    [branch] if(curved>=1) return nativeVisibility;
-    float filtered=MdsPlanarFilteredVisibility(source,projected,uv,texel,uvDx,uvDy,gradient);
-    return lerp(filtered,nativeVisibility,curved);
+    float basePcf=MdsFilteredShadowFallback(source, projected, uv, texel, gradient, uncompSlope);
+    [branch] if(gate<=0.01f) return basePcf;
+    float filtered=MdsPlanarFilteredVisibility(source, projected, uv, texel, uvDx, uvDy, gradient, basePcf);
+    return saturate(lerp(basePcf, filtered, gate));
 }
 // MMS_SHARED_SHADOW_END
 
@@ -783,28 +833,28 @@ float MdsShadowVisibility(float3 projected, float2 uv, float3 normal)
 struct BufferShadow_OUTPUT
 {
     float4 PmxColor : COLOR1;
-	float4 Pos      : POSITION;		// Ë‰e•ÏŠ·À•W
-	float4 ZCalcTex : TEXCOORD0;	// Z’l
-	float3 N		: TEXCOORD1;	// –@ü
-	float3 Eye		: TEXCOORD2;	// ƒJƒƒ‰‚Æ‚Ì‘Š‘ÎˆÊ’u
+	float4 Pos      : POSITION;		// å°„å½±å¤‰æ›åº§æ¨™
+	float4 ZCalcTex : TEXCOORD0;	// Zå€¤
+	float3 N		: TEXCOORD1;	// æ³•ç·š
+	float3 Eye		: TEXCOORD2;	// ã‚«ãƒ¡ãƒ©ã¨ã®ç›¸å¯¾ä½ç½®
 };
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 BufferShadow_OUTPUT BufferShadow_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float4 MdsPmxColor : TEXCOORD1)
 {
 	BufferShadow_OUTPUT Out = (BufferShadow_OUTPUT)0;
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 	
-	// –@ü
+	// æ³•ç·š
 	Out.N = Normal.xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - Pos.xyz;
 	
 	Out.PmxColor = MdsPmxVertexColor ? MdsPmxColor : float4(1,1,1,1);
@@ -812,16 +862,16 @@ BufferShadow_OUTPUT BufferShadow_VS(float4 Pos : POSITION, float4 Normal : NORMA
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 BufferShadow_PS(float4 ZCalcTex : TEXCOORD0,float3 N : TEXCOORD1,float3 Eye : TEXCOORD2, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 
-	// ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
 	ZCalcTex /= ZCalcTex.w;
 	float2 TransTexCoord;
 	TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
@@ -830,7 +880,7 @@ float4 BufferShadow_PS(float4 ZCalcTex : TEXCOORD0,float3 N : TEXCOORD1,float3 E
    
 	{
 		float comp = shadowVisibility;
-		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// •ªUŒõ
+		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// åˆ†æ•£å…‰
 		if(comp==1.0f){
 			float4 ans = EgColor + Specula;
 			if(transp) ans.a = 0.5f;
@@ -856,39 +906,39 @@ technique BufferShadowTec
 }
 
 
-///////////// •ªUŒõ‚È‚µƒeƒNƒXƒ`ƒƒ‚ ‚èƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ãªã—ãƒ†ã‚¯ã‚¹ãƒãƒ£ã‚ã‚Šãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
-sampler s1 : register(s1);      //ƒIƒuƒWƒFƒNƒg‚ÌƒeƒNƒXƒ`ƒƒ[
+sampler s1 : register(s1);      //ã‚ªãƒ–ã‚¸ã‚§ã‚¯ãƒˆã®ãƒ†ã‚¯ã‚¹ãƒãƒ£ãƒ¼
 
 struct BShadowTexture_OUTPUT
 {
     float4 PmxColor : COLOR1;
-	float4 Pos      : POSITION;		// Ë‰e•ÏŠ·À•W
-	float4 ZCalcTex : TEXCOORD0;	// Z’l
-	float2 Tex      : TEXCOORD1;	// ƒeƒNƒXƒ`ƒƒ
-	float3 N		: TEXCOORD2;	// –@ü
-	float3 Eye		: TEXCOORD3;	// ƒJƒƒ‰‚Æ‚Ì‘Š‘ÎˆÊ’u
+	float4 Pos      : POSITION;		// å°„å½±å¤‰æ›åº§æ¨™
+	float4 ZCalcTex : TEXCOORD0;	// Zå€¤
+	float2 Tex      : TEXCOORD1;	// ãƒ†ã‚¯ã‚¹ãƒãƒ£
+	float3 N		: TEXCOORD2;	// æ³•ç·š
+	float3 Eye		: TEXCOORD3;	// ã‚«ãƒ¡ãƒ©ã¨ã®ç›¸å¯¾ä½ç½®
 };
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 BShadowTexture_OUTPUT BShadowTexture_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float2 Tex : TEXCOORD0 , float4 MdsPmxColor : TEXCOORD1)
 {
 	BShadowTexture_OUTPUT Out = (BShadowTexture_OUTPUT)0;
 	
-	// ƒeƒNƒXƒ`ƒƒÀ•W
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.Tex = Tex;
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 
-	// –@ü
+	// æ³•ç·š
 	Out.N = Normal.xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - Pos.xyz;
 	
 	Out.PmxColor = MdsPmxVertexColor ? MdsPmxColor : float4(1,1,1,1);
@@ -896,16 +946,16 @@ BShadowTexture_OUTPUT BShadowTexture_VS(float4 Pos : POSITION, float4 Normal : N
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 BShadowTexture_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float3 N : TEXCOORD2,float3 Eye : TEXCOORD3, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 
-   // ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+   // ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
    ZCalcTex /= ZCalcTex.w;
    float2 TransTexCoord;
    TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
@@ -915,7 +965,7 @@ float4 BShadowTexture_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,floa
 
 	{
 		float comp = shadowVisibility;
-		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// •ªUŒõ
+		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// åˆ†æ•£å…‰
 		if(comp==1.0f){
 			float4 ans = EgColor*((tex2D(s1,Tex) * TexCMul + TexCAdd) * alpha + (1-alpha)) + Specula*comp;
 			if(transp) ans.w = 0.5f;
@@ -943,27 +993,27 @@ technique BShadowTextureTec
 }
 
 
-///////////// •ªUŒõ‚È‚µƒeƒNƒXƒ`ƒƒ‚È‚µƒXƒtƒBƒA‚ ‚èƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ãªã—ãƒ†ã‚¯ã‚¹ãƒãƒ£ãªã—ã‚¹ãƒ•ã‚£ã‚¢ã‚ã‚Šãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 BShadowTexture_OUTPUT BShadowSphia_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float4 MdsPmxColor : TEXCOORD1)
 {
 	BShadowTexture_OUTPUT Out = (BShadowTexture_OUTPUT)0;
 	
-	// ƒXƒtƒBƒAƒ}ƒbƒvƒeƒNƒXƒ`ƒƒÀ•W
+	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.Tex = mul(Normal, matRotate);
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 
-	// –@ü
+	// æ³•ç·š
 	Out.N = Normal.xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - Pos.xyz;
 	
 	Out.PmxColor = MdsPmxVertexColor ? MdsPmxColor : float4(1,1,1,1);
@@ -971,23 +1021,23 @@ BShadowTexture_OUTPUT BShadowSphia_VS(float4 Pos : POSITION, float4 Normal : NOR
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 BShadowSphia_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float3 N : TEXCOORD2,float3 Eye : TEXCOORD3, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 
-	// ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
 	ZCalcTex /= ZCalcTex.w;
 	float2 TransTexCoord;
 	TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
 	TransTexCoord.y = (1.0f - ZCalcTex.y)*0.5f;
     float shadowVisibility = MdsShadowVisibility(ZCalcTex.xyz, TransTexCoord, N);
 	
-	// ƒXƒtƒBƒAƒ}ƒbƒvÀ•WŒvZ
+	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—åº§æ¨™è¨ˆç®—
 	Tex.x = Tex.x * 0.5f + 0.5f;
 	Tex.y = Tex.y * -0.5f + 0.5f;
 	float alpha = SphCMul.w + SphCAdd.w;
@@ -999,7 +1049,7 @@ float4 BShadowSphia_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float3
 
 	{
 		float comp = shadowVisibility;
-		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// •ªUŒõ
+		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// åˆ†æ•£å…‰
 		if(comp==1.0f){
 			ans = ans + Specula*comp;
 			if(transp) ans.w = 0.5f;
@@ -1026,43 +1076,43 @@ technique BShadowSphiaTec
 }
 
 
-///////////// •ªUŒõ‚È‚µƒeƒNƒXƒ`ƒƒ‚ ‚èƒXƒtƒBƒAƒ}ƒbƒv‚ ‚èƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ãªã—ãƒ†ã‚¯ã‚¹ãƒãƒ£ã‚ã‚Šã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—ã‚ã‚Šãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
-sampler s2 : register(s2);      //ƒIƒuƒWƒFƒNƒg‚ÌƒeƒNƒXƒ`ƒƒ[
+sampler s2 : register(s2);      //ã‚ªãƒ–ã‚¸ã‚§ã‚¯ãƒˆã®ãƒ†ã‚¯ã‚¹ãƒãƒ£ãƒ¼
 
 struct BShadowSphiaTexture_OUTPUT
 {
     float4 PmxColor : COLOR1;
-	float4 Pos      : POSITION;		// Ë‰e•ÏŠ·À•W
-	float4 ZCalcTex : TEXCOORD0;	// Z’l
-	float2 Tex      : TEXCOORD1;	// ƒeƒNƒXƒ`ƒƒÀ•W
-	float2 SpTex	: TEXCOORD2;	// ƒXƒtƒBƒAƒ}ƒbƒvƒeƒNƒXƒ`ƒƒÀ•W
-	float3 N		: TEXCOORD3;	// –@ü
-	float3 Eye		: TEXCOORD4;	// ƒJƒƒ‰‚Æ‚Ì‘Š‘ÎˆÊ’u
+	float4 Pos      : POSITION;		// å°„å½±å¤‰æ›åº§æ¨™
+	float4 ZCalcTex : TEXCOORD0;	// Zå€¤
+	float2 Tex      : TEXCOORD1;	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
+	float2 SpTex	: TEXCOORD2;	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
+	float3 N		: TEXCOORD3;	// æ³•ç·š
+	float3 Eye		: TEXCOORD4;	// ã‚«ãƒ¡ãƒ©ã¨ã®ç›¸å¯¾ä½ç½®
 };
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 BShadowSphiaTexture_OUTPUT BShadowSphiaTexture_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float2 Tex : TEXCOORD0 , float4 MdsPmxColor : TEXCOORD1)
 {
 	BShadowSphiaTexture_OUTPUT Out = (BShadowSphiaTexture_OUTPUT)0;
 	
-	// ƒeƒNƒXƒ`ƒƒÀ•W
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.Tex = Tex;
 
-	// ƒXƒtƒBƒAƒ}ƒbƒvƒeƒNƒXƒ`ƒƒÀ•W
+	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.SpTex = mul(Normal, matRotate);
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 
-	// –@ü
+	// æ³•ç·š
 	Out.N = Normal.xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - Pos.xyz;
 	
 	Out.PmxColor = MdsPmxVertexColor ? MdsPmxColor : float4(1,1,1,1);
@@ -1070,16 +1120,16 @@ BShadowSphiaTexture_OUTPUT BShadowSphiaTexture_VS(float4 Pos : POSITION, float4 
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 BShadowSphiaTexture_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float2 SpTex : TEXCOORD2,float3 N : TEXCOORD3,float3 Eye : TEXCOORD4, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 
-	// ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
 	ZCalcTex /= ZCalcTex.w;
 	float2 TransTexCoord;
 	TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
@@ -1087,7 +1137,7 @@ float4 BShadowSphiaTexture_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1
     float shadowVisibility = MdsShadowVisibility(ZCalcTex.xyz, TransTexCoord, N);
 	float texalp = TexCMul.w + TexCAdd.w;
    
-  	// ƒXƒtƒBƒAƒ}ƒbƒvÀ•WŒvZ
+  	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—åº§æ¨™è¨ˆç®—
 	SpTex.x = SpTex.x * 0.5f + 0.5f;
 	SpTex.y = SpTex.y * -0.5f + 0.5f;
 	float sphalp = SphCMul.w + SphCAdd.w;
@@ -1100,7 +1150,7 @@ float4 BShadowSphiaTexture_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1
 	
 	{
 		float comp = shadowVisibility;
-		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// •ªUŒõ
+		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// åˆ†æ•£å…‰
 		if(comp==1.0f){
 			ans = ans + Specula*comp;
 			if(transp) ans.w = 0.5f;
@@ -1126,27 +1176,27 @@ technique BShadowSphiaTextureTec
 	}
 }
 
-///////////// •ªUŒõ‚È‚µƒeƒNƒXƒ`ƒƒ‚È‚µƒeƒNƒXƒ`ƒƒƒR[ƒh‚Q‚ ‚èƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ãªã—ãƒ†ã‚¯ã‚¹ãƒãƒ£ãªã—ãƒ†ã‚¯ã‚¹ãƒãƒ£ã‚³ãƒ¼ãƒ‰ï¼’ã‚ã‚Šãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 BShadowTexture_OUTPUT BShadowTexCd2_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float4 Tex : TEXCOORD1)
 {
 	BShadowTexture_OUTPUT Out = (BShadowTexture_OUTPUT)0;
 	
-	// ƒeƒNƒXƒ`ƒƒÀ•W
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.Tex.xy = Tex.xy;
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 
-	// –@ü
+	// æ³•ç·š
 	Out.N = Normal.xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - Pos.xyz;
 	
 	Out.PmxColor = MdsPmxVertexColor ? Tex : float4(1,1,1,1);
@@ -1154,16 +1204,16 @@ BShadowTexture_OUTPUT BShadowTexCd2_VS(float4 Pos : POSITION, float4 Normal : NO
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 BShadowTexCd2_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float3 N : TEXCOORD2,float3 Eye : TEXCOORD3, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 
-   // ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+   // ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
    ZCalcTex /= ZCalcTex.w;
    float2 TransTexCoord;
    TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
@@ -1173,7 +1223,7 @@ float4 BShadowTexCd2_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float
 
 	{
 		float comp = shadowVisibility;
-		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// •ªUŒõ
+		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// åˆ†æ•£å…‰
 		if(comp==1.0f){
 			float4 ans = EgColor*((tex2D(s1,Tex) * SphCMul + SphCAdd)*alpha + (1-alpha)) + Specula*comp;
 			if(transp) ans.a = 0.5f;
@@ -1200,30 +1250,30 @@ technique BShadowTexCd2Tec
 	}
 }
 
-///////////// •ªUŒõ‚È‚µƒeƒNƒXƒ`ƒƒ‚ ‚èƒeƒNƒXƒ`ƒƒƒR[ƒh‚Q‚ ‚èƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ãªã—ãƒ†ã‚¯ã‚¹ãƒãƒ£ã‚ã‚Šãƒ†ã‚¯ã‚¹ãƒãƒ£ã‚³ãƒ¼ãƒ‰ï¼’ã‚ã‚Šãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 BShadowSphiaTexture_OUTPUT BShadowTextureTexCd2Tec_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float2 Tex : TEXCOORD0, float4 Tex2 : TEXCOORD1 )
 {
 	BShadowSphiaTexture_OUTPUT Out = (BShadowSphiaTexture_OUTPUT)0;
 	
-	// ƒeƒNƒXƒ`ƒƒÀ•W
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.Tex = Tex;
 
-	// ƒXƒtƒBƒAƒ}ƒbƒvƒeƒNƒXƒ`ƒƒÀ•W
+	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.SpTex = Tex2.xy;
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 
-	// –@ü
+	// æ³•ç·š
 	Out.N = Normal.xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - Pos.xyz;
 	
 	Out.PmxColor = MdsPmxVertexColor ? Tex2 : float4(1,1,1,1);
@@ -1231,16 +1281,16 @@ BShadowSphiaTexture_OUTPUT BShadowTextureTexCd2Tec_VS(float4 Pos : POSITION, flo
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 BShadowTextureTexCd2Tec_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float2 SpTex : TEXCOORD2,float3 N : TEXCOORD3,float3 Eye : TEXCOORD4, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 
-	// ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
 	ZCalcTex /= ZCalcTex.w;
 	float2 TransTexCoord;
 	TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
@@ -1257,7 +1307,7 @@ float4 BShadowTextureTexCd2Tec_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCO
 	
 	{
 		float comp = shadowVisibility;
-		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// •ªUŒõ
+		comp = min(saturate(dot(normalize(N),-LightDir)*Toon),comp);	// åˆ†æ•£å…‰
 		if(comp==1.0f){
 			ans = ans + Specula*comp;
 			if(transp) ans.a = 0.5f;
@@ -1284,37 +1334,37 @@ technique BShadowTextureTexCd2Tec
 }
 
 
-///////////// •ªUŒõ‚ ‚èƒeƒNƒXƒ`ƒƒ‚È‚µƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ã‚ã‚Šãƒ†ã‚¯ã‚¹ãƒãƒ£ãªã—ãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
 struct DiffuseBufferShadow_OUTPUT
 {
     float4 PmxColor : COLOR1;
-	float4 Pos      : POSITION;		// Ë‰e•ÏŠ·À•W
-	float4 ZCalcTex : TEXCOORD0;	// Z’l
-	float3 N		: TEXCOORD1;	// –@ü
-	float3 Eye		: TEXCOORD2;	// ƒJƒƒ‰‚Æ‚Ì‘Š‘ÎˆÊ’u
-	float4 Color	: COLOR0;		// DiffuseF
+	float4 Pos      : POSITION;		// å°„å½±å¤‰æ›åº§æ¨™
+	float4 ZCalcTex : TEXCOORD0;	// Zå€¤
+	float3 N		: TEXCOORD1;	// æ³•ç·š
+	float3 Eye		: TEXCOORD2;	// ã‚«ãƒ¡ãƒ©ã¨ã®ç›¸å¯¾ä½ç½®
+	float4 Color	: COLOR0;		// Diffuseè‰²
 };
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 DiffuseBufferShadow_OUTPUT DiffuseBufferShadow_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float4 MdsPmxColor : TEXCOORD1)
 {
 	DiffuseBufferShadow_OUTPUT Out = (DiffuseBufferShadow_OUTPUT)0;
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 
-	// –@ü
+	// æ³•ç·š
 	Out.N = mul(Normal,matWorld).xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - mul(Pos,matWorld).xyz;
 	
-	// DiffuseF
+	// Diffuseè‰²
 	float3 L = -LightDir.xyz;
 	Out.Color = saturate(EgColor + max(0,DifColor * dot(normalize(Out.N),L )));
 	Out.Color.a = EgColor.a;
@@ -1324,16 +1374,16 @@ DiffuseBufferShadow_OUTPUT DiffuseBufferShadow_VS(float4 Pos : POSITION, float4 
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 DiffuseBufferShadow_PS(float4 ZCalcTex : TEXCOORD0,float3 N : TEXCOORD1,float3 Eye : TEXCOORD2,float4 Color : COLOR0, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 	
-   // ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+   // ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
    ZCalcTex /= ZCalcTex.w;
    float2 TransTexCoord;
    TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
@@ -1365,41 +1415,41 @@ technique DiffuseBufferShadowTec
 }
 
 
-///////////// •ªUŒõ‚ ‚èƒeƒNƒXƒ`ƒƒ‚ ‚èƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ã‚ã‚Šãƒ†ã‚¯ã‚¹ãƒãƒ£ã‚ã‚Šãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
 struct DiffuseBSTexture_OUTPUT
 {
     float4 PmxColor : COLOR1;
-	float4 Pos      : POSITION;		// Ë‰e•ÏŠ·À•W
-	float4 ZCalcTex : TEXCOORD0;	// Z’l
-	float2 Tex      : TEXCOORD1;	// ƒeƒNƒXƒ`ƒƒ
-	float3 N		: TEXCOORD2;	// –@ü
-	float3 Eye		: TEXCOORD3;	// ƒJƒƒ‰‚Æ‚Ì‘Š‘ÎˆÊ’u
-	float4 Color	: COLOR0;		// DiffuseF
+	float4 Pos      : POSITION;		// å°„å½±å¤‰æ›åº§æ¨™
+	float4 ZCalcTex : TEXCOORD0;	// Zå€¤
+	float2 Tex      : TEXCOORD1;	// ãƒ†ã‚¯ã‚¹ãƒãƒ£
+	float3 N		: TEXCOORD2;	// æ³•ç·š
+	float3 Eye		: TEXCOORD3;	// ã‚«ãƒ¡ãƒ©ã¨ã®ç›¸å¯¾ä½ç½®
+	float4 Color	: COLOR0;		// Diffuseè‰²
 };
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 DiffuseBSTexture_OUTPUT DiffuseBSTexture_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float2 Tex : TEXCOORD0 , float4 MdsPmxColor : TEXCOORD1)
 {
 	DiffuseBSTexture_OUTPUT Out = (DiffuseBSTexture_OUTPUT)0;
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 
-	// ƒeƒNƒXƒ`ƒƒÀ•W
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.Tex = Tex;
 
-	// –@ü
+	// æ³•ç·š
 	Out.N = mul(Normal,matWorld).xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - mul(Pos,matWorld).xyz;
 	
-	// DiffuseF
+	// Diffuseè‰²
 	float3 L = -LightDir.xyz;
 	Out.Color = saturate(EgColor + max(0,DifColor * dot(normalize(Out.N),L )));
 	Out.Color.a = EgColor.a;
@@ -1409,16 +1459,16 @@ DiffuseBSTexture_OUTPUT DiffuseBSTexture_VS(float4 Pos : POSITION, float4 Normal
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 DiffuseBSTexture_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float3 N : TEXCOORD2,float3 Eye : TEXCOORD3,float4 Color : COLOR0, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 
-   // ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+   // ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
    ZCalcTex /= ZCalcTex.w;
    float2 TransTexCoord;
    TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
@@ -1448,30 +1498,30 @@ technique DiffuseBSTextureTec
 }
 
 
-///////////// •ªUŒõ‚ ‚èƒeƒNƒXƒ`ƒƒ‚È‚µƒXƒtƒBƒAƒ}ƒbƒv‚ ‚èƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ã‚ã‚Šãƒ†ã‚¯ã‚¹ãƒãƒ£ãªã—ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—ã‚ã‚Šãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 DiffuseBSTexture_OUTPUT DiffuseBSSphia_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float4 MdsPmxColor : TEXCOORD1)
 {
 	DiffuseBSTexture_OUTPUT Out = (DiffuseBSTexture_OUTPUT)0;
 
-	// ƒXƒtƒBƒAƒ}ƒbƒvƒeƒNƒXƒ`ƒƒÀ•W
+	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.Tex = mul(Normal,matWRotate);
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 
-	// –@ü
+	// æ³•ç·š
 	Out.N = mul(Normal,matWorld).xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - mul(Pos,matWorld).xyz;
 	
-	// DiffuseF
+	// Diffuseè‰²
 	float3 L = -LightDir.xyz;
 	Out.Color = saturate(EgColor + max(0,DifColor * dot(normalize(Out.N),L )));
 	Out.Color.a = EgColor.a;
@@ -1481,23 +1531,23 @@ DiffuseBSTexture_OUTPUT DiffuseBSSphia_VS(float4 Pos : POSITION, float4 Normal :
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 DiffuseBSSphia_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float3 N : TEXCOORD2,float3 Eye : TEXCOORD3,float4 Color : COLOR0, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 
-	// ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
 	ZCalcTex /= ZCalcTex.w;
 	float2 TransTexCoord;
 	TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
 	TransTexCoord.y = (1.0f - ZCalcTex.y)*0.5f;
     float shadowVisibility = MdsShadowVisibility(ZCalcTex.xyz, TransTexCoord, N);
 
-	// ƒXƒtƒBƒAƒ}ƒbƒvÀ•WŒvZ
+	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—åº§æ¨™è¨ˆç®—
 	float2 SpTex;
 	SpTex.x = Tex.x * 0.5f + 0.5f;
 	SpTex.y = Tex.y * -0.5f + 0.5f;
@@ -1537,45 +1587,45 @@ technique DiffuseBSSphiaTec
 	}
 }
 
-///////////// •ªUŒõ‚ ‚èƒeƒNƒXƒ`ƒƒ‚ ‚èƒXƒtƒBƒAƒ}ƒbƒv‚ ‚èƒoƒbƒtƒ@ƒVƒƒƒhƒEƒeƒNƒjƒbƒN ////////////////
+///////////// åˆ†æ•£å…‰ã‚ã‚Šãƒ†ã‚¯ã‚¹ãƒãƒ£ã‚ã‚Šã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—ã‚ã‚Šãƒãƒƒãƒ•ã‚¡ã‚·ãƒ£ãƒ‰ã‚¦ãƒ†ã‚¯ãƒ‹ãƒƒã‚¯ ////////////////
 
 struct DiffuseBSSphiaTex_OUTPUT
 {
     float4 PmxColor : COLOR1;
-	float4 Pos      : POSITION;		// Ë‰e•ÏŠ·À•W
-	float4 ZCalcTex : TEXCOORD0;	// Z’l
-	float2 Tex      : TEXCOORD1;	// ƒeƒNƒXƒ`ƒƒÀ•W
-	float2 SpTex    : TEXCOORD2;	// ƒXƒtƒBƒAƒ}ƒbƒvÀ•W
-	float3 N		: TEXCOORD3;	// –@ü
-	float3 Eye		: TEXCOORD4;	// ƒJƒƒ‰‚Æ‚Ì‘Š‘ÎˆÊ’u
-	float4 Color	: COLOR0;		// DiffuseF
+	float4 Pos      : POSITION;		// å°„å½±å¤‰æ›åº§æ¨™
+	float4 ZCalcTex : TEXCOORD0;	// Zå€¤
+	float2 Tex      : TEXCOORD1;	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
+	float2 SpTex    : TEXCOORD2;	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—åº§æ¨™
+	float3 N		: TEXCOORD3;	// æ³•ç·š
+	float3 Eye		: TEXCOORD4;	// ã‚«ãƒ¡ãƒ©ã¨ã®ç›¸å¯¾ä½ç½®
+	float4 Color	: COLOR0;		// Diffuseè‰²
 };
 
-// ’¸“_ƒVƒF[ƒ_
+// é ‚ç‚¹ã‚·ã‚§ãƒ¼ãƒ€
 DiffuseBSSphiaTex_OUTPUT DiffuseBSSphiaTex_VS(float4 Pos : POSITION, float4 Normal : NORMAL, float2 Tex : TEXCOORD0 , float4 MdsPmxColor : TEXCOORD1)
 {
 	DiffuseBSSphiaTex_OUTPUT Out = (DiffuseBSSphiaTex_OUTPUT)0;
 
-	// •’Ê‚ÉƒJƒƒ‰‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// æ™®é€šã«ã‚«ãƒ¡ãƒ©ã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.Pos = mul( Pos, matWorldViewProj );
    
-	// ƒ‰ƒCƒg‚Ì–Úü‚É‚æ‚éƒ[ƒ‹ƒhƒrƒ…[Ë‰e•ÏŠ·‚ğ‚·‚é
+	// ãƒ©ã‚¤ãƒˆã®ç›®ç·šã«ã‚ˆã‚‹ãƒ¯ãƒ¼ãƒ«ãƒ‰ãƒ“ãƒ¥ãƒ¼å°„å½±å¤‰æ›ã‚’ã™ã‚‹
 	Out.ZCalcTex = mul( Pos, matLightViewProj );
     Out.ZCalcTex.z -= MdsShadowDerivativeOffset*Out.ZCalcTex.w;
 
-	// ƒeƒNƒXƒ`ƒƒÀ•W
+	// ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.Tex = Tex;
 
-	// ƒXƒtƒBƒAƒ}ƒbƒvƒeƒNƒXƒ`ƒƒÀ•W
+	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™
 	Out.SpTex = mul(Normal,matWRotate);
 
-	// –@ü
+	// æ³•ç·š
 	Out.N = mul(Normal,matWorld).xyz;
 
-	// ƒJƒƒ‰‘Š‘ÎˆÊ’u
+	// ã‚«ãƒ¡ãƒ©ç›¸å¯¾ä½ç½®
 	Out.Eye = Place - mul(Pos,matWorld).xyz;
 	
-	// DiffuseF
+	// Diffuseè‰²
 	float3 L = -LightDir.xyz;
 	Out.Color = saturate(EgColor + max(0,DifColor * dot(normalize(Out.N),L )));
 	Out.Color.a = EgColor.a;
@@ -1585,23 +1635,23 @@ DiffuseBSSphiaTex_OUTPUT DiffuseBSSphiaTex_VS(float4 Pos : POSITION, float4 Norm
 	return Out;
 }
 
-// ƒsƒNƒZƒ‹ƒVƒF[ƒ_
+// ãƒ”ã‚¯ã‚»ãƒ«ã‚·ã‚§ãƒ¼ãƒ€
 float4 DiffuseBSSphiaTex_PS(float4 ZCalcTex : TEXCOORD0,float2 Tex : TEXCOORD1,float2 SpTex : TEXCOORD2,float3 N : TEXCOORD3,float3 Eye : TEXCOORD4,float4 Color : COLOR0, float4 MdsPmxColor : COLOR1) : COLOR
 {
-	// ƒXƒyƒLƒ…ƒ‰FŒvZ
+	// ã‚¹ãƒšã‚­ãƒ¥ãƒ©è‰²è¨ˆç®—
 	float4 Specula = pow(max(0,dot(normalize(N),normalize(-LightDir.xyz + normalize(Eye)))),SpcColor.w);
 	Specula *= SpcColor;
 	Specula.w = 0.0f;
 	Specula = saturate(Specula);
 
-   // ƒeƒNƒXƒ`ƒƒÀ•W‚É•ÏŠ·
+   // ãƒ†ã‚¯ã‚¹ãƒãƒ£åº§æ¨™ã«å¤‰æ›
    ZCalcTex /= ZCalcTex.w;
    float2 TransTexCoord;
    TransTexCoord.x = (1.0f + ZCalcTex.x)*0.5f;
    TransTexCoord.y = (1.0f - ZCalcTex.y)*0.5f;
     float shadowVisibility = MdsShadowVisibility(ZCalcTex.xyz, TransTexCoord, N);
 
-	// ƒXƒtƒBƒAƒ}ƒbƒvÀ•WŒvZ
+	// ã‚¹ãƒ•ã‚£ã‚¢ãƒãƒƒãƒ—åº§æ¨™è¨ˆç®—
 	SpTex.x = SpTex.x * 0.5f + 0.5f;
 	SpTex.y = SpTex.y * -0.5f + 0.5f;
 

@@ -15,6 +15,7 @@
 #include "classic_depth_transfer.hpp"
 #include "playback_frame_audit.hpp"
 #include "playback_fence_wake.hpp"
+#include "dx12_render_submit_worker.hpp"
 #include "d3d12_recording_preview.hpp"
 #include "video_readback_queue.hpp"
 #include "../plugins/dx12_readback_host.hpp"
@@ -446,6 +447,8 @@ struct Native {
         uint32_t rtInstanceCount = 0;
         ComPtr<ID3D12Resource> zplotConstants, offscreenConstants, projectedConstants;
         ComPtr<ID3D12Resource> offscreenProjectedConstants, radianceConstants;
+        std::vector<ComPtr<ID3D12Resource>> customViewConstants;
+        size_t customViewConstantsUsed = 0;
         ComPtr<ID3D12Resource> fallbackSceneResolve;
         ComPtr<ID3D12Resource> pathOutline, pathOutlineResolve;
         StencilAttachment projectedDepth, mainStencil;
@@ -524,6 +527,7 @@ struct Native {
             scriptUniformCursor = 0;
             assetListOpen = false;
             offscreenConstantsReady = offscreenProjectedConstantsReady = false;
+            customViewConstantsUsed = 0;
             scriptInputs.clear();
             scriptMipViews.clear();
             assetMipPages.clear();
@@ -1133,6 +1137,10 @@ struct Native {
     bool captureEnabled=false;
     bool previewRetry=false;
     ViewportPreparationWorker preparationWorker;
+    Dx12RenderSubmitWorker submitWorker;
+    std::atomic<bool> asyncNeedsDrain{false};
+    std::atomic<bool> asyncSignalFailed{false};
+    std::atomic<bool> lastAsyncPresentDeferred{false};
     ViewportBonePreparation bonePreparation{packed.bones};
     ViewportIndexPreparation indexPreparation{preparationWorker};
     ViewportVertexPreparation vertexPreparation{preparationWorker};
@@ -1182,7 +1190,7 @@ struct Native {
         bool groundEnabled = false, groundVisible = false, projectedBlend = false;
         D3DMATERIAL9 projected{};
         bool silhouette = false, wireframe = false;
-        bool shadowMode2 = false, enhanced = false;
+        bool shadowMode2 = false;
         MmsDx12FrameGravityDataV1 gravity{};
         bool gravityValid = false;
 
@@ -1197,7 +1205,6 @@ struct Native {
             silhouette = app.antialiasing.silhouetteHullEnabled;
             wireframe = app.WireframeRenderingEnabled() != 0;
             shadowMode2 = app.SelfShadowMode() == 2;
-            enhanced = app.ShadowFilterEnhanced();
             gravityValid = false;
             if (!queryGravity) return;
             float applied[3]{};
@@ -1438,7 +1445,7 @@ struct Native {
         std::memcpy(value.shadowToNative, shadowToNative.data(), sizeof(value.shadowToNative));
         value.lighting[0] = selfShadow ? 1.f : 0.f;
         value.lighting[2] = environment.shadowMode2 ? 1.f : 0.f;
-        value.lighting[3] = selfShadow && environment.enhanced ? 1.f : 0.f;
+        value.lighting[3] = 0.f;
         value.outlineViewport[0] = targetWidth * .5f;
         value.outlineViewport[1] = targetHeight * .5f;
         value.outlineViewport[2] = environment.silhouette ? 1.f : 0.f;
@@ -1703,6 +1710,7 @@ struct Native {
         if (presentationWindow) DestroyWindow(std::exchange(presentationWindow,nullptr));
     }
     ~Native() {
+        submitWorker.Stop();
         plugins::RetireDx12Postprocess(generation);
         if (videoExportLease) plugins::EndDx12VideoExport(generation);
         else if (pluginUsed) plugins::RetireDx12Viewport(generation);
@@ -1716,6 +1724,8 @@ struct Native {
     }
     ID3D12Device* Device(){return skin.Device();}
     void Wait(UINT64 value) {
+        if (asyncSignalFailed.load(std::memory_order_acquire))
+            throw std::runtime_error("native async signal failed");
         Check12(WaitD3D12Fence(Device(), fence.Get(), value, event, 10000), "native graphics fence");
     }
     // Do not publish a fence value that the queue did not accept. A failed
@@ -1727,6 +1737,8 @@ struct Native {
         return result;
     }
     void WaitAll(){
+        submitWorker.Drain();
+        if (asyncNeedsDrain.exchange(false)) needsDrain = true;
         for(auto& f:frames)Wait(f.done);
         if(fence&&skin.Queue()){
             Check12(SignalNext(),"native queue drain");
@@ -3528,6 +3540,8 @@ struct Native {
         const MmsDx12SamplerStateSnapshotV1* materialSamplers = nullptr;
         DWORD samplerThread = GetCurrentThreadId();
         bool radiance = false;
+        bool customCamera = false;
+        const std::array<bool, kModelSlotCount + 255>* customExclude = nullptr;
         ViewportObjectFrames::Lease objects = native.viewportFrames.Borrow();
         const dx12_detail::ViewportMeshSource* viewMesh = nullptr;
 
@@ -3821,6 +3835,23 @@ struct Native {
         auto& replay = *static_cast<OffscreenReplay*>(context);
         const bool isCarrier = (pass->flags & MMS_DX12_OFFSCREEN_PASS_CARRIER) != 0;
         const bool hasTargets = (pass->flags & MMS_DX12_OFFSCREEN_PASS_HAS_TARGETS) != 0;
+        const bool customCamera = (pass->flags & MMS_DX12_OFFSCREEN_PASS_CUSTOM_CAMERA) != 0;
+        const auto finite = [](const auto& v) {
+            return std::all_of(std::begin(v), std::end(v), [](float x) { return std::isfinite(x); });
+        };
+        if (customCamera && (pass->cameraReserved || pass->excludeReserved || !finite(pass->view) || !finite(pass->projection) ||
+            pass->excludeCount > MMS_DX12_SCENE_VIEW_EXCLUDE_MAX || (pass->excludeCount && !pass->exclude)))
+            return MMS_E_ARGUMENT;
+        std::array<bool, kModelSlotCount + 255> excludeMask{};
+        if (customCamera) {
+            for (uint32_t i = 0; i < pass->excludeCount; ++i) {
+                const auto& item = pass->exclude[i];
+                const bool accessory = item.objectKind == MMS_DX12_OBJECT_ACCESSORY;
+                if ((!accessory && item.objectKind != MMS_DX12_OBJECT_MODEL) ||
+                    item.objectSlot >= (accessory ? 255u : kModelSlotCount)) return MMS_E_ARGUMENT;
+                excludeMask[(accessory ? kModelSlotCount : 0) + item.objectSlot] = true;
+            }
+        }
         if (isCarrier) {
             if (!hasTargets) return MMS_E_ARGUMENT;
             if ((pass->objectKind != MMS_DX12_OBJECT_MODEL && pass->objectKind != MMS_DX12_OBJECT_ACCESSORY) ||
@@ -3848,7 +3879,36 @@ struct Native {
         replay.frame.recordingOffscreen = true;
         struct Guard { bool& recording; ~Guard() { recording = false; } } guard{replay.frame.recordingOffscreen};
         try {
-            if (!replay.radiance) return replay.native.DrawOffscreen(replay, validated);
+            if (!replay.radiance && !customCamera) return replay.native.DrawOffscreen(replay, validated);
+            if (customCamera && !replay.radiance) {
+                const auto mul = [](const D3DMATRIX& a, const D3DMATRIX& b) {
+                    D3DMATRIX r{};
+                    for (int row = 0; row < 4; ++row)
+                        for (int col = 0; col < 4; ++col)
+                            for (int k = 0; k < 4; ++k)
+                                r.m[row][col] += a.m[row][k] * b.m[k][col];
+                    return r;
+                };
+                auto viewReplay = replay;
+                auto scene = *replay.scene;
+                D3DMATRIX world{}, view{}, projection{}, worldView{}, wvp{};
+                std::memcpy(&world, replay.scene->world, sizeof(world));
+                std::memcpy(&view, pass->view, sizeof(view));
+                std::memcpy(&projection, pass->projection, sizeof(projection));
+                worldView = mul(world, view);
+                wvp = mul(worldView, projection);
+                std::memcpy(scene.view, &view, sizeof(view));
+                std::memcpy(scene.projection, &projection, sizeof(projection));
+                std::memcpy(scene.worldViewProjection, &wvp, sizeof(wvp));
+                std::memcpy(scene.unjitteredWorldViewProjection, &wvp, sizeof(wvp));
+                scene.offscreen = &viewReplay;
+                viewReplay.scene = &scene;
+                viewReplay.worldView = &worldView;
+                viewReplay.worldViewProjection = &wvp;
+                viewReplay.customCamera = true;
+                viewReplay.customExclude = pass->excludeCount ? &excludeMask : nullptr;
+                return replay.native.DrawOffscreen(viewReplay, validated);
+            }
             // Atlas rasterization replaces clip positions. Give view-dependent
             // material terms a fixed reference eye, never the moving editor camera.
             auto bake = replay;
@@ -3903,15 +3963,23 @@ struct Native {
         auto* commands = replay.scene->commands;
         const bool hasTargets = (pass.flags & MMS_DX12_OFFSCREEN_PASS_HAS_TARGETS) != 0;
         const bool isCarrier = (pass.flags & MMS_DX12_OFFSCREEN_PASS_CARRIER) != 0;
-        // The lightmap uses a fixed view and its own key intensity. Other
-        // offscreen effects must keep their original constants.
-        auto& bodyConstants = replay.radiance ? frame.radianceConstants : frame.offscreenConstants;
-        if (replay.radiance || !frame.offscreenConstantsReady) {
+        const bool defaultFallback = (pass.flags & MMS_DX12_OFFSCREEN_PASS_DEFAULT_FALLBACK) != 0;
+        // The lightmap uses a fixed view and its own key intensity. Custom
+        // camera replays use their own buffer so offscreenConstants stays intact.
+        auto& bodyConstants = [&]() -> ComPtr<ID3D12Resource>& {
+            if (replay.radiance) return frame.radianceConstants;
+            if (!replay.customCamera) return frame.offscreenConstants;
+            if (frame.customViewConstantsUsed == frame.customViewConstants.size())
+                frame.customViewConstants.emplace_back();
+            return frame.customViewConstants[frame.customViewConstantsUsed++];
+        }();
+        if (replay.radiance || replay.customCamera || !frame.offscreenConstantsReady) {
             UploadGeometryConstants(bodyConstants,
                 GeometryConstants(*replay.worldViewProjection, *replay.worldView,
                     replay.scene->world, replay.scene->view, replay.scene->projection,
-                    width, height, replay.selfShadow), nullptr, replay.radiance ? RadianceMainGain() : 1.f);
-            if (!replay.radiance) frame.offscreenConstantsReady = true;
+                    replay.customCamera ? pass.width : width, replay.customCamera ? pass.height : height,
+                    replay.selfShadow), nullptr, replay.radiance ? RadianceMainGain() : 1.f);
+            if (!replay.radiance && !replay.customCamera) frame.offscreenConstantsReady = true;
         }
         if (hasTargets) {
             const auto retain = [&](const MmsDx12GeometrySurfaceV1& target) {
@@ -4023,6 +4091,8 @@ struct Native {
             for (size_t ordinal = 0; ordinal < count; ++ordinal) {
                 const size_t i = shadowAccessories ? projected->accessoryDraws[ordinal] : ordinal;
                 const auto& draw = draws[i];
+                if (replay.customExclude && (*replay.customExclude)[(draw.accessory ? kModelSlotCount : 0) + draw.modelSlot])
+                    continue;
                 const bool edge = phase == DrawPhase::Edge;
                 const bool ground = ProjectedPhase(phase);
                 const bool transparent = !ground && !edge && draw.alpha;
@@ -4062,14 +4132,19 @@ struct Native {
                 const auto& samplerState = DrawSamplerState(replay.app, draw, mode);
                 SamplerSelection samplerScope(payload.script.scene, samplerState);
                 const auto selected = pass.select(pass.user, &payload, replacement.GetAddressOf());
-                if (selected == MMS_E_NOT_FOUND && !batch.ready) continue;
-                if (selected != MMS_OK || (bool(replacement) == batch.ready)) return MMS_E_FAILED;
+                ID3D12PipelineState* fallbackPipeline = nullptr;
+                if (selected == MMS_E_NOT_FOUND && !batch.ready) {
+                    if (!defaultFallback || ground) continue;
+                    fallbackPipeline = hasTargets ? SceneGeometryPipeline(pipelineIndex, pass.targets).pso.Get() :
+                        nullptr;
+                    if (!fallbackPipeline) continue;
+                } else if (selected != MMS_OK || (bool(replacement) == batch.ready)) return MMS_E_FAILED;
                 const auto hostConstants = ground ? frame.offscreenProjectedConstants->GetGPUVirtualAddress() +
                     projected->constantsByDraw[i] * constantStride : bodyConstants->GetGPUVirtualAddress() +
                     (i * 2 + unsigned(edge)) * constantStride;
                 BindDrawTextures(commands, draw, replay.slot, ground);
                 if (ground) commands->OMSetStencilRef(payload.state.stencilRef);
-                DrawMaterialGeometry(frame, replay.slot, commands, draw, batch, hostConstants, std::move(replacement), nullptr);
+                DrawMaterialGeometry(frame, replay.slot, commands, draw, batch, hostConstants, std::move(replacement), fallbackPipeline);
                 if (ground) commands->OMSetStencilRef(0);
             }
         }
@@ -4756,10 +4831,15 @@ struct Native {
             : MmsDx12VideoSampleInfoV1{};
         const auto* sampleInfo = video ? &videoInfo : nullptr;
         if (detail) detail->Mark(Stage::BeforeIndex);
+        // Wait only for in-flight Present() before querying the next backbuffer
+        // index so swap->GetCurrentBackBufferIndex() never races Present().
+        submitWorker.WaitPresent();
+        if (asyncNeedsDrain.exchange(false)) needsDrain = true;
         const unsigned slot=video ? (lastSlot + 1) % unsigned(frames.size()) : swap->GetCurrentBackBufferIndex();
         auto& f=frames[slot];
         if (detail) detail->Mark(Stage::Slot);
         if (audit) QueryPerformanceCounter(&audit->wait);
+        submitWorker.WaitSlot(slot);
         Wait(f.done);
         if (audit) QueryPerformanceCounter(&audit->ready);
         if (detail) detail->Mark(Stage::Ready);
@@ -5094,17 +5174,15 @@ struct Native {
         const unsigned shadowResolutionLimit=selfShadow?app->ShadowResolutionLimit():0u;
         const float shadowDistance=selfShadow?app->ShadowDistance():-1.f;
         const bool adaptiveShadow=selfShadow && app->AdaptiveShadowResolution();
-        const bool shadowFilterEnhanced=selfShadow && app->ShadowFilterEnhanced();
         if(lastShadowMode!=shadowMode || lastShadowResolutionLimit!=shadowResolutionLimit ||
            lastShadowDistance!=shadowDistance ||
-           lastAdaptiveShadow!=adaptiveShadow || lastShadowFilterEnhanced!=shadowFilterEnhanced){
+           lastAdaptiveShadow!=adaptiveShadow){
             aaSamples=0;
             viewportScene.valid = false;
             lastShadowMode=shadowMode;
             lastShadowResolutionLimit=shadowResolutionLimit;
             lastShadowDistance=shadowDistance;
             lastAdaptiveShadow=adaptiveShadow;
-            lastShadowFilterEnhanced=shadowFilterEnhanced;
         }
         auto viewportRtv=rtvs->GetCPUDescriptorHandleForHeapStart();viewportRtv.ptr+=slot*rtvStep;
         auto dsv=dsvs->GetCPUDescriptorHandleForHeapStart();dsv.ptr+=slot*Device()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
@@ -6133,6 +6211,75 @@ struct Native {
         f.pluginViews.resize(f.pluginViewCount);
         if (audit) QueryPerformanceCounter(&audit->queue);
         if (detail) detail->Mark(Stage::Queue);
+        const bool hiddenForAsync = swap && (!(GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) ||
+            !(GetWindowLongPtrW(presentationWindow, GWL_STYLE) & WS_VISIBLE));
+        const bool asyncSubmit = swap && nonblocking && !hiddenForAsync && !video && !captureMesh &&
+            !captureEnabled && !views && !audit && !timed && !preview &&
+            !f.scriptRecordingError && viewportPresented &&
+            Dx12RenderSubmitWorker::Enabled();
+        if (asyncSubmit) {
+            if (!recordedDeformation) lastDeformation.reset();
+            else if (!mergeFaces && !postSkinBounds) lastDeformation = sampleTime;
+            captureCleanup.submitted = true;
+            if (geometry) {
+                f.indicesReady = true;
+                f.syncedIndices = recordedIndices;
+            }
+            if (detail) detail->Mark(Stage::Executed);
+            readback.Executed(lists.data(), lists.size());
+            bool retained = !geometry || skin.RetainForQueuedGraphics(ticket, gpu::Skinning::InputUse::Final);
+            if (retained && motionValid && previous.vertexTicket.slot != ticket.slot)
+                retained = skin.RetainForQueuedGraphics(previous.vertexTicket);
+            if (detail) detail->Mark(Stage::Retained);
+            const UINT64 targetSeq = ++sequence;
+            f.done = targetSeq;
+            readback.Signaled(fence.Get(), targetSeq, S_OK);
+            if (fontUpload.revision) hudFrames[slot].font = fontUpload;
+            if (!retained) throw std::runtime_error(skin.Error());
+            lastSlot = slot;
+            lastTicket = ticket;
+            lastSorted = sorting;
+            lastDepth = {wv._13, wv._23, wv._33, wv._43};
+            viewHistory.clear();
+            if (wroteHistory && !captureMesh) {
+                aaLastSlot = slot;
+                aaSamples = std::min(aaSamples + 1, 64u);
+                aaTime = sampleTime;
+                aaIndexRevision = indexRevision;
+                aaBackground = app->state.blackBackgroundEnabled;
+                aaWireframe = app->WireframeRenderingEnabled();
+            }
+            if (viewportRecorded) historySubmission = {app, sampleTime.scene, f.done};
+            ComPtr<ID3D12CommandQueue> queueRef = skin.Queue();
+            ComPtr<ID3D12Fence> fenceRef = fence;
+            ComPtr<IDXGISwapChain3> swapRef = swap;
+            auto listCopy = lists;
+            auto* drainFlag = &asyncNeedsDrain;
+            auto* signalFailedFlag = &asyncSignalFailed;
+            auto* deferredFlag = &lastAsyncPresentDeferred;
+            submitWorker.Submit(slot, [queueRef, fenceRef, swapRef, listCopy = std::move(listCopy),
+                                       targetSeq, drainFlag, signalFailedFlag, deferredFlag]() {
+                queueRef->ExecuteCommandLists(static_cast<UINT>(listCopy.size()), listCopy.data());
+                const HRESULT sig = queueRef->Signal(fenceRef.Get(), targetSeq);
+                if (FAILED(sig)) {
+                    drainFlag->store(true, std::memory_order_release);
+                    signalFailedFlag->store(true, std::memory_order_release);
+                    Check12(sig, "native async signal");
+                }
+                const HRESULT hr = swapRef->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+                if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+                    deferredFlag->store(true, std::memory_order_release);
+                    return;
+                }
+                deferredFlag->store(false, std::memory_order_release);
+                if (FAILED(hr)) {
+                    drainFlag->store(true, std::memory_order_release);
+                    Check12(hr, "native async present");
+                }
+            }, true);
+            if (detail) detail->Mark(Stage::Signaled);
+            return true;
+        }
         skin.Queue()->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
         // Unsplit geometry first reaches the queue here. A failed signal or
         // delayed Present cannot undo a submitted deformation.
@@ -6358,6 +6505,7 @@ bool previewRecoveryPending = false;
 struct RetireNative {
     static inline Native* deferred=nullptr;
     void operator()(Native* renderer) const noexcept {
+        renderer->submitWorker.Stop();
         if (renderer->CanRetire(false)) { delete renderer; return; }
         renderer->preparationWorker.Stop();
         renderer->CloseWindows();
@@ -6720,6 +6868,15 @@ HANDLE CurrentPlaybackFenceWake() noexcept {
 }
 bool DeferBusyD3D12Viewport() {
     if (!native || native->captureEnabled || !native->sequence) return false;
+    if (native->asyncSignalFailed.load(std::memory_order_acquire)) return false;
+    if (native->submitWorker.Pending()) {
+        native->previewRetry = true;
+        return true;
+    }
+    if (native->lastAsyncPresentDeferred.exchange(false, std::memory_order_acq_rel)) {
+        native->previewRetry = true;
+        return true;
+    }
     // UINT64_MAX signals device removal. Let the normal render/error path
     // retire the device instead of retrying forever.
     if (native->fence->GetCompletedValue() >= native->sequence) return false;
