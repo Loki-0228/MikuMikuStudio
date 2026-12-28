@@ -276,12 +276,33 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
     if (snapshot) file.replay = std::make_unique<fileio::SequentialFileReader>(fh);
     readRequired(text, 4);                                   // version
     readName(model.name, sizeof(model.name), 19);
-    readName(model.comment, sizeof(model.comment), 255);
-    if (!enData && boxGate &&
-        model_import::MessageA(hwnd, model.comment,
-                    kTitleModelInfoJp, 0x40001u) != 1) {
-        file.Close();
+    auto hasCommentTextA = [](const char* text) {
+        if (!text) return false;
+        for (const char* p = text; *p != '\0'; ++p) {
+            const auto ch = static_cast<unsigned char>(*p);
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
+                continue;
+            if (ch == 0x81 && static_cast<unsigned char>(p[1]) == 0x40) {
+                ++p;
+                continue;
+            }
+            return true;
+        }
         return false;
+    };
+    readName(model.comment, sizeof(model.comment), 255);
+    bool deferredJpInfo = false;
+    if (!enData && boxGate) {
+#if !MMD_ORIGINAL_PROFILE
+        if (!hasCommentTextA(model.comment)) {
+            deferredJpInfo = true;
+        } else
+#endif
+        if (model_import::MessageA(hwnd, model.comment,
+                    kTitleModelInfoJp, 0x40001u) != 1) {
+            file.Close();
+            return false;
+        }
     }
 
     IDirect3DDevice9* dev = DevOf(sub);
@@ -739,6 +760,12 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
                         "warning!", 0);
         strcpy_s(model.nameEn, 0x32, model.name);
         strcpy_s(model.commentEn, sizeof(model.commentEn), model.comment);
+        if (deferredJpInfo &&
+            model_import::MessageA(hwnd, model.comment,
+                        kTitleModelInfoJp, 0x40001u) != 1) {
+            file.Close();
+            return false;
+        }
         for (std::uint32_t i = 0; i < boneCount; ++i)
             strcpy_s(reinterpret_cast<char*>(&bones[i].nameEn[0]), 0x14,
                      reinterpret_cast<const char*>(&bones[i]));
@@ -759,9 +786,21 @@ static bool LoadModelFile(unsigned char* m, HWND hwnd, const wchar_t* path,
         model.nameEn[19] = 0;
         readName(model.commentEn, sizeof(model.commentEn), 255);
         model.commentEn[255] = 0;
+        const char* infoText = model.commentEn;
+#if !MMD_ORIGINAL_PROFILE
+        if (!hasCommentTextA(model.commentEn) && hasCommentTextA(model.comment))
+            infoText = model.comment;
+#endif
         if (model.physicsFlags != 0 && boxGate &&
-            model_import::MessageA(hwnd, model.commentEn,
+            model_import::MessageA(hwnd, infoText,
                         "model infomation", 0x40001u) != 1) {
+            file.Close();
+            return false;
+        }
+        if (deferredJpInfo &&
+            model_import::MessageA(hwnd,
+                        hasCommentTextA(model.commentEn) ? model.commentEn : model.comment,
+                        kTitleModelInfoJp, 0x40001u) != 1) {
             file.Close();
             return false;
         }

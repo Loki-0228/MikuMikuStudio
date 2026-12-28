@@ -498,6 +498,15 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
     char* const sjisMirrors[] = {
         model.name, model.nameEn, model.comment, model.commentEn};
     const rsize_t kSjisSizes[4] = {0x32, 0x32, 0x100, 0x100};
+    bool hasComment[2] = {false, false};
+    auto hasCommentText = [](const wchar_t* text) {
+        if (!text) return false;
+        for (const wchar_t* p = text; *p != L'\0'; ++p) {
+            if (*p != L' ' && *p != L'\t' && *p != L'\r' && *p != L'\n' && *p != L'\u3000')
+                return true;
+        }
+        return false;
+    };
     for (int i = 0; i < 4; ++i) {
         std::uint32_t len = 0;
         wchar_t* buf = nullptr;
@@ -525,6 +534,7 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
                 reader.Close();
                 return false;
             }
+            if (i == 2 || i == 3) hasComment[i - 2] = hasCommentText(buf);
         } else {
             buf = owned_text::AllocateBytes(0x28);
             mdl::PmxTextBuffer(m, kTextSlots[i]) = buf;
@@ -539,11 +549,16 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
         WideToSjis(sjisMirrors[i], buf, kSjisSizes[i]);
     }
     if (showInfo) {                                         // 0x4B7A56
+        int commentIdx = enData ? 1 : 0;
+#if !MMD_ORIGINAL_PROFILE
+        if (!hasComment[commentIdx] && hasComment[1 - commentIdx])
+            commentIdx = 1 - commentIdx;
+#endif
         const int r = model_import::MessageW(
             hwnd,
             mdl::PmxTextBuffer(
-                m, enData ? mdl::PmxTextBufferSlot::englishComment
-                          : mdl::PmxTextBufferSlot::japaneseComment),
+                m, commentIdx ? mdl::PmxTextBufferSlot::englishComment
+                              : mdl::PmxTextBufferSlot::japaneseComment),
             enData ? L"Model Infomation" : L"\x30E2\x30C7\x30EB\x60C5\x5831",
             0x40001u);
         if (r != 1) {
