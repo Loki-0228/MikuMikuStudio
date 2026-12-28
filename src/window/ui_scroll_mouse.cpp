@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
@@ -34,6 +35,49 @@
 #include "mikumikustudio/panel_controls.hpp"
 
 namespace mikumikustudio {
+
+namespace {
+
+int QueryWheelScrollLines(bool& pageScroll) noexcept {
+    UINT lines = 3;
+    if (!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0))
+        lines = 3;
+    if (lines == WHEEL_PAGESCROLL) {
+        pageScroll = true;
+        return 1;
+    }
+    pageScroll = false;
+    return static_cast<int>(lines);
+}
+
+void ApplyTimelineWheelDelta(MMDApp* app, int delta, bool pageStep) {
+    if (delta == 0)
+        return;
+
+    int* position = nullptr;
+    int upper = 0;
+    if (app->state.optflag[0] != 0) {
+        position = &app->DisplayObjectListScrollPosition();
+        upper = (std::max)(0, app->DisplayObjectListMatchCount() - 2);
+    } else {
+        unsigned char* model = app->SelectedModel();
+        mikumikustudio::mdl::ModelRecord& record = *mikumikustudio::mdl::Mdl(model);
+        position = &record.boneListPos;
+        upper = (std::max)(0, record.boneListRows - 2);
+    }
+
+    const int step = pageStep
+        ? delta * (std::max)(1, app->state.scrollNPage)
+        : delta;
+    const int before = *position;
+    const int after = std::clamp(before + step, 0, upper);
+    if (after == before)
+        return;
+    *position = after;
+    PostLanguageSweep(app);                                   // 0x42F1E0
+}
+
+}  // namespace
 
 // Forward declarations for functions ported in this wave whose bodies live
 // in ui_refresh.cpp / ui_timeline_gfx.cpp (not yet added to
@@ -159,21 +203,20 @@ void HandleMouseWheel(int delta) {
 
 void HandleMouseWheel(int delta, int clientX) {
     MMDApp* app = g_Block;
-    HWND hwnd = static_cast<HWND>(app->Hwnd());
     const std::int16_t wheel = static_cast<std::int16_t>(delta);  // original __int16
 
     if (clientX <=
         app->SidebarWidth()) {
-        // playing: three line-steps on the timeline strip per notch
-        if (wheel <= 0) {
-            HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kTimelineVScroll)), 1);
-            HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kTimelineVScroll)), 1);
-            HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kTimelineVScroll)), 1);
-        } else {
-            HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kTimelineVScroll)), 0);
-            HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kTimelineVScroll)), 0);
-            HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kTimelineVScroll)), 0);
-        }
+        // Match the Windows wheel scroll-lines setting and sweep only once.
+        if (wheel == 0)
+            return;
+        bool pageScroll = false;
+        const int lines = QueryWheelScrollLines(pageScroll);
+        if (lines <= 0)
+            return;
+        const int notches = (std::max)(1, std::abs(static_cast<int>(wheel)) / WHEEL_DELTA);
+        const int direction = (wheel <= 0) ? 1 : -1;
+        ApplyTimelineWheelDelta(app, direction * notches * lines, pageScroll);
         return;
     }
 
