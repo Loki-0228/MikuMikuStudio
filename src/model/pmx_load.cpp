@@ -1757,7 +1757,10 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
     // the first list row then showed bones[0] and boneListRowRecord[0] named
     // the wrong bone (the row a click selects).
     if (frameCount > 0 && frames[0].count > 0 && frames[0].entries[0].type == 0) {
-        model.displayRootBone = frames[0].entries[0].index;
+        const std::int32_t rootIndex = frames[0].entries[0].index;
+        if (rootIndex >= 0 && static_cast<std::uint32_t>(rootIndex) < model.boneCount) {
+            model.displayRootBone = static_cast<std::uint32_t>(rootIndex);
+        }
     }
     // group name table (m+9936)
     {
@@ -1776,16 +1779,18 @@ bool LoadPMXWithCallbacks(unsigned char* m, D3DRenderer* sub, std::uint8_t showI
         std::memset(displayGroups, 0, sizeof(*displayGroups) * groupCapacity);
         mdl::SetDisplayCapacity(model, groupCapacity, facialCount, facialCount != 0, std::move(origins));
         if (model_import::Preparing() && model.displayRootBone >= model.boneCount) return false;
-        const mdl::BoneRecord& rootBone =
-            mdl::Bones(m)[model.displayRootBone];
+        const mdl::BoneRecord* rootBone =
+            (mdl::Bones(m) != nullptr && model.displayRootBone < model.boneCount)
+                ? &mdl::Bones(m)[model.displayRootBone]
+                : nullptr;
         strcpy_s(displayGroups[0].name, sizeof(displayGroups[0].name),
-                 rootBone.name);
+                 rootBone ? rootBone->name : "");
         // The 9.32 display-group table and the key registrar both use
         // half-width middle dots in the Japanese display/IK label.
         strcpy_s(displayGroups[1].name, sizeof(displayGroups[1].name),
                  kLblDispIkOpJp);
         strcpy_s(displayGroups[0].nameEn, sizeof(displayGroups[0].nameEn),
-                 rootBone.nameEn);
+                 rootBone ? rootBone->nameEn : "");
         strcpy_s(displayGroups[1].nameEn, sizeof(displayGroups[1].nameEn),
                  "Disp/IK/OP");
         int start = 2;

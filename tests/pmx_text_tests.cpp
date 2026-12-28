@@ -425,6 +425,47 @@ void JointCountBoundaries() {
         Check(DeleteFileW(path) != FALSE, "joint count fixture closes on every route");
     }
 }
+void DisplayRootBoneBoundaries() {
+    const auto baseline = owned_text::Count();
+    // Covers frames[0].entries[0] == {type=0, index=-1} (as seen in 钱树里/主树.pmx)
+    // and an index past boneCount (boneCount == 1 in AfterBone()).
+    for (std::int8_t rootIdx : {std::int8_t(-1), std::int8_t(1)}) {
+        auto bytes = AfterBone(L"Root");
+        Put(bytes, std::uint32_t{0}); // morphs
+        Put(bytes, std::uint32_t{2}); // display frames
+        Text(bytes, L"Root"); Text(bytes, L"Root");
+        bytes.push_back(1); // special
+        Put(bytes, std::uint32_t{1}); // entry count
+        bytes.push_back(0); // bone entry
+        bytes.push_back(static_cast<std::uint8_t>(rootIdx));
+        Text(bytes, L"\x8868\x60C5"); Text(bytes, L"Facial");
+        bytes.push_back(1); // special
+        Put(bytes, std::uint32_t{0}); // entry count
+        Put(bytes, std::uint32_t{0}); // rigid bodies
+        Put(bytes, std::uint32_t{0}); // joints
+        wchar_t directory[MAX_PATH]{}, path[MAX_PATH]{};
+        Check(GetTempPathW(MAX_PATH, directory) &&
+              GetTempFileNameW(directory, L"drb", 0, path), "create root bone fixture");
+        int fd = _wopen(path, _O_BINARY | _O_WRONLY | _O_TRUNC);
+        Check(fd >= 0 && _write(fd, bytes.data(), unsigned(bytes.size())) == bytes.size(),
+              "write root bone fixture");
+        _close(fd);
+        fd = _wopen(path, _O_BINARY | _O_RDONLY);
+        Check(fd >= 0 && _lseek(fd, 3, SEEK_SET) == 3, "open root bone fixture");
+        auto model = std::make_unique<mdl::ModelRecord>();
+        auto* raw = reinterpret_cast<unsigned char*>(model.get());
+        PathResolutionWorkspace paths{};
+        Check(LoadPMX(raw, &renderer, 0, 0, paths, fd),
+              "out-of-range displayRootBone falls back safely without crashing");
+        Check(model->displayRootBone == 0 && model->loadComplete != 0 &&
+              mdl::DisplayGroups(raw) != nullptr &&
+              std::strcmp(mdl::DisplayGroups(raw)[0].name, "Root") == 0,
+              "fallback root bone points to bone 0 and populates displayGroups[0]");
+        ModelDispose(raw);
+        Check(owned_text::Count() == baseline, "root bone cases leave no owned PMX text");
+        Check(DeleteFileW(path) != FALSE, "root bone fixture closes cleanly");
+    }
+}
 int main() {
     ExpandedDisplay();
     TextCapacityAndRetry();
@@ -433,6 +474,7 @@ int main() {
     for (bool buffered : {false, true}) {
         fileio::bufferedReads = buffered;
         CustomMorphDisplay();
+        DisplayRootBoneBoundaries();
         JointCountBoundaries();
         CallbackReads();
         for (int name = 0; name < 4; ++name) {
