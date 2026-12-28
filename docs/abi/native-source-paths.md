@@ -4,7 +4,7 @@
 
 ## 当前产品与两条接口线
 
-冻结输入为 [ordinary-frozen-input](../../build/legacy-unicode-path-20261202/ordinary-frozen-input/manifest.json)：
+冻结输入为 ordinary-frozen-input（本地证据 `build/legacy-unicode-path-20261202/ordinary-frozen-input/manifest.json`，未随本文发布）：
 
 - Host：`fae2a189bcd012b2031f0a85eb369b3b1e6991a6961662a54c5499871adcc667`。
 - Facade：`3ec71290823ffe8e769df71e9778a0622619f25d7e4e82008990dae6512677f1`。
@@ -25,37 +25,37 @@
 
 ## 为什么需要冻结保存接线
 
-旧MME派生`.emd`的260字节拼接链已由 [机器字节记录](../../build/legacy-unicode-path-20261202/mme-filename-capacity-01/findings.json)和 [真实终止参数](../../build/legacy-unicode-path-20261202/ordinary-long-07-control/debug-events.json)定位。原始栈扫描只作返回地址候选；深度REA provider当时不可用，没有宣称已恢复完整调用栈。
+旧MME派生`.emd`的260字节拼接链已由 机器字节记录（本地证据 `build/legacy-unicode-path-20261202/mme-filename-capacity-01/findings.json`，未随本文发布）和 真实终止参数（本地证据 `build/legacy-unicode-path-20261202/ordinary-long-07-control/debug-events.json`，未随本文发布）定位。原始栈扫描只作返回地址候选；深度REA provider当时不可用，没有宣称已恢复完整调用栈。
 
-8.3父目录投影避免旧容量终止，但不是工程中应持久化的来源。通知式保存已有还原收尾；[long14](../../build/legacy-unicode-path-20261202/ordinary-long-14/report.json)和 [long15](../../build/legacy-unicode-path-20261202/ordinary-long-15/report.json)进一步证明真实冻结保存直接调用同步writer，绕过`SavedPMMFile`通知，仍将投影目录写入EMM。long15已经确认完整文件保存通知，故不把该失败归为仅脚本提前读盘。
+8.3父目录投影避免旧容量终止，但不是工程中应持久化的来源。通知式保存已有还原收尾；long14（本地证据 `build/legacy-unicode-path-20261202/ordinary-long-14/report.json`，未随本文发布）和 long15（本地证据 `build/legacy-unicode-path-20261202/ordinary-long-15/report.json`，未随本文发布）进一步证明真实冻结保存直接调用同步writer，绕过`SavedPMMFile`通知，仍将投影目录写入EMM。long15已经确认完整文件保存通知，故不把该失败归为仅脚本提前读盘。
 
 `MMSCaptureMmeAssignments`在Facade内部执行：先验证owner线程和当前注册表并持有不可变路径映射，再调用宿主writer，宽API只读其新产生的regular/no-reparse临时EMM，核对句柄、路径身份、长度和EOF，上限16MiB，然后纯文本还原到owned字节并同步调用sink。原生通用CaptureAdmission仍在返回后核对场景／历史身份。空场景同样拒绝worker；同线程重入、OOM、writer失败或S_FALSE、sink失败不发布宿主输出。上下文只作opaque回传，没有C++对象或宿主模型裸内存跨界。该入口不增加SDK表，也不为原MME写私有特判补丁。
 
-保存通知的磁盘恢复仍要求备份身份一致、目标缺失且不覆盖新目标；[1176／1177恢复复核](../../build/legacy-unicode-path-20261202/saved-path-static-review-02/review.json)与组件注入证据保留，不承诺任意文件系统的并发事务。8.3仍依赖文件系统支持；任意长leaf、已有短名祖先组合或媒体路径不因此扩容。
+保存通知的磁盘恢复仍要求备份身份一致、目标缺失且不覆盖新目标；1176／1177恢复复核（本地证据 `build/legacy-unicode-path-20261202/saved-path-static-review-02/review.json`，未随本文发布）与组件注入证据保留，不承诺任意文件系统的并发事务。8.3仍依赖文件系统支持；任意长leaf、已有短名祖先组合或媒体路径不因此扩容。
 
 ## 编译、组件与必要资源门禁
 
 | 证据 | 结果与边界 |
 | --- | --- |
-| [20目标构建](../../build/legacy-unicode-path-20261202/build-frozen-capture-owner-01.json) | Host、Facade、受影响组件／探针及PMM测试构建退出0；on12-output只编译，不计硬件呈现 |
-| [12组件](../../build/legacy-unicode-path-20261202/checks-frozen-owner-01/report.json) | 全部exit0；Scene418、effect-path1177、fake名称／路径／点读取676；host-live无数值计数 |
-| [五下游](../../build/legacy-unicode-path-20261202/downstream/downstream-gate-summary.json) | configure/build全过，PhysX／PPF smoke各1/1；PPF复用Rust桥，MMV独立ABI不消费scene表；不是全部插件路径或物理运行验收 |
-| [相对解析](../../build/legacy-unicode-path-20261202/checks-relative-load-01/report.json) | path_resolve121/0；同报告完整host子项失败，不能称整报告通过 |
-| [owner门禁](../../build/legacy-unicode-path-20261202/checks-relative-anchor-only-01/report.json) | 独立app、嵌套／过期ticket、只读线程及CWD变化不借用别的项目目录 |
-| [保存资源门禁](../../build/legacy-unicode-path-20261202/checks-relative-save-02/report.json) | 前四项符合预期：codec、Default拒87、owner、真实长模型与X附件SaveCopy／CWD重开及旧PMM旁车保护 |
-| [历史完整 host 超时](../../build/legacy-unicode-path-20261202/checks-relative-save-02/pmm-host-timeout.json) | 私有重绘 GetUpdate 1→0、六项 SCROLLINFO 通过。该轮达到全套 180 秒时限，原收据保留 `allProjectRegressionsPassed=false`。 |
+| 20目标构建（本地证据 `build/legacy-unicode-path-20261202/build-frozen-capture-owner-01.json`，未随本文发布） | Host、Facade、受影响组件／探针及PMM测试构建退出0；on12-output只编译，不计硬件呈现 |
+| 12组件（本地证据 `build/legacy-unicode-path-20261202/checks-frozen-owner-01/report.json`，未随本文发布） | 全部exit0；Scene418、effect-path1177、fake名称／路径／点读取676；host-live无数值计数 |
+| 五下游（本地证据 `build/legacy-unicode-path-20261202/downstream/downstream-gate-summary.json`，未随本文发布） | configure/build全过，PhysX／PPF smoke各1/1；PPF复用Rust桥，MMV独立ABI不消费scene表；不是全部插件路径或物理运行验收 |
+| 相对解析（本地证据 `build/legacy-unicode-path-20261202/checks-relative-load-01/report.json`，未随本文发布） | path_resolve121/0；同报告完整host子项失败，不能称整报告通过 |
+| owner门禁（本地证据 `build/legacy-unicode-path-20261202/checks-relative-anchor-only-01/report.json`，未随本文发布） | 独立app、嵌套／过期ticket、只读线程及CWD变化不借用别的项目目录 |
+| 保存资源门禁（本地证据 `build/legacy-unicode-path-20261202/checks-relative-save-02/report.json`，未随本文发布） | 前四项符合预期：codec、Default拒87、owner、真实长模型与X附件SaveCopy／CWD重开及旧PMM旁车保护 |
+| 历史完整 host 超时（本地证据 `build/legacy-unicode-path-20261202/checks-relative-save-02/pmm-host-timeout.json`，未随本文发布） | 私有重绘 GetUpdate 1→0、六项 SCROLLINFO 通过。该轮达到全套 180 秒时限，原收据保留 `allProjectRegressionsPassed=false`。 |
 
 BOM相对资源只锚定解析前冻结的`LoadScope` owner绝对工程目录，显式缺失不借CWD中的同名文件，人工确认的root mapping仍可用。Original、音频、视频和其他路径字段维持原路线。四项有界门禁不能替代完整项目回归或所有平台验收。
 
 ### 完整 PMM host 的历史超时与当前回归
 
-当前工作树的完整 PMM host 套件在原 180 秒时限内用时 33.614 秒，自然退出 0。短读恢复的 16 种组合全部按顺序执行，随后完成恢复保存、V2 重开和余下用例。共通过 75,858 项检查，包含 201 次原生加载成功收尾、67 次预期错误和 6 次预期缺失模型中止。本卡仅给测试增加阶段日志。[完整 host 收据](../../build/pmm-host-timeout-card-20261202/current-01/receipt.json)
+当前工作树的完整 PMM host 套件在原 180 秒时限内用时 33.614 秒，自然退出 0。短读恢复的 16 种组合全部按顺序执行，随后完成恢复保存、V2 重开和余下用例。共通过 75,858 项检查，包含 201 次原生加载成功收尾、67 次预期错误和 6 次预期缺失模型中止。本卡仅给测试增加阶段日志。完整 host 收据（本地证据 `build/pmm-host-timeout-card-20261202/current-01/receipt.json`，未随本文发布）
 
-同一工作树的 `legacy-unicode-path` 核心 12 个组件各自在独立非输入桌面自然退出 0。本卡汇总为 `allProjectRegressionsPassed=true`，覆盖完整 PMM host 和这 12 个组件。逐文件校验确认原冻结的 26 头文件／14 服务（`c8bc8856905d8770…`）完整包含在当前 27 头文件／15 服务（`9f2ef8d221e3fb76…`）中。[12 组件收据](../../build/pmm-host-timeout-card-20261202/core/current-worktree-02/report.json) · [本卡汇总](../../build/pmm-host-timeout-card-20261202/verification.json)
+同一工作树的 `legacy-unicode-path` 核心 12 个组件各自在独立非输入桌面自然退出 0。本卡汇总为 `allProjectRegressionsPassed=true`，覆盖完整 PMM host 和这 12 个组件。逐文件校验确认原冻结的 26 头文件／14 服务（`c8bc8856905d8770…`）完整包含在当前 27 头文件／15 服务（`9f2ef8d221e3fb76…`）中。12 组件收据（本地证据 `build/pmm-host-timeout-card-20261202/core/current-worktree-02/report.json`，未随本文发布） · 本卡汇总（本地证据 `build/pmm-host-timeout-card-20261202/verification.json`，未随本文发布）
 
-旧轮从日志创建到生成 V2 短读夹具已经过 155.011 秒。第 182.324 秒写出的旁车记录了同目录 PMM 的实际 SHA-256。这个保存点位于 16 组 V1/V2 错误恢复、隔离时拒绝保存和成功重开 V1 之后。原运行器从验证私有桌面后才开始等 180 秒。文件时序说明整套运行接近截止时仍在推进。现场缺少线程栈、等待起点和系统负载记录，无法确定最后停在哪个调用或当时变慢的原因。[旧文件及源码位置](../../build/pmm-host-timeout-card-20261202/repro-02/archived-timeout-timeline.json)
+旧轮从日志创建到生成 V2 短读夹具已经过 155.011 秒。第 182.324 秒写出的旁车记录了同目录 PMM 的实际 SHA-256。这个保存点位于 16 组 V1/V2 错误恢复、隔离时拒绝保存和成功重开 V1 之后。原运行器从验证私有桌面后才开始等 180 秒。文件时序说明整套运行接近截止时仍在推进。现场缺少线程栈、等待起点和系统负载记录，无法确定最后停在哪个调用或当时变慢的原因。旧文件及源码位置（本地证据 `build/pmm-host-timeout-card-20261202/repro-02/archived-timeout-timeline.json`，未随本文发布）
 
-使用当时超时的同一 EXE（`5f8c9772…`）重跑两次。单独运行在 103.836 秒自然退出 0，按原顺序运行四个前序检查、使用与原路径等长的新目录后，完整套件在 95.314 秒自然退出 0。两次均保留私有桌面和 180 秒等待。短读阶段各采到 65 个线程。两轮主线程分别在 `NtUserEnableWindow` 和 `TextOutA`，工作线程中可见线程池及图形驱动等待。采样未见等待环或模态对话框。第二轮退出阶段主线程在 `Thread32Next`，随后正常结束。两轮均未复现短读死锁、弹框或 IME/TSF 退出阻塞。[单独重跑](../../build/pmm-host-timeout-card-20261202/repro-01/receipt.json) · [原顺序重放](../../build/pmm-host-timeout-card-20261202/repro-02/receipt.json) · [短读线程栈](../../build/pmm-host-timeout-card-20261202/repro-02/stack-short-read.txt) · [退出线程栈](../../build/pmm-host-timeout-card-20261202/repro-02/stack-host-teardown.txt)
+使用当时超时的同一 EXE（`5f8c9772…`）重跑两次。单独运行在 103.836 秒自然退出 0，按原顺序运行四个前序检查、使用与原路径等长的新目录后，完整套件在 95.314 秒自然退出 0。两次均保留私有桌面和 180 秒等待。短读阶段各采到 65 个线程。两轮主线程分别在 `NtUserEnableWindow` 和 `TextOutA`，工作线程中可见线程池及图形驱动等待。采样未见等待环或模态对话框。第二轮退出阶段主线程在 `Thread32Next`，随后正常结束。两轮均未复现短读死锁、弹框或 IME/TSF 退出阻塞。单独重跑（本地证据 `build/pmm-host-timeout-card-20261202/repro-01/receipt.json`，未随本文发布） · 原顺序重放（本地证据 `build/pmm-host-timeout-card-20261202/repro-02/receipt.json`，未随本文发布） · 短读线程栈（本地证据 `build/pmm-host-timeout-card-20261202/repro-02/stack-short-read.txt`，未随本文发布） · 退出线程栈（本地证据 `build/pmm-host-timeout-card-20261202/repro-02/stack-host-teardown.txt`，未随本文发布）
 
 ## 普通入口与真实旧MME
 
@@ -63,17 +63,17 @@ BOM相对资源只锚定解析前冻结的`LoadScope` owner绝对工程目录，
 
 | 报告 | 已验证范围 |
 | --- | --- |
-| [long16](../../build/legacy-unicode-path-20261202/ordinary-long-16/report.json) | 287 UTF-8字节／191 UTF-16码元；8阶段，累计3292（含等待重试）；来源／名称、删除Undo/Redo/Undo、Save/Open、EMM完整规范路径及`Pmd1[0].show=false`往返、真实`baked:3`、正常退出0、源文件不变 |
-| [short10](../../build/legacy-unicode-path-20261202/ordinary-short-10/report.json) | 117／107；同8阶段及严格隐藏材质往返、生成材质、正常退出0；累计2845，不与旧short07的2834混用 |
-| [Parent05](../../build/legacy-unicode-path-20261202/ordinary-parent-05/report.json) | 正例19步＋八负例共9/9，各host正常0、源不变；只代表既定受控父字段 |
-| [Unicode附件05](../../build/legacy-unicode-path-20261202/ordinary-unicode-accessory-05/report.json) | `附件_日本🙂.x`正例19步、完整EMM来源及正常退出；未计附件自身删除历史 |
-| [同安装双读03](../../build/legacy-unicode-path-20261202/same-install-readonly-03/report.json) | 同一安装／同一个缓存MME DLL，两个PID在不同非输入桌面重叠3.670711秒；各stage0/1累计5／905，正常退出0、窗口销毁、固定输入／141 helper未变 |
+| long16（本地证据 `build/legacy-unicode-path-20261202/ordinary-long-16/report.json`，未随本文发布） | 287 UTF-8字节／191 UTF-16码元；8阶段，累计3292（含等待重试）；来源／名称、删除Undo/Redo/Undo、Save/Open、EMM完整规范路径及`Pmd1[0].show=false`往返、真实`baked:3`、正常退出0、源文件不变 |
+| short10（本地证据 `build/legacy-unicode-path-20261202/ordinary-short-10/report.json`，未随本文发布） | 117／107；同8阶段及严格隐藏材质往返、生成材质、正常退出0；累计2845，不与旧short07的2834混用 |
+| Parent05（本地证据 `build/legacy-unicode-path-20261202/ordinary-parent-05/report.json`，未随本文发布） | 正例19步＋八负例共9/9，各host正常0、源不变；只代表既定受控父字段 |
+| Unicode附件05（本地证据 `build/legacy-unicode-path-20261202/ordinary-unicode-accessory-05/report.json`，未随本文发布） | `附件_日本🙂.x`正例19步、完整EMM来源及正常退出；未计附件自身删除历史 |
+| 同安装双读03（本地证据 `build/legacy-unicode-path-20261202/same-install-readonly-03/report.json`，未随本文发布） | 同一安装／同一个缓存MME DLL，两个PID在不同非输入桌面重叠3.670711秒；各stage0/1累计5／905，正常退出0、窗口销毁、固定输入／141 helper未变 |
 
 同安装测试不计配置隔离或并发保存：settings／mmconfig／MME INI是同一自有安装中的共享可变输出。两个不同临时安装的long／short并行报告也不替代同安装证据。
 
-Parent04在旧fixture generator的无消息泵等待中60秒超时，未进入Parent宿主。共享生成器现在使用私有桌面、明确`--test-desktop`和能服务同步消息的等待，原60秒不延长；[4项fake边界](../../build/legacy-unicode-path-20261202/fixture-private-dispatch-check-01/report.json)及 [实际生成](../../build/legacy-unicode-path-20261202/generator-private-01/report.json)通过。Parent05使用该已核五文件fixture目录，不覆盖旧失败。
+Parent04在旧fixture generator的无消息泵等待中60秒超时，未进入Parent宿主。共享生成器现在使用私有桌面、明确`--test-desktop`和能服务同步消息的等待，原60秒不延长；4项fake边界（本地证据 `build/legacy-unicode-path-20261202/fixture-private-dispatch-check-01/report.json`，未随本文发布）及 实际生成（本地证据 `build/legacy-unicode-path-20261202/generator-private-01/report.json`，未随本文发布）通过。Parent05使用该已核五文件fixture目录，不覆盖旧失败。
 
-long12／13的完成通知观察边界和long14／15的真实路径失败均保留。脚本只确认同PID/TID、归属主窗口、精确已保存信息、唯一确定按钮1或2、且实际0003字段重构为原fixture的通知；[10项fake](../../build/legacy-unicode-path-20261202/completed-save-notice-check-02/report.json)只说明助手接受／拒绝范围，不单独充当产品通过。长路径当前还要求实际通知被确认后才进入读回验证。
+long12／13的完成通知观察边界和long14／15的真实路径失败均保留。脚本只确认同PID/TID、归属主窗口、精确已保存信息、唯一确定按钮1或2、且实际0003字段重构为原fixture的通知；10项fake（本地证据 `build/legacy-unicode-path-20261202/completed-save-notice-check-02/report.json`，未随本文发布）只说明助手接受／拒绝范围，不单独充当产品通过。长路径当前还要求实际通知被确认后才进入读回验证。
 
 ## 保留证据与未完成范围
 
@@ -83,4 +83,4 @@ long12／13的完成通知观察边界和long14／15的真实路径失败均保�
 
 网格烘焙页的中英日“包含软体物理”说明已移除，页面和烘焙功能保留。源码与已编译冻结版本核对一致；本轮没有前台或像素视觉验收。
 
-完整目标保持进行中。交付产品、SDK、清单与包校验见该分发批次的 `verification.json` 和发布目录中的 `verification-summary.json`。完整 PMM host 与核心 12 组件的最新回归结果见[本卡汇总](../../build/pmm-host-timeout-card-20261202/verification.json)。
+完整目标保持进行中。交付产品、SDK、清单与包校验见该分发批次的 `verification.json` 和发布目录中的 `verification-summary.json`。完整 PMM host 与核心 12 组件的最新回归结果见本卡汇总（本地证据 `build/pmm-host-timeout-card-20261202/verification.json`，未随本文发布）。

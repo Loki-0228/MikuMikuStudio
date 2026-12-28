@@ -69,7 +69,6 @@
 
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
-#include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/panel_controls.hpp"

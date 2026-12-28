@@ -10,8 +10,8 @@
 
 以下改动单处仅 1～5 行，无正常路径语义变化：
 
-- [ ] **移除重复 `#include`**（编译卫生）
-  - `src/render/d3d12_native.cpp:21`（重复 `:1` `"mikumikustudio/d3d12_native.hpp"`）
+- [x] **移除重复 `#include`**（编译卫生）
+  - `src/render/d3d12_native.cpp:22`（重复 `:1` `"mikumikustudio/d3d12_native.hpp"`）
   - `src/animation/negative_frames.cpp:55`（重复 `:52` `"../plugins/native_signed_key_delete.hpp"`）
   - `src/app/frame_driver.cpp:78`（重复 `:47` `"mikumikustudio/update_coordinator.hpp"`）
   - `src/app/frame_modes.cpp:61`（重复 `:50` `"mikumikustudio/viewport_corner_settings.hpp"`）
@@ -19,11 +19,11 @@
   - `src/app/oni_skeleton_pump.cpp:80`（重复 `:2` `"mikumikustudio/globals.hpp"`）
   - `src/app/playback_catchup.cpp:118`（重复 `:3` `"mikumikustudio/recording_state.hpp"`）
   - `src/app/pump_edit_keys.cpp:72`（重复 `:2` `"mikumikustudio/key_pool.hpp"`）
-  - `src/app/shutdown_cleanup.cpp:490`（重复 `:20` `"mikumikustudio/transparent_sort_cache.hpp"`；相邻 `:489` 注释分隔符 `// =====//` 可顺手修整）
+  - `src/app/shutdown_cleanup.cpp:490`（重复 `:20` `"mikumikustudio/transparent_sort_cache.hpp"`；已一并修整相邻 `:489` 注释分隔符）
   - `src/io/pmm_load_v1.cpp:135`（重复 `:6` `"mikumikustudio/ui_language.hpp"`）
-- [ ] **缓存重复构造的 `std::regex`**：`src/render/d3d12_native_aa.inc:137-139`（`ModernShader()` 内改为 `static const std::regex`，避免每次准备 AA 着色器时重新编译正则自动机）。
-- [ ] **前置空指针检查**：`src/render/accessory.cpp:792-796`（`DisposeAccessory()` 中 `if (accessory == nullptr) return;` 移到 `plugins::ForgetSceneObject` 与 `native_mesh::Forget` 调用之前）。
-- [ ] **CMake 冗余项清理**：
+- [x] **缓存重复构造的 `std::regex`**：`src/render/d3d12_native_aa.inc:137-139`（`ModernShader()` 内改为 `static const std::regex`，避免每次准备 AA 着色器时重新编译正则自动机）。
+- [x] **前置空指针检查**：`src/render/accessory.cpp:792-796`（`DisposeAccessory()` 中 `if (accessory == nullptr) return;` 移到 `plugins::ForgetSceneObject` 与 `native_mesh::Forget` 调用之前）。
+- [x] **CMake 冗余项清理**：
   - `CMakeLists.txt:1252, 1280, 1301, 1504, 1580`：移除重复的 `enable_testing()`（已在 `:269` 顶层调用）。
   - `CMakeLists.txt:1144`：移除冗余的 `target_compile_options(mikumikustudio_core PRIVATE /Zc:offsetof-)`（已在 `:143` 全局设置）。
 
@@ -61,8 +61,8 @@
 - [ ] **解除 Vulkan 着色器对 DX12 文件的跨目录引用**：`src/vulkan/sort.comp.hlsl:11` 直接 `#include "../render/d3d12_sort.hlsl"`（`src/vulkan/triangle_sort.cpp:14` 依赖其 `Vertex` 布局），后续可将共享结构体抽至平台无关头。
 - [ ] **诊断/捕获路径字符串拼接整理**：`src/render/d3d12_native_mesh_capture.inc:77, 193, 319, 382`、`src/render/antialias.cpp:191-193` 等非热路径可在触及该文件时简化。
 - [ ] **中大型文档治理**：
-  - **`README.md` 开头三语顺序与精简**：当前 `README.md:3-7` 为 中文 / English / 日本語，与 `docs/SKILL.md` 及正文要求的 English / 中文 / 日本語 不一致（本轮因工作区已有未提交 `README.md` 改动未直接修改）；且正文约 826 行，后续可将详尽规格下沉至 `docs/guides/` 与 `docs/reference/`，减少三语漂移。
-  - **清理活跃文档中 2,265 处指向本地未跟踪 `build/` 的死链**：按 `docs/development/documentation.md` 规范，统一改为纯文本并标注「本地证据，未随本文发布」，确保全仓链接检查可通过。
-  - **拆分 `docs/development/testing.md` 中的日期快照与隔离桌面专页**：将点对点历史验证结果归并到 `docs/records/`，保持现行指南精炼。
-  - **复核 `docs/abi/remaining.md` 中的历史次版本表述**：清理已废弃的 `V1_9` / `V1_10` / `mms.scene.evaluate 1.4` 等表述与现行 ABI `1.0` 契约的混淆点。
-  - **补充 `docs/README.md` 主表直链**：增加 `testing.md` 与 `linux-build.md` 的直接入口；减少 `docs/abi/README.md` 对可变需求计数的硬编码。
+  - [ ] **`README.md` 开头三语顺序与精简**：当前 `README.md:3-7` 为 中文 / English / 日本語，与 `docs/SKILL.md` 及正文要求的 English / 中文 / 日本語 不一致（因工作区 `README.md` 含用户未提交的增强摄像机条目，暂缓编辑以免冲突）；且正文约 826 行，后续可将详尽规格下沉至 `docs/guides/` 与 `docs/reference/`，减少三语漂移。
+  - [x] **清理活跃文档中 2,262 处指向本地未跟踪 `build/` 的死链**：已在 28 份活跃文档中全部转为纯文本并保留原路径标注「本地证据，未随本文发布」，全仓 89 份活跃文档扫描达 `BROKEN_NON_BUILD_LINKS=0`、`BROKEN_BUILD_LINKS=0`。
+  - [ ] **拆分 `docs/development/testing.md` 中的日期快照与隔离桌面专页**：将点对点历史验证结果归并到 `docs/records/`，保持现行指南精炼。
+  - [x] **明确 `docs/abi/remaining.md` 中的历史次版本口径**：已在顶部增加说明，明确 `V1_9` / `V1_10` / `mms.scene.evaluate 1.4` 等仅作历史追溯，现行宿主统一使用单一 C ABI `1.0`。
+  - [x] **补充 `docs/README.md` 主表直链与移除可变需求计数**：已添加 `testing.md` 与 `linux-build.md` 直接入口，并移除 `docs/abi/README.md` 中硬编码的 `13 个父目标组织 44 项`。

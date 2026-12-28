@@ -6,7 +6,7 @@
 
 ### 已改动代码验证闭环
 
-VAL-01 的后台启动回归使用同一份效果夹具，在非输入桌面实际观察旧版的两层错误框，并逐一确认以获取旧退出码。新版在 `hidden` 和 `taskbar` 下可自行退出，致命日志保留失败原因；在 `isolated` 下原版 MMEffect 与原生测试插件仍可显示窗口。各模式的调用方式和观测字段见[测试说明](../development/testing.md#后台窗口测试)。[旧版对照](../../build/background-fatal-20261124/baseline-close/verification.json) · [新版](../../build/background-fatal-20261124/verified/complete/verification.json) · [正常关闭和取消](../../build/background-fatal-20261124/healthy-mme/verification.json)
+VAL-01 的后台启动回归使用同一份效果夹具，在非输入桌面实际观察旧版的两层错误框，并逐一确认以获取旧退出码。新版在 `hidden` 和 `taskbar` 下可自行退出，致命日志保留失败原因；在 `isolated` 下原版 MMEffect 与原生测试插件仍可显示窗口。各模式的调用方式和观测字段见[测试说明](../development/testing.md#后台窗口测试)。旧版对照（本地证据 `build/background-fatal-20261124/baseline-close/verification.json`，未随本文发布） · 新版（本地证据 `build/background-fatal-20261124/verified/complete/verification.json`，未随本文发布） · 正常关闭和取消（本地证据 `build/background-fatal-20261124/healthy-mme/verification.json`，未随本文发布）
 
 已确认的局部结果：布局存储回归通过 25,530 项，宿主事件验证覆盖 UTF-8 关闭路径及关闭先于重置，工程打开身份回归在独立临时目录通过 430 项。PMM 失败恢复的最新结果统一见[工程加载与失败恢复](project.md)。
 

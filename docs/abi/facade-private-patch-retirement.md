@@ -6,7 +6,7 @@
 
 `tools/ainakawari_patch/install.py` 只删除原版安装器和 `BoneMemory.__init__` 中两处日版 EXE 指纹拒绝语句。先用 AST 核对唯一原始结构，逐字节保留其他内容，包括 BOM、换行、进程身份和主模块检查。MMM、依赖包、下载和备份的校验不变。工具不再安装宿主、替换 DLL、INI、清单、内存读取器或窗口与轨道函数。
 
-新包为 [MMD-AINakawari-language-only-20261201.zip](../../build/packages/MMD-AINakawari-language-only-20261201.zip)，SHA-256 为 `58e8bdb1c65757b7a73702ebb0f374216023c4a9acaeb93e5c7a2a4e00b522f0`。包内仅有工具、说明、上游许可和校验清单。[使用及范围](../../tools/ainakawari_patch/README.md)。
+新包为 MMD-AINakawari-language-only-20261201.zip（本地证据 `build/packages/MMD-AINakawari-language-only-20261201.zip`，未随本文发布），SHA-256 为 `58e8bdb1c65757b7a73702ebb0f374216023c4a9acaeb93e5c7a2a4e00b522f0`。包内仅有工具、说明、上游许可和校验清单。[使用及范围](../../tools/ainakawari_patch/README.md)。
 
 已从当前源码与分发路径移除：
 
@@ -28,7 +28,7 @@
 
 真实 MME 和公共快照通过，证明通用测试无需旧 AIN 私有桥。它们不证明原版 AINakawari 已消费该协议，也不包含动作写回或 AI 推理验收。本批复用上一轮已验收的宿主二进制，未改宿主实现，因而不宣称重新构建了整套宿主和下游插件。
 
-[汇总与校验](../../build/ainakawari-retirement-20261201/verification.json) · [MME 冷热运行](../../build/legacy-effect-product-ws9irmb1/summary.json) · [包内工具验收](../../build/ainakawari-retirement-20261201/language-kit-verification.json) · [撤销验证](../../build/ainakawari-retirement-20261201/recovery-verification.json)
+汇总与校验（本地证据 `build/ainakawari-retirement-20261201/verification.json`，未随本文发布） · MME 冷热运行（本地证据 `build/legacy-effect-product-ws9irmb1/summary.json`，未随本文发布） · 包内工具验收（本地证据 `build/ainakawari-retirement-20261201/language-kit-verification.json`，未随本文发布） · 撤销验证（本地证据 `build/ainakawari-retirement-20261201/recovery-verification.json`，未随本文发布）
 
 ## 可撤销恢复
 

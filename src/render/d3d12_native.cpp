@@ -19,7 +19,6 @@
 #include "d3d12_recording_preview.hpp"
 #include "video_readback_queue.hpp"
 #include "../plugins/dx12_readback_host.hpp"
-#include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/effect_api.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
 #include "mikumikustudio/ported_funcs.hpp"

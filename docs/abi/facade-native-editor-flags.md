@@ -30,8 +30,8 @@ Facade 在 start 中查询现有 `mms.scene` 1.0，读取 `readEditorFlags` 的 
 
 本批同时按用户截图删除网格烘焙页“包含软体物理”静态说明的中、英、日文版本；相关对话框与烘焙逻辑保留。
 
-[汇总与包校验](../../build/facade-native-flags-20261201/verification.json) · [源码冻结清单](../../build/facade-native-flags-20261201/source-manifest.json)
+汇总与包校验（本地证据 `build/facade-native-flags-20261201/verification.json`，未随本文发布） · 源码冻结清单（本地证据 `build/facade-native-flags-20261201/source-manifest.json`，未随本文发布）
 
-本批分发包为 [MMS-ABI-20261201-native-facade-win64.zip](../../build/packages/MMS-ABI-20261201-native-facade-win64.zip)，SHA-256 为 `1e209b5928e55b4cfe51ffd86f14201d5b7fadf3ba7ed30a7763f2a3ad3b2c5c`，同时包含本轮网格烘焙页文案调整。
+本批分发包为 MMS-ABI-20261201-native-facade-win64.zip（本地证据 `build/packages/MMS-ABI-20261201-native-facade-win64.zip`，未随本文发布），SHA-256 为 `1e209b5928e55b4cfe51ffd86f14201d5b7fadf3ba7ed30a7763f2a3ad3b2c5c`，同时包含本轮网格烘焙页文案调整。
 
 本批未将整套 UI、Win7 SP1、纯软件设备、多实例及原版 AIN 动作闭环计为通过；普通 PMM 同进程重载的真实 MME 组合仍待验证，五项重载夹具不能替代它。既有覆盖清单不因这次读取来源迁移提升字段状态。下一批继续迁移有真实插件消费者的场景／对象数据及受控事务，原生 ABI 与通用旧插件兼容总目标保持未完成。

@@ -115,7 +115,6 @@
 #include "playback_sample_time.hpp"
 #include "../render/playback_frame_audit.hpp"
 #include "mikumikustudio/panel_controls.hpp"
-#include "mikumikustudio/recording_state.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/update_coordinator.hpp"
 #include "../physics/mesh_hull_source.hpp"

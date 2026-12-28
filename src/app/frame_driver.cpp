@@ -75,7 +75,6 @@
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/test_window_mode.hpp"
 #include "mikumikustudio/ui_metrics.hpp"
-#include "mikumikustudio/update_coordinator.hpp"
 #include "frame_state_dump.hpp"
 #include "../plugins/native_pose_scope.hpp"
 #include "../plugins/native_model_hud_history.hpp"

@@ -77,7 +77,6 @@
 #include <cstdio>
 #include <cstring>
 
-#include "mikumikustudio/globals.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"

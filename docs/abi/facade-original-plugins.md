@@ -22,11 +22,11 @@ Windows x64 Release 的兼容范围按插件、布局和功能分别判断。安
 - 修复前后使用相同的功能测试 EXE 和 MMEffect DLL。旧桥退出码 8，日志包含 `default effect file could not be loaded`。新桥退出码 0，`MMDFacade.dll` 从 615,424 增至 617,472 字节，公开 MMS ABI 未变。5 项 Facade 和 MMHack 契约测试及 6 项清单工具测试通过。
 - 使用 `refs/mmd_plugin.h` 和仓库状态表重新生成的[声明清单](mmd-plugin-coverage.json)与仓库版本逐项一致。共 2,114 项，其中待核查 1,475、部分实现 518、仅布局核对 119、已验证 2。两处文件回调登记声明已部分接入。该统计覆盖头文件中的各预处理分支，状态来自既有证据表，不能据此计算兼容率。
 
-本机证据包括[原包和构建摘要](../../build/modern/facade-original-01a26bf5/review.json)、[旧桥对照](../../build/modern/facade-original-01a26bf5/baseline-matrix/real-bgr8fftx/report.json)、[键盘修复前](../../build/modern/facade-original-01a26bf5/final-matrix/real-7nea2_4p/report.json)、[键盘修复后完整矩阵](../../build/modern/camera-input-01a26bf5/mouse-real/real-2ib4j4k1/report.json)和[桥接专项测试](../../build/modern/facade-original-01a26bf5/bridge-tests.log)。原包与实测日志保存在忽略的构建目录，不随发布包分发。
+本机证据包括原包和构建摘要（本地证据 `build/modern/facade-original-01a26bf5/review.json`，未随本文发布）、旧桥对照（本地证据 `build/modern/facade-original-01a26bf5/baseline-matrix/real-bgr8fftx/report.json`，未随本文发布）、键盘修复前（本地证据 `build/modern/facade-original-01a26bf5/final-matrix/real-7nea2_4p/report.json`，未随本文发布）、键盘修复后完整矩阵（本地证据 `build/modern/camera-input-01a26bf5/mouse-real/real-2ib4j4k1/report.json`，未随本文发布）和桥接专项测试（本地证据 `build/modern/facade-original-01a26bf5/bridge-tests.log`，未随本文发布）。原包与实测日志保存在忽略的构建目录，不随发布包分发。
 
 ## 原始 MMD x64 布局与输入
 
-布局对照覆盖本地 MMD 9.26 CHS、9.26 Bridge、9.32 三个主程序。版本值来自原始 EXE 的 RVA `0x132EA8`。三份程序在 RVA `0xC597` 把相机距离写成 −45，在 `0xC797` 初始化 60 FPS。9.26 两份程序的目标偏移相同。见[原件摘要和字段引用](../../build/modern/camera-drag-01a26bf5/reference-camera.json)。
+布局对照覆盖本地 MMD 9.26 CHS、9.26 Bridge、9.32 三个主程序。版本值来自原始 EXE 的 RVA `0x132EA8`。三份程序在 RVA `0xC597` 把相机距离写成 −45，在 `0xC797` 初始化 60 FPS。9.26 两份程序的目标偏移相同。见原件摘要和字段引用（本地证据 `build/modern/camera-drag-01a26bf5/reference-camera.json`，未随本文发布）。
 
 | 字段 | MMD 9.26 | MMD 9.32 |
 | --- | --- | --- |
@@ -45,13 +45,13 @@ Windows x64 Release 的兼容范围按插件、布局和功能分别判断。安
 - 原版插件在构造时缓存 `getMMDMainData()`。每次输入借用原根地址，更新相机模式和七个姿态值。W 按下与松开后 Z 分别为 4、8。重做与撤销沿用主窗命令 401 和 400。默认设置不记录调整。预读、快捷键、帧号框输入以及失焦后迟到的松键不提交。
 - 9.26 下，测试用进程内的 `GetCursorPos` 替身提供起点，先调用实际注册的 `WH_MOUSE` 回调，再把客户区消息交给主窗口。前后两次移动的坐标增量为 (20, 10) 和 (30, 15)。预览偏航依次为 −0.04、−0.10，俯仰为 −0.02、−0.05，Z 从 0 变为 −30，距离从 −30 变为 0。光标显示计数从 0 降到 −1，松开后恢复 0。主窗实际取得并释放鼠标捕获。启用调整记录时整段拖动只生成一项，撤销与重做恢复两端姿态。默认设置生成零项。失焦后预览回滚，下一次拖动仍有效。两组输出宽度均为 1920，相机关键帧池身份和内容不变。未验证交互桌面的硬件输入。
 - 9.32 下，原版样本把距离写到 `0xA18F8`，该地址属于输出宽度。主数据校验拒绝混写并恢复光标，日志记录 `-3 (committed=0)`。这一负向对照保留原版功能用例的退出码 7。单个安装不能同时满足这两种解释。
-- [四项内存与历史测试](../../build/modern/camera-drag-01a26bf5/final-unit.log)覆盖原始字段、跨版本刷新拒绝、命令与输入使用同一距离、多观察者再次取数、过期帧、分配失败和混写回滚。[发现测试](../../build/modern/camera-drag-01a26bf5/layout-discovery.log)覆盖冷启动和缓存命中时切换版本。[场景分发](../../build/legacy-scene-dispatch-v3d649gs/summary.json)通过 8 项。[ABI 3](../../build/mmdfacade-callbacks-7_byuyay/summary.json) 和 [ABI 4](../../build/mmdfacade-callbacks-cbbl3d0g/summary.json) 各通过 45 项回调回归。见[原版功能矩阵](../../build/modern/camera-drag-01a26bf5/final-real/real-_diue548/report.json)。
+- 四项内存与历史测试（本地证据 `build/modern/camera-drag-01a26bf5/final-unit.log`，未随本文发布）覆盖原始字段、跨版本刷新拒绝、命令与输入使用同一距离、多观察者再次取数、过期帧、分配失败和混写回滚。发现测试（本地证据 `build/modern/camera-drag-01a26bf5/layout-discovery.log`，未随本文发布）覆盖冷启动和缓存命中时切换版本。场景分发（本地证据 `build/legacy-scene-dispatch-v3d649gs/summary.json`，未随本文发布）通过 8 项。ABI 3（本地证据 `build/mmdfacade-callbacks-7_byuyay/summary.json`，未随本文发布） 和 ABI 4（本地证据 `build/mmdfacade-callbacks-cbbl3d0g/summary.json`，未随本文发布） 各通过 45 项回调回归。见原版功能矩阵（本地证据 `build/modern/camera-drag-01a26bf5/final-real/real-_diue548/report.json`，未随本文发布）。
 
 ### 大容量场景的输入耗时
 
 普通私有视图对根以外、容量至少 256 KiB 的大块申请 Windows 写入跟踪。仅在输入检查时跳过发布后没有写入的块。根字段、新写入的块及查询失败的块继续逐字节验证。重置跟踪仅发生在重新发布或丢弃私有修改之后。[Windows 写入跟踪接口](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-getwritewatch)
 
-在预留 262,144 个相机键、仅有头键的合成场景中，每轮连续移动 100 次，计时包含旧场景会话的准备、写入、校验及预览。三轮均值的中位数从[每次 4,614.71 微秒](../../build/modern/camera-drag-01a26bf5/baseline-input.log)降至[34.032 微秒](../../build/modern/camera-drag-01a26bf5/final-input.log)。向有效键首字节或空闲尾部最后一字节写入均被拒绝。此结果仅覆盖 21 MiB 稀疏键池，未测硬件输入到显示的延迟。
+在预留 262,144 个相机键、仅有头键的合成场景中，每轮连续移动 100 次，计时包含旧场景会话的准备、写入、校验及预览。三轮均值的中位数从每次 4,614.71 微秒（本地证据 `build/modern/camera-drag-01a26bf5/baseline-input.log`，未随本文发布）降至34.032 微秒（本地证据 `build/modern/camera-drag-01a26bf5/final-input.log`，未随本文发布）。向有效键首字节或空闲尾部最后一字节写入均被拒绝。此结果仅覆盖 21 MiB 稀疏键池，未测硬件输入到显示的延迟。
 
 ### 播放对照与体积
 
@@ -68,7 +68,7 @@ Windows x64 Release 的兼容范围按插件、布局和功能分别判断。安
 
 两组修改后的 P95 都较高。第一组修改后有两次长停顿分别达到 215.51 和 128.32 毫秒，其中从上一帧结束到本帧首次进入帧驱动分别占 196.69 和 107.52 毫秒，GPU 计时分别为 5.71 和 5.15 毫秒。该组共丢 7 个物理步。反向组没有超过 50 毫秒的帧或物理丢步，但 P95 仍从 19.10 升至 19.63 毫秒。两组 GPU 均值变化方向相反。尚无证据将长停顿单独归因于 Facade 或显存频率，保留播放回归风险。
 
-Release 宿主从 14,895,104 增至 14,905,344 字节，包含其他宿主源文件的增量重编。两组 `MMDFacade.dll` 均为 617,472 字节，摘要相同。参见[构建、校验和慢帧](../../build/modern/camera-drag-01a26bf5/review.json)与[八轮明细](../../build/modern/camera-drag-01a26bf5/play-results8.json)。
+Release 宿主从 14,895,104 增至 14,905,344 字节，包含其他宿主源文件的增量重编。两组 `MMDFacade.dll` 均为 617,472 字节，摘要相同。参见构建、校验和慢帧（本地证据 `build/modern/camera-drag-01a26bf5/review.json`，未随本文发布）与八轮明细（本地证据 `build/modern/camera-drag-01a26bf5/play-results8.json`，未随本文发布）。
 
 ### 键盘修复阶段的播放对照与体积
 
@@ -81,7 +81,7 @@ Release 宿主从 14,895,104 增至 14,905,344 字节，包含其他宿主源文
 
 两组均无物理丢步。所有 Present 返回 `DXGI_STATUS_OCCLUDED`，此处不能推断可见显示帧率。帧间隔尾部略升，GPU 均值略降，样本不足以归因。播放期间未操作键盘。该表保留键盘阶段的数据。
 
-两次 Release 快照中的 `MikuMikuStudio.exe` 从 14,891,008 增至 14,895,104 字节。增量构建还包含其他宿主源文件的变更，4,096 字节差值不能单独归因于键盘修复。`MMDFacade.dll` 保持 617,472 字节，摘要一致。见[构建与专项汇总](../../build/modern/camera-input-01a26bf5/review.json)和[每轮播放结果](../../build/modern/camera-input-01a26bf5/focus-results.json)。
+两次 Release 快照中的 `MikuMikuStudio.exe` 从 14,891,008 增至 14,895,104 字节。增量构建还包含其他宿主源文件的变更，4,096 字节差值不能单独归因于键盘修复。`MMDFacade.dll` 保持 617,472 字节，摘要一致。见构建与专项汇总（本地证据 `build/modern/camera-input-01a26bf5/review.json`，未随本文发布）和每轮播放结果（本地证据 `build/modern/camera-input-01a26bf5/focus-results.json`，未随本文发布）。
 
 ## 复跑
 
@@ -100,7 +100,7 @@ Release 宿主从 14,895,104 增至 14,905,344 字节，包含其他宿主源文
 
 多包共享同一插件 DLL 时，加载器先核对内容和原始完整路径，按原始依赖顺序启动、反序退役。作为独立入口的共享库自行拥有回调登记。MMDUtility 的核心在 `start` 才建立菜单，先启动使用该菜单的子插件曾导致访问冲突。两份子插件分别加载、三者一起冷暖启动以及八份 DLL 混合测试均通过。使用上述产品测试命令时加 `--utility <MMDUtility_v0.12.1_x64.zip> --cases product` 复测。混合测试将 9.31 版本拒绝保留为负例，核对其未进入启动且没有残留映射。
 
-另测 [MMDPluginDLL 1.0.0.1](https://github.com/PTOM76/MMDPluginDLL/releases/tag/1.0.0.1) 中 qCameraModeUndo、qDispPlayingFrame、qSetCameraFollowBone。三者分别通过宿主预检，均显示 9.31 版本提示并由工厂拒绝。未更改宿主版本或插件代码。上述实测只覆盖加载、停用和退出。[本地对照结果](../../build/modern/legacy-abi3-lifetime-01a270bd/review.json)及[原包报告](../../build/modern/legacy-abi3-lifetime-01a270bd/product.json)。
+另测 [MMDPluginDLL 1.0.0.1](https://github.com/PTOM76/MMDPluginDLL/releases/tag/1.0.0.1) 中 qCameraModeUndo、qDispPlayingFrame、qSetCameraFollowBone。三者分别通过宿主预检，均显示 9.31 版本提示并由工厂拒绝。未更改宿主版本或插件代码。上述实测只覆盖加载、停用和退出。本地对照结果（本地证据 `build/modern/legacy-abi3-lifetime-01a270bd/review.json`，未随本文发布）及原包报告（本地证据 `build/modern/legacy-abi3-lifetime-01a270bd/product.json`，未随本文发布）。
 
 ## 按原始回调接口安装观察钩子
 
@@ -116,7 +116,7 @@ Release 宿主从 14,895,104 增至 14,905,344 字节，包含其他宿主源文
 
 [几何专项](../../tests/legacy_scene_geometry_tests.cpp)直接包含参考头。用非零高半字替换原先紧密排列的测试数组，旧实现会在合法模型上报索引越界。修正后核对三个输出、最后一项越界拒绝以及源模型释放后的数据。快照仅在整块复制时省去预先清零。逐字段投影的模型、根结构和稀疏关键帧保留零初始化。
 
-[本地几何基准](../../build/modern/facade-present-01a26bf5/micro/pair.json)使用 AllStar 的 11 个 PMD 槽、91,053 个顶点和 457,455 个索引，逐一比对源索引及顶点并检查副本指针隔离。对照双方都已修正步长。每次进程预热 8 轮后采 80 轮，按 ABBA 顺序重复两次，每版共 320 次，含析构。几何快照中位数从 3.990 降至 3.700 ms，`CloneDetached` 从 4.139 降至 3.523 ms。该基准不包含骨骼、材质、物理和界面，不能直接换算为播放帧率。
+本地几何基准（本地证据 `build/modern/facade-present-01a26bf5/micro/pair.json`，未随本文发布）使用 AllStar 的 11 个 PMD 槽、91,053 个顶点和 457,455 个索引，逐一比对源索引及顶点并检查副本指针隔离。对照双方都已修正步长。每次进程预热 8 轮后采 80 轮，按 ABBA 顺序重复两次，每版共 320 次，含析构。几何快照中位数从 3.990 降至 3.700 ms，`CloneDetached` 从 4.139 降至 3.523 ms。该基准不包含骨骼、材质、物理和界面，不能直接换算为播放帧率。
 
 ## 工程重开与输入边界
 

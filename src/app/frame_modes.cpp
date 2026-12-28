@@ -58,7 +58,6 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #if !MMD_ORIGINAL_PROFILE
 #include "mikumikustudio/modern_edit_tools.hpp"
-#include "mikumikustudio/viewport_corner_settings.hpp"
 #include "../plugins/history_runtime.hpp"
 #endif
 #include "mikumikustudio/runtime_log.hpp"
@@ -69,7 +68,6 @@
 #include "../plugins/native_model_hud_history.hpp"
 #include "../plugins/native_model_physics.hpp"
 #if !MMD_ORIGINAL_PROFILE
-#include "../plugins/history_runtime.hpp"
 #include "../plugins/native_history_commands.hpp"
 #include "../plugins/native_global_commands.hpp"
 #include "../plugins/background_identity.hpp"

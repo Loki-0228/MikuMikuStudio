@@ -35,7 +35,7 @@
 
 ## 开发与验证
 
-[平台矩阵](development/pipeline-and-platforms.md) · [脚本接口](development/script-providers.md) · [Vulkan 与离屏 GPU](development/vulkan-reuse.md) · [小屏交互原型](ui/compact-editor.html) · [操作规范](ui/compact-editor.md) · [语言包](development/ui-language-packs.md)
+[平台矩阵](development/pipeline-and-platforms.md) · [测试与验收](development/testing.md) · [Linux 构建](development/linux-build.md) · [脚本接口](development/script-providers.md) · [Vulkan 与离屏 GPU](development/vulkan-reuse.md) · [小屏交互原型](ui/compact-editor.html) · [操作规范](ui/compact-editor.md) · [语言包](development/ui-language-packs.md)
 
 [开发入口](development/README.md)汇集构建、测试、性能测量和插件接口资料。[专题记录](records/README.md)保留实现依据、已知问题和测量结果，按功能查阅。
 

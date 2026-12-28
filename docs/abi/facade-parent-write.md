@@ -58,18 +58,18 @@ Facade单独记录原生 setter 的成功回执。若原生提交已经成功，
 
 | 检查 | 本批结果与范围 |
 |---|---|
-| 原生附件父关系批次 | [513 项通过](../../build/facade-parent-write-20261201/batch-component.log)，覆盖整批计划、原子发布及来源证明等边界 |
-| 真实 Manager 来源夹具 | [375 项通过](../../build/facade-parent-write-20261201/source-manager.log)，内部桥、原生命令／任务与来源失效分开核验 |
-| 普通初始化的实际来源链单元 | [932 项、退出码0](../../build/facade-parent-write-20261201/host-source.json)，经 Initialize／AttachInternalPlugin／LegacySession→Facade→Manager→core；[执行日志](../../build/facade-parent-write-20261201/host-source.log)，未使用 NativePoseTestBinding |
-| Facade 编解码／生命周期 | [3,050 项通过](../../build/facade-parent-write-20261201/parent-codec.log)，使用 fake 公开服务；不代替真实 Manager 来源或普通旧插件运行 |
-| 既有完整父绑定历史 | [6,690 项通过](../../build/facade-parent-write-20261201/parent-full.log) |
-| 既有普通父绑定历史 | [128 项通过](../../build/facade-parent-write-20261201/parent-ordinary.log) |
+| 原生附件父关系批次 | 513 项通过（本地证据 `build/facade-parent-write-20261201/batch-component.log`，未随本文发布），覆盖整批计划、原子发布及来源证明等边界 |
+| 真实 Manager 来源夹具 | 375 项通过（本地证据 `build/facade-parent-write-20261201/source-manager.log`，未随本文发布），内部桥、原生命令／任务与来源失效分开核验 |
+| 普通初始化的实际来源链单元 | 932 项、退出码0（本地证据 `build/facade-parent-write-20261201/host-source.json`，未随本文发布），经 Initialize／AttachInternalPlugin／LegacySession→Facade→Manager→core；执行日志（本地证据 `build/facade-parent-write-20261201/host-source.log`，未随本文发布），未使用 NativePoseTestBinding |
+| Facade 编解码／生命周期 | 3,050 项通过（本地证据 `build/facade-parent-write-20261201/parent-codec.log`，未随本文发布），使用 fake 公开服务；不代替真实 Manager 来源或普通旧插件运行 |
+| 既有完整父绑定历史 | 6,690 项通过（本地证据 `build/facade-parent-write-20261201/parent-full.log`，未随本文发布） |
+| 既有普通父绑定历史 | 128 项通过（本地证据 `build/facade-parent-write-20261201/parent-ordinary.log`，未随本文发布） |
 
-宿主及 patch4mms 见[最终构建日志](../../build/facade-parent-write-20261201/build-final.log)。五类独立下游完成本批 SDK 构建：[path_tracing](../../build/facade-parent-write-20261201/downstream/logs/path-tracing-host-x64-result.json)、[DXFX12](../../build/facade-parent-write-20261201/downstream/logs/dxfx12-sdk-current-result.json)、[PhysX-MMS](../../build/facade-parent-write-20261201/downstream/logs/physx-sdk-current-result.json)、[PPF-Bone](../../build/facade-parent-write-20261201/downstream/logs/ppf-sdk-current-result.json)、[MMV4MMS](../../build/facade-parent-write-20261201/downstream/logs/mmv-host-x64-result.json)。[PhysX smoke](../../build/facade-parent-write-20261201/downstream/logs/physx-sdk-current-smoke-result.json)与[PPF smoke](../../build/facade-parent-write-20261201/downstream/logs/ppf-sdk-current-smoke-result.json)也通过。MMV 不消费该 scene/edit 表；编译与 smoke 不等于各下游已实际调用本批 setter或所有物理后端运行通过。
+宿主及 patch4mms 见最终构建日志（本地证据 `build/facade-parent-write-20261201/build-final.log`，未随本文发布）。五类独立下游完成本批 SDK 构建：path_tracing（本地证据 `build/facade-parent-write-20261201/downstream/logs/path-tracing-host-x64-result.json`，未随本文发布）、DXFX12（本地证据 `build/facade-parent-write-20261201/downstream/logs/dxfx12-sdk-current-result.json`，未随本文发布）、PhysX-MMS（本地证据 `build/facade-parent-write-20261201/downstream/logs/physx-sdk-current-result.json`，未随本文发布）、PPF-Bone（本地证据 `build/facade-parent-write-20261201/downstream/logs/ppf-sdk-current-result.json`，未随本文发布）、MMV4MMS（本地证据 `build/facade-parent-write-20261201/downstream/logs/mmv-host-x64-result.json`，未随本文发布）。PhysX smoke（本地证据 `build/facade-parent-write-20261201/downstream/logs/physx-sdk-current-smoke-result.json`，未随本文发布）与PPF smoke（本地证据 `build/facade-parent-write-20261201/downstream/logs/ppf-sdk-current-smoke-result.json`，未随本文发布）也通过。MMV 不消费该 scene/edit 表；编译与 smoke 不等于各下游已实际调用本批 setter或所有物理后端运行通过。
 
 ## 普通宿主真实正例
 
-[早期 real-positive-02](../../build/facade-parent-write-20261201/real-positive-02/report.json)为 `passed=true`，保留其未包含模型删除扩展的范围。最终 [real-positive-03](../../build/facade-parent-write-20261201/real-positive-03/report.json)的 `passed`、`allRequestedCasesPassed`、`modelDeletionHistoryTested`和 `sourceFilesUnchanged`均为 true；[bootstrap实际运行记录](../../build/facade-parent-write-20261201/real-positive-03/bootstrap/report.json)包含19个观测步骤并正常以0退出。旧插件在一次拥有来源的回调中修改两个附件的父关系，通过 Facade 自己的受管命令进入一次原生 batch；一次普通 400／401 分别撤销／重做整批，NoOp保留 Redo，`recordAdjustments=false` 下显式提交仍可撤销。
+早期 real-positive-02（本地证据 `build/facade-parent-write-20261201/real-positive-02/report.json`，未随本文发布）为 `passed=true`，保留其未包含模型删除扩展的范围。最终 real-positive-03（本地证据 `build/facade-parent-write-20261201/real-positive-03/report.json`，未随本文发布）的 `passed`、`allRequestedCasesPassed`、`modelDeletionHistoryTested`和 `sourceFilesUnchanged`均为 true；bootstrap实际运行记录（本地证据 `build/facade-parent-write-20261201/real-positive-03/bootstrap/report.json`，未随本文发布）包含19个观测步骤并正常以0退出。旧插件在一次拥有来源的回调中修改两个附件的父关系，通过 Facade 自己的受管命令进入一次原生 batch；一次普通 400／401 分别撤销／重做整批，NoOp保留 Redo，`recordAdjustments=false` 下显式提交仍可撤销。
 
 该报告同时核对原版 MME 映射、同帧原生读取与普通旧 GetParent结果一致、同场景登记键字节精确比较及普通 Save As／Open保留未注册父关系。宿主正常退出，输入文件不变，运行桌面 `receivesInput=false`，没有开启 `NativePoseTestBinding`或用 K／seek修复结果。报告保留 `crossReloadKeyBytesCompared=false`，不据此宣称保存前后完整键载荷已独立比较。
 
@@ -81,8 +81,8 @@ Facade单独记录原生 setter 的成功回执。若原生提交已经成功，
 
 | 用例 | 可采用证据 | 报告整体状态 |
 |---|---|---|
-| `invalid_bone`、`invalid_parent`、`mixed_camera`、`mixed_pose`、`mixed_pointer` | [real-negative-01](../../build/facade-parent-write-20261201/real-negative-01/report.json)内对应五项 `passed=true`，整批拒绝且前面的有效行未发布 | `passed=false`；该轮后续 `unowned`失败，后面的用例未完成，不改写原报告 |
-| `unowned`、`throw`、`unhandled` | [real-negative-03](../../build/facade-parent-write-20261201/real-negative-03/report.json)内对应三项 `passed=true`，整批拒绝且前面的有效行未发布 | `passed=true`，只覆盖这三项及其准备步骤 |
+| `invalid_bone`、`invalid_parent`、`mixed_camera`、`mixed_pose`、`mixed_pointer` | real-negative-01（本地证据 `build/facade-parent-write-20261201/real-negative-01/report.json`，未随本文发布）内对应五项 `passed=true`，整批拒绝且前面的有效行未发布 | `passed=false`；该轮后续 `unowned`失败，后面的用例未完成，不改写原报告 |
+| `unowned`、`throw`、`unhandled` | real-negative-03（本地证据 `build/facade-parent-write-20261201/real-negative-03/report.json`，未随本文发布）内对应三项 `passed=true`，整批拒绝且前面的有效行未发布 | `passed=true`，只覆盖这三项及其准备步骤 |
 
 本表只映射已核实分项，最终精确用例矩阵由本批汇总补齐。无来源、异常或未处理回调不能凭 Facade命令名取得写权限；混合相机、附件姿态和指针修改没有因开放父字段而获准。
 
@@ -92,36 +92,36 @@ Facade单独记录原生 setter 的成功回执。若原生提交已经成功，
 
 `mmp::MMDAccessoryData.follow_model`／`follow_bone`仍保持“部分实现”：本批覆盖受控拥有回调中的这两个父字段，不开放任意 raw写入，也不提高全部字段、完整头文件或第三方插件兼容覆盖状态。唯一 alias／完整虚拟投影及其他旧接口仍按原目标跟踪。
 
-最终汇总见 [verification.json](../../build/facade-parent-write-20261201/verification.json)；候选包为 [MMS-ABI-20261201-facade-parent-write-win64.zip](../../build/packages/MMS-ABI-20261201-facade-parent-write-win64.zip)，旁置 `.sha256`，包内有逐文件 `MANIFEST.sha256`。完整目标仍未完成。
+最终汇总见 verification.json（本地证据 `build/facade-parent-write-20261201/verification.json`，未随本文发布）；候选包为 MMS-ABI-20261201-facade-parent-write-win64.zip（本地证据 `build/packages/MMS-ABI-20261201-facade-parent-write-win64.zip`，未随本文发布），旁置 `.sha256`，包内有逐文件 `MANIFEST.sha256`。完整目标仍未完成。
 
-补充的[旧消息路由回归](../../build/facade-parent-write-20261201/legacy-scene-dispatch-j2tcsdwh/summary.json)通过12项，包含普通／显式／嵌套／缓存／重载、取消、异常与设备回调。旧 `legacy_scene_history_tests` 运行到网格夹具时在私有桌面创建 D3D9 HAL 设备失败，原[日志](../../build/facade-parent-write-20261201/legacy-history.log)保留，整套测试不计通过；没有为此切换输入桌面。
+补充的旧消息路由回归（本地证据 `build/facade-parent-write-20261201/legacy-scene-dispatch-j2tcsdwh/summary.json`，未随本文发布）通过12项，包含普通／显式／嵌套／缓存／重载、取消、异常与设备回调。旧 `legacy_scene_history_tests` 运行到网格夹具时在私有桌面创建 D3D9 HAL 设备失败，原日志（本地证据 `build/facade-parent-write-20261201/legacy-history.log`，未随本文发布）保留，整套测试不计通过；没有为此切换输入桌面。
 
 ## 2026-12-03 卡 D · 普通宿主最终核验与跨进程键载荷
 
-两项后台验收均通过。完整 x64 Release 宿主 SHA-256 为 `8b4e8d3cd0eb5fab71f2b9187eb3661bddf98de3930fba93881b96fadc04784d`。20 个正式宿主均在非输入桌面运行，由保留的系统进程句柄确认自然退出码 0。SDK 全部 75 份头文件逐文件核对一致，冻结切面为 27 个头文件、15 个服务，`sdk_consumed_sha256 = 9f2ef8d221e3fb76066046f1d4256b0eaa45088d58b5203ace4d2c0b94ccc7fe`。[总收据与逐进程记录](../../build/facade-parent-card-d-20261203/verification.json) · [构建与分发文件哈希](../../build/facade-parent-card-d-20261203/release.json) · [SDK 逐文件核验](../../build/facade-parent-card-d-20261203/sdk-after.json)
+两项后台验收均通过。完整 x64 Release 宿主 SHA-256 为 `8b4e8d3cd0eb5fab71f2b9187eb3661bddf98de3930fba93881b96fadc04784d`。20 个正式宿主均在非输入桌面运行，由保留的系统进程句柄确认自然退出码 0。SDK 全部 75 份头文件逐文件核对一致，冻结切面为 27 个头文件、15 个服务，`sdk_consumed_sha256 = 9f2ef8d221e3fb76066046f1d4256b0eaa45088d58b5203ace4d2c0b94ccc7fe`。总收据与逐进程记录（本地证据 `build/facade-parent-card-d-20261203/verification.json`，未随本文发布） · 构建与分发文件哈希（本地证据 `build/facade-parent-card-d-20261203/release.json`，未随本文发布） · SDK 逐文件核验（本地证据 `build/facade-parent-card-d-20261203/sdk-after.json`，未随本文发布）
 
 ### 普通宿主的最终 admission
 
-五个宿主各自通过普通初始化和 `AttachInternalPlugin` 接入内置 Facade，并在其兼容路径加载原版 MME 0.37。拥有回调的旧命令先经 `LegacySceneSession`、MMDFacade 和 Manager 提交两行有效修改。普通 Undo 撤回后再另存，得到干净工程和一个确实可重做的双行历史节点。随后用另一个合法双行修改触发失效。宿主私有注入点只在已验证的非输入桌面上显式武装一次，在 `PrepareNative` 成功后进入 `CommitNative` 的最终候选核验。所用路由要求普通共同历史且无 `NativePoseTestBinding`。[注入接线](../../src/plugins/native_accessory_parent_history.cpp) · [实际来源核验](../../src/plugins/legacy_scene_session.cpp) · [五项原始观测](../../build/facade-parent-card-d-20261203/matrix-01/receipt.json)
+五个宿主各自通过普通初始化和 `AttachInternalPlugin` 接入内置 Facade，并在其兼容路径加载原版 MME 0.37。拥有回调的旧命令先经 `LegacySceneSession`、MMDFacade 和 Manager 提交两行有效修改。普通 Undo 撤回后再另存，得到干净工程和一个确实可重做的双行历史节点。随后用另一个合法双行修改触发失效。宿主私有注入点只在已验证的非输入桌面上显式武装一次，在 `PrepareNative` 成功后进入 `CommitNative` 的最终候选核验。所用路由要求普通共同历史且无 `NativePoseTestBinding`。[注入接线](../../src/plugins/native_accessory_parent_history.cpp) · [实际来源核验](../../src/plugins/legacy_scene_session.cpp) · 五项原始观测（本地证据 `build/facade-parent-card-d-20261203/matrix-01/receipt.json`，未随本文发布）
 
 | 失效条件 | 最终核验时的观测 | 宿主 PID 与收据 |
 |---|---|---|
-| 来源许可 | 本次借用的 permit 退役，其余基线及视图仍有效 | [27376](../../build/facade-parent-card-d-20261203/matrix-01/source/receipt.json) |
-| 场景代次 | 命令捕获代次为 2，当前场景为 3 | [36808](../../build/facade-parent-card-d-20261203/matrix-01/scene/receipt.json) |
-| 当前帧 | 命令捕获帧为 1，当前帧为 0 | [10472](../../build/facade-parent-card-d-20261203/matrix-01/frame/receipt.json) |
-| 历史基线 | 捕获的历史修订为 7，实际修订为 6 | [25312](../../build/facade-parent-card-d-20261203/matrix-01/history/receipt.json) |
-| 投影视图 | 丢弃本次私有投影的修改后，活动视图的 `IsCurrent` 返回 false，许可与场景等基线仍有效 | [36580](../../build/facade-parent-card-d-20261203/matrix-01/view/receipt.json) |
+| 来源许可 | 本次借用的 permit 退役，其余基线及视图仍有效 | 27376（本地证据 `build/facade-parent-card-d-20261203/matrix-01/source/receipt.json`，未随本文发布） |
+| 场景代次 | 命令捕获代次为 2，当前场景为 3 | 36808（本地证据 `build/facade-parent-card-d-20261203/matrix-01/scene/receipt.json`，未随本文发布） |
+| 当前帧 | 命令捕获帧为 1，当前帧为 0 | 10472（本地证据 `build/facade-parent-card-d-20261203/matrix-01/frame/receipt.json`，未随本文发布） |
+| 历史基线 | 捕获的历史修订为 7，实际修订为 6 | 25312（本地证据 `build/facade-parent-card-d-20261203/matrix-01/history/receipt.json`，未随本文发布） |
+| 投影视图 | 丢弃本次私有投影的修改后，活动视图的 `IsCurrent` 返回 false，许可与场景等基线仍有效 | 36580（本地证据 `build/facade-parent-card-d-20261203/matrix-01/view/receipt.json`，未随本文发布） |
 
 每次来源证明都从 `MMS_OK` 变为 `MMS_E_STALE`（−5），最终提交返回 −5。前后两个附件均保持解绑，6 条已登记键逐字节一致。场景修订 8、历史修订 6、dirty 0、Undo 深度 0 和 Redo 深度 1 均保留。实际执行普通 Redo 后，两个附件一同恢复原先的正向绑定，再次 Undo 一同恢复解绑。
 
 ### Save As 与独立进程 Open
 
-保存宿主 PID 37108 在反向绑定两附件后、打开另存对话框前导出原始键。该宿主自然退出后，PID 29584 经普通 File/Open 重开保存的工程。两次分别通过实时对象枚举和 BIND 骨骼通道取得模型、附件和骨骼身份。帧 0 的两条登记键仍为解绑，两个附件的实时未注册父关系分别绑定骨 1、骨 0。两份 56 字节当前父关系均按对应进程的模型引用和稳定骨 ID 完整核对。重开前后 PMM、EMM 和插件旁车哈希相同。[保存前原始记录](../../build/facade-parent-card-d-20261203/reload-02/result/bootstrap/keys.bin) · [重开后原始记录](../../build/facade-parent-card-d-20261203/reload-02/result/independent-reopen/keys.bin)
+保存宿主 PID 37108 在反向绑定两附件后、打开另存对话框前导出原始键。该宿主自然退出后，PID 29584 经普通 File/Open 重开保存的工程。两次分别通过实时对象枚举和 BIND 骨骼通道取得模型、附件和骨骼身份。帧 0 的两条登记键仍为解绑，两个附件的实时未注册父关系分别绑定骨 1、骨 0。两份 56 字节当前父关系均按对应进程的模型引用和稳定骨 ID 完整核对。重开前后 PMM、EMM 和插件旁车哈希相同。保存前原始记录（本地证据 `build/facade-parent-card-d-20261203/reload-02/result/bootstrap/keys.bin`，未随本文发布） · 重开后原始记录（本地证据 `build/facade-parent-card-d-20261203/reload-02/result/independent-reopen/keys.bin`，未随本文发布）
 
-两个附件分别有 5 条和 1 条登记键，每条 112 字节，共比较 672 字节。父模型稳定 ID 相同，代次由 5 变为 6。帧 −8 和 10 的已绑定键各只有原始偏移 88 的一个字节发生变化，其余四条原始记录完全相同。比较器仅在期望副本中对已解析到同一模型和骨的绑定键替换父引用的代次，再比较整条记录，六条差异均为零。`crossReloadKeyBytesCompared=true`。首次准备使用的 Python 缺少 `win32job`，在创建宿主前结束。正式复测使用已安装该模块的 Python。[逐键偏移及哈希](../../build/facade-parent-card-d-20261203/reload-02/result/cross-reload-comparison.json) · [两进程实跑](../../build/facade-parent-card-d-20261203/reload-02/result/report.json) · [首次准备记录](../../build/facade-parent-card-d-20261203/reload-01/result/report.json)
+两个附件分别有 5 条和 1 条登记键，每条 112 字节，共比较 672 字节。父模型稳定 ID 相同，代次由 5 变为 6。帧 −8 和 10 的已绑定键各只有原始偏移 88 的一个字节发生变化，其余四条原始记录完全相同。比较器仅在期望副本中对已解析到同一模型和骨的绑定键替换父引用的代次，再比较整条记录，六条差异均为零。`crossReloadKeyBytesCompared=true`。首次准备使用的 Python 缺少 `win32job`，在创建宿主前结束。正式复测使用已安装该模块的 Python。逐键偏移及哈希（本地证据 `build/facade-parent-card-d-20261203/reload-02/result/cross-reload-comparison.json`，未随本文发布） · 两进程实跑（本地证据 `build/facade-parent-card-d-20261203/reload-02/result/report.json`，未随本文发布） · 首次准备记录（本地证据 `build/facade-parent-card-d-20261203/reload-01/result/report.json`，未随本文发布）
 
 ### 兼容回归与覆盖范围
 
-卡 C 的 8 项 CPU 契约全部通过，含低 32 位碰撞、跨类去重、同槽重建、classic 回退及现有路由。普通宿主与原版 MME 两条对象增删、保存及独立重开流程的 RGBA 差异像素均为 0。既有受控父绑定正例 19 步和 8 类拒绝用例全部通过，包括模型删除、两次恢复和旧批次重放。[CPU 明细](../../build/facade-parent-card-d-20261203/cpu.xml) · [普通宿主](../../build/facade-parent-card-d-20261203/plain/receipt.json) · [原版 MME](../../build/facade-parent-card-d-20261203/stock/receipt.json) · [既有父绑定九例](../../build/facade-parent-card-d-20261203/parent-regression/result/report.json)
+卡 C 的 8 项 CPU 契约全部通过，含低 32 位碰撞、跨类去重、同槽重建、classic 回退及现有路由。普通宿主与原版 MME 两条对象增删、保存及独立重开流程的 RGBA 差异像素均为 0。既有受控父绑定正例 19 步和 8 类拒绝用例全部通过，包括模型删除、两次恢复和旧批次重放。CPU 明细（本地证据 `build/facade-parent-card-d-20261203/cpu.xml`，未随本文发布） · 普通宿主（本地证据 `build/facade-parent-card-d-20261203/plain/receipt.json`，未随本文发布） · 原版 MME（本地证据 `build/facade-parent-card-d-20261203/stock/receipt.json`，未随本文发布） · 既有父绑定九例（本地证据 `build/facade-parent-card-d-20261203/parent-regression/result/report.json`，未随本文发布）
 
 本卡写回范围限于拥有回调中的 `mmp::MMDAccessoryData.follow_model` 和 `follow_bone`。其余 raw 字段、完整虚拟投影与第三方插件全覆盖继续按各自验收项跟踪。

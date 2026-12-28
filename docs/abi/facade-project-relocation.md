@@ -47,7 +47,7 @@ v0.21 和 v0.25 均与原始 MMEffect 0.37 共存。比较后三个进程的启�
 | 首材质 | 2,067 | 1,006 / 1,043 |
 | 第二材质 | 2,059 | 1,006 / 1,041 |
 
-修复前复跑 v0.21 整个模型和 v0.25 首材质，二者差异均为 0。修复后 6 组共 24 个 MMS 进程通过，逐组核对五种状态在搬迁前、搬迁后和另存重开时的 RGB 摘要、EMM 中两个效果的完整路径以及单独删除后的标记。设备分发的两个模式、三个安装位置和三个宿主名称组合共 18 项通过。[本地原版差分](../../build/modern/facade-original-draw-01a26bf5/evidence/stock.json)和[专项汇总](../../build/modern/facade-original-draw-01a26bf5/review.json)保存本轮证据。
+修复前复跑 v0.21 整个模型和 v0.25 首材质，二者差异均为 0。修复后 6 组共 24 个 MMS 进程通过，逐组核对五种状态在搬迁前、搬迁后和另存重开时的 RGB 摘要、EMM 中两个效果的完整路径以及单独删除后的标记。设备分发的两个模式、三个安装位置和三个宿主名称组合共 18 项通过。本地原版差分（本地证据 `build/modern/facade-original-draw-01a26bf5/evidence/stock.json`，未随本文发布）和专项汇总（本地证据 `build/modern/facade-original-draw-01a26bf5/review.json`，未随本文发布）保存本轮证据。
 
 ## 首个绘制来自设备回调
 
@@ -55,7 +55,7 @@ v0.21 和 v0.25 均与原始 MMEffect 0.37 共存。比较后三个进程的启�
 
 [场景分派](../../src/legacy_mmhack/scene_router.cpp)在 MME 场景有效时仍把插件自己的绘制交给 MME。进入前保存并清空[材质上下文](../../src/legacy_mmhack/state.hpp)，包含模型、子材质、绘制类型、纹理与混合状态。离开时恢复外层值，并返回本次回调的 HRESULT。尚未初始化、场景已结束、效果关闭或相应回调缺失时使用底层设备。设备和场景的状态独立于材质上下文。[路由专项](../../src/legacy_mmhack/tests/scene_router_tests.cpp)检查首个绘制、错误返回、外层字段恢复和后续正常分派。
 
-固定相同 D3D9Ex 专项程序，仅替换桥 DLL。两版原包在相对路径单模型测试中的差分均从 0 恢复至 1,010 像素，重置、重启及重开均通过。前表 6 组材质分配的结果全部保持不变。共计 8 组、28 个独立进程，38 项图像摘要对照通过。[本地复测汇总](../../build/modern/fixed-budget-01a26bf5/evidence/summary.json)中的 mms-fb5、mms-fb21 和 mms-fb25 使用相同的专项程序。另以 18 个组合核对设备回调的两种模式、三个安装位置及三个宿主名。没有新增公开 ABI，也没有针对插件名称、模型数量或材质顺序分流。
+固定相同 D3D9Ex 专项程序，仅替换桥 DLL。两版原包在相对路径单模型测试中的差分均从 0 恢复至 1,010 像素，重置、重启及重开均通过。前表 6 组材质分配的结果全部保持不变。共计 8 组、28 个独立进程，38 项图像摘要对照通过。本地复测汇总（本地证据 `build/modern/fixed-budget-01a26bf5/evidence/summary.json`，未随本文发布）中的 mms-fb5、mms-fb21 和 mms-fb25 使用相同的专项程序。另以 18 个组合核对设备回调的两种模式、三个安装位置及三个宿主名。没有新增公开 ABI，也没有针对插件名称、模型数量或材质顺序分流。
 
 ## 复测
 
@@ -68,6 +68,6 @@ python.exe @probe eff-move-whole-mme ef25-move-whole-mme eff-move-first-mme ef25
 & ./build/modern/tests/Release/pmm_input_host_tests.exe --split-root-relocation
 ```
 
-[非默认材质与快照专项记录](../../build/modern/facade-present-01a26bf5/review.json)包含前后文件摘要、各进程结果与限制。没有确认配对时，不能只凭旧路径能打开模板推断新目录。
+非默认材质与快照专项记录（本地证据 `build/modern/facade-present-01a26bf5/review.json`，未随本文发布）包含前后文件摘要、各进程结果与限制。没有确认配对时，不能只凭旧路径能打开模板推断新目录。
 
-本地记录包括[旧顺序复现](../../build/modern/facade-relocate-01a26bf5/evidence/trial/report.json)、[重叠对照](../../build/modern/facade-relocate-01a26bf5/evidence/fixed/report.json)、[v0.21 结果](../../build/modern/facade-relocate-01a26bf5/evidence/offset21/report.json)、[v0.25 结果](../../build/modern/facade-relocate-01a26bf5/evidence/offset25/report.json)和[专项汇总](../../build/modern/facade-relocate-01a26bf5/review.json)。
+本地记录包括旧顺序复现（本地证据 `build/modern/facade-relocate-01a26bf5/evidence/trial/report.json`，未随本文发布）、重叠对照（本地证据 `build/modern/facade-relocate-01a26bf5/evidence/fixed/report.json`，未随本文发布）、v0.21 结果（本地证据 `build/modern/facade-relocate-01a26bf5/evidence/offset21/report.json`，未随本文发布）、v0.25 结果（本地证据 `build/modern/facade-relocate-01a26bf5/evidence/offset25/report.json`，未随本文发布）和专项汇总（本地证据 `build/modern/facade-relocate-01a26bf5/review.json`，未随本文发布）。

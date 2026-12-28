@@ -49,7 +49,7 @@
 | 模型选择器，命令 435 | 两版均导入 1 个模型，定位后有绘制 | 加入 1 个模型，随后报读取失败 | 加入 1 个模型，随后报读取失败 |
 | 命令行传一个文件 | 两版均导入 1 个模型，定位后有绘制 | 列表仍为空，未见导入提示 | 列表仍为空，未见导入提示 |
 
-原版计数来自控件 436，去掉相机项。[八次实测](../../build/modern/fixed-budget-01a26bf5/stock.json)保留 SDK 观察日志和原始错误文本。命令行的零模型结果只覆盖该文件、参数形式与观察期。MMS 专项中直接调用加载器绕开了启动参数解析，不能用它证明两个产品的命令行等价。
+原版计数来自控件 436，去掉相机项。八次实测（本地证据 `build/modern/fixed-budget-01a26bf5/stock.json`，未随本文发布）保留 SDK 观察日志和原始错误文本。命令行的零模型结果只覆盖该文件、参数形式与观察期。MMS 专项中直接调用加载器绕开了启动参数解析，不能用它证明两个产品的命令行等价。
 
 ### 输入来源选择
 
@@ -57,7 +57,7 @@ v0.21 的[原始文件处理](https://github.com/oigami/EffekseerForMMD/blob/v0.
 
 [模型解析器](../../src/model/pmd_load.cpp)先判别普通磁盘文件的三字节 PMD 或 PMX 标记。读到完整未知标记时，在更改工作目录前关闭原描述符，由[统一模型输入](../../src/plugins/legacy_file_callbacks.cpp)按同一路径尝试一次原生来源。原生读取仍由活跃旧插件会话保护。缺失路径继续走已有流程。短头、I/O 错误、已接受格式后的解析失败、已有 SDK 读取器及已进入的原生流不会换源。常规 PMD 和 PMX 保留几何缓存资格。没有为任何插件、文件后缀或安装目录增加分支，也不伪造拖放。
 
-MMS 选择器与直接调用加载器共四项均先导入一个模型，随后由各自的原包报告读取错误，测试进程返回 7。选择器与原版在已观察阶段一致。四项均保留为功能失败，不计入可播放用例。拖放和 PMM 重开使用插件返回的模型引用，独立验收。[最终选择器和拖放记录](../../build/modern/fixed-budget-01a26bf5/evidence/mms-fb-final/report.json)中，两个版本的普通拖放和独立准备均通过，两个选择器结果仍为失败。另用 0、1、2 字节的磁盘样本各打开一次，均只提示一次，模型槽为空。以项目指定解析器重新生成的 2,114 项声明清单与现有清单逐字节一致。此轮未提升 `RewriteFunction` 的声明覆盖状态。
+MMS 选择器与直接调用加载器共四项均先导入一个模型，随后由各自的原包报告读取错误，测试进程返回 7。选择器与原版在已观察阶段一致。四项均保留为功能失败，不计入可播放用例。拖放和 PMM 重开使用插件返回的模型引用，独立验收。最终选择器和拖放记录（本地证据 `build/modern/fixed-budget-01a26bf5/evidence/mms-fb-final/report.json`，未随本文发布）中，两个版本的普通拖放和独立准备均通过，两个选择器结果仍为失败。另用 0、1、2 字节的磁盘样本各打开一次，均只提示一次，模型槽为空。以项目指定解析器重新生成的 2,114 项声明清单与现有清单逐字节一致。此轮未提升 `RewriteFunction` 的声明覆盖状态。
 
 ## 最终构建与播放对照
 
@@ -70,9 +70,9 @@ MMS 选择器与直接调用加载器共四项均先导入一个模型，随后�
 | 旧 | 1,916 | 16.611 | 20.257 | 22.740 | 40.137 | 6 | 3.2799 | 0.3647 |
 | 最终 | 1,918 | 16.674 | 19.274 | 21.539 | 26.214 | 1 | 2.5304 | 0.2925 |
 
-时钟分布差异很大。按最近一次图形和显存频率的共同组合加权，每组有效权重为 499。平均间隔从 16.7085 变为 16.6714 ms，GPU 从 2.8287 增至 2.9427 ms，蒙皮从 0.3130 增至 0.3251 ms。两侧时钟采样相同且间隔不超过 200 ms 的子集权重为 308，GPU 从 2.7247 增至 2.8596 ms。其中显存频率为 6,001 MHz 的子集权重为 134，GPU 从 3.6895 增至 3.8908 ms，蒙皮从 0.3969 增至 0.4071 ms。再按相同播放秒分组，所有频率总权重只剩 49，蒙皮变化方向反转。[时钟分组数据](../../build/modern/facade-roundtrip-01a26bf5/signoff/clock-sensitivity.json)
+时钟分布差异很大。按最近一次图形和显存频率的共同组合加权，每组有效权重为 499。平均间隔从 16.7085 变为 16.6714 ms，GPU 从 2.8287 增至 2.9427 ms，蒙皮从 0.3130 增至 0.3251 ms。两侧时钟采样相同且间隔不超过 200 ms 的子集权重为 308，GPU 从 2.7247 增至 2.8596 ms。其中显存频率为 6,001 MHz 的子集权重为 134，GPU 从 3.6895 增至 3.8908 ms，蒙皮从 0.3969 增至 0.4071 ms。再按相同播放秒分组，所有频率总权重只剩 49，蒙皮变化方向反转。时钟分组数据（本地证据 `build/modern/facade-roundtrip-01a26bf5/signoff/clock-sensitivity.json`，未随本文发布）
 
-在加入嵌套停止保护和路径修正之前，另一次[旧版与中间版本对照](../../build/modern/facade-roundtrip-01a26bf5/measurement.json)的同频 GPU 均值为 2.9823 和 2.9808 ms。它使用的是不同的候选构建，不合并统计。当前不能把慢帧减少归因于模型输入改动，也不能排除低频 GPU 回退。性能复测优先增加同一动画区间、图形频率及显存频率下的重复观察，分开记录蒙皮和后续绘制间隔。
+在加入嵌套停止保护和路径修正之前，另一次旧版与中间版本对照（本地证据 `build/modern/facade-roundtrip-01a26bf5/measurement.json`，未随本文发布）的同频 GPU 均值为 2.9823 和 2.9808 ms。它使用的是不同的候选构建，不合并统计。当前不能把慢帧减少归因于模型输入改动，也不能排除低频 GPU 回退。性能复测优先增加同一动画区间、图形频率及显存频率下的重复观察，分开记录蒙皮和后续绘制间隔。
 
 Release 主程序从 14,938,112 增至 14,942,720 字节，增加 4,608 字节。两份 `MMDFacade.dll` 均为 617,472 字节，摘要相同。性能优先，保留普通模型的缓存和逻辑流的生命周期保护。
 
@@ -120,15 +120,15 @@ V1 轨道按索引绑定。旧路径在预检和正式加载各读一次客户�
 
 [临时文件](../../src/model/model_input_snapshot.hpp)以独占方式创建，关闭最后一个句柄时删除。只有关闭原流且快照回卷成功后才交给模型块。取消、预检失败和未消费的槽位由作用域释放。快照保持严格短读检查，跳过实体几何缓存。PMD 在正式加载时用现有顺序读取器，PMX 继续用自己的读取器。临时目录不可写、空间不足或描述符不足时可能拒绝预检。预检阶段的临时容量取决于所有待加载逻辑模型的总字节数。未走回调的实体模型没有该成本。
 
-用同一份 [mmd_plugin.h](../../../refs/mmd_plugin.h) 和状态表重新生成[声明清单](../../build/modern/viewport-depth-01a26bf5/coverage.json)，与[仓库清单](mmd-plugin-coverage.json)逐项一致。2,114 项中待核查 1,475、部分实现 518、仅布局核对 119、已验证 2。两处 `RewriteFunction` 仍属部分实现。原始头约束前驱调用和撤销，字段读取大小来自宿主加载器，快照属于宿主内部实现。公开 MMS ABI 保持 1.0。
+用同一份 [mmd_plugin.h](../../../refs/mmd_plugin.h) 和状态表重新生成声明清单（本地证据 `build/modern/viewport-depth-01a26bf5/coverage.json`，未随本文发布），与[仓库清单](mmd-plugin-coverage.json)逐项一致。2,114 项中待核查 1,475、部分实现 518、仅布局核对 119、已验证 2。两处 `RewriteFunction` 仍属部分实现。原始头约束前驱调用和撤销，字段读取大小来自宿主加载器，快照属于宿主内部实现。公开 MMS ABI 保持 1.0。
 
-[回调专项](../../tests/plugins/legacy_file_callbacks_tests.cpp)覆盖客户端撤销、同数量骨骼换序、PMD 字段和可选尾、PMX 声明长度超过实际内容、短读、关闭失败和描述符单次移交。[原始配置编译测试](../../build/modern/viewport-depth-01a26bf5/original/original.log)与[现代构建专项](../../build/modern/viewport-depth-01a26bf5/final-ctest.log)均通过。无有效槽位的临时模型在成功、提前返回及布局不匹配异常时由同一所有者清理。[实体工程专项](../../build/modern/viewport-depth-01a26bf5/buffered-split-root-relocation.log)覆盖直接和缓冲读取。
+[回调专项](../../tests/plugins/legacy_file_callbacks_tests.cpp)覆盖客户端撤销、同数量骨骼换序、PMD 字段和可选尾、PMX 声明长度超过实际内容、短读、关闭失败和描述符单次移交。原始配置编译测试（本地证据 `build/modern/viewport-depth-01a26bf5/original/original.log`，未随本文发布）与现代构建专项（本地证据 `build/modern/viewport-depth-01a26bf5/final-ctest.log`，未随本文发布）均通过。无有效槽位的临时模型在成功、提前返回及布局不匹配异常时由同一所有者清理。实体工程专项（本地证据 `build/modern/viewport-depth-01a26bf5/buffered-split-root-relocation.log`，未随本文发布）覆盖直接和缓冲读取。
 
-[PMD 回放微测](../../build/modern/viewport-depth-01a26bf5/replay/replay.log)按正式字段请求顺序对同一快照交替读取，预热 8 对后保留 32 对，每次比较完整字节。3,690 字节模板的 229 次读取中位数由 301.55 降至 20.60 微秒。1,057,664 字节实体样本作为回放输入，111,330 次读取由 132.96 降至 0.58 毫秒。计时包含读取器创建与关闭，排除预检捕获、插件执行、解析和资源创建。不能据此推算整份工程的加载加速比。
+PMD 回放微测（本地证据 `build/modern/viewport-depth-01a26bf5/replay/replay.log`，未随本文发布）按正式字段请求顺序对同一快照交替读取，预热 8 对后保留 32 对，每次比较完整字节。3,690 字节模板的 229 次读取中位数由 301.55 降至 20.60 微秒。1,057,664 字节实体样本作为回放输入，111,330 次读取由 132.96 降至 0.58 毫秒。计时包含读取器创建与关闭，排除预检捕获、插件执行、解析和资源创建。不能据此推算整份工程的加载加速比。
 
-[最终串行记录](../../build/modern/viewport-depth-01a26bf5/buffered.json)中，两个原包各自以 V1、V1 与 MME 共存、V2 相对路径与 MME 共存三种组合保存并在新进程重开。6 组通过，24 张启用、重置、停用和重启图像完全一致。单独再测一次 v0.21 V1 也通过。原包运行在 MMS 功能宿主。V1 由单模型工程转换，虚拟 PMX 仍只有合成输入覆盖。
+最终串行记录（本地证据 `build/modern/viewport-depth-01a26bf5/buffered.json`，未随本文发布）中，两个原包各自以 V1、V1 与 MME 共存、V2 相对路径与 MME 共存三种组合保存并在新进程重开。6 组通过，24 张启用、重置、停用和重启图像完全一致。单独再测一次 v0.21 V1 也通过。原包运行在 MMS 功能宿主。V1 由单模型工程转换，虚拟 PMX 仍只有合成输入覆盖。
 
-[并行首测](../../build/modern/viewport-depth-01a26bf5/buffered21/report.json)中，v0.21 独立 V1 有一组只在保存侧的四张图出现[同一处 120 像素差异](../../build/modern/viewport-depth-01a26bf5/diff21.json)，范围为 x=1346…1404、y=447…449。停用和启用效果的误差矩阵相同，重开侧与串行基线逐字节一致。保留失败记录，原因尚未确定，没有忽略像素或调整通过阈值。
+并行首测（本地证据 `build/modern/viewport-depth-01a26bf5/buffered21/report.json`，未随本文发布）中，v0.21 独立 V1 有一组只在保存侧的四张图出现同一处 120 像素差异（本地证据 `build/modern/viewport-depth-01a26bf5/diff21.json`，未随本文发布），范围为 x=1346…1404、y=447…449。停用和启用效果的误差矩阵相同，重开侧与串行基线逐字节一致。保留失败记录，原因尚未确定，没有忽略像素或调整通过阈值。
 
 ### 同一对象重挂与新建绑定
 
@@ -136,7 +136,7 @@ V1 轨道按索引绑定。旧路径在预检和正式加载各读一次客户�
 
 [参考头测试宿主](../../tests/plugins/legacy_winapi_hook_tests.cpp)中，首次绑定后两个测试模块的调用结果都从 11 变为 111。同一对象重挂产生登记和恢复共两次请求，两个模块的调用结果都返回 11。销毁旧对象再新建后都为 111。[Facade 实际拖放](../../tests/plugins/legacy_scene_dispatch_tests.cpp)得到同样的顺序。两次路径读取最初都经过客户端，显式重置和同一对象重挂后均由宿主直接读取，销毁后新建可重新接管。每次释放拖放句柄一次，停止后没有残留回调。
 
-保留参考头的恢复行为，没有添加按插件或路径选择的例外。这次覆盖单个包装对象独占旧绑定的情况，未验证旧绑定被其他强引用延寿时的析构顺序。证据见[参考请求](../../build/modern/projected-clear-01a26bf5/binder-ctest.log)和[宿主分发](../../build/modern/projected-clear-01a26bf5/dispatch.log)。该对照使用项目隔离的参考头宿主，未在原始 MMD 进程中执行。
+保留参考头的恢复行为，没有添加按插件或路径选择的例外。这次覆盖单个包装对象独占旧绑定的情况，未验证旧绑定被其他强引用延寿时的析构顺序。证据见参考请求（本地证据 `build/modern/projected-clear-01a26bf5/binder-ctest.log`，未随本文发布）和宿主分发（本地证据 `build/modern/projected-clear-01a26bf5/dispatch.log`，未随本文发布）。该对照使用项目隔离的参考头宿主，未在原始 MMD 进程中执行。
 
 ### 原包对照与范围
 
@@ -148,12 +148,12 @@ V1 轨道按索引绑定。旧路径在预检和正式加载各读一次客户�
 | V1，两版分别与 MME 共存 | 未测 | 2/2 | 8/8 |
 | V2 相对路径，两版分别与 MME 共存 | 本轮未测 | 2/2 | 8/8 |
 
-每组用新进程重开，核对模型路径、工程状态、第 20 帧和启用、重置、停用、重启四张图像。两版各自生成的 V1 输入在新旧构建中哈希一致。实体 PMM 宿主另测预检拒绝、V1/V2 直接及缓冲读取下的分目录搬迁与重复路径、相对路径锚点。PMX 逻辑流用合成回调验证，实包提供的是 PMD。读取专项另用 [MMD_ORIGINAL_PROFILE=1](../../build/modern/v1-stream-01a26bf5/original/original.log) 单独编译并通过。见[构建哈希与结果](../../build/modern/v1-stream-01a26bf5/review.json)。
+每组用新进程重开，核对模型路径、工程状态、第 20 帧和启用、重置、停用、重启四张图像。两版各自生成的 V1 输入在新旧构建中哈希一致。实体 PMM 宿主另测预检拒绝、V1/V2 直接及缓冲读取下的分目录搬迁与重复路径、相对路径锚点。PMX 逻辑流用合成回调验证，实包提供的是 PMD。读取专项另用 MMD_ORIGINAL_PROFILE=1（本地证据 `build/modern/v1-stream-01a26bf5/original/original.log`，未随本文发布） 单独编译并通过。见构建哈希与结果（本地证据 `build/modern/v1-stream-01a26bf5/review.json`，未随本文发布）。
 
 ### 实体文件预检开销
 
-[交错微测](../../build/modern/v1-stream-01a26bf5/bench/bench.cpp)从同一进程交替运行新旧读取器，每个文件预热 16 对再保留 128 对。计时包含打开、读取计数和释放，逐次核对三项计数。没有加载回调客户端。首个共用运行时分支的候选使两份 PMX 的配对中位数增加 144.1 和 783.6 微秒。改为编译期区分映射与回调，并合并权重和边缘缩放跳读后，[最终复测](../../build/modern/v1-stream-01a26bf5/bench/checked-wire.log)中 KAITO PMD、White PMX、YYB PMX 的配对中位数分别变化 +0.6、−3.1、−147.6 微秒。两个 PMX 的 P95 仍有波动，不能据此推断整个工程的加载加速比。
+交错微测（本地证据 `build/modern/v1-stream-01a26bf5/bench/bench.cpp`，未随本文发布）从同一进程交替运行新旧读取器，每个文件预热 16 对再保留 128 对。计时包含打开、读取计数和释放，逐次核对三项计数。没有加载回调客户端。首个共用运行时分支的候选使两份 PMX 的配对中位数增加 144.1 和 783.6 微秒。改为编译期区分映射与回调，并合并权重和边缘缩放跳读后，最终复测（本地证据 `build/modern/v1-stream-01a26bf5/bench/checked-wire.log`，未随本文发布）中 KAITO PMD、White PMX、YYB PMX 的配对中位数分别变化 +0.6、−3.1、−147.6 微秒。两个 PMX 的 P95 仍有波动，不能据此推断整个工程的加载加速比。
 
 复用上面的 `$probe` 配置运行 `python.exe @probe eff-v1 ef25-v1 eff-v1-mme ef25-v1-mme eff-relative-mme ef25-relative-mme`。
 
-本地记录包括[构建和结果摘要](../../build/modern/facade-roundtrip-01a26bf5/signoff/review.json)、[v0.21](../../build/modern/facade-roundtrip-01a26bf5/signoff/evidence/check21/report.json)、[v0.25](../../build/modern/facade-roundtrip-01a26bf5/signoff/evidence/check25/report.json)、[直接打开失败](../../build/modern/facade-roundtrip-01a26bf5/signoff/evidence/negative/report.json)、[嵌套停止和文件回调](../../build/modern/facade-roundtrip-01a26bf5/signoff/sdk/summary.json)及[播放数据](../../build/modern/facade-roundtrip-01a26bf5/signoff/measurement.json)。
+本地记录包括构建和结果摘要（本地证据 `build/modern/facade-roundtrip-01a26bf5/signoff/review.json`，未随本文发布）、v0.21（本地证据 `build/modern/facade-roundtrip-01a26bf5/signoff/evidence/check21/report.json`，未随本文发布）、v0.25（本地证据 `build/modern/facade-roundtrip-01a26bf5/signoff/evidence/check25/report.json`，未随本文发布）、直接打开失败（本地证据 `build/modern/facade-roundtrip-01a26bf5/signoff/evidence/negative/report.json`，未随本文发布）、嵌套停止和文件回调（本地证据 `build/modern/facade-roundtrip-01a26bf5/signoff/sdk/summary.json`，未随本文发布）及播放数据（本地证据 `build/modern/facade-roundtrip-01a26bf5/signoff/measurement.json`，未随本文发布）。

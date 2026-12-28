@@ -486,8 +486,7 @@ void TeardownDShowGraphCoUninit(DShowRecorder* rec) {
 
 // ===========================================================================
 // VA 0x00462C40 - ShutdownCleanup  (original: sub_462C40, __thiscall, app)
-// =========================================================================//
-#include "mikumikustudio/transparent_sort_cache.hpp"
+// ===========================================================================
 
 void ShutdownCleanup(MMDApp* app) {
     legacy_mmd_plugin::Stop();

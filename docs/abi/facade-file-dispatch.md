@@ -117,13 +117,13 @@ v0.25 在工厂阶段提交了六个请求，宿主接受三个 CRT 文件接口
 | 新建场景 | 840,860 | 当前帧归零，原关键帧解除链接，相机位置重置 |
 | 打开单 PMD 工程，读取两次 | 842,393 | 当前第 20 帧、模型路径、3 根骨骼、13 个表情、0 条 IK |
 
-[后台读取初测记录](../../build/modern/legacy-worker-01a270bd/comparison.json)保留两侧摘要和核对字段。初测时 MMS 导入后的第 12 帧仍显示 PMM 保存的相机位置，修复与复测见下节。新建时原版路径缓冲区残留旧字符，MMS 清零。未用槽、模型记录和部分状态字节也有差异。两次 MMS 退出都检测到存活的读取线程，走驻留保护路径，退出码为 0。未验证全量字段等价、完整 Lua 脚本工作流或大型工程捕获成本。
+后台读取初测记录（本地证据 `build/modern/legacy-worker-01a270bd/comparison.json`，未随本文发布）保留两侧摘要和核对字段。初测时 MMS 导入后的第 12 帧仍显示 PMM 保存的相机位置，修复与复测见下节。新建时原版路径缓冲区残留旧字符，MMS 清零。未用槽、模型记录和部分状态字节也有差异。两次 MMS 退出都检测到存活的读取线程，走驻留保护路径，退出码为 0。未验证全量字段等价、完整 Lua 脚本工作流或大型工程捕获成本。
 
 #### VMD 导入后的当前帧求值
 
 PMM 保存的当前姿态可能与轨道采样不同。普通粘贴保留未登记的独立编辑。[全局 VMD 导入](../../src/plugins/native_vmd_import.cpp)提交时对文件提供的相机、光照、自阴影轨道[按当前帧重新求值](../../src/plugins/native_global_registration.cpp)，同步刷新投影和面板，不移动时间轴。准备后若当前帧或相关姿态改变，拒绝过期提交。后台读取沿用同一个快照入口。
 
-[本次逐包对照](../../build/modern/legacy-vmd-01a270bd/comparison.json)使用同一份 PMM、同一作者发布的 MMDLua DLL，每组两端使用相同 VMD。导入前位置为 (2.25, -4.5, 8.75)。旧版 MMS 已写入第 45 帧，但仍显示这一位置。修复前后的 MMDFacade.dll 散列相同。
+本次逐包对照（本地证据 `build/modern/legacy-vmd-01a270bd/comparison.json`，未随本文发布）使用同一份 PMM、同一作者发布的 MMDLua DLL，每组两端使用相同 VMD。导入前位置为 (2.25, -4.5, 8.75)。旧版 MMS 已写入第 45 帧，但仍显示这一位置。修复前后的 MMDFacade.dll 散列相同。
 
 | 相机曲线 | 原版 MMD 9.32 和 MMS 导入后第 12 帧位置（约） | 逐字节相同的范围 |
 | --- | --- | --- |
@@ -138,7 +138,7 @@ MMS 两组撤销均恢复原姿态并解除新键链接，重做均恢复导入�
 
 [参考头](../../../refs/mmd_plugin.h)把相机、照明、自阴影和重力行的选中状态分别存为布尔值。旧头的相机选择字节对应首行，后面的空间还包含其他状态和选择记录指针。[隔离视图](../../src/plugins/legacy_timeline_projection.inc)从 `mms.timeline` 同批 `globalRowMask` 拆出四个布尔值。模型模式仍可保留相机行，选择附件时也允许四行全空。[111 组对照](../records/abi-global-rows-2026-12-17.md)只验证这些标志的读回。`mouse_x`、`mouse_y`、`pre_mouse_x`、`pre_mouse_y` 已由 [mms.ui.pointer.readState](../records/abi-pointer-state-2026-12-17.md) 一次读出。保留坐标与实际消息位置可不同，未授权坐标写入。插值四字段改由 [mms.ui.curve.readRateState](../records/abi-curve-rate-state-2026-12-17.md) 提供。[场景快照](../../src/plugins/legacy_scene_memory.cpp)将当前手柄的 Y 转为向下的旧画布坐标，并把六条复制曲线还原为四行六列。混合选区可能保留上次画布读数。选择记录使用下节的私有数组，未开放写回。
 
-[四组逐包对照](../../build/modern/legacy-curve-01a270bd/comparison.json)使用同一 PMM 和作者发布的 MMDLua，按组核对 VMD 散列和管道进程。MMS Release 在非输入桌面运行。原版 9.32 在该桌面启动失败，改用图形会话中隐藏启动的独立副本。非线性基线沿用上节原版包。33 对数据中的控制点和四行标志共 8 字节逐次相同。
+四组逐包对照（本地证据 `build/modern/legacy-curve-01a270bd/comparison.json`，未随本文发布）使用同一 PMM 和作者发布的 MMDLua，按组核对 VMD 散列和管道进程。MMS Release 在非输入桌面运行。原版 9.32 在该桌面启动失败，改用图形会话中隐藏启动的独立副本。非线性基线沿用上节原版包。33 对数据中的控制点和四行标志共 8 字节逐次相同。
 
 | 操作 | 对照次数 | 原版 9.32 与 MMS 读数 |
 | --- | ---: | --- |
@@ -164,7 +164,7 @@ MMS 两组撤销均恢复原姿态并解除新键链接，重做均恢复导入�
 
 #### 时间轴坐标的原生前置验证
 
-在原版 9.32 已有[只读观察记录](../../build/modern/legacy-hit-observer-01a26bf5/origbatch/result.json)中，首帧为 0。相机行的按下、移动和返回操作使槽 1 所处的帧列依次为 4、6、4。原生 DLL 通过 [`mms.ui.timeline`](../../sdk/mms/ui-timeline.md) 复核相同客户区采样点，连同零帧锚点在两次 100% 布局中均匹配。详见[坐标验收与边界](../records/abi-ui-timeline-2026-12-16.md)。
+在原版 9.32 已有只读观察记录（本地证据 `build/modern/legacy-hit-observer-01a26bf5/origbatch/result.json`，未随本文发布）中，首帧为 0。相机行的按下、移动和返回操作使槽 1 所处的帧列依次为 4、6、4。原生 DLL 通过 [`mms.ui.timeline`](../../sdk/mms/ui-timeline.md) 复核相同客户区采样点，连同零帧锚点在两次 100% 布局中均匹配。详见[坐标验收与边界](../records/abi-ui-timeline-2026-12-16.md)。
 
 坐标查询只给出帧和轨道身份。兼容层从 `mms.timeline` 1.0 的稀疏键记录独立投影[八类命中表和临时帧](../records/abi-timeline-hits-2026-12-16.md)。原版 9.32 的十次全局模式采样中，相机、照明和自阴影的命中列、预览帧及非空拖动记录一致。后台读取在滚动、拖动、单独换选和等行数换组时合并更新独立快照。[重复行和后台验证](../records/abi-timeline-rows-2026-12-16.md)包含混合组按下、同格移动和原版对照。[后续原版对照](../records/abi-timeline-order-2026-12-16.md)验证了单个附件、非根重力、骨骼拖动和重复表情根。原版模型网格只投影最后一行，公开服务保留全部行。[非根链与边缘对照](../records/abi-timeline-boundary-2026-12-16.md)覆盖表情、显示、折叠和已选重力。首次按下未选键再向左上拖动时，原版框选，MMS 原生直接移键。普通插件可显式启动框选。尚未开放旧 UI 写回。
 
@@ -202,7 +202,7 @@ MMS 两组撤销均恢复原姿态并解除新键链接，重做均恢复导入�
 
 [场景快照](../../src/plugins/legacy_scene_memory.cpp)只遍历已经校验的关键帧链。每组表头和每条记录各占 16 字节，表头的保留位为零。数组由快照持有，后台副本重新定位指针。插件不能依赖刷新或换场景后的旧指针。跟踪中的 [Effect 后台视图](../../src/plugins/legacy_effect_worker_scene.hpp)在按下状态变化时刷新，持续按住且其余状态不变时复用已有快照。
 
-[三组逐步对照](../../build/modern/legacy-selection-01a270bd/comparison.json)使用原版 9.32 隐藏副本和非输入桌面上的 MMS Release。每组使用相同的 PMM、VMD 和原版 MMDLua。每次核对管道服务进程、包长、类型、拖动模式、八组计数与保留位及前七组指针是否为空。管道没有传送完整记录，两侧都用同一个进程内只读插件通过参考头读取列表。
+三组逐步对照（本地证据 `build/modern/legacy-selection-01a270bd/comparison.json`，未随本文发布）使用原版 9.32 隐藏副本和非输入桌面上的 MMS Release。每组使用相同的 PMM、VMD 和原版 MMDLua。每次核对管道服务进程、包长、类型、拖动模式、八组计数与保留位及前七组指针是否为空。管道没有传送完整记录，两侧都用同一个进程内只读插件通过参考头读取列表。
 
 | 场景 | 对照采样 | 结果 |
 | --- | ---: | --- |
@@ -226,7 +226,7 @@ MMS 在切换工作目录前按 UTF-16 解析参数。首个文件为 PMM 时使
 
 #### 首个工程依赖逻辑模型
 
-2026-12-14。旧启动顺序在插件登记模型读取回调之前打开首个 PMM。使用上轮两版原包各自保存的 V1 相对路径工程启动产品，[两组都出现模型定位器](../../build/modern/clock-path-01a26bf5/cli-before/report.json)。普通 PMM 后面跟文件的测试未覆盖工程本身依赖逻辑模型的情况。
+2026-12-14。旧启动顺序在插件登记模型读取回调之前打开首个 PMM。使用上轮两版原包各自保存的 V1 相对路径工程启动产品，两组都出现模型定位器（本地证据 `build/modern/clock-path-01a26bf5/cli-before/report.json`，未随本文发布）。普通 PMM 后面跟文件的测试未覆盖工程本身依赖逻辑模型的情况。
 
 [窗口初始化](../../src/window/window_init.cpp)先把项目候选路径存入局部缓冲区并清空活动项目名。窗口、播放映射和旧插件就绪后，使用同一 `LoadSceneFile` 入口加载。只有成功才更新工程目录。[启动分派](../../src/main/winmain.cpp)对后续文件保留原有规则。首个工程打开失败时，在可选跟踪日志中记录跳过导入。产品逻辑不查询插件身份，不拼接模型别名，也不将 PMM 转成拖放。
 
@@ -238,21 +238,21 @@ MMS 在切换工作目录前按 UTF-16 解析参数。首个文件为 PMM 时使
 | 工程后追加文件 | 第 20 帧，工程模型在前、追加模型在后 | 2/2 |
 | 缺失工程后追加文件 | 拒绝工程，记录跳过追加，模型列表为空 | 2/2 |
 
-[六组记录](../../build/modern/clock-path-01a26bf5/cli-ready/report.json)都核对了插件启动和销毁、输入不变及未在磁盘创建逻辑别名。[参数列表专项](../../build/modern/clock-path-01a26bf5/cli-files.log)也通过。本次调整只改变首个工程的加载时机。原版 MMD 9.32 对单个非工程参数的[观察结果](facade-model-streams.md#原版-932-模型入口复核)仍然有效。MMS 对其他文件参数的批量分派属于既有扩展。没有把原版命令行处理、SDK 入口或整个 Facade 标为完备。
+六组记录（本地证据 `build/modern/clock-path-01a26bf5/cli-ready/report.json`，未随本文发布）都核对了插件启动和销毁、输入不变及未在磁盘创建逻辑别名。参数列表专项（本地证据 `build/modern/clock-path-01a26bf5/cli-files.log`，未随本文发布）也通过。本次调整只改变首个工程的加载时机。原版 MMD 9.32 对单个非工程参数的[观察结果](facade-model-streams.md#原版-932-模型入口复核)仍然有效。MMS 对其他文件参数的批量分派属于既有扩展。没有把原版命令行处理、SDK 入口或整个 Facade 标为完备。
 
 #### 适配映像的缓存路径
 
-在上述命令行测试中加入原版 MMEffect 0.37 及配套 EMM 后，[最初 12 组](../../build/modern/clock-path-01a26bf5/cli-coexist/report.json)有 1 组未能追加第二个模型。v0.21 可以重开首个工程，但没出现后续导入确认。产品测试中两版插件都保持原始内容。用于测量的安装副本与原始样本分开。
+在上述命令行测试中加入原版 MMEffect 0.37 及配套 EMM 后，最初 12 组（本地证据 `build/modern/clock-path-01a26bf5/cli-coexist/report.json`，未随本文发布）有 1 组未能追加第二个模型。v0.21 可以重开首个工程，但没出现后续导入确认。产品测试中两版插件都保持原始内容。用于测量的安装副本与原始样本分开。
 
-- [目录交叉测试](../../build/modern/clock-path-01a26bf5/combo1/report.json)分别改变宿主目录和后续文件的长度。长安装目录配短文件名仍失败，短安装目录配长文件名通过。去掉 EMM 也能复现。
-- [临时观测程序](../../build/modern/clock-path-01a26bf5/combo2/report.json)记录原生拖放查询的结果。缓存 DLL 全路径长度从 251 变为 252 个 UTF-16 单元时，同一 110 单元的输入分别返回 118 和 110，后者未到达模型入口。两次都收到 1 个文件。
-- [改名对照](../../build/modern/clock-path-01a26bf5/combo3/report.json)只改临时副本，入口文件名缩短时等量加长包目录，保持来源 DLL 的完整路径长度不变。结果跟随缓存 DLL 长度变化。缩短 EXE 名以及移除 MME 均未恢复追加。测试只定位到了路径边界，尚未确定客户端内部的具体原因。
+- 目录交叉测试（本地证据 `build/modern/clock-path-01a26bf5/combo1/report.json`，未随本文发布）分别改变宿主目录和后续文件的长度。长安装目录配短文件名仍失败，短安装目录配长文件名通过。去掉 EMM 也能复现。
+- 临时观测程序（本地证据 `build/modern/clock-path-01a26bf5/combo2/report.json`，未随本文发布）记录原生拖放查询的结果。缓存 DLL 全路径长度从 251 变为 252 个 UTF-16 单元时，同一 110 单元的输入分别返回 118 和 110，后者未到达模型入口。两次都收到 1 个文件。
+- 改名对照（本地证据 `build/modern/clock-path-01a26bf5/combo3/report.json`，未随本文发布）只改临时副本，入口文件名缩短时等量加长包目录，保持来源 DLL 的完整路径长度不变。结果跟随缓存 DLL 长度变化。缩短 EXE 名以及移除 MME 均未恢复追加。测试只定位到了路径边界，尚未确定客户端内部的具体原因。
 
 [缓存实现](../../src/plugins/legacy_runtime.cpp)把包 ID 和入口文件名作为独立的带长度字段加入 SHA-256 输入，仍包含入口映像、Facade 和需适配的依赖名称及内容。本轮调整前适配 DLL 位于 `cache/plugins/legacy_mmdplugin/<完整摘要>/<文件名>`。保留原文件名、原始路径映射、目录验证及内容比对。无需按插件、路径长度或文件后缀切换实现。自动发现包省去 29 个 UTF-16 单元，首次启动会重建新位置的缓存，旧缓存原样保留。用 12 个安装副本中的映像、Facade、包 ID 和入口名称独立重算摘要，均与实际加载路径一致。MME 自身的缓存和配置路径没有改变。
 
-[首帧时序修正前的 12 组](../../build/modern/clock-path-01a26bf5/cli-checked/report.json)覆盖 v0.21 和 v0.25，各自独立或与 MME 共存，每种组合分别测单个工程、追加模型、缺失工程拒绝追加。全部通过，重开成功时核对第 20 帧、模型名称和顺序，拒绝时确认没有追加，所有进程正常退出并保留源文件。原失败项的缓存 DLL 从 254 缩至 225 个单元。使用 `--fixtures` 传入 `eff-v1`、`ef25-v1`、`eff-v1-mme`、`ef25-v1-mme` 四个既有样本目录即可复跑。MME 组合使用原有 EMM，未对材质效果进行视觉验收。
+首帧时序修正前的 12 组（本地证据 `build/modern/clock-path-01a26bf5/cli-checked/report.json`，未随本文发布）覆盖 v0.21 和 v0.25，各自独立或与 MME 共存，每种组合分别测单个工程、追加模型、缺失工程拒绝追加。全部通过，重开成功时核对第 20 帧、模型名称和顺序，拒绝时确认没有追加，所有进程正常退出并保留源文件。原失败项的缓存 DLL 从 254 缩至 225 个单元。使用 `--fixtures` 传入 `eff-v1`、`ef25-v1`、`eff-v1-mme`、`ef25-v1-mme` 四个既有样本目录即可复跑。MME 组合使用原有 EMM，未对材质效果进行视觉验收。
 
-[复测](../../build/modern/clock-path-01a26bf5/combo4/report.json)显示，v0.21 可在安装根长度 135、缓存路径 251 时追加模型，安装根再长 1 个单元仍失败。安装根 110 的一轮虽完成追加，关闭时出现未识别的 MME 对话框。[单独重测](../../build/modern/clock-path-01a26bf5/combo5/report.json)正常关闭，缓存路径 252 的失败仍可复现。[普通 SDK 客户端](../../build/modern/clock-path-01a26bf5/flags-285/verification.json)和 [v0.25 原包](../../build/modern/clock-path-01a26bf5/eff-285/verification.json)在 285 个单元下都通过冷启动和热启动，后者另用同一缓存的功能宿主验证粒子，启用、设备重置和重启后各有 1,010 个像素区别于停用状态。两个结果都不能推广到所有旧客户端。
+复测（本地证据 `build/modern/clock-path-01a26bf5/combo4/report.json`，未随本文发布）显示，v0.21 可在安装根长度 135、缓存路径 251 时追加模型，安装根再长 1 个单元仍失败。安装根 110 的一轮虽完成追加，关闭时出现未识别的 MME 对话框。单独重测（本地证据 `build/modern/clock-path-01a26bf5/combo5/report.json`，未随本文发布）正常关闭，缓存路径 252 的失败仍可复现。普通 SDK 客户端（本地证据 `build/modern/clock-path-01a26bf5/flags-285/verification.json`，未随本文发布）和 v0.25 原包（本地证据 `build/modern/clock-path-01a26bf5/eff-285/verification.json`，未随本文发布）在 285 个单元下都通过冷启动和热启动，后者另用同一缓存的功能宿主验证粒子，启用、设备重置和重启后各有 1,010 个像素区别于停用状态。两个结果都不能推广到所有旧客户端。
 
 #### 首帧场景与追加导入
 
@@ -260,24 +260,24 @@ MMS 在切换工作目录前按 UTF-16 解析参数。首个文件为 PMM 时使
 
 [缓存生成](../../src/plugins/legacy_runtime.cpp)把普通插件及适配依赖放在 `cache/m/<摘要>/`，把效果模块和内置桥放在 `cache/e/<摘要>/`。使用小写、无填充的 52 个 Base32 字符表示 SHA-256 的全部 256 位，文件名、哈希输入、映像内容检查和目录句柄保护不变。两条模块路径分别缩短 35 和 29 个 UTF-16 单元。MME 的启动日志随模块移入 `cache/e`。发现索引和 `data/plugins/legacy_mme/settings` 中的设置保持原位，旧缓存不自动删除。缺少稳定设置时，继续检查旧缓存中的无归属 INI，避免静默选错配置。
 
-- 固定输入路径为 110 单元。[只缩短普通插件](../../build/modern/native-color-01a26bf5/shortdir/report.json)时，根长 145 成功，157 与 169 失败。[只缩短 MME](../../build/modern/native-color-01a26bf5/trial-only-e/report.json)时，145 与 169 仍失败。[两侧同时缩短](../../build/modern/native-color-01a26bf5/trial-both/report.json)后，157、169 和 170 都能追加模型。169 用例关窗时还遇到映射警告。
-- [保留旧分派顺序的对照](../../build/modern/native-color-01a26bf5/old-frame.log)等到首帧后，原版 MME 明确报告无法为追加对象 `block_peer.efk.pmd.efk` 读取映射。原工程仅有一个对象。早先的测试可在首帧前看到两个模型并立即退出，漏掉了这个错误。
-- [启动流程](../../src/main/winmain.cpp)在项目打开后通过已有消息循环处理场景更新。[完整场景](../../src/render/frame_scene.cpp)绘制完成后才交付后续文件。编译预览和延迟帧不计入。窗口被遮挡时，场景可完成而呈递计数不增长，[只等呈递的对照](../../build/modern/native-color-01a26bf5/frame-first.log)因此无法追加。窗口完全不能绘制时保留待办并继续处理消息，工程被替换时放弃原列表。单独传入文件仍直接分派，失败的工程不追加。没有按插件名称或客户端版本分支。
+- 固定输入路径为 110 单元。只缩短普通插件（本地证据 `build/modern/native-color-01a26bf5/shortdir/report.json`，未随本文发布）时，根长 145 成功，157 与 169 失败。只缩短 MME（本地证据 `build/modern/native-color-01a26bf5/trial-only-e/report.json`，未随本文发布）时，145 与 169 仍失败。两侧同时缩短（本地证据 `build/modern/native-color-01a26bf5/trial-both/report.json`，未随本文发布）后，157、169 和 170 都能追加模型。169 用例关窗时还遇到映射警告。
+- 保留旧分派顺序的对照（本地证据 `build/modern/native-color-01a26bf5/old-frame.log`，未随本文发布）等到首帧后，原版 MME 明确报告无法为追加对象 `block_peer.efk.pmd.efk` 读取映射。原工程仅有一个对象。早先的测试可在首帧前看到两个模型并立即退出，漏掉了这个错误。
+- [启动流程](../../src/main/winmain.cpp)在项目打开后通过已有消息循环处理场景更新。[完整场景](../../src/render/frame_scene.cpp)绘制完成后才交付后续文件。编译预览和延迟帧不计入。窗口被遮挡时，场景可完成而呈递计数不增长，只等呈递的对照（本地证据 `build/modern/native-color-01a26bf5/frame-first.log`，未随本文发布）因此无法追加。窗口完全不能绘制时保留待办并继续处理消息，工程被替换时放弃原列表。单独传入文件仍直接分派，失败的工程不追加。没有按插件名称或客户端版本分支。
 
-[原版回归](../../build/modern/native-color-01a26bf5/cli-scene/report.json)用 `--install-length 169` 固定安装根目录长度，工程和启动目录独立。v0.21、v0.25 分别单独及配合 MMEffect 0.37，单工程、追加、拒绝共 12 组全部通过。脚本核对首帧时序、帧号 20、模型顺序、完整摘要、正常退出和输入不变。[独立参数列表](../../build/modern/native-color-01a26bf5/files-scene.log)和[三种宿主文件名的 MME 测试](../../build/modern/native-color-01a26bf5/mme-final/summary.json)通过，覆盖缓存重建、设置留存、文件锁、硬链接和两代缓存的无归属配置拒绝。错误原因按当次追加的启动日志核对，兼容本地化窗口。
+原版回归（本地证据 `build/modern/native-color-01a26bf5/cli-scene/report.json`，未随本文发布）用 `--install-length 169` 固定安装根目录长度，工程和启动目录独立。v0.21、v0.25 分别单独及配合 MMEffect 0.37，单工程、追加、拒绝共 12 组全部通过。脚本核对首帧时序、帧号 20、模型顺序、完整摘要、正常退出和输入不变。独立参数列表（本地证据 `build/modern/native-color-01a26bf5/files-scene.log`，未随本文发布）和三种宿主文件名的 MME 测试（本地证据 `build/modern/native-color-01a26bf5/mme-final/summary.json`，未随本文发布）通过，覆盖缓存重建、设置留存、文件锁、硬链接和两代缓存的无归属配置拒绝。错误原因按当次追加的启动日志核对，兼容本地化窗口。
 
-引入短名称前，v0.21 与 MME 共存时，安装根长 [170](../../build/modern/native-color-01a26bf5/edge-170/report.json) 可用，[171](../../build/modern/native-color-01a26bf5/edge-171/report.json) 仍只加载首个模型，对应 DLL 路径 251 和 252。之前相同边界位于根长 135 和 136。最终宿主已验证 [SDK 样本](../../build/modern/native-color-01a26bf5/flags-final/verification.json)和 [v0.25](../../build/modern/native-color-01a26bf5/real-final/verification.json) 的 285 单元冷、热启动。后者启用、重置和重启后的有效像素均为 1,010。后续短名称和后台预览验证见下节。
+引入短名称前，v0.21 与 MME 共存时，安装根长 170（本地证据 `build/modern/native-color-01a26bf5/edge-170/report.json`，未随本文发布） 可用，171（本地证据 `build/modern/native-color-01a26bf5/edge-171/report.json`，未随本文发布） 仍只加载首个模型，对应 DLL 路径 251 和 252。之前相同边界位于根长 135 和 136。最终宿主已验证 SDK 样本（本地证据 `build/modern/native-color-01a26bf5/flags-final/verification.json`，未随本文发布）和 v0.25（本地证据 `build/modern/native-color-01a26bf5/real-final/verification.json`，未随本文发布） 的 285 单元冷、热启动。后者启用、重置和重启后的有效像素均为 1,010。后续短名称和后台预览验证见下节。
 
 #### 同一缓存目录的短名称与后台效果预览
 
-2026-12-14。原始 [mmd_plugin.h](../../../refs/mmd_plugin.h#L2866) 中的 `getDLLPath` 会直接请求模块路径。前述 252 单元边界出现在加载器已完成插件启动的场景，不能由声明本身推断第三方内部失败位置。[保留完整路径加载的对照](../../build/modern/legacy-path-01a26bf5/before-285/report.json)采用 204 个 UTF-16 单元的安装根和 285 单元的适配 DLL 路径，v0.21 与 MME 共存时只导入首个模型。
+2026-12-14。原始 [mmd_plugin.h](../../../refs/mmd_plugin.h#L2866) 中的 `getDLLPath` 会直接请求模块路径。前述 252 单元边界出现在加载器已完成插件启动的场景，不能由声明本身推断第三方内部失败位置。保留完整路径加载的对照（本地证据 `build/modern/legacy-path-01a26bf5/before-285/report.json`，未随本文发布）采用 204 个 UTF-16 单元的安装根和 285 单元的适配 DLL 路径，v0.21 与 MME 共存时只导入首个模型。
 
 普通插件与 MME 共用[加载目录选择](../../src/plugins/loader_win32.cpp)。生成目录仍用原始 SHA-256 全摘要。加载前仅对已经核验并保留句柄的缓存父目录查询 8.3 短名称，分别展开两种拼写，核对目录相同、短名称更短且文件系统判定为同一目录，随后拼回未改名的 DLL。日志、内容校验和源包映射仍使用完整缓存身份。未适配的原包依赖和系统库沿原路径加载。没有为具体插件、版本或固定长度设例外。短名不可用或核验失败时保持原路径，无法保证不支持 8.3 的卷也能跨过旧客户端上限。
 
-- [原版启动矩阵](../../build/modern/legacy-path-01a26bf5/cli-fixed/report.json)在 204 单元安装根下通过 12 组。v0.21、v0.25 的适配入口、MMEffect 和 MMDFacade 实际路径分别为 112、105、106 单元，完整缓存路径分别为 285、278、279 单元。测试按文件身份逐项核对，并独立重算摘要。早先失败的 [252 单元样本](../../build/modern/legacy-path-01a26bf5/short-171/report.json)在引入短名后的对照宿主中已成功追加。
-- [普通 SDK 与 MME](../../build/modern/legacy-path-01a26bf5/sdk-mme-fixed/verification.json)冷、热启动均通过，未改写的相邻依赖仍从原来 243 单元的路径加载。[v0.25 原包](../../build/modern/legacy-path-01a26bf5/real-fixed/verification.json)重复启动和功能宿主回读通过，启用、设备重置和重启后均有 1,010 个有效像素。
-- [最初的 MME 失败](../../build/modern/legacy-path-01a26bf5/mme-before/summary.json)暴露出仅登记加载目录时，完整缓存路径展开的相对 FX 找不到文件。[工程效果路径](../../src/exports/effect_paths.cpp)现同时接受这两个已核验的目录。[修正后的三种宿主名](../../build/modern/legacy-path-01a26bf5/mme-fixed/summary.json)均能从两种目录读取同一份工程 FX，写入和重新读取同一份稳定设置。另通过 [ACP 936 的 1,177 项](../../build/modern/legacy-path-01a26bf5/effect-native.log)和 [ACP 932 的 143 项](../../build/modern/legacy-path-01a26bf5/jp/ja-JP.log)。
-- [后台效果测试](../../tests/plugins/run_legacy_startup_project.py)给原版工程的临时 EMM 副本绑定含 64 个变体的测试 FX。用 `--mode append --background-fx --install-length 204` 运行两版共存样本。[两个样本](../../build/modern/legacy-path-01a26bf5/fx-fixed/report.json)都先完成预览，后台分别再用 3.166、2.940 秒完成编译，复用字节码并完成正式场景后才开始追加。帧号保持 20，源文件不变。[关闭后台编译的负对照](../../build/modern/fx-preview-01a26bf5/negative/report.json)即便模型与帧号正确也未通过时序检查。
+- 原版启动矩阵（本地证据 `build/modern/legacy-path-01a26bf5/cli-fixed/report.json`，未随本文发布）在 204 单元安装根下通过 12 组。v0.21、v0.25 的适配入口、MMEffect 和 MMDFacade 实际路径分别为 112、105、106 单元，完整缓存路径分别为 285、278、279 单元。测试按文件身份逐项核对，并独立重算摘要。早先失败的 252 单元样本（本地证据 `build/modern/legacy-path-01a26bf5/short-171/report.json`，未随本文发布）在引入短名后的对照宿主中已成功追加。
+- 普通 SDK 与 MME（本地证据 `build/modern/legacy-path-01a26bf5/sdk-mme-fixed/verification.json`，未随本文发布）冷、热启动均通过，未改写的相邻依赖仍从原来 243 单元的路径加载。v0.25 原包（本地证据 `build/modern/legacy-path-01a26bf5/real-fixed/verification.json`，未随本文发布）重复启动和功能宿主回读通过，启用、设备重置和重启后均有 1,010 个有效像素。
+- 最初的 MME 失败（本地证据 `build/modern/legacy-path-01a26bf5/mme-before/summary.json`，未随本文发布）暴露出仅登记加载目录时，完整缓存路径展开的相对 FX 找不到文件。[工程效果路径](../../src/exports/effect_paths.cpp)现同时接受这两个已核验的目录。修正后的三种宿主名（本地证据 `build/modern/legacy-path-01a26bf5/mme-fixed/summary.json`，未随本文发布）均能从两种目录读取同一份工程 FX，写入和重新读取同一份稳定设置。另通过 ACP 936 的 1,177 项（本地证据 `build/modern/legacy-path-01a26bf5/effect-native.log`，未随本文发布）和 ACP 932 的 143 项（本地证据 `build/modern/legacy-path-01a26bf5/jp/ja-JP.log`，未随本文发布）。
+- [后台效果测试](../../tests/plugins/run_legacy_startup_project.py)给原版工程的临时 EMM 副本绑定含 64 个变体的测试 FX。用 `--mode append --background-fx --install-length 204` 运行两版共存样本。两个样本（本地证据 `build/modern/legacy-path-01a26bf5/fx-fixed/report.json`，未随本文发布）都先完成预览，后台分别再用 3.166、2.940 秒完成编译，复用字节码并完成正式场景后才开始追加。帧号保持 20，源文件不变。关闭后台编译的负对照（本地证据 `build/modern/fx-preview-01a26bf5/negative/report.json`，未随本文发布）即便模型与帧号正确也未通过时序检查。
 
 后续优先核对最小化再恢复期间的待导入列表和无短名卷的行为，保留完整目录和原始模型名。
 
@@ -285,7 +285,7 @@ MMS 在切换工作目录前按 UTF-16 解析参数。首个文件为 PMM 时使
 
 ## 播放与体积
 
-在同一个非输入桌面测试环境，用两份 Release 快照按旧、新、新、旧的次序运行 AllStar 工程。四轮都核实了原版相机及 v0.25 实际加载，项目中没有加入粒子模型。11 个模型、1,097 根骨骼、60 Hz 上限、CPU 掩码 `0xff0`、动画帧 [30, 510)，MMV 与 DXFX12 摘要相同，共享投影深度关闭。间隔取相邻提交的 QPC 差值。
+在同一个非输入桌面测试环境，用两份 Release 快照按旧、新、新、旧的次序运行 AllStar 工程。四轮都核实了原版相机及 v0.25 实际加载，项目中没有加入粒子模型。11 个模型、1,097 根骨骼、60 Hz 上限、CPU 掩码 `0xff0`、动画帧 30, 510)，MMV 与 DXFX12 摘要相同，共享投影深度关闭。间隔取相邻提交的 QPC 差值。
 
 | 快照 | 间隔数 | 中位数 ms | P95 ms | P99 ms | 最大 ms | 超过 25 ms | GPU 均值 ms | 蒙皮均值 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -298,7 +298,7 @@ MMS 在切换工作目录前按 UTF-16 解析参数。首个文件为 PMM 时使
 
 宿主从 14,905,344 增至 14,917,120 字节，增加 11,776 字节。MMDFacade.dll 为 617,472 字节，摘要相同。该比较只描述本地快照。没有更改公开 MMS ABI，也没有执行全量构建或全量回归。
 
-保存上述播放快照后，工作区并行更新了 PMD、PMX 的描边缓冲区和渲染代码。[再次增量构建的宿主](../../build/modern/facade-file-01a26bf5/integration.json)为 14,931,456 字节。重跑 PMX 文本、宿主几何缓存、v0.25 拖放和 MMEffect 验证均通过。四张粒子对照图的 SHA-256 与播放快照对应的构建全部相同。未将这个后续构建混入上表。
+保存上述播放快照后，工作区并行更新了 PMD、PMX 的描边缓冲区和渲染代码。[再次增量构建的宿主（本地证据 `build/modern/facade-file-01a26bf5/integration.json`，未随本文发布）为 14,931,456 字节。重跑 PMX 文本、宿主几何缓存、v0.25 拖放和 MMEffect 验证均通过。四张粒子对照图的 SHA-256 与播放快照对应的构建全部相同。未将这个后续构建混入上表。
 
 ## 验证方法
 
@@ -312,4 +312,4 @@ python.exe -B tests/plugins/run_legacy_scene_dispatch.py --build build/modern --
 
 当前负向对照单独指定 `--cases ef25 eff-drop eff`，报告保留失败退出码。下一项对照原始宿主的 v0.21 文件请求及模型对话框路径，同时复核 v0.25 的工程保存重开与效果引擎共存。
 
-本地证据包括[构建与验证摘要](../../build/modern/facade-file-01a26bf5/review.json)、[原版插件验证](../../build/modern/facade-file-01a26bf5/evidence/final-real/report.json)、[失败对照](../../build/modern/facade-file-01a26bf5/evidence/controls/report.json)、[播放计量](../../build/modern/facade-file-01a26bf5/measurement.json)及[SDK 场景](../../build/modern/facade-file-01a26bf5/sdk/summary.json)。
+本地证据包括构建与验证摘要（本地证据 `build/modern/facade-file-01a26bf5/review.json`，未随本文发布）、原版插件验证（本地证据 `build/modern/facade-file-01a26bf5/evidence/final-real/report.json`，未随本文发布）、失败对照（本地证据 `build/modern/facade-file-01a26bf5/evidence/controls/report.json`，未随本文发布）、播放计量（本地证据 `build/modern/facade-file-01a26bf5/measurement.json`，未随本文发布）及SDK 场景（本地证据 `build/modern/facade-file-01a26bf5/sdk/summary.json`，未随本文发布）。

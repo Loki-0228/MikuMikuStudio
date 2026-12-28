@@ -1141,7 +1141,6 @@ if (MSVC)
     # Align the PMX skinning stride workers with the original's VCOMP90
     # parallel regions (x64 _vcomp_fork, default static schedule).
     target_compile_options(mikumikustudio_core PRIVATE /openmp)
-    target_compile_options(mikumikustudio_core PRIVATE /Zc:offsetof-)
 endif()
 
 add_executable(geometry_workers_tests EXCLUDE_FROM_ALL
@@ -1249,7 +1248,6 @@ endif()
 # ---------------------------------------------------------------------------
 option(MIKUMIKUSTUDIO_BUILD_INPUT_TESTS "Build keyboard and empty-model regression tests" OFF)
 if (MIKUMIKUSTUDIO_BUILD_INPUT_TESTS)
-    enable_testing()
     # Build explicitly when needed:
     #   cmake --build build --config Release --target keyboard_input_tests
     add_executable(keyboard_input_tests EXCLUDE_FROM_ALL tests/keyboard_input_tests.cpp)
@@ -1277,7 +1275,6 @@ target_link_libraries(mmv4mms_physics_input_tests PRIVATE BULLET275::BULLET275)
 set_target_properties(mmv4mms_physics_input_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
 add_test(NAME mmv4mms_physics_input COMMAND mmv4mms_physics_input_tests)
 
-enable_testing()
 add_executable(frame_rate_tests EXCLUDE_FROM_ALL tests/frame_rate_tests.cpp)
 target_include_directories(frame_rate_tests PRIVATE include)
 target_compile_features(frame_rate_tests PRIVATE cxx_std_17)
@@ -1298,7 +1295,6 @@ set_target_properties(nvidia_antialias_fix_tests PROPERTIES
 add_test(NAME nvidia_antialias_fix_tests COMMAND nvidia_antialias_fix_tests "$<TARGET_FILE:nvidia_antialias_plugin_stub>")
 option(MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS "Build effect API regression tests" OFF)
 if (MIKUMIKUSTUDIO_BUILD_EFFECT_TESTS)
-    enable_testing()
     if(TARGET MmsAlembicIO)
         # Refresh both test installations even on DLL-only rebuilds.
         function(mms_stage_test_alembic target output_dir)
@@ -1501,7 +1497,6 @@ endif()
 
 option(MIKUMIKUSTUDIO_BUILD_ENCODING_TESTS "Build filename encoding regression tests" OFF)
 if (MIKUMIKUSTUDIO_BUILD_ENCODING_TESTS)
-    enable_testing()
     add_executable(filename_encoding_tests EXCLUDE_FROM_ALL tests/filename_encoding_tests.cpp)
     target_link_libraries(filename_encoding_tests PRIVATE mikumikustudio_core winmm dsound)
     set_target_properties(filename_encoding_tests PROPERTIES
@@ -1577,7 +1572,6 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
     target_link_libraries(native_media_tests PRIVATE mikumikustudio_core winmm dsound
         mfplat mfreadwrite mfuuid ole32 oleaut32 windowscodecs)
     set_target_properties(native_media_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
-    enable_testing()
     add_executable(menu_initial_paint_tests EXCLUDE_FROM_ALL tests/menu_initial_paint_tests.cpp)
     target_link_libraries(menu_initial_paint_tests PRIVATE mikumikustudio_core minhook::minhook winmm dsound)
     set_target_properties(menu_initial_paint_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")

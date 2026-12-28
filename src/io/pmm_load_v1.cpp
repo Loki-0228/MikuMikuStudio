@@ -132,7 +132,6 @@
 #include <io.h>
 
 #include "mikumikustudio/text_encoding.hpp"
-#include "mikumikustudio/ui_language.hpp"
 #include "mikumikustudio/ui_message.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/accessory_import.hpp"

@@ -67,4 +67,4 @@ python -B tests/plugins/run_viewport_resize_preview_probe.py build/viewport-resi
 
 默认 `sidebar_resize_tests` 在继承私有桌面后已能创建真实设备，但随后停止于“强制粘贴表情”按钮断言，退出 1。本轮没有将该整套回归标记为通过，亦未用修改该断言的方法放行。原始日志保留于 `sidebar-regression-20261201/recheck/report.json`。本批没有证明该失败的引入版本或根因。
 
-全部相对证据路径均以 `D:\MMD-Next\MMS-ABI\build\viewport-resize-preview-20261130` 为根。总报告和构建校验和见 [verification.json](../../build/viewport-resize-preview-20261130/verification.json)。本批只关闭上述有界 P0 子项，UI-01、原生公开呈现服务及旧插件通用兼容总目标保持原状态。
+全部相对证据路径均以 `D:\MMD-Next\MMS-ABI\build\viewport-resize-preview-20261130` 为根。总报告和构建校验和见 verification.json（本地证据 `build/viewport-resize-preview-20261130/verification.json`，未随本文发布）。本批只关闭上述有界 P0 子项，UI-01、原生公开呈现服务及旧插件通用兼容总目标保持原状态。

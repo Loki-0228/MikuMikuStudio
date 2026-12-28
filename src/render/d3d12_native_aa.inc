@@ -134,9 +134,10 @@ static void ReplaceShader(std::string& s,const std::string& from,const std::stri
 }
 static std::string ModernShader(const char* original) {
     std::string s=original;
-    const std::regex constant(R"(float4\s+(\w+)\s*:\s*register\(c(\d+)\)\s*;)");
+    static const std::regex constant(R"(float4\s+(\w+)\s*:\s*register\(c(\d+)\)\s*;)");
+    static const std::regex sampler(R"(register\(s(\d+)\))");
     s=std::regex_replace(s,constant,"\n#define $1 aaConstants[$2]\n");
-    s=std::regex_replace(s,std::regex(R"(register\(s(\d+)\))"),"register(t$1)");
+    s=std::regex_replace(s,sampler,"register(t$1)");
     ReplaceShader(s,": COLOR0",": SV_Target0");
     ReplaceShader(s,"tex2D(motion,","aaPoint(motion,");
     ReplaceShader(s,"tex2D(previousDepth,","aaPoint(previousDepth,");

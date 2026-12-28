@@ -2,7 +2,7 @@
 
 [架构与需求查询](../SKILL.md) · [平台矩阵](../development/pipeline-and-platforms.md#三独立编译与发行矩阵) · [候选版验收](candidate-acceptance.md)
 
-查范围先读[开发与验收目标](goal.md)。[需求清单](remaining.md)按 13 个父目标组织 44 项基础要求和补充项。用下表按父目标或子项编号定位功能页，再按完整 ID 查[执行顺序与优先级](execution-priorities.md)中的依赖和阻塞条件。
+查范围先读[开发与验收目标](goal.md)。[需求清单](remaining.md)按父目标组织全部基础要求和补充项。用下表按父目标或子项编号定位功能页，再按完整 ID 查[执行顺序与优先级](execution-priorities.md)中的依赖和阻塞条件。
 
 [日常可替代 main](main-parity.md#近期里程碑日常可替代-main)按完整操作验收。已开放功能的已知错误必须修复，试用条件查[候选版验收表](candidate-acceptance.md)。全部 ABI 需求继续保留，独立功能可并行推进。负帧登记、保存和跨零粘贴作为较低优先级扩展，每个阶段结束后重新评估全局优先级。
 

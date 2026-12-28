@@ -28,7 +28,7 @@
 
 ## 结果
 
-第一组按旧、新、新、旧播放。首轮旧版在采样窗口中只有 251 个间隔，出现 1,233 个物理丢步和 57 个未覆盖区间，最长间隔 1,882.64 ms，其中提交前的 CPU 准备段约 1,803 ms。保留[完整异常记录](../../build/modern/facade-relocate-01a26bf5/pair/transfer.json)，不把这一组与后续结果合并推断速度。其他三轮各有 33 个完整复制区间，旧版相关顶点上传 94,157,748 字节，两轮新版均为 5,757,876 字节。
+第一组按旧、新、新、旧播放。首轮旧版在采样窗口中只有 251 个间隔，出现 1,233 个物理丢步和 57 个未覆盖区间，最长间隔 1,882.64 ms，其中提交前的 CPU 准备段约 1,803 ms。保留完整异常记录（本地证据 `build/modern/facade-relocate-01a26bf5/pair/transfer.json`，未随本文发布），不把这一组与后续结果合并推断速度。其他三轮各有 33 个完整复制区间，旧版相关顶点上传 94,157,748 字节，两轮新版均为 5,757,876 字节。
 
 反序组按新、旧、旧、新播放，每轮 1,618 个间隔、33 个完整复制区间，均无物理丢步或未覆盖区间。以下为该组两轮合并结果，上传量按每轮平均。
 
@@ -71,7 +71,7 @@ $model = (Resolve-Path '../tests/UserFile/Model/Haku_Yowane.pmd').Path
 & ./build/modern/tests/Release/d3d12_skinning_tests.exe $model
 ```
 
-本地记录包括[上轮低频复核](../../build/modern/facade-relocate-01a26bf5/repeat/clock-sensitivity.json)、[隔离构建摘要](../../build/modern/facade-relocate-01a26bf5/pair/review.json)、[固定帧比较](../../build/modern/facade-relocate-01a26bf5/pair/pixels-aligned.json)、[反序上传和时钟统计](../../build/modern/facade-relocate-01a26bf5/reverse/transfer.json)、[反序提交间隔](../../build/modern/facade-relocate-01a26bf5/reverse/measurement.json)、[分层测试](../../build/modern/facade-relocate-01a26bf5/layers.log)和[蒙皮读回](../../build/modern/facade-relocate-01a26bf5/skin-abs.log)。
+本地记录包括上轮低频复核（本地证据 `build/modern/facade-relocate-01a26bf5/repeat/clock-sensitivity.json`，未随本文发布）、隔离构建摘要（本地证据 `build/modern/facade-relocate-01a26bf5/pair/review.json`，未随本文发布）、固定帧比较（本地证据 `build/modern/facade-relocate-01a26bf5/pair/pixels-aligned.json`，未随本文发布）、反序上传和时钟统计（本地证据 `build/modern/facade-relocate-01a26bf5/reverse/transfer.json`，未随本文发布）、反序提交间隔（本地证据 `build/modern/facade-relocate-01a26bf5/reverse/measurement.json`，未随本文发布）、分层测试（本地证据 `build/modern/facade-relocate-01a26bf5/layers.log`，未随本文发布）和蒙皮读回（本地证据 `build/modern/facade-relocate-01a26bf5/skin-abs.log`，未随本文发布）。
 
 ## 同帧副相机接口加入前的对照
 

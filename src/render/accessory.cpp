@@ -789,10 +789,10 @@ bool accessory_import::RestoreAnimatedMaterials(MMDApp& app, mdl::AccessoryRecor
 // (0x459221 / 0x4541D9) and the shutdown chain (0x462F9C / 0x46324D) bind to
 // this one definition instead of the old no-op stub (was Sub4C4700).
 void DisposeAccessory(void* accessory) {
-    plugins::ForgetSceneObject(accessory);
-    native_mesh::Forget(accessory);
     if (accessory == nullptr)
         return;
+    plugins::ForgetSceneObject(accessory);
+    native_mesh::Forget(accessory);
     mdl::AccessoryRecord& record = *mdl::Accessory(accessory);
     ReleaseCom(record.mesh);
     record.mesh = nullptr;

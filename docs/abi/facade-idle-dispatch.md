@@ -28,7 +28,7 @@
 
 ## 播放实测
 
-对照组同样加载 MMV 和 DXFX12，进程模块核验确认未加载旧相机和 MMDFacade。实验组加载原版相机，使用默认 9.32 布局，全程无键鼠动作。两组均使用 AllStar 项目副本、11 个模型、1,097 根骨骼、CPU 掩码 `0xff0`、60 Hz 上限，关闭地面投影共享深度。动画帧范围为 [30, 510)，按相邻提交的 QPC 差统计。每个宿主运行四轮，旧宿主按无、有、有、无排列，新宿主顺序相反。
+对照组同样加载 MMV 和 DXFX12，进程模块核验确认未加载旧相机和 MMDFacade。实验组加载原版相机，使用默认 9.32 布局，全程无键鼠动作。两组均使用 AllStar 项目副本、11 个模型、1,097 根骨骼、CPU 掩码 `0xff0`、60 Hz 上限，关闭地面投影共享深度。动画帧范围为 30, 510)，按相邻提交的 QPC 差统计。每个宿主运行四轮，旧宿主按无、有、有、无排列，新宿主顺序相反。
 
 | 宿主与插件 | 间隔数 | 中位数 ms | P95 ms | 最大 ms | 超过 25 ms | GPU 均值 ms | 蒙皮均值 ms | 丢步 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -70,4 +70,4 @@ python.exe -B tests/plugins/run_mmdfacade_callbacks.py --build build/modern --pr
 python.exe -B tests/plugins/run_legacy_scene_dispatch.py --build build/modern --private-desktop --mode drop
 ```
 
-本地证据包括[测试与快照摘要](../../build/modern/facade-idle-01a26bf5/review.json)、[逐组数据](../../build/modern/facade-idle-01a26bf5/measurement.json)、[原包结果](../../build/modern/facade-idle-01a26bf5/final-real/real-6uuub2yz/report.json)和[拖放顺序](../../build/legacy-scene-dispatch-ilus7fu6/drop/result.log)。原包和性能日志保存在忽略的构建目录。
+本地证据包括[测试与快照摘要（本地证据 `build/modern/facade-idle-01a26bf5/review.json`，未随本文发布）、逐组数据（本地证据 `build/modern/facade-idle-01a26bf5/measurement.json`，未随本文发布）、原包结果（本地证据 `build/modern/facade-idle-01a26bf5/final-real/real-6uuub2yz/report.json`，未随本文发布）和拖放顺序（本地证据 `build/legacy-scene-dispatch-ilus7fu6/drop/result.log`，未随本文发布）。原包和性能日志保存在忽略的构建目录。
