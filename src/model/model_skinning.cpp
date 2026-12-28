@@ -977,12 +977,13 @@ bool UpdateCachedOutline(MMDApp* app, unsigned char* model, const model_vertex_c
     // Match the complete CPU worker's operation order. The retained positions
     // and normals were copied before that worker unlocked its output; this
     // path never maps or reads the main D3D9 vertex buffer.
+    const EdgeMaterial* materialData = materials.data();
 #pragma omp parallel for schedule(static) if(count >= 16384) num_threads(GeometryWorkerCount())
     for (std::int64_t i = 0; i < std::int64_t(count); ++i) {
         const auto& main = body[i]; auto& edge = edges[i];
         const float distance = OutlineDistanceForVertex(outlineCamera, main.position);
         if (pmx) {
-            const auto& material = materials[main.material & 0x7fffffffu];
+            const auto& material = materialData[main.material & 0x7fffffffu];
             edge.diffuse = material.color;
             for (int c = 0; c < 3; ++c) {
                 if (main.material & 0x80000000u)
