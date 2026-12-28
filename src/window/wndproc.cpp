@@ -417,15 +417,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
 #endif
     if (msg == WM_INITMENU) { plugin_menu::Refresh(app); plugins::Refresh(app); nvidia_antialias_menu::RefreshMenu(app); }
-    // Opening a submenu of the displayed Help popup must leave that popup as it
-    // was drawn. Restoring its parked settings rows here re-lays the visible
-    // menu out in its long form before the submenu appears.
-    const bool helpSubmenu = msg == WM_INITMENUPOPUP &&
-        system_settings_ui::IsDisplayedHelpSubmenu(reinterpret_cast<HMENU>(wParam));
+    // Opening a nested submenu (2nd/3rd/deeper level) or the system menu must
+    // not re-run top-level menu refresh or restore the displayed Help popup.
+    const bool initMenuPopup = msg == WM_INITMENUPOPUP;
+    const HMENU popupMenu = initMenuPopup ? reinterpret_cast<HMENU>(wParam) : nullptr;
+    const bool helpSubmenu = initMenuPopup &&
+        system_settings_ui::IsDisplayedHelpSubmenu(popupMenu);
+    bool topLevelPopup = false;
+    if (initMenuPopup && HIWORD(lParam) == 0 && !helpSubmenu) {
+        const HMENU bar = GetMenu(hwnd);
+        const int count = bar ? GetMenuItemCount(bar) : 0;
+        for (int i = 0; i < count; ++i) {
+            if (GetSubMenu(bar, i) == popupMenu) { topLevelPopup = true; break; }
+        }
+    }
     if (msg == WM_UNINITMENUPOPUP) system_settings_ui::RestoreHelpPopup(reinterpret_cast<HMENU>(wParam));
-    if (msg == WM_EXITMENULOOP || (msg == WM_INITMENUPOPUP && !helpSubmenu))
+    if (msg == WM_EXITMENULOOP || topLevelPopup)
         system_settings_ui::RestoreHelpPopup();
-    if (msg == WM_INITMENUPOPUP && !helpSubmenu) {
+    if (topLevelPopup) {
         // Menu state can survive a programmatic model/panel change. Resolve
         // availability from the current selection whenever a popup opens.
         SetModelExtensionMenuEnabled(app,
@@ -452,9 +461,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         cache_manager_ui::RefreshMenu(app);
 #endif
     }
-    if (msg == WM_INITMENUPOPUP && !helpSubmenu) {
+    if (topLevelPopup) {
         autosave::RefreshMenu(app);
-        system_settings_ui::PrepareHelpPopup(app, reinterpret_cast<HMENU>(wParam));
+        system_settings_ui::PrepareHelpPopup(app, popupMenu);
     }
     if ((msg == WM_ENTERMENULOOP || msg == WM_EXITMENULOOP) && !build_profile::original) {
         updates::ObserveMessage(app, msg, wParam, lParam);

@@ -173,22 +173,38 @@ void Refresh(MMDApp* app) {
     bool barChanged = false;
     const HMENU plugins = EnsurePluginsMenu(app, bar, offerInstall, barChanged);
     if (plugins) {
-        // Rebuild both entries so labels follow the language and installed state.
-        RemoveEntries(plugins);
         if (offerInstall) {
             bool installed = false;
             std::wstring error;
             // An unreadable state keeps the install command visible. Running it reports
             // the same driver error instead of leaving the user without an entry.
             nvidia_antialias_fix::QueryInstalled(installed, error, app->EnglishUI());
-            if (GetMenuItemCount(plugins) > 0) AppendOwnedSeparator(plugins);
-            AppendMenuW(plugins, MF_STRING, kInstallCommand,
-                InstallLabel(app->EnglishUI(), installed));
-            // The fix is bound to this executable path, so an installed program still
-            // needs an explicit way to reapply the setting after replacing its EXE.
-            if (installed)
-                AppendMenuW(plugins, MF_STRING, kUninstallCommand,
-                    UninstallLabel(app->EnglishUI()));
+            const wchar_t* installLabel = InstallLabel(app->EnglishUI(), installed);
+            const wchar_t* uninstallLabel = UninstallLabel(app->EnglishUI());
+            auto matchesText = [&](UINT commandId, const wchar_t* expected) {
+                wchar_t current[128]{};
+                MENUITEMINFOW readItem{sizeof(readItem)};
+                readItem.fMask = MIIM_STRING;
+                readItem.dwTypeData = current;
+                readItem.cch = static_cast<UINT>(std::size(current));
+                return GetMenuItemInfoW(plugins, commandId, FALSE, &readItem) &&
+                    wcscmp(current, expected) == 0;
+            };
+            const bool hasInstall = matchesText(kInstallCommand, installLabel);
+            const bool hasUninstall = GetMenuState(plugins, kUninstallCommand, MF_BYCOMMAND) != UINT(-1);
+            const bool uninstallMatches = installed ? (hasUninstall && matchesText(kUninstallCommand, uninstallLabel)) : !hasUninstall;
+            if (!hasInstall || !uninstallMatches) {
+                // Rebuild both entries so labels follow the language and installed state.
+                RemoveEntries(plugins);
+                if (GetMenuItemCount(plugins) > 0) AppendOwnedSeparator(plugins);
+                AppendMenuW(plugins, MF_STRING, kInstallCommand, installLabel);
+                // The fix is bound to this executable path, so an installed program still
+                // needs an explicit way to reapply the setting after replacing its EXE.
+                if (installed)
+                    AppendMenuW(plugins, MF_STRING, kUninstallCommand, uninstallLabel);
+            }
+        } else {
+            RemoveEntries(plugins);
         }
     }
     if (barChanged && !app->FullscreenMode())

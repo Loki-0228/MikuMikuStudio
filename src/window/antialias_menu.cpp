@@ -85,9 +85,12 @@ void RefreshMenu(MMDApp* app) {
     const HMENU menu=app->FullscreenMode()?app->state.savedMenu:GetMenu(app->MainWindow());
     HMENU found=nullptr;int index=-1;
     if(Locate(menu,found,index)) {
-        MENUITEMINFOW item{sizeof(item)};item.fMask=MIIM_STATE;
-        item.fState=app->antialiasing.enabled?MFS_CHECKED:MFS_UNCHECKED;
-        SetMenuItemInfoW(found,index,TRUE,&item);
+        const UINT desired=app->antialiasing.enabled?MFS_CHECKED:MFS_UNCHECKED;
+        MENUITEMINFOW existing{sizeof(existing)};existing.fMask=MIIM_STATE;
+        if(!GetMenuItemInfoW(found,index,TRUE,&existing) || (existing.fState&MFS_CHECKED)!=desired) {
+            MENUITEMINFOW item{sizeof(item)};item.fMask=MIIM_STATE;item.fState=desired;
+            SetMenuItemInfoW(found,index,TRUE,&item);
+        }
     }
     if(IsMenu(popup))Populate(app);
 }

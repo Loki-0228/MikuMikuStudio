@@ -1366,8 +1366,15 @@ void RefreshMenu(MMDApp* app){
            !InsertMenuItemW(menu,UINT(GetMenuItemCount(menu)),TRUE,&item)){DestroyMenu(baking);return;}
         DrawMenuBar(app->MainWindow());
     }
-    MENUITEMINFOW caption{sizeof caption};caption.fMask=MIIM_STRING;caption.dwTypeData=const_cast<wchar_t*>(title);
-    SetMenuItemInfoW(menu,kBakingMenuId,FALSE,&caption);
+    wchar_t currentTitle[64]{};
+    MENUITEMINFOW readCaption{sizeof readCaption};
+    readCaption.fMask=MIIM_STRING;
+    readCaption.dwTypeData=currentTitle;
+    readCaption.cch=UINT(std::size(currentTitle));
+    if(!GetMenuItemInfoW(menu,kBakingMenuId,FALSE,&readCaption)||wcscmp(currentTitle,title)!=0) {
+        MENUITEMINFOW caption{sizeof caption};caption.fMask=MIIM_STRING;caption.dwTypeData=const_cast<wchar_t*>(title);
+        SetMenuItemInfoW(menu,kBakingMenuId,FALSE,&caption);
+    }
     PutCommand(baking,kBakePhysicsMenuCommand,Text(c,L"烧录物理…",L"Bake physics…",L"物理焼き込み…"),
         CanOpenBake(app,BakeKind::Physics)?MFS_ENABLED:MFS_DISABLED,0);
     PutCommand(baking,kBakeMenuCommand,Text(c,L"烧录关键帧…",L"Bake keyframes…",L"キー焼き込み…"),
