@@ -25,6 +25,8 @@ bool ShowH264EncoderSettingsDialog(void* ownerWindow,
                                   int width, int height, float fps,
                                   unsigned char uiLanguage, void* uiFont);
 
+void SetPendingH264AudioLeadingSilenceSamples(DShowRecorder* recorder,
+                                              std::uint64_t samples);
 bool StartBuiltInH264Recording(DShowRecorder* recorder, const wchar_t* path,
                                std::int32_t width, std::int32_t height,
                                float fps, const WaveAudioContext* audio,

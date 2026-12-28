@@ -1008,18 +1008,22 @@ void FrameDriver(MMDApp* app) {
     const bool advancePlaybackBeforeRender = s.PlaybackActive() && !s.FrameStepPlayback() && !selActive;
     // Outside system loops input runs every tick. Retry a pending native
     // sample without replacing its morph weights or stepping physics twice.
+    // Never let a held DX12 preparation sample block a pending physics reset.
+    const bool sampleHeld = D3D12PlaybackSampleHeld(app);
+    const bool resetPendingBeforeRender = s.PhysicsResetPending() != 0 && s.NativePhysicsMode() > 0;
     auto* audit = advancePlaybackBeforeRender ? playbackAudit : nullptr;
-    if (advancePlaybackBeforeRender && !D3D12PlaybackSampleHeld(app)) {
+    if (advancePlaybackBeforeRender && (!sampleHeld || resetPendingBeforeRender)) {
         if (audit) QueryPerformanceCounter(&audit->catchup);
         PlaybackCatchup(app, selActive);
         if (device_lost_wait::Pending(app)) return;
-    // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
-    if (!build_profile::original &&
-        (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
+        // Retain the previous presented frame while a project load or plugin draw-pause lease is active.
+        if (!build_profile::original &&
+            (progress_dialog::ActiveLoadHandle() != 0 || plugins::PluginDrawPaused(app))) return;
         if (s.PlaybackActive()) {
             // Repainting the same completed sample is not a new playback frame.
-            if (!s.PlaybackPhysicsClock().visualSampleReady ||
-                !s.PlaybackPhysicsClock().PresentationDue(s.PlaybackCursorSeconds())) return;
+            if (!resetPendingBeforeRender &&
+                (!s.PlaybackPhysicsClock().visualSampleReady ||
+                 !s.PlaybackPhysicsClock().PresentationDue(s.PlaybackCursorSeconds()))) return;
             if (audit) QueryPerformanceCounter(&audit->physics);
             PhysicsFrame(app, selActive);
             if (audit) QueryPerformanceCounter(&audit->evaluated);
@@ -1032,6 +1036,18 @@ void FrameDriver(MMDApp* app) {
          device_lost_wait::BackgroundRefreshPending(app)))
         AviBgOverlayRefresh(app);
     if (s.state.timelineAdvanceRequested != 0) antialias::ResetHistory(app);
+    const bool renderDeferredByGpu =
+#if !MMD_ORIGINAL_PROFILE
+        updates::RenderDeferredByGpu();
+#else
+        false;
+#endif
+    if (renderDeferredByGpu) {
+        // GPU fence is still busy (e.g. DXFX12 re-render): physics has already
+        // advanced above; skip scene recording and Present until the fence wakes.
+        s.state.selectionActiveLatch = selActive;
+        return;
+    }
     if (audit) {
         frame_rate::audit::State().scheduling.Begin(frame_rate::audit::PlaybackDispatchLog::Scene);
         QueryPerformanceCounter(&audit->scene);

@@ -86,6 +86,7 @@ class PhysicsSamples {
         const void* boneOrderTable = nullptr;
         unsigned boneOrderCount = 0;
         std::vector<BoneSnapshot> bones;
+        std::vector<std::size_t> dynamicBoneIndices;
         mutable std::vector<MatrixParts> matrixParts;
         std::vector<mdl::MorphRecord> morphs;
         std::vector<mdl::BoneMorphOffsetRecord> boneMorphs;
@@ -114,7 +115,11 @@ class PhysicsSamples {
             boneOrderTable = m.boneOrderTable; boneOrderCount = m.boneOrderCount;
             Capture(selectors, static_cast<const mdl::BoneOrderEntry*>(boneOrderTable), boneOrderCount);
             bones.resize(m.boneTable ? m.boneCount : 0u);
-            for (std::size_t i = 0; i < bones.size(); ++i) bones[i].CaptureFrom(m.boneTable[i]);
+            dynamicBoneIndices.clear();
+            for (std::size_t i = 0; i < bones.size(); ++i) {
+                bones[i].CaptureFrom(m.boneTable[i]);
+                if (bones[i].hasRigidBody) dynamicBoneIndices.push_back(i);
+            }
             matrixParts.clear();
             Capture(morphs, m.morphs, m.morphCount);
             Capture(boneMorphs, m.boneMorphTable, (std::max)(0, m.boneMorphCount));
@@ -274,9 +279,9 @@ class PhysicsSamples {
             if (a.cloth && (!b.cloth || !pmx21::PrepareSoftBlend(*a.cloth, *b.cloth, a.blendedCloth)))
                 return false;
 #endif
-            for (std::size_t i = 0; i < a.bones.size(); ++i) {
+            for (const std::size_t i : a.dynamicBoneIndices) {
                 const auto& from = a.bones[i]; const auto& to = b.bones[i];
-                if (!from.hasRigidBody || (mode != 1 && (from.physicsDisabled || to.physicsDisabled))) continue;
+                if (mode != 1 && (from.physicsDisabled || to.physicsDisabled)) continue;
                 if (!a.PartsForBone(i) || !b.PartsForBone(i)) return false;
             }
         }
@@ -291,9 +296,9 @@ class PhysicsSamples {
         lower_.RestoreTo(app, RestoreKind::Blend);
         for (std::size_t m = 0; m < lower_.models.size(); ++m) {
             const auto& a = lower_.models[m]; const auto& b = upper_.models[m];
-            for (std::size_t i = 0; i < a.bones.size(); ++i) {
+            for (const std::size_t i : a.dynamicBoneIndices) {
                 const auto& from = a.bones[i]; const auto& to = b.bones[i];
-                if (!from.hasRigidBody || (mode != 1 && (from.physicsDisabled || to.physicsDisabled))) continue;
+                if (mode != 1 && (from.physicsDisabled || to.physicsDisabled)) continue;
                 auto& bone = a.model->boneTable[i];
                 for (int c = 0; c < 3; ++c)
                     bone.ikBackup[c] = from.ikBackup[c] * (1 - alpha) + to.ikBackup[c] * alpha;
@@ -317,10 +322,10 @@ class PhysicsSamples {
             // No extra interpolation or node copy is needed on a catch-up miss.
             if (a.cloth) a.cloth.swap(a.blendedCloth);
 #endif
-            for (std::size_t i = 0; i < a.bones.size(); ++i) {
+            for (const std::size_t i : a.dynamicBoneIndices) {
                 auto& from = a.bones[i];
                 const auto& to = b.bones[i];
-                if (!from.hasRigidBody || (mode != 1 && (from.physicsDisabled || to.physicsDisabled))) continue;
+                if (mode != 1 && (from.physicsDisabled || to.physicsDisabled)) continue;
                 float matrix[16], quaternion[4];
                 if (!BlendMatrix(matrix, a, b, i, alpha)) continue;
                 affine::BlendSdefQuaternions(quaternion, from.ikBackup + 3, to.ikBackup + 3, alpha);

@@ -56,6 +56,8 @@ struct Recording {
     std::uint32_t audioDataOffset = 0;
     std::uint32_t audioBlockAlign = 0;
     std::uint32_t audioSampleRate = 0;
+    std::uint16_t audioBitsPerSample = 16;
+    std::uint64_t audioLeadingSilenceSamples = 0;
     std::uint64_t audioSamplesWritten = 0;
     std::uint64_t frameIndex = 0;
     std::uint64_t frameDuration = 0;
@@ -149,6 +151,17 @@ HRESULT PrepareRecordingOutput(Recording& recording, const wchar_t* path,
 
 std::mutex gRecordingsMutex;
 std::unordered_map<const DShowRecorder*, std::unique_ptr<Recording>> gRecordings;
+std::unordered_map<const DShowRecorder*, std::uint64_t> gPendingAudioLeadingSilence;
+
+std::uint64_t TakePendingAudioLeadingSilence(const DShowRecorder* recorder) {
+    if (recorder == nullptr) return 0;
+    std::lock_guard<std::mutex> lock(gRecordingsMutex);
+    const auto found = gPendingAudioLeadingSilence.find(recorder);
+    if (found == gPendingAudioLeadingSilence.end()) return 0;
+    const std::uint64_t samples = found->second;
+    gPendingAudioLeadingSilence.erase(found);
+    return samples;
+}
 
 struct CodecProperty {
     const wchar_t* nameEn;
@@ -1270,7 +1283,8 @@ HRESULT WriteAudioSamplesThrough(Recording& recording,
     if (!recording.hasAudio || recording.audioDataBytes == 0)
         return S_OK;
     const std::uint64_t totalSamples =
-        recording.audioDataBytes / recording.audioBlockAlign;
+        recording.audioLeadingSilenceSamples +
+        (recording.audioDataBytes / recording.audioBlockAlign);
     targetSampleCount = std::min(targetSampleCount, totalSamples);
     const std::uint64_t maxChunkBytes =
         std::uint64_t(recording.audioSampleRate) * recording.audioBlockAlign;
@@ -1280,36 +1294,50 @@ HRESULT WriteAudioSamplesThrough(Recording& recording,
     std::unique_ptr<BYTE[]> bytes(new (std::nothrow) BYTE[chunkCapacity]);
     if (!bytes)
         return E_OUTOFMEMORY;
+    const BYTE silenceByte = recording.audioBitsPerSample == 8 ? 0x80 : 0x00;
 
     while (recording.audioSamplesWritten < targetSampleCount) {
-        const std::uint64_t samplesWanted = std::min<std::uint64_t>(
-            targetSampleCount - recording.audioSamplesWritten,
-            chunkCapacity / recording.audioBlockAlign);
-        const DWORD wanted = static_cast<DWORD>(
-            samplesWanted * recording.audioBlockAlign);
-        DWORD read = 0;
-        if (!ReadFile(recording.audioFile, bytes.get(), wanted, &read, nullptr) ||
-            read == 0)
-            return HRESULT_FROM_WIN32(GetLastError());
-        read -= read % recording.audioBlockAlign;
-        if (read == 0)
-            return MF_E_INVALID_FILE_FORMAT;
+        DWORD bytesToWrite = 0;
+        if (recording.audioSamplesWritten < recording.audioLeadingSilenceSamples) {
+            const std::uint64_t silenceEnd =
+                std::min(targetSampleCount, recording.audioLeadingSilenceSamples);
+            const std::uint64_t samplesWanted = std::min<std::uint64_t>(
+                silenceEnd - recording.audioSamplesWritten,
+                chunkCapacity / recording.audioBlockAlign);
+            bytesToWrite = static_cast<DWORD>(
+                samplesWanted * recording.audioBlockAlign);
+            std::memset(bytes.get(), silenceByte, bytesToWrite);
+        } else {
+            const std::uint64_t samplesWanted = std::min<std::uint64_t>(
+                targetSampleCount - recording.audioSamplesWritten,
+                chunkCapacity / recording.audioBlockAlign);
+            const DWORD wanted = static_cast<DWORD>(
+                samplesWanted * recording.audioBlockAlign);
+            DWORD read = 0;
+            if (!ReadFile(recording.audioFile, bytes.get(), wanted, &read, nullptr) ||
+                read == 0)
+                return HRESULT_FROM_WIN32(GetLastError());
+            read -= read % recording.audioBlockAlign;
+            if (read == 0)
+                return MF_E_INVALID_FILE_FORMAT;
+            bytesToWrite = read;
+        }
 
         IMFMediaBuffer* buffer = nullptr;
         IMFSample* sample = nullptr;
-        HRESULT hr = MFCreateMemoryBuffer(read, &buffer);
+        HRESULT hr = MFCreateMemoryBuffer(bytesToWrite, &buffer);
         BYTE* destination = nullptr;
         DWORD maximum = 0;
         if (SUCCEEDED(hr)) hr = buffer->Lock(&destination, &maximum, nullptr);
         if (SUCCEEDED(hr)) {
-            memcpy(destination, bytes.get(), read);
+            memcpy(destination, bytes.get(), bytesToWrite);
             buffer->Unlock();
-            hr = buffer->SetCurrentLength(read);
+            hr = buffer->SetCurrentLength(bytesToWrite);
         }
         if (SUCCEEDED(hr)) hr = MFCreateSample(&sample);
         if (SUCCEEDED(hr)) hr = sample->AddBuffer(buffer);
 
-        const std::uint64_t sampleCount = read / recording.audioBlockAlign;
+        const std::uint64_t sampleCount = bytesToWrite / recording.audioBlockAlign;
         const LONGLONG time = static_cast<LONGLONG>(
             recording.audioSamplesWritten * 10'000'000ull /
             recording.audioSampleRate);
@@ -1788,6 +1816,16 @@ HRESULT StartH264SinkWriterGuarded(Recording* recording, const wchar_t* path,
     }
 }
 
+void SetPendingH264AudioLeadingSilenceSamples(DShowRecorder* recorder,
+                                              std::uint64_t samples) {
+    if (recorder == nullptr) return;
+    std::lock_guard<std::mutex> lock(gRecordingsMutex);
+    if (samples == 0)
+        gPendingAudioLeadingSilence.erase(recorder);
+    else
+        gPendingAudioLeadingSilence[recorder] = samples;
+}
+
 bool StartBuiltInH264Recording(DShowRecorder* recorder, const wchar_t* path,
                                std::int32_t width, std::int32_t height,
                                float fps, const WaveAudioContext* audio,
@@ -1797,6 +1835,8 @@ bool StartBuiltInH264Recording(DShowRecorder* recorder, const wchar_t* path,
                                unsigned char uiLanguage,
                                const recording_output_path::Selection* approved,
                                bool* destinationChanged) {
+    const std::uint64_t leadingSilenceSamples =
+        TakePendingAudioLeadingSilence(recorder);
     if (destinationChanged) *destinationChanged = false;
     if (recorder == nullptr || path == nullptr || *path == L'\0' || width < 2 || height < 2 ||
         width > 16384 || height > 16384 || !std::isfinite(fps) || fps <= 0.0f)
@@ -1844,6 +1884,8 @@ bool StartBuiltInH264Recording(DShowRecorder* recorder, const wchar_t* path,
         recording->audioDataOffset = static_cast<std::uint32_t>(audio->dataOffset);
         recording->audioBlockAlign = audio->format.nBlockAlign;
         recording->audioSampleRate = audio->format.nSamplesPerSec;
+        recording->audioBitsPerSample = audio->format.wBitsPerSample;
+        recording->audioLeadingSilenceSamples = leadingSilenceSamples;
         recording->hasAudio = true;
     }
 
@@ -1984,7 +2026,8 @@ bool FinishBuiltInH264Recording(DShowRecorder* recorder,
         recording->audioSampleRate / 10'000'000ull;
     const std::uint64_t totalAudioSamples = recording->audioBlockAlign == 0
         ? 0 : std::min<std::uint64_t>(
-              recording->audioDataBytes / recording->audioBlockAlign,
+              recording->audioLeadingSilenceSamples +
+                  recording->audioDataBytes / recording->audioBlockAlign,
               audioSamplesAtVideoEnd);
     HRESULT hr = WriteAudioSamplesThrough(*recording, totalAudioSamples);
     if (SUCCEEDED(hr)) hr = recording->writer->Finalize();

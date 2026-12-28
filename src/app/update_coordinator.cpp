@@ -88,7 +88,7 @@ struct State {
     unsigned menuLoopDepth = 0, menuEntryMessageDepth = 0;
     bool playbackViewportReady = false, legacyViewportRetry = false, playbackGpuPending = false;
     bool deletePromptRepaint = false, modalTimer = false;
-    bool draining = false, frame = false, posted = false, sizeMove = false, repaintOnly = false;
+    bool draining = false, frame = false, posted = false, sizeMove = false, repaintOnly = false, renderDeferredByGpu = false;
 } state;
 
 uint64_t NowUs() {
@@ -261,6 +261,7 @@ void Shutdown(MMDApp* app) {
 }
 bool Running() { return state.frame || state.draining; }
 bool RepaintOnly() { return state.repaintOnly; }
+bool RenderDeferredByGpu() noexcept { return state.renderDeferredByGpu; }
 bool SystemLoopOwnsInput() noexcept { return InModalPump(); }
 std::uint64_t CurrentTickMilliseconds() noexcept { return Now(); }
 double PlaybackElapsedSeconds(const MMDApp* app, std::uint64_t nowMs, std::uint64_t elapsedMs) noexcept {
@@ -443,11 +444,14 @@ void SafePoint(MMDApp* app) {
         if (auto* entry = span.Current()) entry->eligibilityTicks += end.QuadPart - start.QuadPart;
         return result;
     };
+    bool gpuBusyDeferred = false;
     if (tickDue && !playbackReady && app->PlaybackActive() && !app->FrameStepPlayback() &&
         !app->RecordingWindow() && !D3D12PlaybackSampleHeld(app) &&
         eligible() && DeferBusyD3D12Viewport()) {
         // Messages, a stale signal and device removal can all wake the UI.
         // Recheck the live fence above even before the watchdog expires.
+        // Do NOT return early and freeze physics: allow FrameDriver to run
+        // fixed-step physics catch-up while skipping GPU render/present.
         if (auto* work = frame_rate::audit::Pending()) {
             if (!work->busy++) work->firstBusyUs = nowUs;
         }
@@ -455,35 +459,42 @@ void SafePoint(MMDApp* app) {
             state.schedule.retryUs = nowUs + (ArmPlaybackFenceWake() ? 4000ull : 1000ull);
             state.playbackGpuPending = true;
         }
-        return;
+        gpuBusyDeferred = true;
+    } else {
+        state.playbackGpuPending = false;
+        if (tickDue) state.schedule.retryUs = 0;
     }
-    state.playbackGpuPending = false;
-    if (tickDue) state.schedule.retryUs = 0;
-    if (playbackReady)
+    if (playbackReady && !gpuBusyDeferred)
         state.queue.Request({1, state.generation, state.geometry, now, native_ui::RenderDirty});
-    const bool legacyRetry = tickDue && std::exchange(state.legacyViewportRetry, false);
-    const bool nativeRetry = tickDue && D3D12ViewportNeedsRetry();
-    const bool nativeContinuation = tickDue && (nativeRetry || D3D12ViewportPassNeedsFrame()) &&
+    const bool legacyRetry = tickDue && !gpuBusyDeferred && std::exchange(state.legacyViewportRetry, false);
+    const bool nativeRetry = tickDue && !gpuBusyDeferred && D3D12ViewportNeedsRetry();
+    const bool nativeContinuation = tickDue && !gpuBusyDeferred && (nativeRetry || D3D12ViewportPassNeedsFrame()) &&
         D3D12NativeEligible(app);
     const bool viewportContinuation = legacyRetry || nativeContinuation;
     if (tickDue) {
-        const bool repaintDue = state.occludedRepaintUs && nowUs >= state.occludedRepaintUs;
+        const bool repaintDue = !gpuBusyDeferred && state.occludedRepaintUs && nowUs >= state.occludedRepaintUs;
         const uint32_t flags = native_ui::EvaluateDirty |
             (viewportContinuation || repaintDue ? native_ui::RenderDirty : 0u);
         state.queue.Request({1, state.generation, state.geometry, now, flags});
     }
-    state.queue.Drain(now, 1, [app, tickDue, playbackReady,
+    state.queue.Drain(now, 1, [app, tickDue, playbackReady, gpuBusyDeferred,
                               retrying = legacyRetry || (nativeRetry && nativeContinuation)](const native_ui::UpdateRequest& request) {
         // A scene rendered after Present cannot be re-presented with DISCARD.
         // Exposure requests one replacement frame, without restarting the
         // legacy two-pass edit gate when the scene is otherwise stationary.
         // A busy viewport can retry indefinitely, but ordinary input still
         // needs to be polled even when no further window messages arrive.
-        state.repaintOnly = !retrying && (request.flags & native_ui::RenderDirty) && app->MessageSeen() == 0 &&
+        state.repaintOnly = !retrying && !gpuBusyDeferred && (request.flags & native_ui::RenderDirty) && app->MessageSeen() == 0 &&
             app->FrameVolumeControlEnabled() && !app->PlaybackActive() && !app->RecordingWindow() &&
             !app->FrameRangeDialog() && !app->state.depthDeviceEnabled &&
             !app->state.timelineAdvanceRequested && !app->state.timelineAdvanceDue;
-        struct RepaintGuard { ~RepaintGuard() { state.repaintOnly = false; } } repaintGuard;
+        state.renderDeferredByGpu = gpuBusyDeferred;
+        struct RepaintGuard {
+            ~RepaintGuard() {
+                state.repaintOnly = false;
+                state.renderDeferredByGpu = false;
+            }
+        } repaintGuard;
         if ((request.flags & native_ui::RenderDirty) && !state.repaintOnly && app->MessageSeen() == 0) app->MessageSeen() = 1;
         const auto tickUs = NowUs();
         if (app->PlaybackActive() && !app->FrameStepPlayback())
@@ -512,10 +523,10 @@ void SafePoint(MMDApp* app) {
         const bool presented = app->frameRate.presentedFrames != presentedBefore;
         // A late notification may report just one preparation stage. Only
         // a completed presentation can leave an already due tick pending.
-        const bool finishingPlayback = playbackReady && (!tickDue || presented);
+        const bool finishingPlayback = playbackReady && !gpuBusyDeferred && (!tickDue || presented);
         const bool busyDeferredPlayback =
             app->PlaybackActive() && !app->FrameStepPlayback() && !app->RecordingWindow() && !presented &&
-            D3D12ViewportNeedsRetry() && !D3D12PlaybackSampleHeld(app);
+            (gpuBusyDeferred || D3D12ViewportNeedsRetry()) && !D3D12PlaybackSampleHeld(app);
         state.schedule.Complete(tickUs, completedUs, periodUs, finishingPlayback, busyDeferredPlayback);
         state.nextTick = state.schedule.dueUs / 1000ull;
         if (presented) state.occludedRepaintUs = 0;

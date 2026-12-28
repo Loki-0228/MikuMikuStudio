@@ -30,8 +30,15 @@
 #include "mikumikustudio/processor_settings.hpp"
 #include "mikumikustudio/ui_scale.hpp"
 #include "mikumikustudio/viewport_bounds.hpp"
+#include "../src/render/dx12_render_submit_worker.hpp"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
 #include <wrl/client.h>
 #endif
 #endif
@@ -2377,6 +2384,79 @@ int main(int argc, char** argv) {
     BridgeCaptureWindow();
     CheckCameraInterpolation();
     CheckExternalStepTiming();
+    {
+        playback_timing::PhysicsClock debtClock;
+        const double budget = playback_timing::kPhysicsCatchUpBudgetSeconds;
+        debtClock.budgetDebtSeconds = std::nextafter(budget, 0.0);
+        Check(!playback_timing::ShouldSkipForDebt(debtClock, budget, false),
+              "debt below budget does not skip on normal frames");
+        Check(!playback_timing::ShouldSkipForDebt(debtClock, budget, true),
+              "debt below budget does not skip when render is deferred");
+        debtClock.budgetDebtSeconds = budget;
+        Check(playback_timing::ShouldSkipForDebt(debtClock, budget, false),
+              "debt at budget skips when render is not deferred");
+        Check(!playback_timing::ShouldSkipForDebt(debtClock, budget, true),
+              "debt at budget does not skip when render is deferred by busy GPU");
+        debtClock.budgetDebtSeconds = playback_timing::kMaxPhysicsBudgetDebtSeconds;
+        Check(!playback_timing::ShouldSkipForDebt(debtClock, budget, true),
+              "max debt does not skip physics steps when render is deferred by busy GPU");
+    }
+#if MMD_ENABLE_DX12
+    {
+        Dx12RenderSubmitWorker worker;
+        std::atomic<int> executed{0};
+        std::vector<int> order;
+        std::mutex orderMutex;
+        for (int i = 0; i < 6; ++i) {
+            const unsigned slot = static_cast<unsigned>(i % Dx12RenderSubmitWorker::kSlotCount);
+            if (i >= static_cast<int>(Dx12RenderSubmitWorker::kSlotCount)) {
+                worker.WaitSlot(slot);
+            }
+            worker.Submit(slot, [&, i] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                {
+                    std::lock_guard<std::mutex> lock(orderMutex);
+                    order.push_back(i);
+                }
+                executed.fetch_add(1, std::memory_order_release);
+            });
+        }
+        worker.Drain();
+        Check(!worker.Pending() && executed.load() == 6 &&
+              worker.SubmittedCount() == 6 && worker.CompletedCount() == 6,
+              "async render submit worker executes all queued slots and drains cleanly");
+        bool ordered = order.size() == 6;
+        for (int i = 0; ordered && i < 6; ++i) ordered = order[i] == i;
+        Check(ordered, "async render submit worker preserves FIFO submission order");
+
+        // Exception propagation via WaitSlot and continued usability after error.
+        worker.Submit(1, [] { throw std::runtime_error("injected submit failure"); });
+        bool caughtSlotError = false;
+        try {
+            worker.WaitSlot(1);
+        } catch (const std::runtime_error& err) {
+            caughtSlotError = std::string(err.what()) == "injected submit failure";
+        }
+        Check(caughtSlotError, "async render submit worker rethrows slot error on WaitSlot");
+
+        std::atomic<bool> recovered{false};
+        worker.Submit(2, [&] { recovered.store(true, std::memory_order_release); });
+        worker.Drain();
+        Check(recovered.load(), "async render submit worker continues serving after slot error");
+
+        worker.Submit(0, [] { throw std::runtime_error("injected drain failure"); });
+        bool caughtDrainError = false;
+        try {
+            worker.Drain();
+        } catch (const std::runtime_error& err) {
+            caughtDrainError = std::string(err.what()) == "injected drain failure";
+        }
+        Check(caughtDrainError, "async render submit worker rethrows error on Drain");
+        worker.Stop();
+        worker.Stop();
+        Check(!worker.Pending(), "async render submit worker Stop is idempotent");
+    }
+#endif
 #endif
     const auto baseline = Simulate(30, 30, true);
     Check(baseline.steps == 120 && baseline.position.y() < 99,

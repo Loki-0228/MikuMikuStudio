@@ -614,7 +614,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<RecoveryScene> recoveryScene;
     // The optional shadow filter polls TestCooperativeLevel independently
     // of recovery. Keep the real shadow pass and isolate the scripted calls.
-    app->ShadowFilterEnhanced() = false;
+    // Enhanced shadow filter removed.
     const auto* model = _wgetenv(L"MMS_DEVICE_TEST_MODEL");
     if (model&&*model) {
         LoadModelFile(app, model, false);

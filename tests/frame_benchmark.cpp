@@ -2859,7 +2859,7 @@ int wmain(int argc, wchar_t** argv) {
         json.End();
         json.Object("self_shadow");
         json.Bool("adaptive_resolution", app->AdaptiveShadowResolution());
-        json.Bool("filter_enhanced", app->ShadowFilterEnhanced());
+        json.Bool("filter_enhanced", false);
         json.Bool("mme_loaded", GetModuleHandleW(L"MMEffect.dll") != nullptr);
         json.Integer("shadow_slider", ShadowSliderPosition(app));
         json.Array("light_projection");

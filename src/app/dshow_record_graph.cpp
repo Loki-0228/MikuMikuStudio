@@ -60,10 +60,15 @@
 #include <dshow.h>   // strmif/control/uuids: graph, capture builder, mux cfg
 #include <ocidl.h>   // IPropertyBag (moniker BindToStorage for FriendlyName)
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/recording_output_path.hpp"
@@ -78,6 +83,144 @@
 namespace mikumikustudio {
 
 namespace {
+
+std::mutex gAudioDelayMutex;
+std::unordered_map<DShowRecorder*, std::uint64_t> gPendingAudioDelay;
+std::unordered_map<DShowRecorder*, std::wstring> gAudioTempFiles;
+
+std::uint64_t TakePendingRecordingAudioDelay(DShowRecorder* rec) {
+    if (rec == nullptr) return 0;
+    std::lock_guard<std::mutex> lock(gAudioDelayMutex);
+    const auto found = gPendingAudioDelay.find(rec);
+    if (found == gPendingAudioDelay.end()) return 0;
+    const std::uint64_t samples = found->second;
+    gPendingAudioDelay.erase(found);
+    return samples;
+}
+
+bool WriteAll(HANDLE file, const void* data, DWORD bytes) {
+    const auto* ptr = static_cast<const BYTE*>(data);
+    DWORD remaining = bytes;
+    while (remaining > 0) {
+        DWORD written = 0;
+        if (!WriteFile(file, ptr, remaining, &written, nullptr) || written == 0)
+            return false;
+        ptr += written;
+        remaining -= written;
+    }
+    return true;
+}
+
+bool CreateSilencePrependedWavTempFile(const WaveAudioContext& audio,
+                                       std::uint64_t leadingSilenceSamples,
+                                       std::uint64_t activeSamples,
+                                       std::wstring& outPath) {
+    outPath.clear();
+    if (audio.format.wFormatTag != WAVE_FORMAT_PCM ||
+        audio.format.nChannels == 0 || audio.format.nSamplesPerSec == 0 ||
+        audio.format.nBlockAlign == 0 || audio.format.wBitsPerSample == 0 ||
+        audio.path[0] == L'\0' || audio.dataOffset < 0 || audio.dataSize < 0)
+        return false;
+
+    const std::uint64_t blockAlign = audio.format.nBlockAlign;
+    const std::uint64_t availableSamples =
+        static_cast<std::uint64_t>(audio.dataSize) / blockAlign;
+    const std::uint64_t copySamples = std::min(activeSamples, availableSamples);
+    if (leadingSilenceSamples > (std::numeric_limits<std::uint64_t>::max)() / blockAlign ||
+        copySamples > (std::numeric_limits<std::uint64_t>::max)() / blockAlign)
+        return false;
+    const std::uint64_t silenceBytes = leadingSilenceSamples * blockAlign;
+    const std::uint64_t copyBytes = copySamples * blockAlign;
+    if (silenceBytes > (std::numeric_limits<std::uint32_t>::max)() ||
+        copyBytes > (std::numeric_limits<std::uint32_t>::max)() - silenceBytes)
+        return false;
+    const std::uint32_t dataBytes = static_cast<std::uint32_t>(silenceBytes + copyBytes);
+    if (dataBytes > (std::numeric_limits<std::uint32_t>::max)() - 36u)
+        return false;
+    const std::uint32_t riffSize = 36u + dataBytes;
+
+    wchar_t tempDir[MAX_PATH] = {};
+    const DWORD dirLen = GetTempPathW(MAX_PATH, tempDir);
+    if (dirLen == 0 || dirLen >= MAX_PATH)
+        return false;
+    wchar_t tempFile[MAX_PATH] = {};
+    if (GetTempFileNameW(tempDir, L"mma", 0, tempFile) == 0)
+        return false;
+
+    HANDLE src = CreateFileW(audio.path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (src == INVALID_HANDLE_VALUE) {
+        DeleteFileW(tempFile);
+        return false;
+    }
+    LARGE_INTEGER offset{};
+    offset.QuadPart = audio.dataOffset;
+    if (!SetFilePointerEx(src, offset, nullptr, FILE_BEGIN)) {
+        CloseHandle(src);
+        DeleteFileW(tempFile);
+        return false;
+    }
+
+    HANDLE dst = CreateFileW(tempFile, GENERIC_WRITE, 0, nullptr,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (dst == INVALID_HANDLE_VALUE) {
+        CloseHandle(src);
+        DeleteFileW(tempFile);
+        return false;
+    }
+
+    bool ok = true;
+    const std::uint32_t fmtSize = 16u;
+    const PCMWAVEFORMAT pcm = {
+        {audio.format.wFormatTag, audio.format.nChannels,
+         audio.format.nSamplesPerSec, audio.format.nAvgBytesPerSec,
+         audio.format.nBlockAlign},
+        audio.format.wBitsPerSample
+    };
+    ok = ok && WriteAll(dst, "RIFF", 4) && WriteAll(dst, &riffSize, 4) &&
+         WriteAll(dst, "WAVE", 4) && WriteAll(dst, "fmt ", 4) &&
+         WriteAll(dst, &fmtSize, 4) && WriteAll(dst, &pcm, 16) &&
+         WriteAll(dst, "data", 4) && WriteAll(dst, &dataBytes, 4);
+
+    if (ok) {
+        constexpr DWORD kChunkBytes = 65536u;
+        std::unique_ptr<BYTE[]> buf(new (std::nothrow) BYTE[kChunkBytes]);
+        if (!buf) {
+            ok = false;
+        } else {
+            const BYTE silenceByte = audio.format.wBitsPerSample == 8 ? 0x80 : 0x00;
+            std::memset(buf.get(), silenceByte, kChunkBytes);
+            std::uint64_t remainingSilence = silenceBytes;
+            while (ok && remainingSilence > 0) {
+                const DWORD chunk = static_cast<DWORD>(
+                    std::min<std::uint64_t>(remainingSilence, kChunkBytes));
+                ok = WriteAll(dst, buf.get(), chunk);
+                remainingSilence -= chunk;
+            }
+            std::uint64_t remainingCopy = copyBytes;
+            while (ok && remainingCopy > 0) {
+                const DWORD chunk = static_cast<DWORD>(
+                    std::min<std::uint64_t>(remainingCopy, kChunkBytes));
+                DWORD read = 0;
+                if (!ReadFile(src, buf.get(), chunk, &read, nullptr) || read == 0) {
+                    ok = false;
+                    break;
+                }
+                ok = WriteAll(dst, buf.get(), read);
+                remainingCopy -= read;
+            }
+        }
+    }
+
+    CloseHandle(src);
+    CloseHandle(dst);
+    if (!ok) {
+        DeleteFileW(tempFile);
+        return false;
+    }
+    outPath = tempFile;
+    return true;
+}
 
 HRESULT CreateEmbeddedPushSource(IBaseFilter** filter) {
     if (filter == nullptr)
@@ -661,6 +804,30 @@ void ShowCodecConfigDialog(DShowRecorder* rec, HWND hDlg) {
 //      put_InterleaveTimes(1s/0.75s)
 //   9. IMediaEvent -> [23], IMediaControl -> [17], Run
 // =========================================================================//
+void SetPendingRecordingAudioDelay(DShowRecorder* rec,
+                                   std::uint64_t leadingSilenceSamples) {
+    if (rec == nullptr) return;
+    std::lock_guard<std::mutex> lock(gAudioDelayMutex);
+    if (leadingSilenceSamples == 0)
+        gPendingAudioDelay.erase(rec);
+    else
+        gPendingAudioDelay[rec] = leadingSilenceSamples;
+}
+
+void CleanupPendingRecordingAudioTempFile(DShowRecorder* rec) {
+    if (rec == nullptr) return;
+    std::wstring path;
+    {
+        std::lock_guard<std::mutex> lock(gAudioDelayMutex);
+        const auto found = gAudioTempFiles.find(rec);
+        if (found == gAudioTempFiles.end()) return;
+        path = std::move(found->second);
+        gAudioTempFiles.erase(found);
+    }
+    if (!path.empty())
+        DeleteFileW(path.c_str());
+}
+
 bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                          void* outPath,
                void* config, float fps, std::uint32_t forceArgb,
@@ -668,6 +835,8 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                std::uint64_t audioStartSample, std::uint64_t audioSampleCount,
                const WaveAudioContext* audio,
                unsigned char uiLanguage, const recording_output_path::Selection* approved) {
+    const std::uint64_t leadingSilenceSamples = TakePendingRecordingAudioDelay(rec);
+    CleanupPendingRecordingAudioTempFile(rec);
 #if MMD_ORIGINAL_PROFILE
     if (rec->selectedCodec < -1) {
         MessageBoxW(hwnd, UiText3(uiLanguage,
@@ -699,11 +868,14 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         const auto width = output[1];
         const auto height = output[2];
         bool destinationChanged = false;
-        if (StartBuiltInH264Recording(rec, static_cast<const wchar_t*>(outPath),
+        SetPendingH264AudioLeadingSilenceSamples(rec, leadingSilenceSamples);
+        const bool started = StartBuiltInH264Recording(rec, static_cast<const wchar_t*>(outPath),
                                       width, height, fps, audio,
                                       rec->selectedCodec == kSystemH264Codec,
                                       averageBitrate,
-                                      hwnd, uiLanguage, approved, &destinationChanged))
+                                      hwnd, uiLanguage, approved, &destinationChanged);
+        SetPendingH264AudioLeadingSilenceSamples(rec, 0);
+        if (started)
             return true;
         if (destinationChanged) {
             recording_output_path::ReportChangedSelection(hwnd, approved->path.c_str(), uiLanguage);
@@ -962,8 +1134,34 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
 
     // 6: optional PCM branch. Set the segment at the WAV parser before Run.
     if (audio != nullptr && audioSampleCount != 0) {
+        std::wstring tempWav;
+        const wchar_t* sourcePath = audio->path;
+        std::uint64_t effectiveStartSample = audioStartSample;
+        if (leadingSilenceSamples > 0) {
+            const std::uint64_t activeSamples =
+                audioSampleCount > leadingSilenceSamples
+                    ? audioSampleCount - leadingSilenceSamples : 0;
+            if (!CreateSilencePrependedWavTempFile(*audio, leadingSilenceSamples,
+                                                   activeSamples, tempWav)) {
+                const wchar_t* messages[] = {
+                    L"無音区間付き WAVE ファイルを準備できません。AVI の出力を中止しました。",
+                    L"Could not prepare the delayed WAVE audio track. AVI export was stopped.",
+                    L"无法准备带前置静音的 WAV 音轨，AVI 导出已停止。"
+                };
+                MessageBoxW(hwnd, messages[uiLanguage <= 2 ? uiLanguage : 1],
+                            L"DirectShow", MB_OK | MB_ICONERROR);
+                TeardownDShowGraph(rec);
+                return false;
+            }
+            {
+                std::lock_guard<std::mutex> lock(gAudioDelayMutex);
+                gAudioTempFiles[rec] = tempWav;
+            }
+            sourcePath = tempWav.c_str();
+            effectiveStartSample = 0;
+        }
         IBaseFilter* waveSrc = nullptr;
-        graph->AddSourceFilter(audio->path, L"Source", &waveSrc);
+        graph->AddSourceFilter(sourcePath, L"Source", &waveSrc);
         rec->waveSource = waveSrc;
         if (waveSrc == nullptr) {
             LegacyUiMessageBoxA(hwnd, english
@@ -1005,8 +1203,8 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                 // The parser rounds the requested start down and the stop up
                 // to PCM boundaries. Round the 100 ns conversion inward.
                 constexpr std::uint64_t ticksPerSecond = 10000000;
-                REFERENCE_TIME start = (audioStartSample * ticksPerSecond + sampleRate - 1) / sampleRate;
-                REFERENCE_TIME stop = (audioStartSample + audioSampleCount) * ticksPerSecond / sampleRate;
+                REFERENCE_TIME start = (effectiveStartSample * ticksPerSecond + sampleRate - 1) / sampleRate;
+                REFERENCE_TIME stop = (effectiveStartSample + audioSampleCount) * ticksPerSecond / sampleRate;
                 const bool positioned = seeking && SUCCEEDED(seeking->SetPositions(
                     &start, AM_SEEKING_AbsolutePositioning, &stop, AM_SEEKING_AbsolutePositioning));
                 if (seeking) seeking->Release();

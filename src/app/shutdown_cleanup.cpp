@@ -466,6 +466,7 @@ bool TeardownDShowGraph(DShowRecorder* rec, bool* completed) {
     ReleaseRecorderCom(rec->framePush);
     ReleaseRecorderCom(rec->videoSource);
     ReleaseRecorderCom(rec->graph);
+    CleanupPendingRecordingAudioTempFile(rec);
     std::free(rec->compressorState);        // 0x40958F: free(this[2])
     rec->compressorState = nullptr;
     ReleaseRecorderCom(rec->compressorDialogs);

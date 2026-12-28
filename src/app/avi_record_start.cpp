@@ -431,6 +431,7 @@ bool StartRecordGraphImpl(MMDApp* app, std::int32_t outW, std::int32_t outH,
     const WaveAudioContext* wave = s.AviIncludeWave() && s.WaveEnabled() ? s.Audio() : nullptr;
     const WaveAudioContext* audio = nullptr;
     std::uint64_t firstSample = 0;
+    std::uint64_t leadingSilenceSamples = 0;
     std::uint64_t audioSampleCount = 0;
     WaveAudioContext slice{};
     if (wave && frameStart >= 0 && recorder->selectedCodec != kNativePngMovCodec) {
@@ -440,39 +441,67 @@ bool StartRecordGraphImpl(MMDApp* app, std::int32_t outW, std::int32_t outH,
             wave->dataOffset < 0 || wave->dataSize <= 0)
             return false;
 
-        // Match editor playback at the first authored frame. The output FPS
-        // determines the duration of the encoded frames, including the last one.
-        firstSample = static_cast<std::uint64_t>(frameStart) * sampleRate / playbackFps;
+        // Match editor playback at the first authored frame, including any
+        // timeline audio offset (AudioStartFrame). The output FPS determines
+        // the duration of the encoded frames, including the last one.
+#if MMD_ORIGINAL_PROFILE
+        const std::int32_t audioStartFrame = 0;
+#else
+        const std::int32_t audioStartFrame = s.AudioStartFrame();
+#endif
+        const std::int64_t relFrame = static_cast<std::int64_t>(frameStart) -
+                                      static_cast<std::int64_t>(audioStartFrame);
         const auto samples = static_cast<std::uint64_t>(wave->dataSize) / blockAlign;
-        if (firstSample < samples) {
-            audio = wave;
-            const auto frames = recording_state::OutputFrameCount(frameStart, frameEnd, fpsF, playbackFps);
-            if (frames != 0)
-                audioSampleCount = static_cast<std::uint64_t>(std::min(
-                    static_cast<double>(samples - firstSample),
-                    static_cast<double>(frames) * sampleRate / fpsF));
-            if (frameStart > 0 && (recorder->selectedCodec == kBuiltInH264Codec ||
-                                  recorder->selectedCodec == kSystemH264Codec)) {
-                const auto skippedBytes = firstSample * blockAlign;
-                const auto dataOffset = static_cast<std::uint64_t>(wave->dataOffset) + skippedBytes;
-                if (dataOffset > std::numeric_limits<std::int32_t>::max())
-                    return false;
+        const auto frames = recording_state::OutputFrameCount(frameStart, frameEnd, fpsF, playbackFps);
+        const std::uint64_t maxOutputSamples = frames != 0
+            ? static_cast<std::uint64_t>(static_cast<double>(frames) * sampleRate / fpsF)
+            : 0;
 
-                slice.format = wave->format;
-                std::copy_n(wave->path, std::size(wave->path), slice.path);
-                slice.dataOffset = static_cast<std::int32_t>(dataOffset);
-                slice.dataSize = static_cast<std::int32_t>((samples - firstSample) * blockAlign);
-                audio = &slice;
+        if (relFrame >= 0) {
+            firstSample = static_cast<std::uint64_t>(relFrame) * sampleRate / playbackFps;
+            if (firstSample < samples) {
+                audio = wave;
+                if (frames != 0)
+                    audioSampleCount = static_cast<std::uint64_t>(std::min(
+                        static_cast<double>(samples - firstSample),
+                        static_cast<double>(frames) * sampleRate / fpsF));
+                if (firstSample > 0 && (recorder->selectedCodec == kBuiltInH264Codec ||
+                                        recorder->selectedCodec == kSystemH264Codec)) {
+                    const auto skippedBytes = firstSample * blockAlign;
+                    const auto dataOffset = static_cast<std::uint64_t>(wave->dataOffset) + skippedBytes;
+                    if (dataOffset > std::numeric_limits<std::int32_t>::max())
+                        return false;
+
+                    slice.format = wave->format;
+                    std::copy_n(wave->path, std::size(wave->path), slice.path);
+                    slice.dataOffset = static_cast<std::int32_t>(dataOffset);
+                    slice.dataSize = static_cast<std::int32_t>((samples - firstSample) * blockAlign);
+                    audio = &slice;
+                }
+            }
+        } else {
+            const std::uint64_t silenceSamples =
+                static_cast<std::uint64_t>(-relFrame) * sampleRate / playbackFps;
+            if (frames != 0 && silenceSamples < maxOutputSamples) {
+                const std::uint64_t activeSamples = std::min<std::uint64_t>(
+                    samples, maxOutputSamples - silenceSamples);
+                audio = wave;
+                firstSample = 0;
+                leadingSilenceSamples = silenceSamples;
+                audioSampleCount = silenceSamples + activeSamples;
             }
         }
     }
-    return BuildRecordingGraph(recorder,
+    SetPendingRecordingAudioDelay(recorder, leadingSilenceSamples);
+    const bool started = BuildRecordingGraph(recorder,
                      static_cast<HWND>(s.state.hwnd),
                      static_cast<unsigned char>(s.EnglishUI() != 0),
                      s.AviOutputPath(), &config, fpsF, 1,
                      s.H264AverageBitrate(), firstSample, audioSampleCount,
                      audio,
                      s.EnglishUI(), approved);
+    SetPendingRecordingAudioDelay(recorder, 0);
+    return started;
 }
 
 bool StartRecordGraph(MMDApp* app, std::int32_t outW, std::int32_t outH,

@@ -344,6 +344,12 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
     const double previous = Cursor(app);
     const double epsilon = 4 * std::numeric_limits<double>::epsilon() * (std::max)(1.0, std::abs(target));
     clock.visualSampleReady = true;
+    const bool renderDeferred =
+#if !MMD_ORIGINAL_PROFILE
+        updates::RenderDeferredByGpu();
+#else
+        false;
+#endif
     if (cached) {
         if (!clock.samples || !clock.samples->Matches(*app, rate)) {
             clock.samples = std::make_shared<playback_timing::PhysicsSamples>();
@@ -363,7 +369,7 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
             clock.visualSampleReady = clock.samples->HoldPreviousDisplay(*app);
             return clock.visualSampleReady ? target : previous;
         }
-        if (clock.budgetDebtSeconds >= catchUpBudget &&
+        if (playback_timing::ShouldSkipForDebt(clock, catchUpBudget, renderDeferred) &&
             (clock.Due(target, rate) || clock.Completed(rate) < target - epsilon)) {
             // Skip a display's work only after a full budget has accumulated.
             // This pass has not restored or advanced the solver pose yet.
@@ -437,7 +443,11 @@ double AdvanceFixedPhysics(MMDApp* app, unsigned char selActive, double target, 
         const double spent = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - passStart).count();
         if (audit) audit->spent += spent;
-        clock.budgetDebtSeconds = playback_timing::NextBudgetDebt(clock.budgetDebtSeconds, spent, catchUpBudget);
+        if (!renderDeferred) {
+            clock.budgetDebtSeconds = playback_timing::NextBudgetDebt(clock.budgetDebtSeconds, spent, catchUpBudget);
+        } else if (spent < catchUpBudget) {
+            clock.budgetDebtSeconds = (std::max)(0.0, clock.budgetDebtSeconds - (catchUpBudget - spent));
+        }
     }
     if (bounded) {
         // Only due whole steps keep preroll pending. A recording start

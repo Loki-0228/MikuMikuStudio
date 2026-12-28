@@ -28,6 +28,7 @@ void Exposed(MMDApp*, HWND, const RECT& damaged);
 void ObserveMessage(MMDApp*, UINT, WPARAM, LPARAM);
 bool Running();
 bool RepaintOnly();
+bool RenderDeferredByGpu() noexcept;
 bool SystemLoopOwnsInput() noexcept;
 std::uint64_t CurrentTickMilliseconds() noexcept;
 bool IsActive(const MMDApp*) noexcept;

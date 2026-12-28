@@ -19,6 +19,15 @@ inline double NextBudgetDebt(double debt, double spent, double budget) noexcept 
     return (std::min)(kMaxPhysicsBudgetDebtSeconds, debt + (spent - budget));
 }
 
+// Return true when accumulated physics debt should drop due steps.
+// When rendering is deferred due to a busy GPU (e.g. DXFX12 re-render),
+// keep stepping physics instead of dropping steps for render stalls.
+inline bool ShouldSkipForDebt(const PhysicsClock& clock, double catchUpBudget,
+                              bool renderDeferred = false) noexcept {
+    if (renderDeferred) return false;
+    return clock.budgetDebtSeconds >= catchUpBudget;
+}
+
 // Reuse the clock readings at the end of a fixed step for both the
 // scheduling decision and diagnostics. All fields are in seconds.
 struct StepForecast {
