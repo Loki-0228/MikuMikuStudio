@@ -529,8 +529,6 @@ void LocalizeUI(MMDApp* app) {
         english ? L"Force paste" : L"強制貼付");
     SetWindowTextW(Dlg(app, panel::kAdaptiveShadowCheckbox), chinese ? L"动态精度" :
         english ? L"Dynamic" : L"動的精度");
-    SetWindowTextW(Dlg(app, panel::kShadowFilterCheckbox), chinese ? L"滤波加强" :
-        english ? L"Smoothing" : L"平滑化");
 #endif
     HFONT previousFont = s.state.hFontUI;
     CreateUiFont(app, app->MainWindow());

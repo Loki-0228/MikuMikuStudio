@@ -400,7 +400,6 @@ ControlSemantics SemanticMetadata(int id) noexcept {
     case 566: return ActionLabel("Collapse self-shadow panel", "mms.command.light.self_shadow_panel.collapse");
     case 567: return ActionLabel("Expand self-shadow panel", "mms.command.light.self_shadow_panel.expand");
     case panel::kAdaptiveShadowCheckbox: return {"Adaptive shadow resolution", nullptr, "mms.property.light.adaptive_shadow_resolution"};
-    case panel::kShadowFilterCheckbox: return {"Shadow filtering", nullptr, "mms.property.light.shadow_filtering"};
 
     // Accessory region
     case panel::kAccessoryCombo: return {"Accessory selector", nullptr, "mms.property.accessory.selected"};
@@ -462,7 +461,6 @@ struct ExtraControl { int id; const char* label; };
 constexpr ExtraControl kExtraControls[] = {
     {panel::kForcePasteButton, "Force paste"},
     {panel::kAdaptiveShadowCheckbox, "Adaptive shadow resolution"},
-    {panel::kShadowFilterCheckbox, "Shadow filtering"},
     {int(curve_editor::kAccessoryCurve), "Accessory curve editor"},
     {int(curve_editor::kInterpolationCurve), "Interpolation curve editor"},
     {kInterpolationMode, "Interpolation mode"},
@@ -669,7 +667,7 @@ struct NativeUiCatalog::Impl {
             } else if (!_wcsicmp(cls, L"#32770")) {
                 const HWND owner = GetWindow(hwnd, GW_OWNER);
                 if (owner != main && (!detectedFloating || owner != detectedFloating)) continue;
-                if (GetDlgItem(hwnd, 601) && GetDlgItem(hwnd, 606)) {
+                if (GetDlgItem(hwnd, 601) && GetDlgItem(hwnd, 602)) {
                     id = "mms.catalog.window.dialog.settings_center";
                     label = "Settings Center";
                     commandId = "mms.command.menu.help.settings_center";

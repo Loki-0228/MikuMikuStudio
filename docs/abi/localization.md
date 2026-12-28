@@ -33,10 +33,36 @@
 - **`caseSensitive`**：`MMS_I18N_RULE_CASE_SENSITIVE` 置位时区分大小写。
 - **`readKind`**：区分静态 UI 文本（`STATIC_UI`）与从资产读取的动态名称（`READ_VALUE`，如模型名、骨骼名、表情名）。
 
-## 4. 跨平台语言包格式（`.ods` + 运行时 JSON 缓存）
+## 4. 跨平台语言包格式（`.ods` + 运行时 JSON / CSV 规则表）
 语言包使用开放标准 OpenDocument 电子表格 **`.ods`**（Excel 与 LibreOffice 均原生支持打开，包含两个分页）：
 1. **`ReplaceTable`（替换表）**：左侧固定列为 `ScopeKind | ScopeId | MatchMode | CaseSensitive | ReadKind | Source`，右侧按语种顺序排列（`en | ja | zh-CN | ...`）。
 2. **`HookTextTable`（一对一显示文本表）**：`EntryHash`（带盐混淆的入口标识，不暴露原始指针/偏移）+ `ScopeId` + `MatchMode` + `CaseSensitive` + `ReadKind` + 各语种明文译文。
+
+### CSV 规则表导入（仅英文关键字）与本体导出 / 添加语言
+- **读入与自动添加语言**：将 UTF-8 `.csv`（兼容 BOM、LF/CRLF、`#` 注释行与双引号转义）或 `.json` 放入 `<exeDir>/languages\` 即可在启动时自动加载，或在系统设置点击「语言包 / 重载…」重载。
+  - `.csv` 通过文件名后缀推断目标语言（如 `rules.en.csv`、`rules.ja.csv`、`rules.zh-CN.csv`、`rules.ko.csv`；无匹配后缀默认 `zh-CN`）。若后缀为合法 BCP-47 语言标签且尚未注册，宿主会自动将其加入语言列表。
+  - `.json` 可通过可选字段 `"displayName"` 与 `"fontFamily"` 注册新语言（如 `{"language":"de","displayName":"Deutsch","fontFamily":"Segoe UI","rules":[...]}`）。
+  - 重载时移除旧的包注册语种（不触及内置 `en` / `ja` / `zh-CN` 或插件注册语种）；若当前激活语种被移除则自动回退到 `en`。
+- **本体导出模板**：在系统设置点击「导出模板…」（或调用 `LocalizationService::ExportCsvTemplate`）可导出 `<exeDir>/languages/export_template.csv`，合并已采集的可见文本与现有规则，格式与下述 CSV 读入完全兼容，不依赖外部 LLM 插件。
+
+列格式：`scope,source,target[,matchMode[,caseSensitive[,readKind]]]`（可选表头：`scope` / `scopeId` / `scopeKind` / `category`）：
+
+| 列 | 合法英文关键字 / 规则 |
+| --- | --- |
+| `scope` | 快捷别名：`bone` → `mms.model.bone`（`READ_VALUE`）、`morph`/`facial` → `mms.model.morph`（`READ_VALUE`）、`group` → `mms.model.group`（`READ_VALUE`）、`material` → `mms.model.material`（`READ_VALUE`）、`ui`/`static` → `mms.core`（`STATIC_UI`）、留空/`global` → `GLOBAL`（`READ_VALUE`）。<br>任意点分域 ID（统一小写归一化，拒绝前导/尾随 `.` 及 `..`）：`mms.*` → `HOST_MODULE`（`mms.model.*` 默认 `READ_VALUE`，其他默认 `STATIC_UI`）；其他插件域 1 个 `.`（如 `org.dxfx12`）→ `PLUGIN`，2 个及以上 `.`（如 `org.dxfx12.menu`）→ `PLUGIN_MOD`（默认 `STATIC_UI`）。 |
+| `matchMode` | 留空/`exact`/`0`（全匹配），`regex`/`1`（ECMAScript 正则），`substring`/`2`（子串替换）。 |
+| `caseSensitive` | `case`/`cs`/`1`/`true`（区分大小写），留空或其他（不区分）。 |
+| `readKind` | 留空（沿用 `scope` 默认值），`0`/`ui`/`static`/`static_ui`（静态界面），`1`/`read`/`value`/`read_value`/`model`（动态资产名）。 |
+
+示例（`rules.ja.csv`）：
+```csv
+scope,source,target,matchMode,caseSensitive,readKind
+bone,^Left(.+)$,左$1,regex,,
+morph,Smile,笑顔,exact,,
+mms.menu.file,Save Scene,シーンを保存,exact,case,
+org.dxfx12,Ray,レイ,substring,,
+org.dxfx12.menu,Bloom_([0-9]+),ブルーム$1,regex,,read_value
+```
 
 ## 5. Windows 菜单与设置验证
 

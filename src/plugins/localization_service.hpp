@@ -36,10 +36,14 @@ public:
     std::vector<LanguageChoice> LanguageChoices() const;
     LanguageChoice NextLanguage() const;
     std::string CurrentLanguage() const;
+    std::string CurrentFontFamily() const;
     MmsResult SetCurrentLanguage(const std::string& code, bool notify = true);
     std::string CycleLanguage(bool notify = true);
     std::string TranslateString(uint32_t scopeKind, const std::string& scopeId,
                                 uint32_t readKind, const std::string& source) const;
+    bool TryTranslateString(uint32_t scopeKind, const std::string& scopeId,
+                            uint32_t readKind, const std::string& source,
+                            std::string& out) const;
     std::string TranslateStringForLanguage(const std::string& languageCode,
                                            uint32_t scopeKind, const std::string& scopeId,
                                            uint32_t readKind, const std::string& source) const;
@@ -63,8 +67,30 @@ public:
                                  uint32_t readKind, const std::string& entryHint,
                                  const std::string& text) const;
 
-    // Loads a runtime JSON language pack (produced by external tools or .ods importer).
+    // Registers a language from host/pack code. Existing language codes are preserved.
+    MmsResult RegisterLanguage(const std::string& code, const std::string& displayName,
+                               const std::string& fontFamily = {},
+                               const std::string& owner = "mms.host");
+
+    // Exports collected visible texts and active rules to a UTF-8 CSV template
+    // compatible with LoadCsvRules (scope,source,target,matchMode,caseSensitive,readKind).
+    bool ExportCsvTemplate(const std::wstring& filePath,
+                           const std::string& filterScopeId = {}) const;
+
+    // Loads a runtime JSON language pack (supports optional displayName/fontFamily).
     MmsResult LoadJsonPack(const std::string& jsonText, MmsHandle* outHandle = nullptr);
+
+    // Loads a UTF-8 CSV rule table (category,source,target[,matchMode[,caseSensitive]]).
+    MmsResult LoadCsvRules(const std::string& csvText, const std::string& languageCode,
+                           MmsHandle* outHandle = nullptr);
+
+    // Replaces all previously loaded external packs ("mms.pack") with sorted .json/.csv
+    // files from dirPath. Missing directory or invalid individual files are skipped.
+    // CSV files without a matching registered language suffix (e.g. ".en.csv") default to "zh-CN".
+    size_t LoadPacksFromDirectory(const std::wstring& dirPath);
+
+    // Returns the number of loaded external pack tables ("mms.pack").
+    size_t LoadedPackCount() const;
 
 private:
     struct LanguageEntry {
@@ -97,6 +123,8 @@ private:
         MmsHandle handle = 0;
         std::string owner;
         std::string languageCode;
+        std::string displayName;
+        std::string fontFamily;
         std::vector<RuleEntry> rules;
     };
     struct Subscription {
@@ -122,6 +150,14 @@ private:
     bool TryApplyScopeLocked(const std::string& lang, uint32_t scopeKind,
                              const std::string& scopeId, uint32_t readKind,
                              const std::string& source, std::string& out) const;
+    bool TryTranslateLocked(const std::string& lang, uint32_t scopeKind,
+                            const std::string& scopeId, uint32_t readKind,
+                            const std::string& source, std::string& out) const;
+    void EnsureLanguageLocked(const std::string& code, const std::string& displayName,
+                              const std::string& fontFamily, const std::string& owner);
+    static bool ParseJsonPackTable(const std::string& jsonText, TableEntry& outTable);
+    static bool ParseCsvRuleTable(const std::string& csvText, const std::string& languageCode,
+                                  TableEntry& outTable);
     static bool RuleMatches(const RuleEntry& rule, const std::string& source,
                             std::string& out);
 

@@ -227,7 +227,7 @@ int RunResource(const wchar_t* resourceName) {
         {L"当前模型默认语言：自动", L"当前模型默认语言：日语", L"当前模型默认语言：英语"}
     };
     const wchar_t* translationCaptions[] = {
-        L"モデル名を自動翻訳", L"Model language auto-translation", L"模型语言自动翻译"};
+        L"ボーン名を自動翻訳", L"Bone language auto-translation", L"骨骼语言自动翻译"};
     for (unsigned char language : {kUiJapanese, kUiEnglish, kUiChinese}) {
         for (unsigned char preference : {kModelInfoLanguageAuto, kModelInfoLanguageJapanese, kModelInfoLanguageEnglish}) {
             for (bool enabled : {false, true}) {

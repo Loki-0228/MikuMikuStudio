@@ -853,18 +853,6 @@ set_target_properties(mms_hello_plugin PROPERTIES OUTPUT_NAME hello_menu
 add_custom_command(TARGET mms_hello_plugin POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/examples/hello_menu/plugin.json" "$<TARGET_FILE_DIR:mms_hello_plugin>/plugin.json")
 
-add_library(mms_llm_translator_plugin SHARED EXCLUDE_FROM_ALL
-    sdk/mms/examples/llm_translator/plugin.cpp sdk/mms/examples/llm_translator/plugin.def)
-target_include_directories(mms_llm_translator_plugin PRIVATE sdk/mms/include)
-mms_embed_plugin_manifest(mms_llm_translator_plugin "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/examples/llm_translator/plugin.json")
-target_compile_definitions(mms_llm_translator_plugin PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
-target_link_options(mms_llm_translator_plugin PRIVATE /SUBSYSTEM:WINDOWS,6.01 /DEBUG:NONE)
-set_target_properties(mms_llm_translator_plugin PROPERTIES OUTPUT_NAME llm_translator
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/llm_translator/$<CONFIG>"
-    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-add_custom_command(TARGET mms_llm_translator_plugin POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${CMAKE_CURRENT_SOURCE_DIR}/sdk/mms/examples/llm_translator/plugin.json" "$<TARGET_FILE_DIR:mms_llm_translator_plugin>/plugin.json")
-
 add_executable(evaluation_time_tests EXCLUDE_FROM_ALL tests/evaluation_time_tests.cpp)
 add_library(native_auto_dependency SHARED EXCLUDE_FROM_ALL tests/plugins/native_auto_dependency.cpp)
 foreach(variant plain embedded)

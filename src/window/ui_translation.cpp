@@ -499,12 +499,58 @@ int DrawWideUiGlyph(const wchar_t* text, HDC hdc, int size, int x, int y,
     return extent.cx;
 }
 
+namespace {
+bool TranslateUiText(const char* english, std::wstring& out) {
+    if (!english || !english[0]) return false;
+    try {
+        std::string hit;
+        if (!plugins::GlobalLocalizationService().TryTranslateString(
+                MMS_I18N_SCOPE_HOST_MODULE, "mms.core",
+                MMS_I18N_KIND_STATIC_UI, english, hit)) {
+            return false;
+        }
+        out = plugins::Wide(hit);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool IsCustomActiveLanguage() noexcept {
+    try {
+        const auto code = plugins::GlobalLocalizationService().CurrentLanguage();
+        return code != "en" && code != "ja" && code != "zh-CN";
+    } catch (...) {
+        return false;
+    }
+}
+
+std::wstring ActiveCustomFontFace(const wchar_t* fallback) {
+    if (IsCustomActiveLanguage()) {
+        try {
+            const auto family = plugins::GlobalLocalizationService().CurrentFontFamily();
+            if (!family.empty()) {
+                auto wide = plugins::Wide(family);
+                if (wide.size() < LF_FACESIZE) return wide;
+            }
+        } catch (...) {}
+    }
+    return fallback ? std::wstring(fallback) : std::wstring(L"Microsoft YaHei UI");
+}
+} // namespace
+
 int DrawUiGlyph(MMDApp* app, const char* text, HDC hdc, int size, int x, int y,
                 unsigned char r, unsigned char g, unsigned char b, int bold,
                 UiGlyphFace face) {
     const bool caption = face == UiGlyphFace::Caption;
-    const wchar_t* captionFace = caption ? UiCaptionFaceName(app->EnglishUI())
+    const wchar_t* defaultFace = caption ? UiCaptionFaceName(app->EnglishUI())
                                          : L"Microsoft YaHei UI";
+    std::wstring customText;
+    if (IsCustomActiveLanguage() && TranslateUiText(text, customText)) {
+        const std::wstring fontFace = ActiveCustomFontFace(defaultFace);
+        return DrawWideUiGlyph(customText.c_str(), hdc, size, x, y, r, g, b, bold, fontFace.c_str());
+    }
+    const wchar_t* captionFace = defaultFace;
     if (app->EnglishUI() == kUiChinese)
         if (const auto* zh = ChineseUiText(text)) {
             // The translated glyphs sit too low in the original text rows.
@@ -566,7 +612,13 @@ bool DrawStatusUiGlyphChecked(StatusTitleGdiSession& session,
     unsigned char g, unsigned char b, int bold, int& advance, UiGlyphFace face) noexcept {
     if (!app || !text) return false;
     const bool caption = face == UiGlyphFace::Caption;
-    const wchar_t* captionFace = caption ? UiCaptionFaceName(app->EnglishUI()) : L"Microsoft YaHei UI";
+    const wchar_t* defaultFace = caption ? UiCaptionFaceName(app->EnglishUI()) : L"Microsoft YaHei UI";
+    std::wstring customText;
+    if (IsCustomActiveLanguage() && TranslateUiText(text, customText)) {
+        const std::wstring fontFace = ActiveCustomFontFace(defaultFace);
+        return DrawStatusWideGlyphChecked(session, customText.c_str(), size, x, y, r, g, b, bold, advance, fontFace.c_str());
+    }
+    const wchar_t* captionFace = defaultFace;
     if (app->EnglishUI() == kUiChinese) {
         if (const auto* zh = ChineseUiText(text)) {
             const int lift = std::strcmp(text, "fps") == 0 ? 5 : 3;
@@ -584,6 +636,11 @@ bool DrawStatusUiGlyphChecked(StatusTitleGdiSession& session,
 }
 
 void SetUiControlText(MMDApp* app, HWND control, const char* english) {
+    std::wstring translated;
+    if (IsCustomActiveLanguage() && TranslateUiText(english, translated)) {
+        SetWindowTextW(control, translated.c_str());
+        return;
+    }
     if (app->EnglishUI() == kUiChinese)
         if (const auto* zh = ChineseUiText(english)) {
             SetWindowTextW(control, zh);
@@ -593,6 +650,9 @@ void SetUiControlText(MMDApp* app, HWND control, const char* english) {
 }
 
 LRESULT AddUiComboText(MMDApp* app, HWND combo, const char* english) {
+    std::wstring translated;
+    if (IsCustomActiveLanguage() && TranslateUiText(english, translated))
+        return SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(translated.c_str()));
     if (app->EnglishUI() == kUiChinese)
         if (const auto* zh = ChineseUiText(english))
             return SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh));

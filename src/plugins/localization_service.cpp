@@ -4,6 +4,10 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
 
 namespace mikumikustudio::plugins {
 namespace {
@@ -101,6 +105,10 @@ LocalizationService::LocalizationService() {
     modules_["mms.panel.shadow"] = {"mms.host", MMS_I18N_SCOPE_HOST_MODULE, "mms.panel.shadow", "Shadow Panel"};
     modules_["mms.dialog.settings"] = {"mms.host", MMS_I18N_SCOPE_HOST_MODULE, "mms.dialog.settings", "System Settings"};
     modules_["mms.dialog.progress"] = {"mms.host", MMS_I18N_SCOPE_HOST_MODULE, "mms.dialog.progress", "Progress Dialog"};
+    modules_["mms.model.bone"] = {"mms.host", MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone", "Model Bone Names"};
+    modules_["mms.model.morph"] = {"mms.host", MMS_I18N_SCOPE_HOST_MODULE, "mms.model.morph", "Model Morph Names"};
+    modules_["mms.model.group"] = {"mms.host", MMS_I18N_SCOPE_HOST_MODULE, "mms.model.group", "Model Display Group Names"};
+    modules_["mms.model.material"] = {"mms.host", MMS_I18N_SCOPE_HOST_MODULE, "mms.model.material", "Model Material Names"};
 }
 
 const char* LocalizationService::Intern(const std::string& value) const {
@@ -201,6 +209,13 @@ std::vector<LocalizationService::LanguageChoice> LocalizationService::LanguageCh
 std::string LocalizationService::CurrentLanguage() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return currentLanguage_;
+}
+
+std::string LocalizationService::CurrentFontFamily() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = std::find_if(languages_.begin(), languages_.end(),
+                                 [&](const LanguageEntry& e) { return e.code == currentLanguage_; });
+    return (it != languages_.end()) ? it->fontFamily : std::string{};
 }
 
 MmsResult LocalizationService::SetCurrentLanguage(const std::string& code, bool notify) {
@@ -304,6 +319,75 @@ bool LocalizationService::TryApplyScopeLocked(const std::string& lang, uint32_t 
     return false;
 }
 
+bool LocalizationService::TryTranslateLocked(const std::string& lang, uint32_t scopeKind,
+                                             const std::string& scopeId, uint32_t readKind,
+                                             const std::string& source, std::string& out) const {
+    // 1. Exact requested scope.
+    if (TryApplyScopeLocked(lang, scopeKind, scopeId, readKind, source, out)) return true;
+    // 2. Parent plugin scope for PLUGIN_MOD (e.g. "org.dxfx12.menu" -> "org.dxfx12").
+    if (scopeKind == MMS_I18N_SCOPE_PLUGIN_MOD) {
+        std::string parent = scopeId;
+        while (true) {
+            const size_t dot = parent.rfind('.');
+            if (dot == std::string::npos || dot == 0) break;
+            parent.resize(dot);
+            if (TryApplyScopeLocked(lang, MMS_I18N_SCOPE_PLUGIN, parent, readKind, source, out)) {
+                return true;
+            }
+        }
+    }
+    // 3. mms.core reuse fallback.
+    if (!(scopeKind == MMS_I18N_SCOPE_HOST_MODULE && scopeId == "mms.core")) {
+        if (TryApplyScopeLocked(lang, MMS_I18N_SCOPE_HOST_MODULE, "mms.core", readKind, source, out)) {
+            return true;
+        }
+    }
+    // 4. GLOBAL fallback.
+    if (scopeKind != MMS_I18N_SCOPE_GLOBAL) {
+        if (TryApplyScopeLocked(lang, MMS_I18N_SCOPE_GLOBAL, "", readKind, source, out)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool LocalizationService::TryTranslateString(uint32_t scopeKind,
+                                             const std::string& scopeId,
+                                             uint32_t readKind,
+                                             const std::string& source,
+                                             std::string& out) const {
+    if (source.empty()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::string& lang = currentLanguage_;
+    std::string cacheKey;
+    cacheKey.reserve(lang.size() + scopeId.size() + source.size() + 18);
+    cacheKey.push_back('?');
+    cacheKey.push_back('\x1f');
+    cacheKey.append(lang);
+    cacheKey.push_back('\x1f');
+    cacheKey.push_back(static_cast<char>('0' + (scopeKind & 0xF)));
+    cacheKey.push_back('\x1f');
+    cacheKey.append(scopeId);
+    cacheKey.push_back('\x1f');
+    cacheKey.push_back(static_cast<char>('0' + (readKind & 0xF)));
+    cacheKey.push_back('\x1f');
+    cacheKey.append(source);
+    auto cit = translateCache_.find(cacheKey);
+    if (cit != translateCache_.end()) {
+        if (cit->second.size() == 1 && cit->second[0] == '\x1e') return false;
+        out = cit->second;
+        return true;
+    }
+    if (!TryTranslateLocked(lang, scopeKind, scopeId, readKind, source, out)) {
+        if (translateCache_.size() > 8192) translateCache_.clear();
+        translateCache_.emplace(std::move(cacheKey), std::string(1, '\x1e'));
+        return false;
+    }
+    if (translateCache_.size() > 8192) translateCache_.clear();
+    translateCache_.emplace(std::move(cacheKey), out);
+    return true;
+}
+
 std::string LocalizationService::TranslateString(uint32_t scopeKind,
                                                  const std::string& scopeId,
                                                  uint32_t readKind,
@@ -334,35 +418,7 @@ std::string LocalizationService::TranslateStringForLanguage(const std::string& l
     if (cit != translateCache_.end()) return cit->second;
 
     std::string result = source;
-    bool hit = false;
-    // 1. Exact requested scope.
-    if (!hit && TryApplyScopeLocked(lang, scopeKind, scopeId, readKind, source, result)) {
-        hit = true;
-    }
-    // 2. Parent plugin scope for PLUGIN_MOD (e.g. "org.dxfx12.menu" -> "org.dxfx12").
-    if (!hit && scopeKind == MMS_I18N_SCOPE_PLUGIN_MOD) {
-        std::string parent = scopeId;
-        while (!hit) {
-            const size_t dot = parent.rfind('.');
-            if (dot == std::string::npos || dot == 0) break;
-            parent.resize(dot);
-            if (TryApplyScopeLocked(lang, MMS_I18N_SCOPE_PLUGIN, parent, readKind, source, result)) {
-                hit = true;
-            }
-        }
-    }
-    // 3. mms.core reuse fallback.
-    if (!hit && !(scopeKind == MMS_I18N_SCOPE_HOST_MODULE && scopeId == "mms.core")) {
-        if (TryApplyScopeLocked(lang, MMS_I18N_SCOPE_HOST_MODULE, "mms.core", readKind, source, result)) {
-            hit = true;
-        }
-    }
-    // 4. GLOBAL fallback.
-    if (!hit && scopeKind != MMS_I18N_SCOPE_GLOBAL) {
-        if (TryApplyScopeLocked(lang, MMS_I18N_SCOPE_GLOBAL, "", readKind, source, result)) {
-            hit = true;
-        }
-    }
+    TryTranslateLocked(lang, scopeKind, scopeId, readKind, source, result);
     if (translateCache_.size() > 8192) translateCache_.clear();
     translateCache_.emplace(std::move(cacheKey), result);
     return result;
@@ -460,54 +516,448 @@ void LocalizationService::DropClient(const std::string& id) noexcept {
     } catch (...) {}
 }
 
+namespace {
+
+std::string TrimAscii(const std::string& input) {
+    size_t start = 0;
+    while (start < input.size() &&
+           (input[start] == ' ' || input[start] == '\t' || input[start] == '\r')) {
+        ++start;
+    }
+    size_t end = input.size();
+    while (end > start &&
+           (input[end - 1] == ' ' || input[end - 1] == '\t' || input[end - 1] == '\r')) {
+        --end;
+    }
+    return input.substr(start, end - start);
+}
+
+std::vector<std::string> ParseCsvLine(const std::string& line) {
+    std::vector<std::string> fields;
+    std::string field;
+    bool inQuotes = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        const char ch = line[i];
+        if (inQuotes) {
+            if (ch == '"') {
+                if (i + 1 < line.size() && line[i + 1] == '"') {
+                    field.push_back('"');
+                    ++i;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                field.push_back(ch);
+            }
+        } else {
+            if (ch == '"' && field.empty()) {
+                inQuotes = true;
+            } else if (ch == ',') {
+                fields.push_back(std::move(field));
+                field.clear();
+            } else {
+                field.push_back(ch);
+            }
+        }
+    }
+    fields.push_back(std::move(field));
+    return fields;
+}
+
+bool MapCsvCategory(const std::string& raw, uint32_t& scopeKind,
+                    std::string& scopeId, uint32_t& readKind) {
+    const std::string trimmed = TrimAscii(raw);
+    const std::string cat = AsciiLower(trimmed);
+    if (cat.empty() || cat == "global") {
+        scopeKind = MMS_I18N_SCOPE_GLOBAL;
+        scopeId.clear();
+        readKind = MMS_I18N_KIND_READ_VALUE;
+        return true;
+    }
+    if (cat == "bone") {
+        scopeKind = MMS_I18N_SCOPE_HOST_MODULE;
+        scopeId = "mms.model.bone";
+        readKind = MMS_I18N_KIND_READ_VALUE;
+        return true;
+    }
+    if (cat == "morph" || cat == "facial") {
+        scopeKind = MMS_I18N_SCOPE_HOST_MODULE;
+        scopeId = "mms.model.morph";
+        readKind = MMS_I18N_KIND_READ_VALUE;
+        return true;
+    }
+    if (cat == "group") {
+        scopeKind = MMS_I18N_SCOPE_HOST_MODULE;
+        scopeId = "mms.model.group";
+        readKind = MMS_I18N_KIND_READ_VALUE;
+        return true;
+    }
+    if (cat == "material") {
+        scopeKind = MMS_I18N_SCOPE_HOST_MODULE;
+        scopeId = "mms.model.material";
+        readKind = MMS_I18N_KIND_READ_VALUE;
+        return true;
+    }
+    if (cat == "ui" || cat == "static") {
+        scopeKind = MMS_I18N_SCOPE_HOST_MODULE;
+        scopeId = "mms.core";
+        readKind = MMS_I18N_KIND_STATIC_UI;
+        return true;
+    }
+    // Arbitrary dotted scopeId (e.g. "mms.menu.file", "org.dxfx12", "org.dxfx12.menu").
+    if (trimmed.find('.') != std::string::npos) {
+        const bool badDot = trimmed.front() == '.' || trimmed.back() == '.' ||
+                            trimmed.find("..") != std::string::npos;
+        if (badDot) return false;
+        if (cat.rfind("mms.", 0) == 0) {
+            scopeKind = MMS_I18N_SCOPE_HOST_MODULE;
+            scopeId = cat;
+            readKind = (cat.rfind("mms.model.", 0) == 0)
+                ? MMS_I18N_KIND_READ_VALUE
+                : MMS_I18N_KIND_STATIC_UI;
+            return true;
+        }
+        const size_t dots = static_cast<size_t>(std::count(cat.begin(), cat.end(), '.'));
+        scopeKind = (dots >= 2) ? MMS_I18N_SCOPE_PLUGIN_MOD : MMS_I18N_SCOPE_PLUGIN;
+        scopeId = cat;
+        readKind = MMS_I18N_KIND_STATIC_UI;
+        return true;
+    }
+    scopeKind = MMS_I18N_SCOPE_GLOBAL;
+    scopeId.clear();
+    readKind = MMS_I18N_KIND_READ_VALUE;
+    return true;
+}
+
+bool MapCsvReadKind(const std::string& raw, uint32_t& readKind) {
+    const std::string k = AsciiLower(TrimAscii(raw));
+    if (k.empty()) return true;
+    if (k == "0" || k == "ui" || k == "static" || k == "static_ui") {
+        readKind = MMS_I18N_KIND_STATIC_UI;
+        return true;
+    }
+    if (k == "1" || k == "read" || k == "value" || k == "read_value" || k == "model") {
+        readKind = MMS_I18N_KIND_READ_VALUE;
+        return true;
+    }
+    return false;
+}
+
+bool MapCsvMatchMode(const std::string& raw, uint32_t& matchMode) {
+    const std::string m = AsciiLower(TrimAscii(raw));
+    if (m.empty() || m == "exact" || m == "0") {
+        matchMode = MMS_I18N_MATCH_EXACT;
+        return true;
+    }
+    if (m == "regex" || m == "1") {
+        matchMode = MMS_I18N_MATCH_REGEX;
+        return true;
+    }
+    if (m == "substring" || m == "2") {
+        matchMode = MMS_I18N_MATCH_SUBSTRING;
+        return true;
+    }
+    return false;
+}
+
+uint32_t MapCsvFlags(const std::string& raw) {
+    const std::string f = AsciiLower(TrimAscii(raw));
+    if (f == "case" || f == "cs" || f == "1" || f == "true") {
+        return MMS_I18N_RULE_CASE_SENSITIVE;
+    }
+    return 0;
+}
+
+bool IsCsvHeaderCategory(const std::string& raw) {
+    const std::string c = AsciiLower(TrimAscii(raw));
+    return c == "scope" || c == "scopeid" || c == "scopekind" || c == "category";
+}
+
+bool ReadFileBytes(const std::filesystem::path& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    if (in.bad()) return false;
+    out = ss.str();
+    return true;
+}
+
+std::string EscapeCsvField(const std::string& value) {
+    const bool needsQuote = value.find_first_of(",\"\r\n") != std::string::npos;
+    if (!needsQuote) return value;
+    std::string out;
+    out.reserve(value.size() + 4);
+    out.push_back('"');
+    for (char ch : value) {
+        if (ch == '"') out.push_back('"');
+        out.push_back(ch);
+    }
+    out.push_back('"');
+    return out;
+}
+
+bool LooksLikeBcp47Tag(const std::string& tag) {
+    if (tag.size() < 2 || tag.size() > 15) return false;
+    const size_t dash = tag.find('-');
+    const std::string primary = (dash == std::string::npos) ? tag : tag.substr(0, dash);
+    if (primary.size() < 2 || primary.size() > 3) return false;
+    for (unsigned char ch : primary) {
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'))) return false;
+    }
+    if (dash == std::string::npos) return true;
+    const std::string sub = tag.substr(dash + 1);
+    if (sub.size() < 2 || sub.size() > 8) return false;
+    for (unsigned char ch : sub) {
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+              (ch >= '0' && ch <= '9') || ch == '-')) {
+            return false;
+        }
+    }
+    return sub.front() != '-' && sub.back() != '-';
+}
+
+std::string CsvMatchModeName(uint32_t matchMode) {
+    if (matchMode == MMS_I18N_MATCH_REGEX) return "regex";
+    if (matchMode == MMS_I18N_MATCH_SUBSTRING) return "substring";
+    return "exact";
+}
+
+std::string CsvScopeName(uint32_t scopeKind, const std::string& scopeId) {
+    if (scopeKind == MMS_I18N_SCOPE_GLOBAL || scopeId.empty()) return "global";
+    return scopeId;
+}
+
+std::string CsvReadKindName(uint32_t readKind) {
+    return (readKind == MMS_I18N_KIND_READ_VALUE) ? "read_value" : "static_ui";
+}
+
+} // namespace
+
+void LocalizationService::EnsureLanguageLocked(const std::string& code,
+                                               const std::string& displayName,
+                                               const std::string& fontFamily,
+                                               const std::string& owner) {
+    if (code.empty()) return;
+    for (const auto& existing : languages_) {
+        if (EqualsInsensitive(existing.code, code)) return;
+    }
+    languages_.push_back({
+        nextHandle_++,
+        owner,
+        0,
+        code,
+        displayName.empty() ? code : displayName,
+        fontFamily
+    });
+}
+
+MmsResult LocalizationService::RegisterLanguage(const std::string& code,
+                                                const std::string& displayName,
+                                                const std::string& fontFamily,
+                                                const std::string& owner) {
+    if (code.empty()) return MMS_E_ARGUMENT;
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        EnsureLanguageLocked(code, displayName, fontFamily, owner);
+        return MMS_OK;
+    } catch (...) {
+        return MMS_E_FAILED;
+    }
+}
+
+bool LocalizationService::ExportCsvTemplate(const std::wstring& filePath,
+                                            const std::string& filterScopeId) const {
+    if (filePath.empty()) return false;
+    try {
+        std::ostringstream out;
+        out << "scope,source,target,matchMode,caseSensitive,readKind\n";
+        std::set<std::string> seen;
+        auto matchesFilter = [&](const std::string& scope) -> bool {
+            if (filterScopeId.empty()) return true;
+            if (scope == filterScopeId) return true;
+            return scope.size() > filterScopeId.size() &&
+                   scope.rfind(filterScopeId, 0) == 0 &&
+                   scope[filterScopeId.size()] == '.';
+        };
+        auto writeRow = [&](const std::string& scope, const std::string& source,
+                            const std::string& target, const std::string& matchMode,
+                            const std::string& caseFlag, const std::string& readKind) {
+            if (source.empty() || !matchesFilter(scope)) return;
+            const std::string key = scope + '\x1f' + source + '\x1f' + matchMode + '\x1f' +
+                                    caseFlag + '\x1f' + readKind;
+            if (!seen.insert(key).second) return;
+            out << EscapeCsvField(scope) << ','
+                << EscapeCsvField(source) << ','
+                << EscapeCsvField(target) << ','
+                << EscapeCsvField(matchMode) << ','
+                << EscapeCsvField(caseFlag) << ','
+                << EscapeCsvField(readKind) << '\n';
+        };
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            std::set<std::string> coveredExact;
+            auto emitRule = [&](const TableEntry& table, const RuleEntry& rule, bool withTarget) {
+                const std::string scope = CsvScopeName(rule.scopeKind, rule.scopeId);
+                const std::string mode = CsvMatchModeName(rule.matchMode);
+                const std::string caseFlag =
+                    (rule.flags & MMS_I18N_RULE_CASE_SENSITIVE) ? "case" : "";
+                const std::string kind = CsvReadKindName(rule.readKind);
+                if (rule.matchMode == MMS_I18N_MATCH_EXACT && matchesFilter(scope)) {
+                    coveredExact.insert(scope + '\x1f' + rule.source + '\x1f' + kind);
+                }
+                writeRow(scope, rule.source, withTarget ? rule.target : std::string{},
+                         mode, caseFlag, kind);
+            };
+            // Current-language rules first (newest table wins) so active translations are preserved.
+            for (auto tit = tables_.rbegin(); tit != tables_.rend(); ++tit) {
+                if (tit->languageCode != currentLanguage_) continue;
+                for (const auto& rule : tit->rules) emitRule(*tit, rule, true);
+            }
+            for (auto tit = tables_.rbegin(); tit != tables_.rend(); ++tit) {
+                if (tit->languageCode == currentLanguage_) continue;
+                for (const auto& rule : tit->rules) emitRule(*tit, rule, false);
+            }
+            for (const auto& [hash, item] : visibleByHash_) {
+                (void)hash;
+                const std::string scope = CsvScopeName(item.scopeKind, item.scopeId);
+                const std::string kind = CsvReadKindName(item.readKind);
+                if (coveredExact.count(scope + '\x1f' + item.text + '\x1f' + kind) != 0) continue;
+                writeRow(scope, item.text, "", "exact", "", kind);
+            }
+        }
+        const std::filesystem::path target(filePath);
+        if (target.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(target.parent_path(), ec);
+        }
+        std::ofstream file(target, std::ios::binary | std::ios::trunc);
+        if (!file) return false;
+        const std::string content = out.str();
+        file.write(content.data(), static_cast<std::streamsize>(content.size()));
+        return static_cast<bool>(file);
+    } catch (...) {
+        return false;
+    }
+}
+
+bool LocalizationService::ParseJsonPackTable(const std::string& jsonText, TableEntry& outTable) {
+    const auto root = Json::Parse(jsonText);
+    if (root.kind != Json::Object) return false;
+    const auto langIt = root.object.find("language");
+    const auto rulesIt = root.object.find("rules");
+    if (langIt == root.object.end() || langIt->second.kind != Json::StringValue ||
+        rulesIt == root.object.end() || rulesIt->second.kind != Json::Array) {
+        return false;
+    }
+    outTable = TableEntry{};
+    outTable.owner = "mms.pack";
+    outTable.languageCode = langIt->second.text;
+    if (outTable.languageCode.empty()) return false;
+    if (auto it = root.object.find("displayName");
+        it != root.object.end() && it->second.kind == Json::StringValue) {
+        outTable.displayName = it->second.text;
+    }
+    if (auto it = root.object.find("fontFamily");
+        it != root.object.end() && it->second.kind == Json::StringValue) {
+        outTable.fontFamily = it->second.text;
+    }
+    for (const auto& item : rulesIt->second.array) {
+        if (item.kind != Json::Object) continue;
+        RuleEntry rule;
+        auto str = [&](const char* key) -> std::string {
+            auto it = item.object.find(key);
+            return (it != item.object.end() && it->second.kind == Json::StringValue) ? it->second.text : std::string{};
+        };
+        auto num = [&](const char* key, uint32_t def) -> uint32_t {
+            auto it = item.object.find(key);
+            if (it == item.object.end() || it->second.kind != Json::Number) return def;
+            return static_cast<uint32_t>(it->second.UInt());
+        };
+        rule.scopeKind = num("scopeKind", MMS_I18N_SCOPE_GLOBAL);
+        rule.scopeId = str("scopeId");
+        rule.matchMode = num("matchMode", MMS_I18N_MATCH_EXACT);
+        rule.readKind = num("readKind", MMS_I18N_KIND_STATIC_UI);
+        rule.flags = num("flags", 0);
+        rule.source = str("source");
+        rule.target = str("target");
+        if (rule.source.empty()) continue;
+        if (rule.matchMode > MMS_I18N_MATCH_SUBSTRING) continue;
+        if (rule.scopeKind > MMS_I18N_SCOPE_PLUGIN_MOD) continue;
+        if (rule.matchMode == MMS_I18N_MATCH_REGEX) {
+            try {
+                auto rxFlags = std::regex::ECMAScript;
+                if ((rule.flags & MMS_I18N_RULE_CASE_SENSITIVE) == 0) rxFlags |= std::regex::icase;
+                rule.compiled = std::regex(rule.source, rxFlags);
+                rule.regexValid = true;
+            } catch (...) {
+                rule.regexValid = false;
+            }
+        }
+        outTable.rules.push_back(std::move(rule));
+    }
+    return true;
+}
+
+bool LocalizationService::ParseCsvRuleTable(const std::string& csvText,
+                                            const std::string& languageCode,
+                                            TableEntry& outTable) {
+    if (languageCode.empty()) return false;
+    size_t pos = 0;
+    if (csvText.size() >= 3 &&
+        static_cast<unsigned char>(csvText[0]) == 0xEF &&
+        static_cast<unsigned char>(csvText[1]) == 0xBB &&
+        static_cast<unsigned char>(csvText[2]) == 0xBF) {
+        pos = 3;
+    }
+    outTable = TableEntry{};
+    outTable.owner = "mms.pack";
+    outTable.languageCode = languageCode;
+    bool checkedHeader = false;
+    while (pos < csvText.size()) {
+        size_t end = csvText.find('\n', pos);
+        if (end == std::string::npos) end = csvText.size();
+        std::string line = csvText.substr(pos, end - pos);
+        pos = (end < csvText.size()) ? end + 1 : csvText.size();
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::string trimmed = TrimAscii(line);
+        if (trimmed.empty() || trimmed[0] == '#') continue;
+        const auto fields = ParseCsvLine(line);
+        if (!checkedHeader) {
+            checkedHeader = true;
+            if (!fields.empty() && IsCsvHeaderCategory(fields[0])) continue;
+        }
+        if (fields.size() < 3) continue;
+        if (fields[1].empty()) continue;
+        RuleEntry rule;
+        if (!MapCsvCategory(fields[0], rule.scopeKind, rule.scopeId, rule.readKind)) continue;
+        rule.source = fields[1];
+        rule.target = fields[2];
+        if (fields.size() >= 4 && !MapCsvMatchMode(fields[3], rule.matchMode)) continue;
+        if (fields.size() >= 5) rule.flags = MapCsvFlags(fields[4]);
+        if (fields.size() >= 6 && !MapCsvReadKind(fields[5], rule.readKind)) continue;
+        if (rule.matchMode == MMS_I18N_MATCH_REGEX) {
+            try {
+                auto rxFlags = std::regex::ECMAScript;
+                if ((rule.flags & MMS_I18N_RULE_CASE_SENSITIVE) == 0) rxFlags |= std::regex::icase;
+                rule.compiled = std::regex(rule.source, rxFlags);
+                rule.regexValid = true;
+            } catch (...) {
+                rule.regexValid = false;
+            }
+        }
+        outTable.rules.push_back(std::move(rule));
+    }
+    return !outTable.rules.empty();
+}
+
 MmsResult LocalizationService::LoadJsonPack(const std::string& jsonText, MmsHandle* outHandle) {
     try {
-        const auto root = Json::Parse(jsonText);
-        if (root.kind != Json::Object) return MMS_E_ARGUMENT;
-        const auto langIt = root.object.find("language");
-        const auto rulesIt = root.object.find("rules");
-        if (langIt == root.object.end() || langIt->second.kind != Json::StringValue ||
-            rulesIt == root.object.end() || rulesIt->second.kind != Json::Array) {
-            return MMS_E_ARGUMENT;
-        }
-        const std::string lang = langIt->second.text;
-        std::lock_guard<std::mutex> lock(mutex_);
         TableEntry table;
+        if (!ParseJsonPackTable(jsonText, table)) return MMS_E_ARGUMENT;
+        std::lock_guard<std::mutex> lock(mutex_);
+        EnsureLanguageLocked(table.languageCode, table.displayName, table.fontFamily, "mms.pack");
         table.handle = nextHandle_++;
-        table.owner = "mms.pack";
-        table.languageCode = lang;
-        for (const auto& item : rulesIt->second.array) {
-            if (item.kind != Json::Object) continue;
-            RuleEntry rule;
-            auto str = [&](const char* key) -> std::string {
-                auto it = item.object.find(key);
-                return (it != item.object.end() && it->second.kind == Json::StringValue) ? it->second.text : std::string{};
-            };
-            auto num = [&](const char* key, uint32_t def) -> uint32_t {
-                auto it = item.object.find(key);
-                if (it == item.object.end() || it->second.kind != Json::Number) return def;
-                return static_cast<uint32_t>(it->second.UInt());
-            };
-            rule.scopeKind = num("scopeKind", MMS_I18N_SCOPE_GLOBAL);
-            rule.scopeId = str("scopeId");
-            rule.matchMode = num("matchMode", MMS_I18N_MATCH_EXACT);
-            rule.readKind = num("readKind", MMS_I18N_KIND_STATIC_UI);
-            rule.flags = num("flags", 0);
-            rule.source = str("source");
-            rule.target = str("target");
-            if (rule.source.empty()) continue;
-            if (rule.matchMode == MMS_I18N_MATCH_REGEX) {
-                try {
-                    auto rxFlags = std::regex::ECMAScript;
-                    if ((rule.flags & MMS_I18N_RULE_CASE_SENSITIVE) == 0) rxFlags |= std::regex::icase;
-                    rule.compiled = std::regex(rule.source, rxFlags);
-                    rule.regexValid = true;
-                } catch (...) {
-                    rule.regexValid = false;
-                }
-            }
-            table.rules.push_back(std::move(rule));
-        }
         const MmsHandle handle = table.handle;
         tables_.push_back(std::move(table));
         InvalidateCacheLocked();
@@ -516,6 +966,128 @@ MmsResult LocalizationService::LoadJsonPack(const std::string& jsonText, MmsHand
     } catch (...) {
         return MMS_E_FAILED;
     }
+}
+
+MmsResult LocalizationService::LoadCsvRules(const std::string& csvText,
+                                            const std::string& languageCode,
+                                            MmsHandle* outHandle) {
+    try {
+        TableEntry table;
+        if (!ParseCsvRuleTable(csvText, languageCode, table)) return MMS_E_ARGUMENT;
+        std::lock_guard<std::mutex> lock(mutex_);
+        EnsureLanguageLocked(table.languageCode, table.displayName, table.fontFamily, "mms.pack");
+        table.handle = nextHandle_++;
+        const MmsHandle handle = table.handle;
+        tables_.push_back(std::move(table));
+        InvalidateCacheLocked();
+        if (outHandle) *outHandle = handle;
+        return MMS_OK;
+    } catch (...) {
+        return MMS_E_FAILED;
+    }
+}
+
+size_t LocalizationService::LoadPacksFromDirectory(const std::wstring& dirPath) {
+    if (dirPath.empty()) return 0;
+    try {
+        namespace fs = std::filesystem;
+        const fs::path root(dirPath);
+        std::error_code ec;
+        if (!fs::exists(root, ec) || !fs::is_directory(root, ec)) return 0;
+
+        std::vector<fs::path> files;
+        for (const auto& entry : fs::directory_iterator(root, ec)) {
+            if (ec) {
+                ec.clear();
+                break;
+            }
+            const bool isFile = entry.is_regular_file(ec);
+            if (ec || !isFile) {
+                ec.clear();
+                continue;
+            }
+            const std::string ext = AsciiLower(entry.path().extension().u8string());
+            if (ext == ".json" || ext == ".csv") files.push_back(entry.path());
+        }
+        std::sort(files.begin(), files.end());
+
+        std::vector<std::string> knownLangs;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            knownLangs.reserve(languages_.size());
+            for (const auto& l : languages_) knownLangs.push_back(l.code);
+        }
+
+        auto inferCsvLanguage = [&](const fs::path& file) -> std::string {
+            const std::string stem = file.stem().u8string();
+            const size_t dot = stem.rfind('.');
+            if (dot != std::string::npos && dot + 1 < stem.size()) {
+                const std::string suffix = stem.substr(dot + 1);
+                for (const auto& code : knownLangs) {
+                    if (EqualsInsensitive(code, suffix)) return code;
+                }
+                if (LooksLikeBcp47Tag(suffix)) return suffix;
+            }
+            return "zh-CN";
+        };
+
+        std::vector<TableEntry> loaded;
+        for (const auto& file : files) {
+            std::string bytes;
+            if (!ReadFileBytes(file, bytes)) continue;
+            const std::string ext = AsciiLower(file.extension().u8string());
+            TableEntry table;
+            bool ok = false;
+            try {
+                if (ext == ".json") {
+                    ok = ParseJsonPackTable(bytes, table);
+                } else if (ext == ".csv") {
+                    ok = ParseCsvRuleTable(bytes, inferCsvLanguage(file), table);
+                }
+            } catch (...) {
+                ok = false;
+            }
+            if (ok) loaded.push_back(std::move(table));
+        }
+
+        bool resetToEnglish = false;
+        size_t count = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            tables_.erase(std::remove_if(tables_.begin(), tables_.end(),
+                                         [](const TableEntry& t) { return t.owner == "mms.pack"; }),
+                          tables_.end());
+            languages_.erase(std::remove_if(languages_.begin(), languages_.end(),
+                                            [](const LanguageEntry& l) { return l.owner == "mms.pack"; }),
+                             languages_.end());
+            count = loaded.size();
+            for (auto& table : loaded) {
+                EnsureLanguageLocked(table.languageCode, table.displayName, table.fontFamily, "mms.pack");
+                table.handle = nextHandle_++;
+                tables_.push_back(std::move(table));
+            }
+            const bool activeExists = std::any_of(languages_.begin(), languages_.end(),
+                                                  [&](const LanguageEntry& l) { return l.code == currentLanguage_; });
+            if (!activeExists) {
+                currentLanguage_ = "en";
+                resetToEnglish = true;
+            }
+            InvalidateCacheLocked();
+        }
+        if (resetToEnglish) NotifyLanguageChanged("en");
+        return count;
+    } catch (...) {
+        return 0;
+    }
+}
+
+size_t LocalizationService::LoadedPackCount() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    size_t count = 0;
+    for (const auto& t : tables_) {
+        if (t.owner == "mms.pack") ++count;
+    }
+    return count;
 }
 
 MmsLocalizationApiV1 LocalizationService::Api(Client& client) {

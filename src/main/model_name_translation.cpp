@@ -1,5 +1,6 @@
 #include "mikumikustudio/text_encoding.hpp"
 #include "mikumikustudio/ui_language.hpp"
+#include "../plugins/localization_service.hpp"
 
 #include <unordered_map>
 
@@ -67,24 +68,55 @@ const NameEntry* Find(const Dictionary& dictionary, const std::wstring& preferre
 std::wstring Label(const NameEntry* entry, const std::wstring& original, bool english) {
     return entry ? (english ? entry->english : entry->japanese) : original;
 }
+
+bool TryRuleTableLabel(const char* scopeId, const std::wstring& preferred,
+                       const std::wstring& alternate, std::wstring& out) {
+    auto& loc = plugins::GlobalLocalizationService();
+    auto tryOne = [&](const std::wstring& candidate) -> bool {
+        if (candidate.empty()) return false;
+        try {
+            const std::string utf8 = plugins::Utf8(candidate);
+            std::string translated;
+            if (!loc.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, scopeId,
+                                        MMS_I18N_KIND_READ_VALUE, utf8, translated)) {
+                return false;
+            }
+            out = plugins::Wide(translated);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    };
+    if (tryOne(preferred)) return true;
+    if (alternate != preferred && tryOne(alternate)) return true;
+    return false;
+}
 }
 
 std::wstring BoneLabel(const mdl::BoneRecord& bone, bool english) {
     const auto original = BoneName(bone, english);
     if (!gModelNameAutoTranslation) return original;
-    return Label(Find(Bones(), original, BoneName(bone, !english)), original, english);
+    const auto alternate = BoneName(bone, !english);
+    std::wstring ruled;
+    if (TryRuleTableLabel("mms.model.bone", original, alternate, ruled)) return ruled;
+    return Label(Find(Bones(), original, alternate), original, english);
 }
 
 std::wstring MorphLabel(const mdl::MorphRecord& morph, bool english) {
     const auto original = MorphName(morph, english);
     if (!gModelNameAutoTranslation) return original;
-    return Label(Find(Morphs(), original, MorphName(morph, !english)), original, english);
+    const auto alternate = MorphName(morph, !english);
+    std::wstring ruled;
+    if (TryRuleTableLabel("mms.model.morph", original, alternate, ruled)) return ruled;
+    return Label(Find(Morphs(), original, alternate), original, english);
 }
 
 std::wstring DisplayGroupLabel(const mdl::DisplayGroup& group, bool english) {
     const auto original = DisplayGroupName(group, english);
     if (!gModelNameAutoTranslation) return original;
     const auto alternate = DisplayGroupName(group, !english);
+    std::wstring ruled;
+    if (TryRuleTableLabel("mms.model.group", original, alternate, ruled)) return ruled;
     const auto* entry = Find(Bones(), original, alternate);
     if (!entry) entry = Find(Morphs(), original, alternate);
     return Label(entry, original, english);
@@ -98,6 +130,8 @@ std::wstring MaterialTextLabel(const std::wstring& native, const std::wstring& a
     const auto& alternate = english ? native : alternateName;
     const auto& original = preferred.empty() ? alternate : preferred;
     if (!gModelNameAutoTranslation) return original;
+    std::wstring ruled;
+    if (TryRuleTableLabel("mms.model.material", original, alternate, ruled)) return ruled;
     const auto* entry = Find(Bones(), original, alternate);
     if (!entry) entry = Find(Morphs(), original, alternate);
     return Label(entry, original, english);

@@ -1,6 +1,8 @@
 #include "../../src/plugins/localization_service.hpp"
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -204,6 +206,209 @@ int main() {
     service.SetCurrentLanguage("zh-CN", false);
     Check(TranslateVia(hostApi, MMS_I18N_SCOPE_GLOBAL, "", MMS_I18N_KIND_STATIC_UI, "Render") == "渲染",
           "LoadJsonPack rule active");
+
+    // 8. LoadCsvRules supports BOM, comments, headers, English scope aliases, regex, substring, case sensitivity.
+    const std::string csvPack =
+        "\xEF\xBB\xBF"
+        "scope,source,target,matchMode,caseSensitive\r\n"
+        "# ==================== bones only ====================\r\n"
+        u8"bone,全ての親,大环,,\r\n"
+        u8"bone,1,1,,\r\n"
+        u8"bone,^左(.+)$,L_$1,regex,\r\n"
+        u8"bone,Broken(,Bad,regex,\r\n"
+        u8"morph,あいう,啊咿呜,substring,\r\n"
+        u8"bone,Arm,手臂,exact,case\r\n";
+    Check(service.LoadCsvRules(csvPack, "zh-CN") == MMS_OK, "LoadCsvRules ok");
+    Check(service.LoadCsvRules("# only comment\n\n", "zh-CN") == MMS_E_ARGUMENT,
+          "LoadCsvRules rejects empty/comment-only CSV");
+
+    std::string ruled;
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, u8"全ての親", ruled) &&
+          ruled == u8"大环", "CSV bone exact rule matched");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, "1", ruled) &&
+          ruled == "1", "CSV bone identity rule reports hit");
+    Check(!service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.morph",
+                                      MMS_I18N_KIND_READ_VALUE, u8"全ての親", ruled),
+          "CSV bone rule does not affect morph scope");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, u8"左腕", ruled) &&
+          ruled == u8"L_腕", "CSV bone regex rule matched");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.morph",
+                                     MMS_I18N_KIND_READ_VALUE, u8"xあいうy", ruled) &&
+          ruled == u8"x啊咿呜y", "CSV morph substring rule matched");
+    Check(!service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                      MMS_I18N_KIND_READ_VALUE, "arm", ruled),
+          "CSV case-sensitive rule skips lowercase");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, "Arm", ruled) &&
+          ruled == u8"手臂", "CSV case-sensitive rule matches exact case");
+    Check(!service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                      MMS_I18N_KIND_STATIC_UI, u8"全ての親", ruled),
+          "CSV READ_VALUE rule does not affect STATIC_UI");
+
+    // 9. LoadPacksFromDirectory loads .json and .csv, infers language suffix, skips bad files, reloads atomically.
+    namespace fs = std::filesystem;
+    const fs::path tempDir = fs::temp_directory_path() / L"mms_localization_pack_test";
+    std::error_code ec;
+    fs::remove_all(tempDir, ec);
+    fs::create_directories(tempDir, ec);
+    {
+        std::ofstream(tempDir / "01_base.csv", std::ios::binary)
+            << u8"bone,センター,重心,,\n";
+        std::ofstream(tempDir / "02_bad.json", std::ios::binary)
+            << "{not valid json";
+        std::ofstream(tempDir / "03_en.en.csv", std::ios::binary)
+            << u8"bone,センター,Center,,\n";
+        std::ofstream(tempDir / "04_pack.json", std::ios::binary)
+            << R"({"language":"zh-CN","rules":[{"scopeKind":1,"scopeId":"mms.model.bone","matchMode":0,"readKind":1,"flags":0,"source":"TestBone","target":"测试骨"}]})";
+    }
+    const size_t loaded1 = service.LoadPacksFromDirectory(tempDir.wstring());
+    const size_t loaded2 = service.LoadPacksFromDirectory(tempDir.wstring());
+    Check(loaded1 == 3 && loaded2 == 3 && service.LoadedPackCount() == 3,
+          "LoadPacksFromDirectory loads 3 valid packs and replaces cleanly on reload");
+    service.SetCurrentLanguage("zh-CN", false);
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, u8"センター", ruled) &&
+          ruled == u8"重心", "directory CSV default zh-CN active");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, "TestBone", ruled) &&
+          ruled == u8"测试骨", "directory JSON pack active");
+    service.SetCurrentLanguage("en", false);
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, u8"センター", ruled) &&
+          ruled == "Center", "directory .en.csv inferred language en active");
+    fs::remove_all(tempDir, ec);
+
+    // 10. CSV supports English aliases, arbitrary dotted scopeIds, and optional readKind column.
+    const std::string multiScopeCsv =
+        "scope,source,target,matchMode,caseSensitive,readKind\n"
+        u8"bone,^右(.+)$,R_$1,regex,,\n"
+        u8"morph,まばたき,瞬き,,,\n"
+        u8"group,体(上),上半身,,,\n"
+        u8"material,肌,スキン,,,\n"
+        u8"ui,File,ファイル,,,\n"
+        u8"global,CommonKey,共通値,,,\n"
+        u8"MMS.Menu.File,Save Scene,シーンを保存,exact,case,\n"
+        u8"mms.,BadScope,Ignored,,,\n"
+        u8"org.dxfx12,Ray,レイ,substring,,\n"
+        u8"org.dxfx12.menu,Bloom_([0-9]+),ブルーム$1,regex,,read_value\n"
+        u8"org.dxfx12.menu,Gain,ゲイン,exact,,1\n";
+    Check(service.LoadCsvRules(multiScopeCsv, "ja") == MMS_OK, "LoadCsvRules ja/dotted scopes ok");
+    service.SetCurrentLanguage("ja", false);
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, u8"右腕", ruled) &&
+          ruled == u8"R_腕", "English alias bone and regex work");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.morph",
+                                     MMS_I18N_KIND_READ_VALUE, u8"まばたき", ruled) &&
+          ruled == u8"瞬き", "English alias morph works");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.group",
+                                     MMS_I18N_KIND_READ_VALUE, u8"体(上)", ruled) &&
+          ruled == u8"上半身", "English alias group works");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.material",
+                                     MMS_I18N_KIND_READ_VALUE, u8"肌", ruled) &&
+          ruled == u8"スキン", "English alias material works");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.core",
+                                     MMS_I18N_KIND_STATIC_UI, "File", ruled) &&
+          ruled == u8"ファイル", "English alias ui works");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_GLOBAL, "",
+                                     MMS_I18N_KIND_READ_VALUE, "CommonKey", ruled) &&
+          ruled == u8"共通値", "English alias global works");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.menu.file",
+                                     MMS_I18N_KIND_STATIC_UI, "Save Scene", ruled) &&
+          ruled == u8"シーンを保存", "dotted HOST_MODULE MMS.Menu.File normalized to mms.menu.file");
+    Check(!service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.menu.file",
+                                      MMS_I18N_KIND_STATIC_UI, "save scene", ruled),
+          "case flag respected");
+    Check(!service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.",
+                                      MMS_I18N_KIND_STATIC_UI, "BadScope", ruled),
+          "malformed dotted scopeId mms. rejected");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_PLUGIN_MOD, "org.dxfx12.menu",
+                                     MMS_I18N_KIND_STATIC_UI, "My Ray FX", ruled) &&
+          ruled == u8"My レイ FX", "dotted PLUGIN org.dxfx12 inherits to PLUGIN_MOD");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_PLUGIN_MOD, "org.dxfx12.menu",
+                                     MMS_I18N_KIND_READ_VALUE, "Bloom_4", ruled) &&
+          ruled == u8"ブルーム4", "dotted PLUGIN_MOD with explicit readKind=read_value works");
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_PLUGIN_MOD, "org.dxfx12.menu",
+                                     MMS_I18N_KIND_READ_VALUE, "Gain", ruled) &&
+          ruled == u8"ゲイン", "numeric readKind=1 works");
+
+    // 11. LoadPacksFromDirectory infers .ja.csv suffix.
+    fs::remove_all(tempDir, ec);
+    fs::create_directories(tempDir, ec);
+    {
+        std::ofstream(tempDir / "bones.ja.csv", std::ios::binary)
+            << u8"bone,Center,センター,,\n";
+    }
+    Check(service.LoadPacksFromDirectory(tempDir.wstring()) == 1,
+          "LoadPacksFromDirectory loads .ja.csv");
+    service.SetCurrentLanguage("ja", false);
+    Check(service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, "Center", ruled) &&
+          ruled == u8"センター", "directory .ja.csv inferred language ja active");
+    fs::remove_all(tempDir, ec);
+
+    // 12. Adding new languages from JSON/CSV packs and cleaning them up on reload.
+    fs::create_directories(tempDir, ec);
+    {
+        std::ofstream(tempDir / "01_korean.ko.csv", std::ios::binary)
+            << u8"bone,Center,중심,,\n";
+        std::ofstream(tempDir / "02_german.json", std::ios::binary)
+            << R"({"language":"de","displayName":"Deutsch","fontFamily":"Segoe UI","rules":[{"scopeKind":1,"scopeId":"mms.menu.file","matchMode":0,"readKind":0,"flags":0,"source":"Open","target":"Öffnen"}]})";
+    }
+    Check(service.LoadPacksFromDirectory(tempDir.wstring()) == 2,
+          "LoadPacksFromDirectory loads new ko CSV and de JSON languages");
+    Check(service.SetCurrentLanguage("ko", false) == MMS_OK &&
+          service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.model.bone",
+                                     MMS_I18N_KIND_READ_VALUE, "Center", ruled) &&
+          ruled == u8"중심", "auto-added ko language from .ko.csv works");
+    Check(service.SetCurrentLanguage("de", false) == MMS_OK &&
+          service.CurrentFontFamily() == "Segoe UI" &&
+          service.TryTranslateString(MMS_I18N_SCOPE_HOST_MODULE, "mms.menu.file",
+                                     MMS_I18N_KIND_STATIC_UI, "Open", ruled) &&
+          ruled == u8"Öffnen", "auto-added de language with displayName and fontFamily from JSON works");
+    bool foundDeDisplay = false;
+    for (const auto& ch : service.LanguageChoices()) {
+        if (ch.code == "de" && ch.displayName == "Deutsch") foundDeDisplay = true;
+    }
+    Check(foundDeDisplay, "JSON displayName registered in LanguageChoices");
+    fs::remove_all(tempDir, ec);
+    fs::create_directories(tempDir, ec);
+    Check(service.LoadPacksFromDirectory(tempDir.wstring()) == 0 &&
+          service.CurrentLanguage() == "en",
+          "removing pack languages cleans them up and resets active language to en");
+
+    // 13. ExportCsvTemplate round-trip (handles commas/quotes, preserves active translations, respects scope boundaries).
+    service.ReportVisible(MMS_I18N_SCOPE_HOST_MODULE, "mms.menu.edit",
+                          MMS_I18N_KIND_STATIC_UI, "edit.copy", "Copy, \"All\"");
+    service.ReportVisible(MMS_I18N_SCOPE_HOST_MODULE, "mms.menu.edit",
+                          MMS_I18N_KIND_STATIC_UI, "edit.paste", "Paste");
+    service.ReportVisible(MMS_I18N_SCOPE_HOST_MODULE, "mms.menu2",
+                          MMS_I18N_KIND_STATIC_UI, "menu2.item", "ShouldBeFilteredOut");
+    service.RegisterCoreRule("en", MMS_I18N_MATCH_EXACT, MMS_I18N_RULE_CASE_SENSITIVE,
+                             MMS_I18N_SCOPE_HOST_MODULE, MMS_I18N_KIND_STATIC_UI,
+                             "mms.menu.edit", "Paste", "PasteNow");
+    const fs::path exportFile = tempDir / "export_template.csv";
+    Check(service.ExportCsvTemplate(exportFile.wstring(), "mms.menu"),
+          "ExportCsvTemplate succeeds");
+    std::string exportedBytes;
+    {
+        std::ifstream in(exportFile, std::ios::binary);
+        exportedBytes.assign((std::istreambuf_iterator<char>(in)),
+                             std::istreambuf_iterator<char>());
+    }
+    Check(exportedBytes.find("\"Copy, \"\"All\"\"\"") != std::string::npos,
+          "ExportCsvTemplate escapes commas and quotes per RFC 4180");
+    Check(exportedBytes.find("mms.menu.edit,Paste,PasteNow,exact,case,static_ui") != std::string::npos,
+          "ExportCsvTemplate preserves active rule translation and case flag over empty visible entry");
+    Check(exportedBytes.find("ShouldBeFilteredOut") == std::string::npos,
+          "ExportCsvTemplate filterScopeId respects dot boundary");
+    Check(service.LoadCsvRules(exportedBytes, "fr") == MMS_OK,
+          "ExportCsvTemplate output re-imports cleanly via LoadCsvRules");
+    Check(service.SetCurrentLanguage("fr", false) == MMS_OK,
+          "LoadCsvRules auto-registered fr language");
+    fs::remove_all(tempDir, ec);
 
     if (gFailures == 0) std::printf("PASS: localization_tests\n");
     return gFailures == 0 ? 0 : 1;

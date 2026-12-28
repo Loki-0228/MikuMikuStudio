@@ -1889,7 +1889,7 @@ void Run(MMDApp& app){
         HWND floating=CreateWindowExW(0,L"MicWindow",L"MMD",WS_POPUP|WS_CAPTION|WS_THICKFRAME,
             40,40,640,480,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
         Require(floating!=nullptr,"create hidden floating viewport window fixture");
-        HWND settingsDlg=createDialog(L"Settings Center",601,606);
+        HWND settingsDlg=createDialog(L"Settings Center",601,602);
         HWND cacheDlg=createDialog(L"Cache management",9201,9202);
         HWND autosaveDlg=createDialog(L"Automatic backup settings",9121,9130);
         Settle(app);
