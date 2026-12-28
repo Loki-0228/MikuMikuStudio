@@ -23,5 +23,6 @@
 | 复查工作树、加载与缓存 | [构建隔离记录](abi-source-isolation.md) · [普通工程加载](../../tools/main_load_cache_regression.md) · [检查点中断证据](../../tools/cache_checkpoint_evidence.md) |
 | 修改工程文件格式 | [PMM 扩展参考](../reference/pmm-extensions.md) |
 | 更新文档 | [文档组织规则](documentation.md) |
+| 查看代码与文档优化待办 | [代码与文档优化 Todolist](optimization-todolist.md) |
 
 历史设计和验证按专题保存在[记录索引](../records/README.md)，包括原版核验、跨模块集成、缺陷审查与可选扩展接口。历史方案不自动表示当前已实现或已发布。

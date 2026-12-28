@@ -26,6 +26,7 @@ description: 在 MikuMikuStudio（MMS-ABI）中按问题查找产品需求、架
 | iOS、Android、低分辨率 Linux、竖横屏、浮窗、分区、纯预览、多指操作 | [产品范围](../PRODUCT.md) · [浮窗避让](ui/compact-editor.md#自动避让浮窗) · [触控](ui/compact-editor.md#触控手势操作) | [单文件原型](ui/compact-editor.html) · [完成状态和限制](ui/compact-editor.md#完成状态和限制) |
 | Windows 原生面板、布局、输入、手势、刷新、UI-04 | [界面规范](PLUGIN_UI_PRESENTATION.md) · [Windows 手势](abi/windows-gestures.md) | [UI 进度](abi/ui.md) · [指针](../sdk/mms/ui-input.md) · [手势示例](../sdk/mms/examples/gesture_panel/README.md) · [缩放时保帧](development/viewport-resize-preview.md) |
 | 渲染器替换、视口、图层、后期、设备丢失、视频导出、REN-01/02 | [当前实现](PLUGIN_VIEWPORT_RENDERING.md#当前实现) · [提供者设计](PLUGIN_VIEWPORT_RENDERING.md#渲染器提供者) | [DX12 契约](../sdk/mms/dx12-viewport.md) · [绘制](../src/render/d3d12_native.cpp) · [渲染验收](abi/render.md) |
+| 后台自渲染、视觉测试、截图、可视化验收、隔离桌面、GPU 捕获 | [后台窗口测试](development/testing.md#后台窗口测试) · [无界面离屏渲染](development/linux-build.md#vulkan-计算与离屏) | [入口参数](../src/main/winmain.cpp) · [DX12 帧捕获](../src/render/d3d12_native.cpp) · [独立桌面运行器](../tests/private_ui_desktop.py) · [渲染验收](abi/render.md) |
 | 物理、Bullet、骨骼链、布料、软体、PMX 2.1、烘焙、CMP-03、BAKE-01 | [执行顺序](development/physics-execution.md) · [模型支持](development/pmx21.md) · [求解器](../sdk/mms/physics-backend.md) · [独立仿真](../sdk/mms/physics-simulation.md) | [物理世界](../src/physics/physics_backend.cpp) · [混合引擎测试](../tests/hybrid_physics_backend_tests.cpp) · [烘焙测试](../tests/physics_bake_tests.cpp) · [计算验收](abi/compute.md) |
 | 旧 MMD DLL、MME、MMEffect、Facade 932/926、MME-01 | [布局选择与安装](MMDFACADE.md#可选插件安装) · [旧 MME 包](LEGACY_MME_PACKAGES.md) | [目录发现](../src/plugins/manifest.cpp) · [实际插件范围](abi/facade-original-plugins.md) · [专题证据](records/legacy-plugins.md) |
 | 新插件、服务查询、ABI、C++ 封装、生命周期 | [统一架构](PLUGIN_EXTENSION_ARCHITECTURE.md) · [正式 SDK 服务表](../sdk/mms/README.md#当前服务) | [入口定义](../sdk/mms/include/mms/plugin.h) · [示例](../sdk/mms/examples/) · [宿主验收](abi/host.md) |
@@ -38,6 +39,17 @@ description: 在 MikuMikuStudio（MMS-ABI）中按问题查找产品需求、架
 - 宿主只使用一份 C ABI 1.0。修改宿主 ABI 要同步结构、断言、所有受影响的插件和契约验证。历史次版本、MMV 接口快照、拟议服务名不能直接用于查询当前宿主。正式发布前将 ABI 变更直接合入 `1.0` 属于个人开发习惯，不应写成架构特色；正式发布后再按版本演进更新。
 - Linux 已有无窗口 CPU、Vulkan 蒙皮、离屏 EXR 和 Qt 编辑器子集。软件驱动验证不代表真机性能。macOS arm64 核心、插件及 Metal 离屏有构建入口，尚待 Apple SDK 和真机验证。小屏 HTML 是交互原型，Qt 的内置三语和独立语言包分开验收。现代 Windows x64 完整档默认支持手势，Win7 和精简档关闭。
 - 物理世界的 `stepSoftWorld`、独立刚体仿真、蒙皮后 GPU 变形分别核对。能录制 DX12 命令也不能推断已支持完整替换渲染器。
+- **后台自渲染与可视化验收**：原生 DX12 帧捕获需显式设 `MMS_DX12_GPU_TIMING=1` 与 `MMS_DX12_GPU_CAPTURE=<目录>`；追加 `MMS_DX12_GPU_CAPTURE_DISPLAY=1` 才额外输出含 HUD 的 `.display.bmp` 与 `.display.json`（按 `sceneInDisplay` 与 DX9 对齐），**逐帧回读写盘不得用作性能数据**。隔离桌面验证原版 MME 静止图导出需设 `MMS_TEST_CLASSIC_DX9_EXPORT=1`；Linux 无显示会话离屏出图用 `mms_render --image`。
+
+## 后台窗口测试模式
+
+Windows 可通过 `--test-ui=<模式>` 启动测试（可与 `--dx9`、`--dx12` 和工程路径组合），详见[后台窗口测试](development/testing.md#后台窗口测试)：
+
+| 模式 | 启动行为 | 适用场景 |
+| --- | --- | --- |
+| `--test-ui=hidden` | 隐藏主窗口，主 UI 线程拒绝激活和键盘焦点请求 | 使用窗口消息或插件 API 的无模态自动化测试 |
+| `--test-ui=taskbar` | 最小化到任务栏，主 UI 线程拒绝激活和键盘焦点请求 | 本机允许保留任务栏窗口的测试 |
+| `--test-ui=isolated` | 在独立非输入桌面运行完整界面，主窗口与插件工作线程共享该桌面（已有桌面传 `--test-desktop=<桌面名>` 核对归属，不符返回 87） | 文件选择、模态对话框、第三方插件界面、窗口布局及后台自渲染视觉验收 |
 
 ## 发布与文档规范
 
@@ -66,3 +78,4 @@ rg -n "^##" docs/development/pipeline-and-platforms.md docs/abi/compute.md
 - 读 `MMS-ABI/docs/SKILL.md`，查清 Linux 无界面 GPU 能复用哪些渲染阶段，列出已有命令、待实现接口和最小验收。只分析。
 - 读 `MMS-ABI/docs/SKILL.md`，沿小屏工作区与界面语言包两条路径，检查浮窗换角后切换日语是否保留当前编辑。只改离线原型和对应规范。
 - 读 `MMS-ABI/docs/SKILL.md`，按 `CMP-03` 核对布料回调与独立仿真的差异，标明宿主和下游分别需要哪些证据。
+- 读 `MMS-ABI/docs/SKILL.md`，用后台独立桌面运行原生 DX12 自渲染并开启 `MMS_DX12_GPU_CAPTURE_DISPLAY=1` 捕获场景图与含 HUD 显示图，核对元数据后提交用户视觉验收。

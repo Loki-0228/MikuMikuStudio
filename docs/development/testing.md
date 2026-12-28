@@ -1,5 +1,7 @@
 # 测试与验收
 
+[开发入口](README.md) · [架构与需求查询](../SKILL.md)
+
 ## 管线定向回归
 
 按[问题和验收条件](pipeline-and-platforms.md#一优先修复的问题)选择改动涉及的行。现代档使用 `cmake --build build/modern --config Release --target <目标>` 和 `ctest --test-dir build/modern -C Release -R '^<用例>$' --output-on-failure`。多个用例可用括号和竖线组合。直接运行的测试程序位于 `build/modern/tests/Release`。
@@ -29,7 +31,7 @@
 | 真实物理步与重复绘制 | `playback_timing_tests` | `dx12_four_view_step` 驱动 Bullet 球体和 PMD 根骨。60 Hz 下两个连续端点分别绘制两次，每次包含主视口和三台附加相机。必须恰好步进两次，缺少显卡时跳过。 |
 | 相机描边距离与变形后描边 | `model_edge_tests`、`d3d12_skinning_tests` | `model_edge_regressions` 对照 PMD、PMX、正交和缩放，`dx12_view_edges` 核对 GPU 顶点、附件透传及失效票据。 |
 | 骨骼、表情、相机、ABC 顶点和布料端点 | `alembic_export_tests` | `alembic_output_sampling`、`alembic_soft_sampling`，需要隐藏渲染窗口 |
-| 停止落帧与附件切键 | `alembic_export_tests` | `alembic_output_sampling` 覆盖 245→123、122.5、122.999999 及附件显隐。另在测试宿主目录运行 `MikuMikuDance.exe <新输出目录> recording-focus` 核对真实编辑框。 |
+| 停止落帧与附件切键 | `alembic_export_tests` | `alembic_output_sampling` 覆盖 245→123、122.5、122.999999 及附件显隐。另在测试宿主目录运行 `MikuMikuDance.exe <新输出目录> recording-focus` 核对真实编辑框（该测试目标的 `OUTPUT_NAME` 保留为 `MikuMikuDance`）。 |
 | DX12 视口画面跨帧读取、阴影和 MSAA | `d3d12_sort_policy_tests` | `dx12_layer_submission` 比较多帧、缩放、取消、模型重置和宿主关闭后的像素，覆盖 1×、2×、4×、8×、近裁面外的自阴影投射物和重叠地影。另在 GPU 提交后注入呈现忙碌与硬错误，核对历史、租约、设备代次与恢复。调用约束见[同帧相机](../PLUGIN_VIEWPORT_RENDERING.md#同帧相机的实现与限制)。 |
 | 视频成片逐帧解码 | `media_render_tests`、`encoded_timeline_probe` | 按[复验脚本](../../tests/verify_encoded_timeline.py)开头的命令，传测试宿主、新目录及 `--probe` 指定的测试 DLL。需要 NumPy、FFmpeg 和 ffprobe。检查 24、30、60 FPS 的 MOV 和 MP4 时间戳、透明度、轨迹、逐帧标记及插件退休。 |
 | Alembic 组件位置和自动发现 | `mesh_bake_cache_tests`、`native_auto_tests` | `mesh_bake_cache` 检查仅根目录有旧副本时拒绝加载，移到 `plugins/MmsAlembicIO.dll` 后读回网格。`native_manifestless_plugins` 检查仅保留该顶层路径，第三方包内同名入口仍可发现。 |
@@ -98,11 +100,11 @@ $env:MMS_PPF_DEVICE = 'cpu'
 
 构建 `isolated_classic_device_probe` 后，运行 `python tests/plugins/run_isolated_classic_device_probe.py <探针.exe> <输出目录>` 可验证两次经典设备创建与释放、Reset 前后的 MANAGED 纹理和像素，并核查输入桌面窗口。
 
-即使调用进程已经在非输入桌面，单独传入 `--test-ui=isolated` 也会创建新的私有桌面和受作业对象管理的子进程。要在运行器创建的桌面上直接执行 MMS，须显式传入 `--test-desktop=<桌面名>`。嵌套启动的[旧版对照](../../build/background-fatal-20261124/nested-main-final-old/verification.json)和[新版回归](../../build/background-fatal-20261124/nested-main-final-new/verification.json)按 EXE 路径核对主窗口的进程与桌面。
+即使调用进程已经在非输入桌面，单独传入 `--test-ui=isolated` 也会创建新的私有桌面和受作业对象管理的子进程。要在运行器创建的桌面上直接执行 MMS，须显式传入 `--test-desktop=<桌面名>`。嵌套启动的旧版对照与新版回归（本地证据 `build/background-fatal-20261124/nested-main-final-{old,new}/verification.json`，未随本文发布）按 EXE 路径核对主窗口的进程与桌面。
 
 自建桌面的运行器通过 `GetUserObjectInformationW(UOI_IO)` 确认桌面未接收输入后，启动隔离宿主时应省略 `STARTF_USESHOWWINDOW`。传入 `SW_HIDE` 会使先于主窗口创建的插件对话框也被隐藏。
 
-在隔离桌面验证 `dx12mmepatch` 时，常规 D3D9On12 创建失败后，宿主会尝试系统的 `Direct3DCreate9On12Ex`。测试应检查启动日志中的 `MME_BACKEND D3D12 active via D3D9On12`，该记录表示宿主已从实际设备取得底层 D3D12 设备。[设备创建](../../src/render/d3d_init.cpp) · [真实 MMEffect 双模型回归](../../build/model-mme-history-20261128/release-on12/mme-model-dcjipqvv/result.json)
+在隔离桌面验证 `dx12mmepatch` 时，常规 D3D9On12 创建失败后，宿主会尝试系统的 `Direct3DCreate9On12Ex`。测试应检查启动日志中的 `MME_BACKEND D3D12 active via D3D9On12`，该记录表示宿主已从实际设备取得底层 D3D12 设备。[设备创建](../../src/render/d3d_init.cpp) · 真实 MMEffect 双模型回归（本地证据 `build/model-mme-history-20261128/release-on12/mme-model-dcjipqvv/result.json`，未随本文发布）
 
 在 `hidden` 和 `taskbar` 模式下，宿主将启动错误及致命错误写入诊断日志。窗口控件或 D3D 创建设备失败返回 1，进入 `runtime_log::Fatal` 的启动失败返回 `0xE0000004`。日志默认位于程序旁的 `cache/logs/error-*.log`，也支持设置中的诊断目录。需要观察错误框、文件选择器或第三方插件界面时使用 `isolated`。
 
@@ -132,7 +134,7 @@ $env:MMS_PPF_DEVICE = 'cpu'
 可先列出当前构建配置已登记的测试：
 
 ```powershell
-ctest --test-dir build -C Release -N
+ctest --test-dir build/modern -C Release -N
 ```
 
 `full` 与 `mmd932` 的功能范围不同。共同实现的改动分别验证两档；最小包不包含的功能不能直接套用完整包测试结论。MME 检查还须确认实际载入的 DLL、效果分配和输出画面。
