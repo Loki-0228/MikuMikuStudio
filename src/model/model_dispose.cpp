@@ -76,6 +76,7 @@
 #include <cstdint>
 #include "mikumikustudio/d3d12_native.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
+#include "mikumikustudio/outline_smooth_normals.hpp"
 #include <cstdlib>
 
 #include "btBulletDynamicsCommon.h"
@@ -160,6 +161,7 @@ static void DisposeModelResources(unsigned char* m, bool published) {
     bone_scale::Forget(m);
     morph_curve::Forget(m);
     skinning::ForgetModel(m);
+    outline_smooth_normals::Invalidate(mdl::Mdl(m));
     // Keep the native preview device and pipelines; only its identity-derived
     // textures and index cache depend on this model. A full shutdown here made
     // every deletion rebuild the renderer and briefly drop the effect layer.

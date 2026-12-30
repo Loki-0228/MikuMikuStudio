@@ -18,7 +18,7 @@ public:
         const float timelineDelta = initialized_ ? timeline - values_[2] : 0.f;
         if (!initialized_ || (editing && !wasEditing_)) editStart_ = now;
         const auto time = editing ? std::chrono::duration<float>(now - editStart_).count() : timeline;
-        const auto delta = !initialized_ ? 1.f / 30.f : editing || wasEditing_ ? wallDelta : timelineDelta;
+        const auto delta = !initialized_ ? 1.f / 30.f : editing ? wallDelta : timelineDelta;
         values_ = {time, delta, timeline, timelineDelta};
         previous_ = now;
         wasEditing_ = editing;

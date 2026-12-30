@@ -576,7 +576,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         for(unsigned i=0;i<3;++i) { parameters[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[i].Descriptor.ShaderRegister=i; }
         parameters[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;
         parameters[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[4].Constants.Num32BitValues=13;
+        parameters[4].Constants.Num32BitValues=14;
         D3D12_ROOT_SIGNATURE_DESC rootDesc{}; rootDesc.NumParameters=5; rootDesc.pParameters=parameters;
         ComPtr<ID3DBlob> rootCode,errors;
         Check(graphics_runtime::SerializeRootSignature(&rootDesc,D3D_ROOT_SIGNATURE_VERSION_1,&rootCode,&errors),"serialize root");
@@ -781,15 +781,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
             UINT vertices,bones,materials;float distance;
             UINT opaque,pmd,perVertex,perVertexCamera;
             float cameraX,cameraY,cameraZ,edgeFovFactor;
-            UINT omitAdditionalUv;
+            UINT omitAdditionalUv,smoothOutline;
         } constants{
             UINT(vertices.size()),UINT(bones.size()),UINT(materials.size()),p.edgeDistance,
             p.opaqueEdge?1u:0u,p.pmd?1u:0u,p.perVertex?1u:0u,p.perVertexCamera?1u:0u,
-            p.cameraPosition[0],p.cameraPosition[1],p.cameraPosition[2],p.edgeFovFactor,p.omitAdditionalUv?1u:0u};
+            p.cameraPosition[0],p.cameraPosition[1],p.cameraPosition[2],p.edgeFovFactor,
+            p.omitAdditionalUv?1u:0u,p.smoothOutline?1u:0u};
         // HLSL float3 must start on the third 16-byte row, not at byte 28.
-        static_assert(sizeof(Constants) == 52 && offsetof(Constants, perVertexCamera) == 28 &&
+        static_assert(sizeof(Constants) == 56 && offsetof(Constants, perVertexCamera) == 28 &&
                       offsetof(Constants, cameraX) == 32 && offsetof(Constants, edgeFovFactor) == 44 &&
-                      offsetof(Constants, omitAdditionalUv) == 48);
+                      offsetof(Constants, omitAdditionalUv) == 48 && offsetof(Constants, smoothOutline) == 52);
         f.commands->SetComputeRoot32BitConstants(4,sizeof(Constants)/sizeof(UINT),&constants,0);
         const bool profileDispatch = timestamps && dispatchTimestamp != ~0u;
         if (profileDispatch) f.commands->EndQuery(timestamps, D3D12_QUERY_TYPE_TIMESTAMP, dispatchTimestamp);

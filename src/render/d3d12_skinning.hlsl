@@ -47,7 +47,13 @@ void main(uint3 id:SV_DispatchThreadID) {
     if(i<modelVertexCount) {
         Vertex v=vertices[i];
         Material m=materials[min(v.material,materialCount-1)];
-        o.edgePosition=edgePosition(o.position,o.normal,v.edgeEnabled,v.edgeScale,m.edgeSize,m.pmd,m.edgeDistance);
+        float3 edgeNormal=o.normal;
+        if((v.type&0x200)!=0 && v.edgeEnabled!=0) {
+            float3 priorOffset=o.edgePosition-o.position;
+            float priorLen2=dot(priorOffset,priorOffset);
+            if(priorLen2>1e-12) edgeNormal=priorOffset*rsqrt(priorLen2);
+        }
+        o.edgePosition=edgePosition(o.position,edgeNormal,v.edgeEnabled,v.edgeScale,m.edgeSize,m.pmd,m.edgeDistance);
     }
     results[i]=o;
 }
@@ -60,6 +66,7 @@ cbuffer Parameters : register(b0) {
     float3 cameraPosition;
     float edgeFovFactor;
     uint omitAdditionalUv;
+    uint smoothOutline;
 };
 bool validBone(int index) { return index>=0 && (uint)index<boneCount; }
 bool affineBone(int index) {
@@ -170,10 +177,19 @@ void qdef(Vertex v,out float3 position,out float3 normal) {
 void main(uint3 id:SV_DispatchThreadID) {
     uint i=id.x; if(i>=vertexCount) return;
     Vertex v=vertices[i]; Output o=(Output)0;
-    bool simulatedPosition=(v.type&0x100)!=0;v.type&=0xff;
+    bool simulatedPosition=(v.type&0x100)!=0;
+    bool hasSmoothNormal=(smoothOutline!=0) && !simulatedPosition && ((v.type&0x200)!=0);
+    v.type&=0xff;
+    float3 smoothIn=hasSmoothNormal ? float3(vertices[i].center.w,vertices[i].r0.w,vertices[i].r1.w) : v.normal;
+    float3 edgeNormal=v.normal;
     if(v.type==0) {
         bool affine=linearPair(v.bones.x,v.position,v.normal,o.position,o.normal);
         if(affine) o.normal=normalizeSafe(o.normal);
+        if(hasSmoothNormal) {
+            float3 sp;
+            bool sa=linearPair(v.bones.x,v.position,smoothIn,sp,edgeNormal);
+            edgeNormal=sa ? normalizeSafe(edgeNormal) : edgeNormal;
+        } else edgeNormal=o.normal;
     } else if(v.type==1) {
         precise float w1=1-v.weights.x;
         float3 px,py,nx,ny;
@@ -182,6 +198,13 @@ void main(uint3 id:SV_DispatchThreadID) {
         o.position=py*w1+px*v.weights.x;
         o.normal=ny*w1+nx*v.weights.x;
         if(ax||ay) o.normal=normalizeSafe(o.normal);
+        if(hasSmoothNormal) {
+            float3 sp,snx,sny;
+            bool say=linearPair(v.bones.y,v.position,smoothIn,sp,sny);
+            bool sax=linearPair(v.bones.x,v.position,smoothIn,sp,snx);
+            edgeNormal=sny*w1+snx*v.weights.x;
+            if(sax||say) edgeNormal=normalizeSafe(edgeNormal);
+        } else edgeNormal=o.normal;
     } else if(v.type==2) {
         // Position starts with y, normal with x. Keep the original addition
         // order while consuming each bone's rows once, even at zero weight.
@@ -201,6 +224,17 @@ void main(uint3 id:SV_DispatchThreadID) {
         o.position=pos;
         o.normal=normal;
         if(ax||ay||az||aw) o.normal=normalizeSafe(o.normal);
+        if(hasSmoothNormal) {
+            float3 sp,sn,sny;
+            bool say=linearPair(v.bones.y,v.position,smoothIn,sp,sny);
+            bool sax=linearPair(v.bones.x,v.position,smoothIn,sp,sn);
+            precise float3 smoothSum=sn*v.weights.x+sny*v.weights.y;
+            bool saz=linearPair(v.bones.z,v.position,smoothIn,sp,sn);
+            smoothSum+=sn*v.weights.z;
+            bool saw=linearPair(v.bones.w,v.position,smoothIn,sp,sn);
+            smoothSum+=sn*v.weights.w;
+            edgeNormal=(sax||say||saz||saw) ? normalizeSafe(smoothSum) : smoothSum;
+        } else edgeNormal=o.normal;
     } else if(v.type==3) {
         precise float w1=1-v.weights.x;
         float4 q0=quaternion(v.bones.x),q1=quaternion(v.bones.y);
@@ -220,6 +254,7 @@ void main(uint3 id:SV_DispatchThreadID) {
             // matrices, normal without inverse transpose or normalization.
             o.position=rotate(v.position-v.center.xyz,q)+pivot;
             o.normal=rotate(v.normal,q);
+            edgeNormal=hasSmoothNormal ? rotate(smoothIn,q) : o.normal;
         } else {
             // Affine path: delta = (position-center) * Hblend * Rblend, and
             // the normal follows the inverse transpose of that composite
@@ -228,11 +263,16 @@ void main(uint3 id:SV_DispatchThreadID) {
             precise float3 d=mul(v.position-v.center.xyz,h);
             o.position=rotate(d,q)+pivot;
             o.normal=normalizeSafe(rotate(adjugateMul(v.normal,h),q));
+            edgeNormal=hasSmoothNormal ? normalizeSafe(rotate(adjugateMul(smoothIn,h),q)) : o.normal;
         }
     } else if(v.type==4) {
         qdef(v,o.position,o.normal);
+        if(hasSmoothNormal) {
+            Vertex sv=v; sv.normal=smoothIn;
+            float3 sp; qdef(sv,sp,edgeNormal);
+        } else edgeNormal=o.normal;
     } else if(v.type==5) {
-        o.position=v.position; o.normal=v.normal;
+        o.position=v.position; o.normal=v.normal; edgeNormal=o.normal;
     }
     [branch] if(simulatedPosition)
         o.position=float3(vertices[i].center.w,vertices[i].r0.w,vertices[i].r1.w);
@@ -248,7 +288,7 @@ void main(uint3 id:SV_DispatchThreadID) {
     uint modelPmd=perVertex!=0 ? m.pmd : pmd;
     uint modelOpaque=perVertex!=0 ? m.opaqueEdge : opaqueEdge;
     o.edgeColor=modelPmd!=0 ? 0xff000000 : edgeColor(m.edgeColor,modelOpaque);
-    o.edgePosition=edgePosition(o.position,o.normal,v.edgeEnabled,v.edgeScale,m.edgeSize,modelPmd,modelDistance);
+    o.edgePosition=edgePosition(o.position,edgeNormal,v.edgeEnabled,v.edgeScale,m.edgeSize,modelPmd,modelDistance);
     results[i]=o;
 }
 #endif

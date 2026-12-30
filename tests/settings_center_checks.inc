@@ -138,7 +138,7 @@ LRESULT CALLBACK InspectCenter(int code, WPARAM wp, LPARAM lp) {
                 row(621, text);
                 const HWND silHull = findCtrl(621);
                 Check(silHull && (GetWindowLongW(silHull, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX &&
-                      wcscmp(text, L"New Outline (Silhouette Hull)") == 0, "rendering page has the inline silhouette hull switch");
+                      wcscmp(text, L"Silhouette Hull Outline") == 0, "rendering page has the inline silhouette hull switch");
                 Check(!findCtrl(622), "rendering page removes vector outlines and does not duplicate NVIDIA commands");
                 Check(!isChecked(621) && !centerApp->antialiasing.silhouetteHullEnabled,
                       "original MMD outlines are the default");

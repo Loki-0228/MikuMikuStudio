@@ -1039,6 +1039,9 @@ target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_d3d12)
     target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_curve_editor mikumikustudio_curve_motion
         mfplat mfreadwrite mfuuid windowscodecs)
     add_dependencies(mikumikustudio_core MmsAlembicIO)
+add_library(mms_bullet_no_profile OBJECT src/physics/bullet_no_profile.cpp)
+target_link_libraries(mms_bullet_no_profile PRIVATE BULLET275::BULLET275)
+target_compile_features(mms_bullet_no_profile PRIVATE cxx_std_17)
 target_link_libraries(mikumikustudio_core PUBLIC
     mikumikustudio_geometry_workers
     mikumikustudio_runtime_log
@@ -1770,6 +1773,7 @@ endif()
 
 add_executable(MikuMikuStudio WIN32
     src/main/winmain.cpp
+    $<TARGET_OBJECTS:mms_bullet_no_profile>
     res/MMD.rc
     ${MIKUMIKUSTUDIO_GEN_RES}
     ${CMAKE_CURRENT_SOURCE_DIR}/exports/MikuMikuDance.def

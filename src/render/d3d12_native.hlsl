@@ -91,8 +91,8 @@ MmsDx12GeometryVaryings vs(uint index:SV_VertexID) {
 }
 
 // g_UraEdge_03 facing-based double-sided outline:
-//   NdotV >= 0.75 -> width 0 (faces looking at camera)
-//   NdotV <= 0.00 -> full width (side/back faces)
+//   NdotV >= 0.92 -> width 0 (flat front faces; retains forward-edited anime chins)
+//   NdotV <= 0.45 -> full width (side/back faces)
 //   backShift = BackShiftMin + localWidth * BackShiftRatio * edgeBoost
 //   edgeBoost = 1.0 + EdgeBackBoost * pow(facingWidth, EdgeBackPower)
 void uraEdgePosition(MmsDx12GeometryVertex v, float4x4 wv, float4x4 wvp,
@@ -105,16 +105,19 @@ void uraEdgePosition(MmsDx12GeometryVertex v, float4x4 wv, float4x4 wvp,
     const float awayLen2 = dot(away, away);
     const float3 viewBack = awayLen2 > 1e-12 ? away * rsqrt(awayLen2) : float3(0, 0, 1);
     const float3 toCam = -viewBack;
-    float3 normalView = mul(float4(v.normal, 0), wv).xyz;
+    const float3 offsetView = hasEdge ? mul(offset, (float3x3)wv) : float3(0, 0, 0);
+    // Derive NdotV from the smooth outline extrusion direction when available so
+    // coincident split vertices share the exact same facingWidth and backShift.
+    const float rawLen2 = dot(offsetView, offsetView);
+    float3 normalView = rawLen2 > 1e-12 ? offsetView * rsqrt(rawLen2) : mul(float4(v.normal, 0), wv).xyz;
     const float normLen2 = dot(normalView, normalView);
     normalView = normLen2 > 1e-12 ? normalView * rsqrt(normLen2) : float3(0, 0, -1);
     const float NdotV = saturate(dot(normalView, toCam));
-    const float facingWidth = 1.0 - smoothstep(0.0, 0.75, NdotV);
-    const float3 offsetView = hasEdge ? mul(offset, (float3x3)wv) : float3(0, 0, 0);
+    const float facingWidth = 1.0 - smoothstep(0.45, 0.92, NdotV);
     const float3 localOffsetView = offsetView * facingWidth;
     const float localWidth = length(localOffsetView);
-    const float edgeBoost = 1.0 + 5.0 * facingWidth;
-    const float backShift = 0.25 + 2.0 * localWidth * edgeBoost;
+    const float edgeBoost = 1.0 + 1.5 * facingWidth;
+    const float backShift = 0.22 + 1.5 * localWidth * edgeBoost;
     const float3 deltaView = localOffsetView + viewBack * backShift;
     hullView = bodyView + deltaView;
     const float3 a = wv[0].xyz, b = wv[1].xyz, c = wv[2].xyz;

@@ -3,6 +3,7 @@
 #include "isolated_classic_device.hpp"
 #endif
 #include "scene_router.hpp"
+#include "../../sdk/mms/include/mms/cpp/crash_forwarding.hpp"
 #include <filesystem>
 #include <vector>
 extern "C" BOOL WINAPI MMSSetMmeProjectPreview(BOOL enable) {
@@ -76,6 +77,7 @@ extern "C" __declspec(dllexport) BOOL WINAPI MMSQueueMmeSaveTarget(const wchar_t
 }
 #endif
 extern "C" BOOL WINAPI MMSInitializeBuiltinMme(HMODULE module) {
+  mms::InstallPluginCrashForwarding();
   try {
     std::string error;
     auto& runtime = mme_re::mmhack::runtime();
@@ -97,6 +99,7 @@ extern "C" BOOL WINAPI MMSInitializeBuiltinMme(HMODULE module) {
 }
 #ifndef MMS_COMBINED_LEGACY_BRIDGE
 BOOL WINAPI DllMain(HMODULE module, DWORD reason, LPVOID) {
+  if (reason == DLL_PROCESS_ATTACH) mms::InstallPluginCrashForwarding();
   return reason != DLL_PROCESS_ATTACH || MMSInitializeBuiltinMme(module);
 }
 #endif

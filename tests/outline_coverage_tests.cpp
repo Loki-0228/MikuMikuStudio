@@ -417,7 +417,7 @@ double Ink(const std::vector<DWORD>& pixels,unsigned y) {
 void CheckFittedOutlines(Fixture& fixture) {
     auto& settings=fixture.app->antialiasing;
     const auto saved=settings;
-    const HullPatch front{-.8f,-.8f},tangent{0,0},back{.6f,.6f},bend{-.8f,.6f};
+    const HullPatch front{-.95f,-.95f},chinEdited{-.78f,-.78f},tangent{0,0},back{.6f,.6f},bend{-.95f,.6f};
     const auto draw=[&](const HullPatch& patch,float width,bool disabled=false,DWORD color=0xff000000,
                         bool effect=false,unsigned samples=0) {
         return fixture.Draw(width,0,.25f,true,effect,disabled,false,color,false,samples,false,&patch);
@@ -426,12 +426,14 @@ void CheckFittedOutlines(Fixture& fixture) {
     const auto classicFront=draw(front,1),classicBack=draw(back,.25f);
     Check(Ink(classicFront,70)>0,"fixture exposes the classic front-normal hull");
     settings.silhouetteHullEnabled=true;
-    // At z=.4 a one-pixel shell stays inside the fixture's unit depth range
-    // even after the fitted shader moves the rear surface away from the eye.
+    // g_UraEdge_03 double-sided Silhouette Hull suppresses flat front faces
+    // (NdotV >= 0.92), retains rim & forward-edited anime chin silhouettes
+    // (NdotV ~= 0.78), and pushes depth back without burying the chin behind the neck.
     const HullPatch rim{0,0,1,true};
     const auto solid=draw(rim,1);
     const auto facing=draw(front,1);
     Check(Ink(facing,70)==0 && Ink(solid,70)>0,"fitted outlines suppress the front and retain the rim");
+    Check(Ink(draw(chinEdited,5),70)>0,"fitted outlines retain forward-edited anime chin silhouettes");
     const auto thin=draw(rim,.25f,false,0x80000000);
     Check(thin==draw(rim,.25f,false,0x80000000,true),"uniform and vertex colors give the same fitted coverage");
     for(auto bodyPool:{D3DPOOL_DEFAULT,D3DPOOL_MANAGED}) {
@@ -452,6 +454,8 @@ void CheckFittedOutlines(Fixture& fixture) {
         "unobstructed rear-facing shell draws with matching vertex or uniform opacity");
     const auto crossing=draw(HullPatch{.6f,.6f,.5f},1);
     Check(Ink(crossing,48)==0 && Ink(crossing,80)>0,"fitted depth hides only the occluded part of the rear shell");
+    const auto nearBackdrop=draw(HullPatch{.6f,.6f,.75f},1);
+    Check(Ink(nearBackdrop,48)>0,"rear shell stays in front of a nearby backdrop behind the silhouette");
     const auto folded=draw(bend,1);
     Check(Ink(folded,30)<Ink(folded,98),"fitted width tapers across mixed normals");
     const auto inset=draw(back,1,true);

@@ -194,7 +194,7 @@ void ApplyNativeVertexPatch(const void* model, double seconds, gpu::Vertex* vert
                 std::copy_n(position, 3, vertex.position);
             } else {
                 // Keep the live skinned normal when the patch only carries positions.
-                vertex.type |= 0x100;
+                vertex.type = (vertex.type & ~0x200u) | 0x100u;
                 vertex.center[3] = position[0];
                 vertex.r0[3] = position[1];
                 vertex.r1[3] = position[2];
@@ -2698,6 +2698,7 @@ struct Native {
         // PMD and accessory vertices have zero-filled additional UVs. Check
         // every PMX source, even when its packed vertices are being reused.
         packed.parameters.omitAdditionalUv=true;
+        packed.parameters.smoothOutline=app->antialiasing.silhouetteHullEnabled;
         simulatedGeometry = inputs.simulated;
         f.packedModels = f.morphModels = 0;
         f.morphVertices = f.checkedVertices = 0;
@@ -4932,6 +4933,21 @@ struct Native {
         if (!video) AaPrepare(app,f);
         f.hudAtlasBytes = {};
         const auto fontUpload = video ? scene_font::UploadStamp{} : PrepareHud(app,f,slot,world);
+        if (video) {
+            const bool hasPic = app->PictureBackgroundEnabled() && app->PictureBackgroundTexture();
+            const bool hasVid = app->AviBackgroundEnabled() == 1 && app->AviBackgroundSurface();
+            if (hasPic || hasVid || BackgroundVisible()) {
+                InitializeHud();
+                const auto* wr = app->Renderer();
+                const LONG bw = wr && !wr->multisampleAvailable && wr->screenWidth > 0 ? wr->screenWidth : app->state.renderW;
+                const LONG bh = wr && !wr->multisampleAvailable && wr->screenHeight > 0 ? wr->screenHeight : app->state.renderH;
+                windowScene = {0, 0, (std::max)(1L, bw), (std::max)(1L, bh)};
+                std::vector<HudVertex> bgVertices;
+                PrepareBackground(*app, f, slot, bgVertices);
+                if (!bgVertices.empty())
+                    Upload(hudFrames[slot].vertices, bgVertices.data(), bgVertices.size() * sizeof(HudVertex));
+            }
+        }
         const bool accessoriesChanged = !video && (aaEnabled || viewportPass || layerProducers) &&
             UpdateAccessoryState(*app);
         const bool outlines = std::any_of(draws.begin(), draws.end(), [](const Draw& draw) { return draw.edge && !draw.carrierOnly; });
@@ -5443,14 +5459,14 @@ struct Native {
         // Preprocess may clear or redirect the scene. Draw on its primary
         // color only, before grid, shadows and geometry, leaving depth and
         // auxiliary targets (motion, outline and effect MRTs) untouched.
-        if ((!alphaVideo && layerListRecorded) || (!video && BackgroundVisible())) {
+        if ((!alphaVideo && layerListRecorded) || (!alphaVideo && BackgroundVisible())) {
             const auto& target = sceneTargets.colors[0];
             const auto view = redirected ? target.view : rtv;
             const auto format = redirected ? target.format : DXGI_FORMAT_B8G8R8A8_UNORM;
             const auto samples = redirected ? target.samples : mainDepth.samples;
             const bool backdrop = !alphaVideo && layerListRecorded &&
                 DrawSceneBackground(f.list.Get(), slot, view, format, samples);
-            const bool media = !video && BackgroundVisible();
+            const bool media = !alphaVideo && BackgroundVisible();
             if (media) DrawBackground(f.list.Get(), slot, view, format, samples);
             if (backdrop || media) {
                 if (redirected) BindSceneTargetViews(f.list.Get(), sceneTargets);
@@ -6597,7 +6613,6 @@ const char* NativeVideoSceneBlocker(MMDApp* app, uint32_t mode) {
     if (!MmeAllowsNativeViewport(app, mode)) return "legacy MME";
     if (app->AviStereoOutput()) return "stereo";
     if (mmv4mms::Active()) return "MMV";
-    if (app->AviBackgroundEnabled() || app->PictureBackgroundEnabled()) return "background";
     if (NativeBakePreviewActive() || deformed_mesh_capture::Active() || native_mesh::BakeCaptureActive())
         return "mesh capture";
     if (!mesh_bake_cache::SupportsNativeMeshReplay()) return "mesh replay";
@@ -6714,6 +6729,8 @@ D3D12VideoSample RenderD3D12VideoSample(MMDApp* app, const float world[16]) {
         if (blocker && (mainPass || post || layers || deform)) {
             status = std::string("DX9 export, DX12 stages skipped: ") + blocker;
             runtime_log::Write("%s (mode=%u main=%d postprocess=%d layers=%d gpuPostSkin=%d)",
+                status.c_str(), mode, mainPass, post, layers, deform);
+            runtime_log::Trace("%s (mode=%u main=%d postprocess=%d layers=%d gpuPostSkin=%d)",
                 status.c_str(), mode, mainPass, post, layers, deform);
         }
     }

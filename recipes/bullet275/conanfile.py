@@ -67,6 +67,7 @@ class Bullet275Conan(ConanFile):
              "if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)\n"
              "  add_compile_options(/fp:precise)\n"
              "endif()\n"
+             "add_compile_definitions(BT_NO_PROFILE=1)\n"
              # Optional ASan instrumentation for heap-corruption hunts:
              # BULLET275_ASAN=1 conan create ... builds instrumented libs so
              # the MikuDanceStudio ASan build (build/asan) can see OOB writes inside

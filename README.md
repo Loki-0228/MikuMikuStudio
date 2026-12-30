@@ -259,7 +259,7 @@ for easier issue tracking.
 - MME community effect authors and contributors, for sharing effects,
   tools, and knowledge.
 - [@DanFessler](https://x.com/DanFessler), for the Silhouette Hull outline
-  concept that inspired MMS's new outline implementation.
+  concept that inspired MMS's Silhouette Hull outline implementation.
 - 老面星星 (StarNoodle495) for continued testing and suggestions ([BowlRoll](https://bowlroll.net/user/182602)); 沙拉酱 ([Bilibili](https://space.bilibili.com/3493080791517295)) and 肖尔万 ([Bilibili](https://space.bilibili.com/506630118)) for technical guidance; and 微波叮桃子 ([AplayBox](https://www.aplaybox.com/u/972840773)), 靡苦居士 ([Bilibili](https://space.bilibili.com/8545990)), 幽灵_U0 ([Bilibili](https://space.bilibili.com/454701392)), and 低智商鼻嘎 for testing and bug reports.
 
 ### License
@@ -496,7 +496,7 @@ ctest --test-dir build/modern -C Release -R keyboard_input_regressions --output-
 - 舞力介入P：MikuMikuEffect（MME）原作者，感谢其为 MMD 带来的特效扩展能力。
   可参阅[作者参与撰写的 MME 介绍](https://codezine.jp/article/detail/5997)。
 - MME 社区的特效作者与贡献者：感谢他们创作和分享特效、工具与使用经验。
-- [@DanFessler](https://x.com/DanFessler)：感谢其提出的 Silhouette Hull 轮廓壳思路，为 MMS 的新版轮廓线实现提供了灵感。
+- [@DanFessler](https://x.com/DanFessler)：感谢其提出的 Silhouette Hull 轮廓壳思路，为 MMS 的壳状轮廓线实现提供了灵感。
 - 老面星星（StarNoodle495，[BowlRoll](https://bowlroll.net/user/182602)）：感谢一直以来持续进行测试并提出建议；感谢沙拉酱（[Bilibili](https://space.bilibili.com/3493080791517295)）和肖尔万（[Bilibili](https://space.bilibili.com/506630118)）提供技术指导；感谢微波叮桃子（[AplayBox](https://www.aplaybox.com/u/972840773)）、靡苦居士（[Bilibili](https://space.bilibili.com/8545990)）、幽灵_U0（[Bilibili](https://space.bilibili.com/454701392)）和低智商鼻嘎参与测试并提交 bug。
 
 ### 许可
@@ -705,7 +705,7 @@ cmake --install build/modern --config Release --prefix build/install/modern-x64
   [作者が共著した MME 紹介記事](https://codezine.jp/article/detail/5997)もご覧ください。
 - MME コミュニティのエフェクト作者・貢献者の皆様：
   エフェクト、ツール、ノウハウの共有に感謝します。
-- [@DanFessler](https://x.com/DanFessler) 氏：MMS の新しい輪郭線実装の着想源となった
+- [@DanFessler](https://x.com/DanFessler) 氏：MMS のシルエットハル輪郭線実装の着想源となった
   Silhouette Hull 輪郭線のコンセプトに感謝します。
 - 老面星星氏（StarNoodle495、[BowlRoll](https://bowlroll.net/user/182602)）：継続的なテストと提案に感謝します。沙拉酱氏（[Bilibili](https://space.bilibili.com/3493080791517295)）と肖尔万氏（[Bilibili](https://space.bilibili.com/506630118)）には技術指導を、微波叮桃子氏（[AplayBox](https://www.aplaybox.com/u/972840773)）、靡苦居士氏（[Bilibili](https://space.bilibili.com/8545990)）、幽灵_U0 氏（[Bilibili](https://space.bilibili.com/454701392)）、低智商鼻嘎氏にはテストとバグ報告に感謝します。
 

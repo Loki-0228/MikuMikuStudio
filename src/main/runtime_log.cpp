@@ -745,6 +745,9 @@ void OnAbort(int) {
 void OnInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned, uintptr_t) {
     Fail("CRT invalid parameter (无效参数)", 0xE0000004, _ReturnAddress());
 }
+void OnPureCall() {
+    Fail("pure virtual function call (纯虚函数调用)", 0xE0000004, _ReturnAddress());
+}
 
 LONG WINAPI OnCrash(EXCEPTION_POINTERS* pointers) noexcept {
     if (reporting.exchange(true)) return EXCEPTION_EXECUTE_HANDLER;
@@ -766,13 +769,27 @@ LONG WINAPI OnCrash(EXCEPTION_POINTERS* pointers) noexcept {
     }
     // Same teardown rule as Fail(): a fault while the program is already
     // closing is recorded, not reported.
+    const char* forwardedReason = nullptr;
+    char forwardedReasonBuf[128]{};
+    if (record.ExceptionCode == 0xE0000004u && record.NumberParameters >= 1 &&
+        record.ExceptionInformation[0] != 0) {
+        if (ReadFaultMemory(forwardedReasonBuf,
+                            static_cast<ULONG_PTR>(record.ExceptionInformation[0]),
+                            sizeof(forwardedReasonBuf) - 1)) {
+            forwardedReasonBuf[sizeof(forwardedReasonBuf) - 1] = '\0';
+            if (forwardedReasonBuf[0] >= 0x20 && forwardedReasonBuf[0] < 0x7F) {
+                forwardedReason = forwardedReasonBuf;
+                Write("CRASH_FORWARDED reason=%s", forwardedReason);
+            }
+        }
+    }
     auto& evidence = faultScratch.evidence;
     CaptureFaultEvidence(evidence, record, captured.ContextRecord);
     if (evidence.contextAvailable) CaptureBacktraceSafely(&evidence.context);
-    SaveErrorLog(nullptr, &record, &evidence);
+    SaveErrorLog(forwardedReason, &record, &evidence);
     AttemptRecovery(record.ExceptionCode);
     if (!shuttingDown.load(std::memory_order_relaxed))
-        ShowLastError(nullptr, &record, &evidence);
+        ShowLastError(forwardedReason, &record, &evidence);
     // Returning EXCEPTION_EXECUTE_HANDLER lets the system finish the process
     // now that the user has seen (and can copy) the report.
     return EXCEPTION_EXECUTE_HANDLER;
@@ -818,8 +835,10 @@ void Initialize() noexcept {
     ULONG reserve = 64 * 1024;
     SetThreadStackGuarantee(&reserve);
     SetUnhandledExceptionFilter(OnCrash);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     std::set_terminate(OnTerminate);
     _set_invalid_parameter_handler(OnInvalidParameter);
+    _set_purecall_handler(OnPureCall);
     std::signal(SIGABRT, OnAbort);
     lastHeartbeat.store(GetTickCount64(), std::memory_order_relaxed);
     Write("START pid=%lu arch=%u build=%s %s image_base=%p",

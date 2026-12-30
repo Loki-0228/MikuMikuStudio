@@ -1,5 +1,14 @@
 #pragma once
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -114,6 +123,10 @@ private:
     }
 
     void WorkerLoop(std::size_t workerIndex) {
+#if defined(_WIN32)
+        ULONG stackReserve = 64 * 1024;
+        SetThreadStackGuarantee(&stackReserve);
+#endif
         std::size_t seenEpoch = 0;
         for (;;) {
             const std::function<void(std::size_t, std::size_t)>* job = nullptr;

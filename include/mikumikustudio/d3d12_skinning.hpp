@@ -65,6 +65,9 @@ struct Parameters {
     // Only the packer can guarantee that every additional UV is +0.
     // Arbitrary callers retain all four input channels by default.
     bool omitAdditionalUv = false;
+    // When true, vertices carrying bit 9 (0x200) in type extrude edgePosition
+    // along the welded smooth normal stored in (center.w, r0.w, r1.w).
+    bool smoothOutline = false;
     // Zero covers the whole fixed-size stream. A nonzero prefix covers
     // just the models, allowing the trailing accessories to change freely.
     std::uint32_t positionPrefix = 0;

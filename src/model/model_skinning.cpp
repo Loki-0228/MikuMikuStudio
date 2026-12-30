@@ -5,6 +5,7 @@
 #include "mikumikustudio/bind_vertices.hpp"
 #include "mikumikustudio/skinning_backend.hpp"
 #include "mikumikustudio/model_vertex_cache.hpp"
+#include "mikumikustudio/outline_smooth_normals.hpp"
 // ===========================================================================
 // VA 0x004B0C50 / 0x004A9400 - per-frame model VB deformation
 // ===========================================================================
@@ -734,7 +735,8 @@ void SkinPmd(unsigned char* model, const mdl::BoneRecord* bones,
              const std::vector<affine::BoneAux>& auxTable,
              mdl::EdgeVertex* edgeVertices,
              mdl::SkinnedVertexBase* mainVertices,
-             const mdl::PmdVertex* posed = nullptr) {
+             const mdl::PmdVertex* posed = nullptr,
+             const outline_smooth_normals::Table* smooth = nullptr) {
     MMD_PERF_SCOPE(Skin);
     const mdl::ModelRecord& record = *mdl::Mdl(model);
     const std::uint32_t vertexCount = record.vertexCount;
@@ -764,12 +766,23 @@ void SkinPmd(unsigned char* model, const mdl::BoneRecord* bones,
         main.uv[0] = src.uv[0];
         main.uv[1] = src.uv[1];
 
+        float edgeNormal[3] = {main.normal[0], main.normal[1], main.normal[2]};
+        if (smooth && src.edgeDisabled == 0 &&
+            static_cast<std::size_t>(i) < smooth->hasSmooth.size() &&
+            smooth->hasSmooth[static_cast<std::size_t>(i)]) {
+            affine::Skinned smoothSkinned;
+            affine::SkinBdef2(PmxSkinBone(bones, aux, boneCount, bone0),
+                              PmxSkinBone(bones, aux, boneCount, bone1), weight0,
+                              src.position, smooth->normals[static_cast<std::size_t>(i)].data(),
+                              smoothSkinned);
+            std::memcpy(edgeNormal, smoothSkinned.normal, sizeof(edgeNormal));
+        }
         const float amount = src.edgeDisabled != 0
             ? -0.004999999888241291f
             : OutlineDistanceForVertex(outlineCamera, main.position);
-        edge.position[0] = EdgeComponent(main.position[0], main.normal[0], amount);
-        edge.position[1] = EdgeComponent(main.position[1], main.normal[1], amount);
-        edge.position[2] = EdgeComponent(main.position[2], main.normal[2], amount);
+        edge.position[0] = EdgeComponent(main.position[0], edgeNormal[0], amount);
+        edge.position[1] = EdgeComponent(main.position[1], edgeNormal[1], amount);
+        edge.position[2] = EdgeComponent(main.position[2], edgeNormal[2], amount);
         // edge.diffuse is the load-time 0xFF000000 and is intentionally retained.
     }
 }
@@ -786,7 +799,8 @@ void SkinPmx(unsigned char* model, const mdl::BoneRecord* bones,
              const std::vector<affine::BoneAux>& auxTable,
              mdl::EdgeVertex* edgeVertices,
              mdl::SkinnedVertex<AdditionalUvCount>* mainVertices,
-             const mdl::PmxVertex* posed = nullptr) {
+             const mdl::PmxVertex* posed = nullptr,
+             const outline_smooth_normals::Table* smooth = nullptr) {
     MMD_PERF_SCOPE(Skin);
     const mdl::ModelRecord& record = *mdl::Mdl(model);
     const std::uint32_t vertexCount = record.vertexCount;
@@ -854,9 +868,39 @@ void SkinPmx(unsigned char* model, const mdl::BoneRecord* bones,
                     base.position[component] -
                     base.normal[component] * 0.004999999888241291f;
         } else {
+            float edgeNormal[3] = {base.normal[0], base.normal[1], base.normal[2]};
+            if (smooth && static_cast<std::size_t>(i) < smooth->hasSmooth.size() &&
+                smooth->hasSmooth[static_cast<std::size_t>(i)]) {
+                mdl::PmxVertex smoothSrc = source;
+                std::memcpy(smoothSrc.normal, smooth->normals[static_cast<std::size_t>(i)].data(), 12);
+                std::decay_t<decltype(main.base)> smoothBase{};
+                switch (smoothSrc.weightType) {
+                case mdl::PmxWeightType::bdef2:
+                    SkinPmxBdef2(smoothSrc, bones, aux, boneCount, smoothBase);
+                    break;
+                case mdl::PmxWeightType::bdef1:
+                    SkinPmxBdef1(smoothSrc, bones, aux, boneCount, smoothBase);
+                    break;
+                case mdl::PmxWeightType::bdef4:
+                    SkinPmxBdef4(smoothSrc, bones, aux, boneCount, smoothBase);
+                    break;
+                case mdl::PmxWeightType::sdef:
+                    SkinPmxSdef(smoothSrc, bones, aux, boneCount, smoothBase);
+                    break;
+                case mdl::PmxWeightType::qdef:
+                    affine::SkinQdef(smoothSrc.position, smoothSrc.normal, smoothSrc.bone, smoothSrc.weight,
+                        boneCount, [bones](int b) { return bones[b].matInit; }, aux,
+                        smoothBase.position, smoothBase.normal);
+                    break;
+                default:
+                    std::memcpy(smoothBase.normal, base.normal, sizeof(smoothBase.normal));
+                    break;
+                }
+                std::memcpy(edgeNormal, smoothBase.normal, sizeof(edgeNormal));
+            }
             const float vertexEdgeDistance = OutlineDistanceForVertex(outlineCamera, base.position);
             for (int component = 0; component < 3; ++component) {
-                float amount = vertexEdgeDistance * base.normal[component];
+                float amount = vertexEdgeDistance * edgeNormal[component];
                 amount *= source.edgeScale;
                 amount *= material.size;
                 edge.position[component] =
@@ -911,26 +955,29 @@ bool UpdatePmxModelVertexBuffers(MMDApp* app, unsigned char* model,
     BuildPmxBoneAux(bones, static_cast<int>(state.boneCount), d3dxApi, auxTable);
     const auto outlineCamera = ResolveOutlineCamera(app, model, frameWorld);
     const bool opaqueEdge = app->state.selfShadowEnabled != 0;
+    const auto smoothTable = app->antialiasing.silhouetteHullEnabled
+        ? outline_smooth_normals::ForModel(state) : std::shared_ptr<const outline_smooth_normals::Table>{};
+    const auto* smooth = smoothTable.get();
     switch (additionalUv) {
     case 0:
         SkinPmx<0>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<0>*>(mainVertices));
+                   reinterpret_cast<mdl::SkinnedVertex<0>*>(mainVertices), nullptr, smooth);
         break;
     case 1:
         SkinPmx<1>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<1>*>(mainVertices));
+                   reinterpret_cast<mdl::SkinnedVertex<1>*>(mainVertices), nullptr, smooth);
         break;
     case 2:
         SkinPmx<2>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<2>*>(mainVertices));
+                   reinterpret_cast<mdl::SkinnedVertex<2>*>(mainVertices), nullptr, smooth);
         break;
     case 3:
         SkinPmx<3>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<3>*>(mainVertices));
+                   reinterpret_cast<mdl::SkinnedVertex<3>*>(mainVertices), nullptr, smooth);
         break;
     default:
         SkinPmx<4>(model, bones, outlineCamera, opaqueEdge, auxTable, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<4>*>(mainVertices));
+                   reinterpret_cast<mdl::SkinnedVertex<4>*>(mainVertices), nullptr, smooth);
         break;
     }
     pmx21::WriteSoftVertices(model, mainVertices, stride, edgeVertices, outlineCamera.fallbackDistance);
@@ -1106,8 +1153,10 @@ bool UpdateModelVertexBuffersCpu(MMDApp* app, unsigned char* model,
     std::vector<affine::BoneAux> auxTable;
     const auto* bones = display_preview::Bones(state);
     BuildPmdBoneAux(bones, state.boneCount, auxTable);
+    const auto smoothTable = app->antialiasing.silhouetteHullEnabled
+        ? outline_smooth_normals::ForModel(state) : std::shared_ptr<const outline_smooth_normals::Table>{};
     SkinPmd(model, bones, ResolveOutlineCamera(app, model, frameWorld), auxTable,
-            edgeVertices, mainVertices);
+            edgeVertices, mainVertices, nullptr, smoothTable.get());
     DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count, 32);
     model_vertex_cache::RememberCpuBody(model, mainVertices, count, 32);
     mainVb->Unlock();
@@ -1122,7 +1171,8 @@ void UpdateModelVertexBuffers(MMDApp* app, unsigned char* model,
     const auto& state = *mdl::Mdl(model);
     if (!display_preview::Visible(state) || !state.vertexCount) return;
     const auto outlineCamera = ResolveOutlineCamera(app, model, frameWorld);
-    if (!pmx21::HasSoftBodies(model) && model_vertex_cache::Reuse(app, model, outlineCamera, UpdateCachedOutline)) return;
+    if (!pmx21::HasSoftBodies(model) && !app->antialiasing.silhouetteHullEnabled &&
+        model_vertex_cache::Reuse(app, model, outlineCamera, UpdateCachedOutline)) return;
     bool updated = skinning::UpdateModel(app, model, frameWorld, UpdateModelVertexBuffersCpu);
     if (!updated) updated = UpdateModelVertexBuffersCpu(app, model, frameWorld);
     if (updated) model_vertex_cache::Remember(app, model, outlineCamera);
@@ -1152,7 +1202,8 @@ void CompleteGpuBone(gpu::Bone& b, const float rotation[4]) {
 namespace {
 bool PackGpuVertices(unsigned count, unsigned materialCount, unsigned additionalUv,
                      const mdl::PmdVertex* pmdVertices, const mdl::PmxVertex* pmxVertices,
-                     gpu::Vertex* target, const std::atomic<bool>* stopping = nullptr) {
+                     gpu::Vertex* target, const std::atomic<bool>* stopping = nullptr,
+                     const outline_smooth_normals::Table* smooth = nullptr) {
     if (!pmdVertices && !pmxVertices) return false;
     std::atomic<bool> failed{false};
     const int n = static_cast<int>(count);
@@ -1196,6 +1247,12 @@ bool PackGpuVertices(unsigned count, unsigned materialCount, unsigned additional
             v.weights[0]=float(source.weightPercent)*0.009999999776482582f;
             std::memcpy(v.position,source.position,12); std::memcpy(v.normal,source.normal,12);
             std::memcpy(v.uv,source.uv,8); v.edgeEnabled=source.edgeDisabled==0;
+        }
+        if (smooth && i < smooth->hasSmooth.size() && smooth->hasSmooth[i]) {
+            v.type |= 0x200u;
+            v.center[3] = smooth->normals[i][0];
+            v.r0[3] = smooth->normals[i][1];
+            v.r1[3] = smooth->normals[i][2];
         }
     }
     return !failed.load(std::memory_order_relaxed);
@@ -1375,7 +1432,8 @@ bool GpuVertexSnapshot::Build(std::vector<gpu::Vertex>& out, unsigned boneBase, 
     auto* vertex = out.data() + start;
     const auto* pmd = data.isPmx ? nullptr : (data.posedPmd.empty() ? data.pmd.data() : data.posedPmd.data());
     const auto* pmx = !data.isPmx ? nullptr : (data.posedPmx.empty() ? data.pmx.data() : data.posedPmx.data());
-    if (!PackGpuVertices(data.vertices, data.materials, data.additionalUv, pmd, pmx, vertex, &stopping))
+    const auto smooth = outline_smooth_normals::Build(data.vertices, pmd, pmx);
+    if (!PackGpuVertices(data.vertices, data.materials, data.additionalUv, pmd, pmx, vertex, &stopping, smooth.get()))
         return false;
     pmx21::ApplyGpuSoftVertices(data.softVertices, vertex, data.vertices);
     for (unsigned i = 0; i < data.vertices; ++i) {
@@ -1445,6 +1503,7 @@ bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16]
     std::memcpy(out.parameters.cameraPosition, outlineCamera.position, sizeof(out.parameters.cameraPosition));
     out.parameters.edgeFovFactor = outlineCamera.fovFactor;
     out.parameters.perVertexCamera = outlineCamera.perVertexCamera;
+    out.parameters.smoothOutline = app->antialiasing.silhouetteHullEnabled;
     auto& api = d3dx::Get();
     if (!api.Load()) return false;
     const std::size_t base = stream ? stream->written : 0;
@@ -1486,9 +1545,10 @@ bool PrepareGpuModelInput(MMDApp* app,unsigned char* model,const float world[16]
     }
     if(!geometry)return true;
     out.vertices.resize(m.vertexCount);
+    const auto smooth = outline_smooth_normals::ForModel(m);
     if (!PackGpuVertices(m.vertexCount, m.materialCount, m.pmxAdditionalUvCount,
                          pmx ? nullptr : m.rawVertices, pmx ? m.pmxVertices : nullptr,
-                         out.vertices.data())) return false;
+                         out.vertices.data(), nullptr, smooth.get())) return false;
     pmx21::WriteGpuSoftVertices(model,out.vertices);
     return true;
 }

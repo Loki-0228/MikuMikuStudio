@@ -1,3 +1,4 @@
+#include <mms/cpp/crash_forwarding.hpp>
 #include <mms/cpp/localization.hpp>
 #include <mms/cpp/ui.hpp>
 #include <mms/dx12_viewport.h>
@@ -2181,6 +2182,7 @@ void MMS_CALL Destroy(void* context) noexcept { delete static_cast<Plugin*>(cont
 
 extern "C" MmsResult MMS_CALL MMSPluginGetApi(
     uint32_t major, uint32_t minor, uint32_t outBytes, MmsPluginApiV1* out) {
+    mms::InstallPluginCrashForwarding();
     if (!out || outBytes < sizeof(*out)) return MMS_E_ARGUMENT;
     if (major != 1 || minor != 0) return MMS_E_VERSION;
     const MmsPluginApiV1 api{Header<MmsPluginApiV1>(), Create, Start, OnEvent, Stop, Destroy};

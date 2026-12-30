@@ -30,12 +30,13 @@ float silhouetteWeight(float3 body, float3 normal) {
     return weight > 1e-4 ? weight : 0;
 }
 // g_UraEdge_03 facing-based double-sided outline:
-//   NdotV >= 0.75 -> width 0 (front faces), NdotV <= 0.00 -> full width.
+//   NdotV >= 0.92 -> width 0 (flat front faces; retains forward-edited anime chins),
+//   NdotV <= 0.45 -> full width.
 //   backShift = BackShiftMin + localWidth * BackShiftRatio * edgeBoost
 //   edgeBoost = 1.0 + EdgeBackBoost * pow(facingWidth, EdgeBackPower)
 float uraEdgeFacingWidth(float3 normalView, float3 toCam) {
     float NdotV = saturate(dot(normalView, toCam));
-    return 1.0 - smoothstep(0.0, 0.75, NdotV);
+    return 1.0 - smoothstep(0.45, 0.92, NdotV);
 }
 Output outlineVertex(float3 edge : POSITION0, float4 color : COLOR0,
                      float3 body : POSITION1, float3 normal : NORMAL0) {
@@ -52,16 +53,19 @@ Output outlineVertex(float3 edge : POSITION0, float4 color : COLOR0,
         float awayLen2 = dot(away, away);
         float3 viewBack = awayLen2 > 1e-12 ? away * rsqrt(awayLen2) : float3(0, 0, 1);
         float3 toCam = -viewBack;
-        float3 normalView = mul(float4(normal, 0), worldView).xyz;
+        float3 offsetView = expanded ? mul(float4(edge - body, 0), worldView).xyz : float3(0, 0, 0);
+        if (!expanded) result.color.a = 0;
+        // Derive NdotV from the smooth outline extrusion direction when available so
+        // coincident split vertices share the exact same facingWidth and backShift.
+        float rawLen2 = dot(offsetView, offsetView);
+        float3 normalView = rawLen2 > 1e-12 ? offsetView * rsqrt(rawLen2) : mul(float4(normal, 0), worldView).xyz;
         float normLen2 = dot(normalView, normalView);
         normalView = normLen2 > 1e-12 ? normalView * rsqrt(normLen2) : float3(0, 0, -1);
         float facingWidth = uraEdgeFacingWidth(normalView, toCam);
-        float3 offsetView = expanded ? mul(float4(edge - body, 0), worldView).xyz : float3(0, 0, 0);
-        if (!expanded) result.color.a = 0;
         float3 localOffset = offsetView * facingWidth;
         float localWidth = length(localOffset);
-        float edgeBoost = 1.0 + 5.0 * facingWidth;
-        float backShift = 0.25 + 2.0 * localWidth * edgeBoost;
+        float edgeBoost = 1.0 + 1.5 * facingWidth;
+        float backShift = 0.22 + 1.5 * localWidth * edgeBoost;
         float3 hullView = bodyView + localOffset + viewBack * backShift;
         result.position = mul(float4(hullView, 1), projection);
         result.position.xy += viewport.zw * result.position.w;

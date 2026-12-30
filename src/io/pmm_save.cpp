@@ -1785,6 +1785,8 @@ bool Request(MMDApp* app, const wchar_t* destination, Options options) {
         Job* work = pending.get();
         job = std::move(pending);
         work->worker = std::thread([work, owner] {
+            ULONG stackReserve = 64 * 1024;
+            SetThreadStackGuarantee(&stackReserve);
             const auto started = GetTickCount64();
             try {
                 work->success = (!work->options.beforeWrite || work->options.beforeWrite()) &&

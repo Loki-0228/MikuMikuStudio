@@ -489,7 +489,7 @@ void RefreshPage(HWND dlg, CenterState& state, bool resetScroll = false) {
     }
     if (state.page == Rendering) {
         antialias::Initialize(state.app);
-        AddRow(allRows, state.app, silhouetteHull, {L"新版轮廓线 (Silhouette Hull)", L"New Outline (Silhouette Hull)", L"新型輪郭線 (Silhouette Hull)"}, 1);
+        AddRow(allRows, state.app, silhouetteHull, {L"壳状轮廓线 (Silhouette Hull)", L"Silhouette Hull Outline", L"シルエットハル輪郭線"}, 1);
         if (state.app->antialiasing.silhouetteHullEnabled)
             allRows.back().flags |= MFS_CHECKED;
     }
