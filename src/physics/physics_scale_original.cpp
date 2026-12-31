@@ -10,6 +10,7 @@ void Sync(unsigned char*, bool) {}
 bool Follow(const unsigned char*, int, float[16]) { return false; }
 void Readback(unsigned char*) {}
 void FinishReadback(unsigned char*) {}
+bool HasScaledState(const unsigned char*) noexcept { return false; }
 void Forget(unsigned char*) {}
 const btCollisionShape* BaseShape(const btRigidBody* body) { return body ? body->getCollisionShape() : nullptr; }
 bool CollisionTransform(const btRigidBody*, float[16]) { return false; }

@@ -337,6 +337,8 @@ add_library(mikumikustudio_core STATIC
     src/app/keyboard_input.cpp
     src/app/pump_edit_keys.cpp
     src/app/pump_navigation.cpp
+    src/physics/bullet_no_profile.cpp
+    src/physics/dynamics_world.cpp
     src/physics/physics_create.cpp
     src/physics/physics_scale.cpp
     src/physics/physics_frame.cpp
@@ -511,7 +513,7 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
         src/io/alembic_export.cpp src/io/mesh_bake_cache.cpp
         src/window/alembic_export_dialog.cpp
         src/render/transparent_geometry.cpp src/render/transparent_peeling.cpp
-        src/media/native_media.cpp src/media/native_video.cpp src/media/wic_mov_recorder.cpp src/app/mf_h264_recorder.cpp)
+        src/media/native_media.cpp src/media/native_video.cpp)
     set_property(TARGET mikumikustudio_core PROPERTY SOURCES "${MMD_ORIGINAL_CORE_SOURCES}")
     target_sources(mikumikustudio_core PRIVATE
         src/model/bone_scale_original.cpp src/physics/physics_scale_original.cpp
@@ -564,13 +566,13 @@ else()
 endif()
 target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_d3d12)
 if(MIKUMIKUSTUDIO_PROFILE STREQUAL "full")
-    target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_curve_editor mikumikustudio_curve_motion Alembic::Alembic
-        mfplat mfreadwrite mfuuid windowscodecs)
+    target_link_libraries(mikumikustudio_core PUBLIC mikumikustudio_curve_editor mikumikustudio_curve_motion Alembic::Alembic)
 else()
     set_target_properties(mikumikustudio_animation_curve mikumikustudio_curve_editor mikumikustudio_curve_motion
         PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()
 target_link_libraries(mikumikustudio_core PUBLIC
+    mfplat mfreadwrite mfuuid windowscodecs
     mikumikustudio_cache_manager
     mikumikustudio_geometry_workers
     mikumikustudio_runtime_log
@@ -1309,7 +1311,9 @@ if (MIKUMIKUSTUDIO_BUILD_UI_TESTS)
         src/render/model_renderers.cpp src/render/accessory.cpp
         src/render/adaptive_shadow.cpp src/model/model_skinning.cpp
         src/model/morph_apply.cpp src/physics/physics_frame.cpp
-        src/physics/physics_create.cpp src/exports/effect_api.cpp
+        src/physics/bullet_no_profile.cpp
+    src/physics/dynamics_world.cpp
+    src/physics/physics_create.cpp src/exports/effect_api.cpp
         res/MMD.rc ${MIKUMIKUSTUDIO_GEN_RES} exports/MikuMikuDance.def)
     target_link_libraries(frame_benchmark_profile PRIVATE mikumikustudio_core winmm dsound)
     target_compile_definitions(frame_benchmark_profile PRIVATE REQUIRE_MME=1 MIKUMIKUSTUDIO_PERF=1)

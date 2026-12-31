@@ -145,6 +145,7 @@ bool RecordingReadbackPass(MMDApp* app) {
     const std::int32_t capH = outputH;
     const bool transparent = TransparentExportActive(app);
     const bool imageSequence = image_sequence::Active(app);
+    const bool asyncImageSequence = imageSequence && image_sequence::SupportsAsyncWrite(app);
     const D3DFORMAT fmt = transparent ? D3DFMT_A8R8G8B8 : wrapper->backbufferFormat;
 
     // ---- one-time surfaces + bits buffer ------------------------------
@@ -162,7 +163,7 @@ bool RecordingReadbackPass(MMDApp* app) {
         }
     }
     IDirect3DSurface9** sysSlot = &s.CaptureSystemSurface();
-    if (!imageSequence && *sysSlot == nullptr) {                  // 0x46E82D
+    if ((!imageSequence || asyncImageSequence) && *sysSlot == nullptr) {                  // 0x46E82D
         IDirect3DSurface9* surf = nullptr;
         const HRESULT hr = device->CreateOffscreenPlainSurface(
             capW, capH, fmt, D3DPOOL_SYSTEMMEM, &surf, nullptr);
@@ -309,7 +310,7 @@ bool RecordingReadbackPass(MMDApp* app) {
         return false;
     }
 
-    if (imageSequence) {
+    if (imageSequence && !asyncImageSequence) {
         std::wstring error;
         if (image_sequence::WriteFrame(app, *rtSlot, error)) return true;
         FinishAviRecord(app);
@@ -331,6 +332,18 @@ bool RecordingReadbackPass(MMDApp* app) {
                                     D3DLOCK_READONLY))) {        // 0x46EE16
         TraceRec("readback: LockRect failed\n");
         FinishAviRecord(app);
+        return false;
+    }
+    if (asyncImageSequence) {
+        std::wstring error;
+        const std::size_t pitch = static_cast<std::size_t>(locked.Pitch);
+        const std::size_t bytes = pitch * static_cast<std::size_t>(capH);
+        const bool ok = image_sequence::QueueFrame(app, locked.pBits, pitch, bytes, error);
+        (*sysSlot)->UnlockRect();
+        if (ok) return true;
+        FinishAviRecord(app);
+        MessageBoxW(s.MainWindow(), error.c_str(), image_sequence::Text(app,
+            L"导出图片序列", L"Image sequence export", L"連番画像出力"), MB_OK | MB_ICONERROR);
         return false;
     }
     {

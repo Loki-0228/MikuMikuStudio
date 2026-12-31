@@ -339,9 +339,10 @@ void TimelineAdvance(MMDApp* app) {
 
     // ---- save path (0x460269): extension ladder -------------------------
     const wchar_t* path = app->CaptureSavePath();
-    const HRESULT saved=image_sequence::SaveSurface(path,image_sequence::FormatFromPath(path),
-        surf,TransparentExportActive(app));
-    if(FAILED(saved)) {
+    std::wstring retained;
+    const HRESULT saved = image_sequence::SaveStillSurface(
+        app, path, surf, TransparentExportActive(app), retained);
+    if (FAILED(saved)) {
         MessageBoxW(app->MainWindow(),image_sequence::Text(app,L"图片导出失败，请检查图片格式、保存位置和剩余空间。",
             L"Image export failed. Check the format, destination and free space.",
             L"画像を出力できません。形式、保存先、空き容量を確認してください。"),L"MMS",MB_OK|MB_ICONERROR);

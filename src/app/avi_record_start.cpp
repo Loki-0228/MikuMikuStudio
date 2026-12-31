@@ -29,6 +29,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikumikustudio/image_sequence_export.hpp"
+#include "mikumikustudio/mf_h264_recorder.hpp"
+#include "mikumikustudio/recording_state.hpp"
 #include "mikumikustudio/wic_mov_recorder.hpp"
 #include <Windows.h>
 #include <d3d9.h>
@@ -108,14 +110,17 @@ void KickRecordPhysics(MMDApp* app) {  // was Sub401BD0
 
 // VA 0x00409A80 - DirectShow recording graph builder (thiscall on the
 // app+0xA06C0 object); defined in src/app/dshow_record_graph.cpp.
+namespace recording_output_path { struct Selection; }
 bool BuildRecordingGraph(DShowRecorder* recorder, HWND hwnd,
                          unsigned char english,
                          void* recStruct, void* config, float fps,
                          std::uint32_t one,
                          std::uint32_t averageBitrate,
-                         const wchar_t* wavPath, float seconds,
+                         std::uint64_t audioStartSample,
+                         std::uint64_t audioSampleCount,
                          const WaveAudioContext* audio,
-                         unsigned char uiLanguage);  // was Sub409A80
+                         unsigned char uiLanguage,
+                         const recording_output_path::Selection* approved = nullptr);  // was Sub409A80
 
 namespace {
 
@@ -291,20 +296,49 @@ bool StartRecordGraph(MMDApp* app, std::int32_t outW, std::int32_t outH) {
 
     float fpsF;
     std::memcpy(&fpsF, &s.AviRecordFps(), sizeof fpsF);
-    const wchar_t* wavPath =
-        (s.AviIncludeWave() != 0 && frameStart == 0 && s.Audio() != nullptr && s.WaveEnabled() != 0)
-            ? s.Audio()->path
-            : nullptr;
     DShowRecorder* recorder = s.Recorder();
     if (recorder == nullptr)
         return false;  // port-side guard: 0x466D20 allocation
+    const int playbackFps = s.PlaybackTiming().playbackFps;
+    const WaveAudioContext* wave = s.AviIncludeWave() && s.WaveEnabled() ? s.Audio() : nullptr;
+    const WaveAudioContext* audio = nullptr;
+    std::uint64_t firstSample = 0;
+    std::uint64_t audioSampleCount = 0;
+    WaveAudioContext slice{};
+    if (wave && frameStart >= 0 && recorder->selectedCodec != kNativePngMovCodec) {
+        const auto sampleRate = static_cast<std::uint64_t>(wave->format.nSamplesPerSec);
+        const auto blockAlign = static_cast<std::uint64_t>(wave->format.nBlockAlign);
+        if (sampleRate != 0 && blockAlign != 0 && wave->dataOffset >= 0 && wave->dataSize > 0) {
+            firstSample = static_cast<std::uint64_t>(frameStart) * sampleRate / playbackFps;
+            const auto samples = static_cast<std::uint64_t>(wave->dataSize) / blockAlign;
+            if (firstSample < samples) {
+                audio = wave;
+                const auto outFrames = recording_state::OutputFrameCount(frameStart, frameEnd, fpsF, playbackFps);
+                if (outFrames != 0)
+                    audioSampleCount = static_cast<std::uint64_t>(std::min(
+                        static_cast<double>(samples - firstSample),
+                        static_cast<double>(outFrames) * sampleRate / fpsF));
+                if (firstSample > 0 && (recorder->selectedCodec == kBuiltInH264Codec ||
+                                        recorder->selectedCodec == kSystemH264Codec)) {
+                    const auto skippedBytes = firstSample * blockAlign;
+                    const auto dataOffset = static_cast<std::uint64_t>(wave->dataOffset) + skippedBytes;
+                    if (dataOffset <= static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
+                        slice.format = wave->format;
+                        std::copy_n(wave->path, std::size(wave->path), slice.path);
+                        slice.dataOffset = static_cast<std::int32_t>(dataOffset);
+                        slice.dataSize = static_cast<std::int32_t>((samples - firstSample) * blockAlign);
+                        audio = &slice;
+                    }
+                }
+            }
+        }
+    }
     return BuildRecordingGraph(recorder,
                      static_cast<HWND>(s.state.hwnd),
                      static_cast<unsigned char>(s.EnglishUI() != 0),
                      s.AviOutputPath(), &config, fpsF, 1,
-                     s.H264AverageBitrate(), wavPath,
-                     seconds,
-                     (wavPath != nullptr ? s.Audio() : nullptr),
+                     s.H264AverageBitrate(), firstSample,
+                     audioSampleCount, audio,
                      s.EnglishUI());
 }
 

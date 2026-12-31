@@ -832,10 +832,12 @@ public:
     //      (40B each), +0x1D0 display block, +0x630 push cfg, +0x640 extra,
     //      +0x648 avg-per-frame, +0x650..0x653 flags, +0x658 frame bits.
 #if defined(_M_X64)
-    void*            m_padF0[2];       // x64 +0x168..+0x178 (ctor zeroes two qwords)
+    void*            m_padF0[1];       // x64 +0x168..+0x178 (ctor zeroes two qwords)
 #else
-    void*            m_padF0[4];       // +0xF0..+0x100 (ctor zeroes)
+    void*            m_padF0[3];       // +0xF0..+0x100 (ctor zeroes)
 #endif
+    bool             m_yuvBt709 = false; // embedded graph color matrix, set before streaming
+    BYTE             m_reservedColor[sizeof(void*) - 1]{};
     int              m_frameCount;     // +0x100 (SetTime sample counter) / x64 +0x178
     CRITICAL_SECTION m_csRender;       // +0x104 (24B; FillBuffer hold) / x64 +0x180 (40B)
 #if !defined(_M_X64)

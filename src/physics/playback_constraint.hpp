@@ -9,6 +9,11 @@ class PlaybackSpringConstraint final : public btGeneric6DofSpringConstraint {
 public:
     using btGeneric6DofSpringConstraint::btGeneric6DofSpringConstraint;
     void Configure(btScalar erp, btScalar cfm) { erp_ = erp; cfm_ = cfm; }
+    bool HasAnySprings() const noexcept {
+        for (int i = 0; i < 6; ++i)
+            if (m_springEnabled[i]) return true;
+        return false;
+    }
 
     void getInfo2(btConstraintInfo2* info) override {
         info->erp = erp_;

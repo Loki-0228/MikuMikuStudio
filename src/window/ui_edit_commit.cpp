@@ -67,7 +67,6 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/model.hpp"
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/accessory_layout.hpp"
 #include "mikumikustudio/d3dx_dyn.hpp"
 #include "mikumikustudio/panel_controls.hpp"
@@ -142,7 +141,7 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
             const int sel = mikumikustudio::mdl::Mdl(model)->selectedBone;
             if (sel >= 0) {
                 PushBoneEditUndo(app);
-                mikumikustudio::mdl::Bones(model)[sel].trans[0] = static_cast<float>(v) - BoneParentBindOffset(model,sel,0);
+                mikumikustudio::mdl::Bones(model)[sel].trans[0] = static_cast<float>(v);
                 mikumikustudio::mdl::Mdl(model)->bonePhysicsState[sel] = 1;
             }
             PostViewRefresh(app);
@@ -162,7 +161,7 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
             const int sel = mikumikustudio::mdl::Mdl(model)->selectedBone;
             if (sel >= 0) {
                 PushBoneEditUndo(app);
-                mikumikustudio::mdl::Bones(model)[sel].trans[1] = static_cast<float>(v) - BoneParentBindOffset(model,sel,1);
+                mikumikustudio::mdl::Bones(model)[sel].trans[1] = static_cast<float>(v);
                 mikumikustudio::mdl::Mdl(model)->bonePhysicsState[sel] = 1;
             }
             PostViewRefresh(app);
@@ -182,7 +181,7 @@ void CommitEditControlTail(MMDApp* app, HWND edit) {  // was Sub44BEF0
             const int sel = mikumikustudio::mdl::Mdl(model)->selectedBone;
             if (sel >= 0) {
                 PushBoneEditUndo(app);
-                mikumikustudio::mdl::Bones(model)[sel].trans[2] = static_cast<float>(v) - BoneParentBindOffset(model,sel,2);
+                mikumikustudio::mdl::Bones(model)[sel].trans[2] = static_cast<float>(v);
                 mikumikustudio::mdl::Mdl(model)->bonePhysicsState[sel] = 1;
             }
             PostViewRefresh(app);

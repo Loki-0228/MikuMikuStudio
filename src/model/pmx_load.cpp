@@ -391,6 +391,15 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
     char* const sjisMirrors[] = {
         model.name, model.nameEn, model.comment, model.commentEn};
     const rsize_t kSjisSizes[4] = {0x32, 0x32, 0x100, 0x100};
+    bool hasComment[2] = {false, false};
+    auto hasCommentText = [](const wchar_t* text) {
+        if (!text) return false;
+        for (const wchar_t* p = text; *p != L'\0'; ++p) {
+            if (*p != L' ' && *p != L'\t' && *p != L'\r' && *p != L'\n' && *p != L'\u3000')
+                return true;
+        }
+        return false;
+    };
     for (int i = 0; i < 4; ++i) {
         std::uint32_t len = 0;
         wchar_t* buf = nullptr;
@@ -418,6 +427,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
                 reader.Close();
                 return false;
             }
+            if (i == 2 || i == 3) hasComment[i - 2] = hasCommentText(buf);
         } else {
             buf = static_cast<wchar_t*>(operator new(0x28));
             mdl::PmxTextBuffer(m, kTextSlots[i]) = buf;
@@ -429,11 +439,14 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         WideToSjis(sjisMirrors[i], buf, kSjisSizes[i]);
     }
     if (showInfo) {                                         // 0x4B7A56
+        int commentIdx = enData ? 1 : 0;
+        if (!hasComment[commentIdx] && hasComment[1 - commentIdx])
+            commentIdx = 1 - commentIdx;
         const int r = MessageBoxW(
             hwnd,
             mdl::PmxTextBuffer(
-                m, enData ? mdl::PmxTextBufferSlot::englishComment
-                          : mdl::PmxTextBufferSlot::japaneseComment),
+                m, commentIdx ? mdl::PmxTextBufferSlot::englishComment
+                              : mdl::PmxTextBufferSlot::japaneseComment),
             enData ? L"Model Infomation" : L"\x30E2\x30C7\x30EB\x60C5\x5831",
             0x40001u);
         if (r != 1) {
@@ -1565,7 +1578,10 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
     // the first list row then showed bones[0] and boneListRowRecord[0] named
     // the wrong bone (the row a click selects).
     if (frameCount > 0 && frames[0].count > 0 && frames[0].entries[0].type == 0) {
-        model.displayRootBone = frames[0].entries[0].index;
+        const std::int32_t rootIndex = frames[0].entries[0].index;
+        if (rootIndex >= 0 && static_cast<std::uint32_t>(rootIndex) < model.boneCount) {
+            model.displayRootBone = static_cast<std::uint32_t>(rootIndex);
+        }
     }
     // group name table (m+9936)
     {
@@ -1583,10 +1599,12 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
             operator new(sizeof(*displayGroups) * groupCapacity));
         std::memset(displayGroups, 0, sizeof(*displayGroups) * groupCapacity);
         mdl::SetDisplayCapacity(model, groupCapacity, facialCount);
-        const mdl::BoneRecord& rootBone =
-            mdl::Bones(m)[model.displayRootBone];
+        const mdl::BoneRecord* rootBone =
+            (mdl::Bones(m) != nullptr && model.displayRootBone < model.boneCount)
+                ? &mdl::Bones(m)[model.displayRootBone]
+                : nullptr;
         strcpy_s(displayGroups[0].name, sizeof(displayGroups[0].name),
-                 rootBone.name);
+                 rootBone ? rootBone->name : "");
         // 0x140132048: the panel's fixed second row, byte-exact from the image
         // (the separators really are ASCII '?'), English twin 0x140132058
         // "Disp/IK/OP"; the previous "Root" was invented text.
@@ -1597,7 +1615,7 @@ bool LoadPMX(unsigned char* m, D3DRenderer* sub, std::uint8_t showInfo,
         strcpy_s(displayGroups[1].name, sizeof(displayGroups[1].name),
                  kGroup1Jp);
         strcpy_s(displayGroups[0].nameEn, sizeof(displayGroups[0].nameEn),
-                 rootBone.nameEn);
+                 rootBone ? rootBone->nameEn : "");
         strcpy_s(displayGroups[1].nameEn, sizeof(displayGroups[1].nameEn),
                  "Disp/IK/OP");
         int start = 2;

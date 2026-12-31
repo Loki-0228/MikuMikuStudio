@@ -367,6 +367,9 @@ void FinishReadback(unsigned char *model) {
     if (it != states.end())
         it->second.pose = bone_scale::PoseValues(model);
 }
+bool HasScaledState(const unsigned char *model) noexcept {
+    return states.find(model) != states.end();
+}
 void Forget(unsigned char *model) {
     const auto it = states.find(model);
     if (it == states.end())

@@ -12,9 +12,14 @@
 #include "mikumikustudio/key_pool.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/frame_limits.hpp"
+#include "mikumikustudio/recording_state.hpp"
 #include "mikumikustudio/transparent_capture.hpp"
+#include "mikumikustudio/runtime_log.hpp"
+#include "image_sequence_writer.hpp"
+#include "staged_output_publication.hpp"
 #include <cmath>
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cwctype>
 #include <filesystem>
@@ -24,9 +29,15 @@
 
 namespace mikumikustudio::image_sequence {
 namespace {
-struct Session { Options options; std::uint64_t written = 0; };
+struct Session {
+    Options options;
+    std::uint64_t submitted = 0;
+    bool checkedAsync = false;
+    std::unique_ptr<detail::ImageWriter> writer;
+};
+struct StillSession { bool alpha; std::optional<StillFileIdentity> overwrite; };
 std::unordered_map<MMDApp*, Session> sessions;
-std::unordered_map<MMDApp*, bool> stills;
+std::unordered_map<MMDApp*, StillSession> stills;
 template<class Key>
 std::uint32_t TrackEnd(const Key* keys, std::size_t capacity, std::uint32_t head = 0) {
     std::uint32_t last = 0;
@@ -51,46 +62,126 @@ std::wstring Collision(MMDApp* app, const std::wstring& path) {
         L"This file already exists. Choose another folder or prefix:\n",
         L"同名のファイルがあります。出力フォルダーまたは接頭辞を変更してください：\n")) + path;
 }
+bool CheckWrite(MMDApp* app, const Options& options, detail::ImageWriter::Failure failure,
+                std::wstring& error) {
+    if (!failure.number) return true;
+    const auto path = FramePath(options, failure.number);
+    error = failure.code == ERROR_ALREADY_EXISTS || failure.code == ERROR_FILE_EXISTS
+        ? Collision(app, path) : FileError(app, path.c_str(), failure.code);
+    return false;
+}
 }
 
 int FormatFromPath(const wchar_t* path) {
-    const auto extension=std::filesystem::path(path ? path : L"").extension().wstring();
-    for(int i=0;i<std::size(kFormats);++i)
-        if(_wcsicmp(extension.c_str(),kFormats[i].extension)==0 ||
-           (i==1 && _wcsicmp(extension.c_str(),L".jpeg")==0))return i;
+    const auto extension = std::filesystem::path(path ? path : L"").extension().wstring();
+    for (int i = 0; i < std::size(kFormats); ++i)
+        if (_wcsicmp(extension.c_str(), kFormats[i].extension) == 0 ||
+            (i == 1 && _wcsicmp(extension.c_str(), L".jpeg") == 0)) return i;
     return -1;
 }
-bool SupportsAlpha(int format) { return format==2 || format==3; }
-void BeginStill(MMDApp* app,int format) { stills.insert_or_assign(app,SupportsAlpha(format)); }
-void EndStill(MMDApp* app) { if(stills.erase(app))ReleaseTransparentCapture(app); }
-bool Transparent(MMDApp* app) {
-    const auto found=sessions.find(app);
-    if(found!=sessions.end())return SupportsAlpha(found->second.options.format);
-    const auto still=stills.find(app);
-    return app && app->RecordingWindow() && still!=stills.end() && still->second;
+bool SupportsAlpha(int format) { return format == 2 || format == 3; }
+std::optional<StillFileIdentity> ReadStillFileIdentity(const wchar_t* path) noexcept {
+    const HANDLE file = CreateFileW(path, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return std::nullopt;
+    recording_output_path::FileIdentity identity{};
+    const DWORD read = recording_output_path::ReadIdentity(file, identity);
+    CloseHandle(file);
+    if (read != ERROR_SUCCESS) return std::nullopt;
+    return StillFileIdentity{identity.volume, identity.index,
+        (std::uint64_t(identity.modified.dwHighDateTime) << 32) | identity.modified.dwLowDateTime, identity.size};
 }
-long SaveSurface(const wchar_t* path,int format,IDirect3DSurface9* surface,bool transparent) {
-    auto& api=d3dx::Get();
-    if(format<0 || format>=std::size(kFormats) || !surface || !api.Load() || !api.saveSurfaceToFileW)return E_INVALIDARG;
-    if(!transparent || !SupportsAlpha(format))return api.saveSurfaceToFileW(path,kFormats[format].d3dxFormat,surface,nullptr,nullptr);
+void BeginStill(MMDApp* app, int format, std::optional<StillFileIdentity> overwrite) {
+    stills.insert_or_assign(app, StillSession{SupportsAlpha(format), overwrite});
+}
+void EndStill(MMDApp* app) {
+    if (stills.erase(app)) ReleaseTransparentCapture(app);
+}
+bool Transparent(MMDApp* app) {
+    const auto found = sessions.find(app);
+    if (found != sessions.end()) return SupportsAlpha(found->second.options.format);
+    const auto still = stills.find(app);
+    return app && app->RecordingWindow() && still != stills.end() && still->second.alpha;
+}
+long SaveSurface(const wchar_t* path, int format, IDirect3DSurface9* surface, bool transparent) {
+    auto& api = d3dx::Get();
+    if (format < 0 || format >= std::size(kFormats) || !surface || !api.Load() ||
+        !api.saveSurfaceToFileW) return E_INVALIDARG;
+    if (!transparent || !SupportsAlpha(format))
+        return api.saveSurfaceToFileW(path, kFormats[format].d3dxFormat, surface, nullptr, nullptr);
     Microsoft::WRL::ComPtr<IDirect3DDevice9> device;
     Microsoft::WRL::ComPtr<IDirect3DSurface9> pixels;
     D3DSURFACE_DESC desc{};
-    HRESULT hr=surface->GetDesc(&desc);if(FAILED(hr))return hr;
-    if(desc.Format!=D3DFMT_A8R8G8B8)return E_INVALIDARG;
-    hr=surface->GetDevice(&device);if(FAILED(hr))return hr;
-    hr=device->CreateOffscreenPlainSurface(desc.Width,desc.Height,desc.Format,D3DPOOL_SYSTEMMEM,&pixels,nullptr);if(FAILED(hr))return hr;
-    hr=device->GetRenderTargetData(surface,pixels.Get());if(FAILED(hr))return hr;
-    D3DLOCKED_RECT lock{};hr=pixels->LockRect(&lock,nullptr,0);if(FAILED(hr))return hr;
-    for(UINT y=0;y<desc.Height;++y) {
-        auto* row=static_cast<unsigned char*>(lock.pBits)+std::size_t(y)*lock.Pitch;
-        for(UINT x=0;x<desc.Width;++x) {
-            auto* p=row+x*4;const unsigned alpha=p[3];
-            for(int c=0;c<3;++c)p[c]=alpha?static_cast<unsigned char>(std::min(255u,(unsigned(p[c])*255+alpha/2)/alpha)):0;
-        }
+    HRESULT hr = surface->GetDesc(&desc);
+    if (FAILED(hr)) return hr;
+    if (desc.Format != D3DFMT_A8R8G8B8) return E_INVALIDARG;
+    if (desc.Pool == D3DPOOL_SYSTEMMEM) {
+        pixels = surface;
+    } else {
+        hr = surface->GetDevice(&device);
+        if (FAILED(hr)) return hr;
+        hr = device->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format,
+            D3DPOOL_SYSTEMMEM, &pixels, nullptr);
+        if (FAILED(hr)) return hr;
+        hr = device->GetRenderTargetData(surface, pixels.Get());
+        if (FAILED(hr)) return hr;
     }
-    pixels->UnlockRect();
-    return api.saveSurfaceToFileW(path,kFormats[format].d3dxFormat,pixels.Get(),nullptr,nullptr);
+    D3DLOCKED_RECT lock{};
+    hr = pixels->LockRect(&lock, nullptr, 0);
+    if (FAILED(hr)) return hr;
+    detail::StraightAlpha(lock.pBits, desc.Width, desc.Height, lock.Pitch);
+    hr = pixels->UnlockRect();
+    if (FAILED(hr)) return hr;
+    return api.saveSurfaceToFileW(path, kFormats[format].d3dxFormat, pixels.Get(), nullptr, nullptr);
+}
+
+long SaveStillSurface(MMDApp* app, const wchar_t* path, IDirect3DSurface9* surface,
+                      bool transparent, std::wstring& retained) {
+    retained.clear();
+    const int format = FormatFromPath(path);
+    if (format < 0 || !surface) return E_INVALIDARG;
+    std::error_code pathError;
+    const auto destination = std::filesystem::absolute(path, pathError);
+    if (pathError) return HRESULT_FROM_WIN32(pathError.value());
+    const auto directory = destination.parent_path();
+    const auto still = stills.find(app);
+    const auto overwrite = still != stills.end() ? still->second.overwrite : std::nullopt;
+    std::optional<recording_output_path::FileIdentity> approved;
+    if (overwrite) {
+        approved = recording_output_path::FileIdentity{overwrite->volume, overwrite->file, overwrite->size,
+            {static_cast<DWORD>(overwrite->lastWrite), static_cast<DWORD>(overwrite->lastWrite >> 32)}};
+    }
+
+    static std::atomic<unsigned long> next{GetTickCount() ^ GetCurrentProcessId()};
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        wchar_t name[9]{};
+        swprintf_s(name, L"~%07lX", next.fetch_add(1, std::memory_order_relaxed) & 0x0fffffffUL);
+        const auto temporary = directory / name;
+        std::wstring backup;
+        if (approved) {
+            name[0] = L'!';
+            backup = (directory / name).native();
+            if (backup.size() + 4 < MAX_PATH) backup += L".bak";
+        }
+        const HANDLE reserved = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr,
+            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (reserved == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) continue;
+            return HRESULT_FROM_WIN32(error);
+        }
+        CloseHandle(reserved);
+        HRESULT result = SaveSurface(temporary.c_str(), format, surface, transparent);
+        if (SUCCEEDED(result)) {
+            result = staged_output::Publish(temporary.native(), destination.native(), approved, std::move(backup), retained);
+            if (!retained.empty()) runtime_log::WritePath("Still previous output retained at", retained.c_str());
+            if (SUCCEEDED(result)) return result;
+        }
+        DeleteFileW(temporary.c_str());
+        return result;
+    }
+    return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
 }
 
 const wchar_t* Text(MMDApp* app, const wchar_t* zh, const wchar_t* en, const wchar_t* ja) {
@@ -137,11 +228,9 @@ std::uint32_t SceneEndFrame(MMDApp* app) {
 }
 
 std::uint64_t FrameCount(const Options& o) {
-    if (o.start < 0 || o.end < o.start || o.end == INT_MAX ||
-        !std::isfinite(o.fps) || o.fps < .001f || o.fps > 240 ||
-        o.playbackFps < 1 || o.playbackFps > 240) return 0;
-    const double frames = std::ceil((static_cast<double>(o.end) - o.start + 1) * o.fps / o.playbackFps);
-    return frames > 0 && frames <= INT_MAX ? static_cast<std::uint64_t>(frames) : 0;
+    if (o.start < 0 || o.end == INT_MAX) return 0;
+    const auto frames = recording_state::OutputFrameCount(o.start, o.end, o.fps, o.playbackFps);
+    return frames <= INT_MAX ? frames : 0;
 }
 
 std::wstring FramePath(const Options& o, std::uint64_t number) {
@@ -150,8 +239,6 @@ std::wstring FramePath(const Options& o, std::uint64_t number) {
     int width = 1;
     while (leading >= 10) { leading /= 10; ++width; }
     if (leading >= 5) ++width;
-    // A higher output FPS can produce more images than timeline frames.
-    // Keep one stable width for the whole sequence even in that case.
     int countWidth = 1;
     for (auto count = FrameCount(o); count >= 10; count /= 10) ++countWidth;
     width = std::max(width, countWidth);
@@ -236,20 +323,56 @@ bool Prepare(MMDApp* app, const Options& o, std::wstring& error) {
 bool Active(MMDApp* app) { return sessions.find(app) != sessions.end(); }
 void Abort(MMDApp* app) { sessions.erase(app); EndStill(app); }
 
+bool SupportsAsyncWrite(MMDApp* app) {
+    const auto it = sessions.find(app);
+    if (it == sessions.end()) return false;
+    auto& s = it->second;
+    if (s.checkedAsync) return s.writer != nullptr;
+    s.checkedAsync = true;
+    if (s.submitted || s.options.format > 2) return false;
+    try {
+        auto writer = std::make_unique<detail::ImageWriter>(s.options);
+        if (!writer->Start()) return false;
+        s.writer = std::move(writer);
+        return true;
+    } catch (...) {
+    }
+    return false;
+}
+
+bool QueueFrame(MMDApp* app, const void* topDownBgra, std::size_t pitch, std::size_t bytes, std::wstring& error) {
+    error.clear();
+    const auto it = sessions.find(app);
+    if (it == sessions.end()) return false;
+    auto& s = it->second;
+    const auto row = std::size_t(s.options.width) * 4;
+    if (topDownBgra && s.options.height >= 2 && pitch >= row && bytes >= row &&
+        pitch <= (bytes - row) / (s.options.height - 1) &&
+        s.submitted < FrameCount(s.options) && SupportsAsyncWrite(app)) {
+        if (!CheckWrite(app, s.options, s.writer->Queue(topDownBgra, pitch), error)) return false;
+        ++s.submitted;
+        return true;
+    }
+    error = FileError(app, FramePath(s.options, s.submitted + 1).c_str(), E_INVALIDARG);
+    return false;
+}
+
 bool WriteFrame(MMDApp* app, IDirect3DSurface9* surface, std::wstring& error) {
     error.clear();
     const auto it = sessions.find(app);
     if (it == sessions.end()) return false;
     auto& s = it->second;
-    const auto path = FramePath(s.options, s.written + 1);
+    if (s.writer) {
+        if (!CheckWrite(app, s.options, s.writer->Close(true), error)) return false;
+        s.writer.reset();
+    }
+    const auto path = FramePath(s.options, s.submitted + 1);
     wchar_t temporary[MAX_PATH]{};
     if (!GetTempFileNameW(s.options.directory.c_str(), L"MMS", 0, temporary)) {
         error = FileError(app, path.c_str(), GetLastError());
         return false;
     }
-    // Use the same surface encoder as single-image output. Publish only a
-    // complete frame, with no replacement even if a collision appears mid-export.
-    const HRESULT hr = SaveSurface(temporary,s.options.format,surface,
+    const HRESULT hr = SaveSurface(temporary, s.options.format, surface,
         SupportsAlpha(s.options.format));
     if (FAILED(hr)) {
         DeleteFileW(temporary);
@@ -263,7 +386,7 @@ bool WriteFrame(MMDApp* app, IDirect3DSurface9* surface, std::wstring& error) {
             ? Collision(app, path) : FileError(app, path.c_str(), code);
         return false;
     }
-    ++s.written;
+    ++s.submitted;
     return true;
 }
 
@@ -271,8 +394,13 @@ bool Finish(MMDApp* app, bool reachedRequestedEnd, std::wstring& error) {
     error.clear();
     const auto it = sessions.find(app);
     if (it == sessions.end()) return false;
-    const bool complete = reachedRequestedEnd && it->second.written == FrameCount(it->second.options);
-    if (reachedRequestedEnd && !complete)
+    auto& s = it->second;
+    if (s.writer) {
+        const auto failure = s.writer->Close(reachedRequestedEnd);
+        if (reachedRequestedEnd) CheckWrite(app, s.options, failure, error);
+    }
+    const bool complete = reachedRequestedEnd && error.empty() && s.submitted == FrameCount(s.options);
+    if (reachedRequestedEnd && !complete && error.empty())
         error = Text(app, L"图片序列未完成：实际输出数量与指定范围不一致。已输出的图片予以保留。",
             L"The image sequence is incomplete. The image count differs from the requested range. Saved images were kept.",
             L"連番画像は未完了です。画像数が指定範囲と一致しません。保存済みの画像は保持されます。");

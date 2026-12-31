@@ -253,7 +253,6 @@
 #include "mikumikustudio/ported_funcs.hpp"
 #include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/model.hpp"
-#include "mikumikustudio/bone_parent_coordinates.hpp"
 #include "mikumikustudio/bone_key_pool.hpp"
 #include "mikumikustudio/panel_controls.hpp"
 #include "mikumikustudio/pmm_extension.hpp"
@@ -2441,7 +2440,8 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
             CopyDirPathW(app->DirUser(), dir);
         }
         wcscpy_s(app->CaptureSavePath(), 0x100, fileBuf);
-        image_sequence::BeginStill(app,image_sequence::FormatFromPath(fileBuf));
+        image_sequence::BeginStill(app, image_sequence::FormatFromPath(fileBuf),
+                                   image_sequence::ReadStillFileIdentity(fileBuf));
         D3DRenderer* locale = app->Renderer();
         const std::int32_t oldW = locale->screenWidth;   // 0x1D4E4
         const std::int32_t oldH = locale->screenHeight;  // 0x1D4E8
@@ -2972,16 +2972,14 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id,
         } else {
             y=std::atan2(-matrix.m[0][2],matrix.m[0][0]);
         }
-        const float values[]={bone->trans[0]+BoneParentBindOffset(model,boneIndex,0),
-            bone->trans[1]+BoneParentBindOffset(model,boneIndex,1),
-            bone->trans[2]+BoneParentBindOffset(model,boneIndex,2),
+        const float values[]={bone->trans[0],bone->trans[1],bone->trans[2],
             x*toDegrees,-y*toDegrees,-z*toDegrees};
         for(int i=0;i<6;++i) app->RotationDialogTemp(i)=std::isfinite(values[i])?values[i]:0.0f;
         if(rotation_edit::QuaternionInput())for(int i=0;i<4;++i)app->RotationDialogTemp(3+i)=bone->rotQuat[i];
         if(UiDialogBoxParamA(hInst,MAKEINTRESOURCEA(english?0x297:0x288),
             hwnd,BoneNumericInputDlgProc,0)!=IDOK) return;
         PushBoneEditUndo(app);
-        for(int i=0;i<3;++i) bone->trans[i]=app->RotationDialogTemp(i)-BoneParentBindOffset(model,boneIndex,i);
+        for(int i=0;i<3;++i) bone->trans[i]=app->RotationDialogTemp(i);
         if(rotation_edit::QuaternionInput()) {
             for(int i=0;i<4;++i)bone->rotQuat[i]=app->RotationDialogTemp(3+i);
             if(mdl::Mdl(model)->bonePhysicsState)mdl::Mdl(model)->bonePhysicsState[boneIndex]=1;

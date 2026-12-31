@@ -60,20 +60,167 @@
 #include <dshow.h>   // strmif/control/uuids: graph, capture builder, mux cfg
 #include <ocidl.h>   // IPropertyBag (moniker BindToStorage for FriendlyName)
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 
 #include "mikumikustudio/ported_funcs.hpp"
+#include "mikumikustudio/recording_output_path.hpp"
 #include "mikumikustudio/dshow_recorder.hpp"
 #include "mikumikustudio/mf_h264_recorder.hpp"
+#include "mikumikustudio/ui_language.hpp"
+#include "mikumikustudio/ui_translation.hpp"
 #include "mikumikustudio/wave_audio_context.hpp"
 #include "mmdxshow.hpp"
+#include "video_pixels.hpp"
 
 namespace mikumikustudio {
 
 namespace {
+
+std::mutex gAudioDelayMutex;
+std::unordered_map<DShowRecorder*, std::uint64_t> gPendingAudioDelay;
+std::unordered_map<DShowRecorder*, std::wstring> gAudioTempFiles;
+
+std::uint64_t TakePendingRecordingAudioDelay(DShowRecorder* rec) {
+    if (rec == nullptr) return 0;
+    std::lock_guard<std::mutex> lock(gAudioDelayMutex);
+    const auto found = gPendingAudioDelay.find(rec);
+    if (found == gPendingAudioDelay.end()) return 0;
+    const std::uint64_t samples = found->second;
+    gPendingAudioDelay.erase(found);
+    return samples;
+}
+
+bool WriteAll(HANDLE file, const void* data, DWORD bytes) {
+    const auto* ptr = static_cast<const BYTE*>(data);
+    DWORD remaining = bytes;
+    while (remaining > 0) {
+        DWORD written = 0;
+        if (!WriteFile(file, ptr, remaining, &written, nullptr) || written == 0)
+            return false;
+        ptr += written;
+        remaining -= written;
+    }
+    return true;
+}
+
+bool CreateSilencePrependedWavTempFile(const WaveAudioContext& audio,
+                                       std::uint64_t leadingSilenceSamples,
+                                       std::uint64_t activeSamples,
+                                       std::wstring& outPath) {
+    outPath.clear();
+    if (audio.format.wFormatTag != WAVE_FORMAT_PCM ||
+        audio.format.nChannels == 0 || audio.format.nSamplesPerSec == 0 ||
+        audio.format.nBlockAlign == 0 || audio.format.wBitsPerSample == 0 ||
+        audio.path[0] == L'\0' || audio.dataOffset < 0 || audio.dataSize < 0)
+        return false;
+
+    const std::uint64_t blockAlign = audio.format.nBlockAlign;
+    const std::uint64_t availableSamples =
+        static_cast<std::uint64_t>(audio.dataSize) / blockAlign;
+    const std::uint64_t copySamples = std::min(activeSamples, availableSamples);
+    if (leadingSilenceSamples > (std::numeric_limits<std::uint64_t>::max)() / blockAlign ||
+        copySamples > (std::numeric_limits<std::uint64_t>::max)() / blockAlign)
+        return false;
+    const std::uint64_t silenceBytes = leadingSilenceSamples * blockAlign;
+    const std::uint64_t copyBytes = copySamples * blockAlign;
+    if (silenceBytes > (std::numeric_limits<std::uint32_t>::max)() ||
+        copyBytes > (std::numeric_limits<std::uint32_t>::max)() - silenceBytes)
+        return false;
+    const std::uint32_t dataBytes = static_cast<std::uint32_t>(silenceBytes + copyBytes);
+    if (dataBytes > (std::numeric_limits<std::uint32_t>::max)() - 36u)
+        return false;
+    const std::uint32_t riffSize = 36u + dataBytes;
+
+    wchar_t tempDir[MAX_PATH] = {};
+    const DWORD dirLen = GetTempPathW(MAX_PATH, tempDir);
+    if (dirLen == 0 || dirLen >= MAX_PATH)
+        return false;
+    wchar_t tempFile[MAX_PATH] = {};
+    if (GetTempFileNameW(tempDir, L"mma", 0, tempFile) == 0)
+        return false;
+
+    HANDLE src = CreateFileW(audio.path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (src == INVALID_HANDLE_VALUE) {
+        DeleteFileW(tempFile);
+        return false;
+    }
+    LARGE_INTEGER offset{};
+    offset.QuadPart = audio.dataOffset;
+    if (!SetFilePointerEx(src, offset, nullptr, FILE_BEGIN)) {
+        CloseHandle(src);
+        DeleteFileW(tempFile);
+        return false;
+    }
+
+    HANDLE dst = CreateFileW(tempFile, GENERIC_WRITE, 0, nullptr,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (dst == INVALID_HANDLE_VALUE) {
+        CloseHandle(src);
+        DeleteFileW(tempFile);
+        return false;
+    }
+
+    bool ok = true;
+    const std::uint32_t fmtSize = 16u;
+    const PCMWAVEFORMAT pcm = {
+        {audio.format.wFormatTag, audio.format.nChannels,
+         audio.format.nSamplesPerSec, audio.format.nAvgBytesPerSec,
+         audio.format.nBlockAlign},
+        audio.format.wBitsPerSample
+    };
+    ok = ok && WriteAll(dst, "RIFF", 4) && WriteAll(dst, &riffSize, 4) &&
+         WriteAll(dst, "WAVE", 4) && WriteAll(dst, "fmt ", 4) &&
+         WriteAll(dst, &fmtSize, 4) && WriteAll(dst, &pcm, 16) &&
+         WriteAll(dst, "data", 4) && WriteAll(dst, &dataBytes, 4);
+
+    if (ok) {
+        constexpr DWORD kChunkBytes = 65536u;
+        std::unique_ptr<BYTE[]> buf(new (std::nothrow) BYTE[kChunkBytes]);
+        if (!buf) {
+            ok = false;
+        } else {
+            const BYTE silenceByte = audio.format.wBitsPerSample == 8 ? 0x80 : 0x00;
+            std::memset(buf.get(), silenceByte, kChunkBytes);
+            std::uint64_t remainingSilence = silenceBytes;
+            while (ok && remainingSilence > 0) {
+                const DWORD chunk = static_cast<DWORD>(
+                    std::min<std::uint64_t>(remainingSilence, kChunkBytes));
+                ok = WriteAll(dst, buf.get(), chunk);
+                remainingSilence -= chunk;
+            }
+            std::uint64_t remainingCopy = copyBytes;
+            while (ok && remainingCopy > 0) {
+                const DWORD chunk = static_cast<DWORD>(
+                    std::min<std::uint64_t>(remainingCopy, kChunkBytes));
+                DWORD read = 0;
+                if (!ReadFile(src, buf.get(), chunk, &read, nullptr) || read == 0) {
+                    ok = false;
+                    break;
+                }
+                ok = WriteAll(dst, buf.get(), read);
+                remainingCopy -= read;
+            }
+        }
+    }
+
+    CloseHandle(src);
+    CloseHandle(dst);
+    if (!ok) {
+        DeleteFileW(tempFile);
+        return false;
+    }
+    outPath = tempFile;
+    return true;
+}
 
 HRESULT CreateEmbeddedPushSource(IBaseFilter** filter) {
     if (filter == nullptr)
@@ -114,6 +261,21 @@ void ReleaseCom(T*& object) {
     }
 }
 
+// Port-added message for an AVI compressor that cannot be bound.  The original
+// build fell back to raw AVI here and replaced the previous output, so the
+// export now stops before the mux and the writer exist.  Columns follow
+// kUiJapanese / kUiEnglish / kUiChinese like the other recording messages; the
+// English sentence is the fixed regression-contract text.
+const wchar_t* SelectedCompressorUnavailableText(unsigned char uiLanguage) {
+    if (uiLanguage == kUiChinese)
+        return L"所选的 AVI 编码器不可用。请选择其他编码器后重试。";
+    if (uiLanguage == kUiJapanese)
+        return L"選択した AVI コンプレッサーは使用できません。"
+               L"別のコーデックを選択して、もう一度お試しください。";
+    return L"The selected AVI compressor is unavailable. "
+           L"Select another codec and retry.";
+}
+
 void DeleteEnumeratedMediaType(AM_MEDIA_TYPE* type) {
     MMDxShow_FreeMediaType(type);
     CoTaskMemFree(type);
@@ -121,23 +283,29 @@ void DeleteEnumeratedMediaType(AM_MEDIA_TYPE* type) {
 
 using EnumeratedMediaType = std::unique_ptr<AM_MEDIA_TYPE, decltype(&DeleteEnumeratedMediaType)>;
 
-EnumeratedMediaType SelectRgb32CompressorInput(IPin* source, IPin* compressor) {
+EnumeratedMediaType SelectCompressorInput(IPin* source, IPin* compressor) {
     EnumeratedMediaType type(nullptr, DeleteEnumeratedMediaType);
     IEnumMediaTypes* types = nullptr;
-    if (source == nullptr || compressor == nullptr || FAILED(source->EnumMediaTypes(&types)))
+    if (!source || !compressor || FAILED(source->EnumMediaTypes(&types)))
         return type;
-
     AM_MEDIA_TYPE* preferred = nullptr;
     const HRESULT hr = types->Next(1, &preferred, nullptr);
     types->Release();
     type.reset(preferred);
     if (hr == S_OK && type && type->subtype == kSubtypeArgb32 &&
-        compressor->QueryAccept(type.get()) != S_OK) {
-        // Both subtypes use the same 32-bit DIB bytes. Ut Video's non-alpha
-        // variants can accept RGB32 even when they reject ARGB32.
-        type->subtype = MEDIASUBTYPE_RGB32;
-        if (compressor->QueryAccept(type.get()) == S_OK)
-            return type;
+        type->pbFormat && type->cbFormat == sizeof(VIDEOINFOHEADER)) {
+        if (compressor->QueryAccept(type.get()) == S_OK) return type;
+        auto& header = *reinterpret_cast<VIDEOINFOHEADER*>(type->pbFormat);
+        const auto original = header;
+        const GUID choices[] = {MEDIASUBTYPE_RGB32, MEDIASUBTYPE_RGB24,
+            dshow_pixels::Subtype(dshow_pixels::yuy2), dshow_pixels::Subtype(dshow_pixels::nv12),
+            dshow_pixels::Subtype(dshow_pixels::yv24), dshow_pixels::Subtype(dshow_pixels::p210),
+            dshow_pixels::Subtype(dshow_pixels::p010),dshow_pixels::Subtype(dshow_pixels::b64a)};
+        for (const auto& choice : choices) {
+            header = original;
+            if (dshow_pixels::Format(*type,choice) && compressor->QueryAccept(type.get()) == S_OK)
+                return type;
+        }
     }
     type.reset();
     return type;
@@ -236,11 +404,12 @@ IPin* FindOutputPin(DShowRecorder* /*rec*/, IBaseFilter* filter, int skip) {
 // ===========================================================================
 // Releases this[0]/this[1], walks the video-compressor moniker enumeration
 // skipping this[25] entries, BindToObject's the moniker into this[0]
-// (IID_IBaseFilter) and QIs IAMVfwCompressDialogs into this[1].  On success
-// the moniker/enumerator/devEnum are left unreleased exactly like the
-// original; every failure path releases them and leaves this[0] null.
+// (IID_IBaseFilter) and QIs IAMVfwCompressDialogs into this[1].  Every path
+// releases the moniker/enumerator/devEnum and leaves this[0] null when the
+// bind fails; the success path releases them too (the original left them
+// dangling, see "port-added" below).
 // =========================================================================//
-void BindSelectedCompressor(DShowRecorder* rec) {
+static void BindCompressor(DShowRecorder* rec, bool* bt709) {
     ReleaseCom(rec->compressor);
     ReleaseCom(rec->compressorDialogs);
     int idx = rec->selectedCodec;
@@ -277,13 +446,28 @@ void BindSelectedCompressor(DShowRecorder* rec) {
         enumMon->Next(1, &mon, &fetched);
     }
     if (mon != nullptr) {
-        mon->BindToObject(nullptr, nullptr, IID_IBaseFilter,
-                          reinterpret_cast<void**>(&rec->compressor));
-        if (rec->compressor != nullptr)
+        // Port-added: a failed BindToObject must leave this[0] null so the
+        // caller can report the missing encoder instead of recording raw AVI.
+        if (bt709) {
+            IPropertyBag* bag = nullptr;
+            if (SUCCEEDED(mon->BindToStorage(nullptr,nullptr,IID_IPropertyBag,reinterpret_cast<void**>(&bag)))) {
+                VARIANT name{}; name.vt=VT_BSTR;
+                if (SUCCEEDED(bag->Read(L"FriendlyName",&name,nullptr)) && name.vt==VT_BSTR && name.bstrVal)
+                    *bt709 = wcsstr(name.bstrVal,L"709") != nullptr;
+                VariantClear(&name);
+                bag->Release();
+            }
+        }
+        const HRESULT hr = mon->BindToObject(
+            nullptr, nullptr, IID_IBaseFilter,
+            reinterpret_cast<void**>(&rec->compressor));
+        if (SUCCEEDED(hr) && rec->compressor != nullptr)
             rec->compressor->QueryInterface(
                 IID_IAMVfwCompressDialogs,
                 reinterpret_cast<void**>(&rec->compressorDialogs));
-        return;  // original leaks moniker + enumerators here
+        else
+            ReleaseCom(rec->compressor);
+        mon->Release();
     }
     enumMon->Release();
     devEnum->Release();
@@ -300,18 +484,10 @@ void BindSelectedCompressor(DShowRecorder* rec) {
 // byte-exact from 0x529880) and CB_SETCURSELs it.  Returns the "AVI Raw"
 // row index (saved by the dialog to app+0xA0CD8).
 // =========================================================================//
+void BindSelectedCompressor(DShowRecorder* rec) { BindCompressor(rec,nullptr); }
+
 int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     SendMessageA(hCombo, CB_RESETCONTENT, 0, 0);
-#if MMD_ORIGINAL_PROFILE
-    const auto selectRaw = [&]() {
-        const LRESULT row = SendMessageW(hCombo, CB_ADDSTRING, 0,
-            reinterpret_cast<LPARAM>(L"AVI Raw"));
-        SendMessageW(hCombo, CB_SETITEMDATA, row, -1);
-        SendMessageW(hCombo, CB_SETCURSEL, row, 0);
-        if (rec) rec->selectedCodec = -1;
-        return static_cast<int>(row);
-    };
-#else
     const int builtInRow = static_cast<int>(SendMessageW(
         hCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(english
             ? L"Windows Media Foundation H.264 (MP4)"
@@ -336,18 +512,17 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     const int pngRow = static_cast<int>(SendMessageW(hCombo, CB_ADDSTRING, 0,
         reinterpret_cast<LPARAM>(english == 1 ? L"PNG (transparent MOV)" : L"PNG（透明 MOV）")));
     SendMessageW(hCombo, CB_SETITEMDATA, pngRow, kNativePngMovCodec);
-#endif
     ICreateDevEnum* devEnum = nullptr;
     if (CoCreateInstance(CLSID_SystemDeviceEnum, nullptr,
                          CLSCTX_INPROC_SERVER, IID_ICreateDevEnum,
                          reinterpret_cast<void**>(&devEnum)) < 0) {
-        MessageBoxA(hCombo, "Failed to create system enumerator",
-                    "DirectShow", 0);
-#if MMD_ORIGINAL_PROFILE
-        return selectRaw();
-#else
+        MessageBoxW(hCombo,
+            UiText3(static_cast<unsigned char>(english),
+                L"システム列挙子の作成に失敗しました。",
+                L"Failed to create system enumerator",
+                L"创建系统设备枚举器失败。"),
+            L"DirectShow", 0);
         return builtInRow;
-#endif
     }
     IEnumMoniker* enumMon = nullptr;
     // Deliberate hardening: the original checks only the HRESULT (0x14000A1AE
@@ -361,14 +536,14 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     if (devEnum->CreateClassEnumerator(CLSID_VideoCompressorCategory,
                                        &enumMon, 0) < 0 ||
         enumMon == nullptr) {
-        MessageBoxA(hCombo, "Failed to create class enumerator",
-                    "DirectShow", 0);
+        MessageBoxW(hCombo,
+            UiText3(static_cast<unsigned char>(english),
+                L"クラス列挙子の作成に失敗しました。",
+                L"Failed to create class enumerator",
+                L"创建类别枚举器失败。"),
+            L"DirectShow", 0);
         devEnum->Release();
-#if MMD_ORIGINAL_PROFILE
-        return selectRaw();
-#else
         return builtInRow;
-#endif
     }
     enumMon->Reset();                                            // 0x4091E4 tail
     IMoniker* mon = nullptr;
@@ -405,11 +580,6 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
         mon = nullptr;
         enumMon->Next(1, &mon, &fetched);
     }
-#if MMD_ORIGINAL_PROFILE
-    enumMon->Release();
-    devEnum->Release();
-    return selectRaw();
-#else
     LRESULT index;
     if (english)
         index = SendMessageA(hCombo, CB_ADDSTRING, 0,
@@ -424,7 +594,6 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
     enumMon->Release();
     devEnum->Release();
     return builtInRow;
-#endif
 }
 
 // ===========================================================================
@@ -441,9 +610,6 @@ int FillCodecCombo(DShowRecorder* rec, HWND hCombo, char english) {
 // =========================================================================//
 void RebindCodecOnComboChange(DShowRecorder* rec, int sel, HWND hButton,
                               char english) {
-#if MMD_ORIGINAL_PROFILE
-    if (sel < -1) sel = -1;
-#endif
     if (sel < 0 || sel == kNativePngMovCodec) {
         if (rec->compressorState != nullptr) {
             std::free(rec->compressorState);
@@ -546,11 +712,13 @@ void RebindCodecOnComboChange(DShowRecorder* rec, int sel, HWND hButton,
                 vfw->Release();
                 rec->compressorDialogs = nullptr;
             }
-        } else if (english) {
-            MessageBoxA(hButton, "This codec cannot use in DirectShow.",
-                        "DirectShow", 0);
         } else {
-            MessageBoxA(hButton, JP_CANNOT_DS, "DirectShow", 0);
+            MessageBoxW(hButton,
+                UiText3(static_cast<unsigned char>(english),
+                    L"このコーデックは DirectShow では使用できません。",
+                    L"This codec cannot be used in DirectShow.",
+                    L"此编解码器无法在 DirectShow 中使用。"),
+                L"DirectShow", 0);
         }
     }
     EnableWindow(hButton, FALSE);                                // 0x4092D0
@@ -598,7 +766,9 @@ void ShowCodecConfigDialog(DShowRecorder* rec, HWND hDlg) {
 // ===========================================================================
 // Full build order (each failure shows its EN/JP "DirectShow" MessageBox,
 // tears the graph down through 0x409320 and returns false):
-//   1. release [11]/[8]/[4]/[3]; rebind the compressor (0x409170) if [0]
+//   1. release [11]/[8]/[4]/[3]; a non-negative selectedCodec re-binds the
+//      compressor (0x409170) and a failed bind stops the export; the raw row
+//      (-1) drops any stale compressor
 //   2. FilterGraph -> [3]; MMDxShow source -> [4]; AddFilter "File Source"
 //   3. IPushSource QI -> [26]; GetRate must be >= 1.02 or "dll is too old";
 //      SetBitmapInfo(recStruct, 40, fps)
@@ -616,26 +786,52 @@ void ShowCodecConfigDialog(DShowRecorder* rec, HWND hDlg) {
 //      put_InterleaveTimes(1s/0.75s)
 //   9. IMediaEvent -> [23], IMediaControl -> [17], Run
 // =========================================================================//
+void SetPendingRecordingAudioDelay(DShowRecorder* rec,
+                                   std::uint64_t leadingSilenceSamples) {
+    if (rec == nullptr) return;
+    std::lock_guard<std::mutex> lock(gAudioDelayMutex);
+    if (leadingSilenceSamples == 0)
+        gPendingAudioDelay.erase(rec);
+    else
+        gPendingAudioDelay[rec] = leadingSilenceSamples;
+}
+
+void CleanupPendingRecordingAudioTempFile(DShowRecorder* rec) {
+    if (rec == nullptr) return;
+    std::wstring path;
+    {
+        std::lock_guard<std::mutex> lock(gAudioDelayMutex);
+        const auto found = gAudioTempFiles.find(rec);
+        if (found == gAudioTempFiles.end()) return;
+        path = std::move(found->second);
+        gAudioTempFiles.erase(found);
+    }
+    if (!path.empty())
+        DeleteFileW(path.c_str());
+}
+
 bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                          void* outPath,
                void* config, float fps, std::uint32_t forceArgb,
                std::uint32_t averageBitrate,
-               const wchar_t* wavPath, float seconds,
+               std::uint64_t audioStartSample, std::uint64_t audioSampleCount,
                const WaveAudioContext* audio,
-               unsigned char uiLanguage) {
-#if MMD_ORIGINAL_PROFILE
-    if (rec->selectedCodec < -1) {
-        MessageBoxW(hwnd, L"This MMD 9.32 profile supports AVI output only.",
-                    L"AVI export", MB_OK | MB_ICONERROR);
-        return false;
-    }
-#else
+               unsigned char uiLanguage, const recording_output_path::Selection* approved) {
+    const std::uint64_t leadingSilenceSamples = TakePendingRecordingAudioDelay(rec);
+    CleanupPendingRecordingAudioTempFile(rec);
     if (rec->selectedCodec == kNativePngMovCodec) {
         const auto* output = static_cast<const std::int32_t*>(config);
         std::wstring error;
-        if (StartPngMovRecording(rec, static_cast<const wchar_t*>(outPath), output[1], output[2], fps, error))
+        bool destinationChanged = false;
+        if (StartPngMovRecording(rec, static_cast<const wchar_t*>(outPath), output[1], output[2], fps,
+                                 error, approved, &destinationChanged))
             return true;
-        MessageBoxW(hwnd, error.c_str(), L"MOV export", MB_OK | MB_ICONERROR);
+        if (destinationChanged) {
+            recording_output_path::ReportChangedSelection(hwnd, approved->path.c_str(), uiLanguage);
+            return false;
+        }
+        MessageBoxW(hwnd, error.c_str(),
+                    UiText3(uiLanguage, L"MOV 出力", L"MOV export", L"MOV 导出"), MB_OK | MB_ICONERROR);
         return false;
     }
     if (rec->selectedCodec == kBuiltInH264Codec ||
@@ -643,49 +839,82 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         const auto* output = static_cast<const std::int32_t*>(config);
         const auto width = output[1];
         const auto height = output[2];
-        if (StartBuiltInH264Recording(rec, static_cast<const wchar_t*>(outPath),
+        bool destinationChanged = false;
+        SetPendingH264AudioLeadingSilenceSamples(rec, leadingSilenceSamples);
+        const bool started = StartBuiltInH264Recording(rec, static_cast<const wchar_t*>(outPath),
                                       width, height, fps, audio,
                                       rec->selectedCodec == kSystemH264Codec,
                                       averageBitrate,
-                                      hwnd, uiLanguage))
+                                      hwnd, uiLanguage, approved, &destinationChanged);
+        SetPendingH264AudioLeadingSilenceSamples(rec, 0);
+        if (started)
             return true;
-        MessageBoxW(hwnd,
-                    L"无法启动 MP4/H.264 编码。请检查 Media Foundation 编码器、音轨格式和输出路径。\n"
-                    L"Could not start MP4/H.264 encoding. Check the installed Media Foundation encoders, audio format, and output path.",
-                    L"MP4 导出 / MP4 Export", MB_OK | MB_ICONERROR);
+        if (destinationChanged) {
+            recording_output_path::ReportChangedSelection(hwnd, approved->path.c_str(), uiLanguage);
+            return false;
+        }
+        MessageBoxW(hwnd, UiText3(uiLanguage,
+            L"MP4/H.264 エンコードを開始できません。Media Foundation エンコーダー、音声形式、出力先パスを確認してください。",
+            L"Could not start MP4/H.264 encoding. Check the installed Media Foundation encoders, audio format, and output path.",
+            L"无法启动 MP4/H.264 编码。请检查 Media Foundation 编码器、音轨格式和输出路径。"),
+            UiText3(uiLanguage, L"MP4 出力", L"MP4 export", L"MP4 导出"), MB_OK | MB_ICONERROR);
         return false;
     }
-#endif
     ReleaseCom(rec->compressorInput);
     ReleaseCom(rec->sourceOutput);
     ReleaseCom(rec->videoSource);
     ReleaseCom(rec->graph);
-    if (rec->compressor != nullptr)
-        BindSelectedCompressor(rec);                             // 0x409B3E
+    // Only the raw row (selectedCodec == -1) is uncompressed output here;
+    // every non-negative value names a video-compressor moniker.  Bind it
+    // before the mux and the writer create the output file, so an encoder
+    // that is missing or can no longer be bound fails the export instead of
+    // silently replacing the previous file with a raw AVI.
+    bool bt709 = false;
+    if (rec->selectedCodec >= 0) {
+        BindCompressor(rec,&bt709);                             // 0x409B3E
+        if (rec->compressor == nullptr) {
+            MessageBoxW(hwnd, SelectedCompressorUnavailableText(uiLanguage),
+                        L"DirectShow", MB_OK | MB_ICONERROR);
+            return false;
+        }
+    } else {
+        // A compressor left over from an earlier selection must never take
+        // part in a raw recording.
+        ReleaseCom(rec->compressor);
+        ReleaseCom(rec->compressorDialogs);
+    }
 
     // 1: filter graph + MMDxShow source
     CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER,
                      IID_IGraphBuilder, reinterpret_cast<void**>(&rec->graph));
     IGraphBuilder* graph = rec->graph;
     if (graph == nullptr) {
-        MessageBoxA(hwnd, english ? "failed create a filter graph"
-                                  : JP_FILTERGRAPH, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"フィルターグラフの作成に失敗しました。",
+                L"failed create a filter graph",
+                L"创建滤镜图失败。"),
+            L"DirectShow", 0);
         return false;
     }
     CreateEmbeddedPushSource(&rec->videoSource);
     IBaseFilter* source = rec->videoSource;
     if (source == nullptr) {
-        MessageBoxW(hwnd,
-                    L"无法创建内置视频帧源。\nFailed to create the embedded video capture source.",
-                    L"视频导出 / Video export", MB_OK | MB_ICONERROR);
+        MessageBoxW(hwnd, UiText3(uiLanguage,
+            L"内蔵映像フレームソースを作成できませんでした。",
+            L"Failed to create the embedded video capture source.",
+            L"无法创建内置视频帧源。"),
+            UiText3(uiLanguage, L"動画出力", L"Video export", L"视频导出"), MB_OK | MB_ICONERROR);
         TeardownDShowGraph(rec);
         return false;
     }
     if (graph->AddFilter(source, L"File Source") < 0) {
-        MessageBoxA(hwnd, english
-                    ? "Could not add DIB Sequential source filter to the "
-                      "graph."
-                    : JP_DIB_ADD, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"DIB Sequential ソースフィルターをグラフに追加できませんでした。",
+                L"Could not add DIB Sequential source filter to the graph.",
+                L"无法将 DIB Sequential 源滤镜添加到滤镜图。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -694,43 +923,64 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     IPushSource* push = nullptr;
     if (source->QueryInterface(kIidPushSource,
                                reinterpret_cast<void**>(&push)) < 0) {
-        MessageBoxA(hwnd, english
-                    ? "Could not get DIB Sequential source filter "
-                      "interface."
-                    : JP_DIB_IF, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"DIB Sequential ソースフィルターインターフェースを取得できませんでした。",
+                L"Could not get DIB Sequential source filter interface.",
+                L"无法获取 DIB Sequential 源滤镜接口。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
+    static_cast<CPushSourceDIBSq*>(source)->m_pPin->m_yuvBt709 = bt709;
     rec->framePush = push;
     float ver = 0.0f;
     HRESULT hr = push->GetRate(&ver);                            // GetRate
     if (ver < 1.02f || hr < 0) {
-        MessageBoxW(hwnd,
-                    L"内置视频帧源接口不可用。\nThe embedded video capture interface is unavailable.",
-                    L"视频导出 / Video export", MB_OK | MB_ICONERROR);
+        MessageBoxW(hwnd, UiText3(uiLanguage,
+            L"内蔵映像キャプチャインターフェースを使用できません。",
+            L"The embedded video capture interface is unavailable.",
+            L"内置视频帧源接口不可用。"),
+            UiText3(uiLanguage, L"動画出力", L"Video export", L"视频导出"), MB_OK | MB_ICONERROR);
         TeardownDShowGraph(rec);
         return false;
     }
-    push->SetBitmapInfo(config, 40, fps);                        // SetBitmapInfo
+    hr = push->SetBitmapInfo(config, 40, fps);
+    if (FAILED(hr)) {
+        MessageBoxW(hwnd, UiText3(uiLanguage,
+            L"映像フレームソースを設定できません。フレームレートと空きメモリを確認してください。",
+            L"Could not configure the video frame source. Check the frame rate and available memory.",
+            L"无法配置视频帧源，请检查帧率和可用内存。"),
+            UiText3(uiLanguage, L"動画出力", L"Video export", L"视频导出"), MB_OK | MB_ICONERROR);
+        TeardownDShowGraph(rec);
+        return false;
+    }
 
     IBaseFilter* comp = rec->compressor;
     if (comp != nullptr && graph->AddFilter(comp, L"Compressor") < 0) {
-        MessageBoxA(hwnd, english
-                    ? "Could not add selected compressor to the graph."
-                    : JP_DRIVER, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"選択した圧縮フィルターをグラフに追加できませんでした。",
+                L"Could not add selected compressor to the graph.",
+                L"无法将所选压缩器添加到滤镜图。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
     rec->sourceOutput = FindOutputPin(rec, source, 0);
     if (comp != nullptr)
         rec->compressorInput = FindInputPin(rec, comp, 0);
-    const auto rgb32 = SelectRgb32CompressorInput(rec->sourceOutput, rec->compressorInput);
+    const auto compressorType = SelectCompressorInput(rec->sourceOutput, rec->compressorInput);
 
     // 3: SampleGrabber with the video media type
     if (CoCreateInstance(kClsidSampleGrabber, nullptr, CLSCTX_INPROC_SERVER,
                          IID_IBaseFilter, reinterpret_cast<void**>(&rec->videoGrabber)) < 0) {
-        MessageBoxA(hwnd, english ? "Failed create a SampleGrabber filter"
-                                  : JP_SG_FILTER, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"SampleGrabber フィルターの作成に失敗しました。",
+                L"Failed create a SampleGrabber filter",
+                L"创建 SampleGrabber 滤镜失败。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -738,8 +988,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     ISampleGrabber* sg = nullptr;
     if (grabber->QueryInterface(kIidISampleGrabber,
                                 reinterpret_cast<void**>(&sg)) < 0) {
-        MessageBoxA(hwnd, english ? "Failed create a SampleGrabber Interface"
-                                  : JP_SG_IF, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"SampleGrabber インターフェースの作成に失敗しました。",
+                L"Failed create a SampleGrabber Interface",
+                L"创建 SampleGrabber 接口失败。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
@@ -750,24 +1004,31 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
         mt.bFixedSizeSamples = TRUE;
         mt.lSampleSize = 1;
         mt.majortype = MEDIATYPE_Video;                          // "vids"
-        if (rgb32)
-            mt.subtype = rgb32->subtype;
+        if (compressorType)
+            mt.subtype = compressorType->subtype;
         else if (comp != nullptr || forceArgb != 0)
             mt.subtype = kSubtypeArgb32;                         // 0x53CEE0
         else
             mt.subtype = MEDIASUBTYPE_RGB24;                     // 0x53CEF0
         if (sg->SetMediaType(&mt) < 0) {                         // SetMediaType
-            MessageBoxA(hwnd, english ? "Failed insert a SampleGrabber"
-                                      : JP_SG_INSERT, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"SampleGrabber の設定に失敗しました。",
+                    L"Failed insert a SampleGrabber",
+                    L"插入 SampleGrabber 失败。"),
+                L"DirectShow", 0);
             TeardownDShowGraph(rec);
             sg->Release();
             return false;
         }
     }
     if (graph->AddFilter(grabber, L"Sample Grabber") < 0) {
-        MessageBoxA(hwnd, english
-                    ? "Could not add Sample Grabber filter to the graph."
-                    : JP_SG_ADD, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"Sample Grabber フィルターをグラフに追加できませんでした。",
+                L"Could not add Sample Grabber filter to the graph.",
+                L"无法将 Sample Grabber 滤镜添加到滤镜图。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         if (sg != nullptr)
             sg->Release();
@@ -782,14 +1043,22 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                          CLSCTX_INPROC_SERVER, IID_ICaptureGraphBuilder2,
                          reinterpret_cast<void**>(&builder)) < 0 ||
         builder == nullptr) {
-        MessageBoxA(hwnd, english ? "failed create a CaptureGraphBuilder"
-                                  : JP_CGB, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"CaptureGraphBuilder の作成に失敗しました。",
+                L"failed create a CaptureGraphBuilder",
+                L"创建 CaptureGraphBuilder 失败。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
     if (builder->SetFiltergraph(graph) < 0) {
-        MessageBoxA(hwnd, english ? "failed set a filter graph"
-                                  : JP_SET_GRAPH, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"フィルターグラフの設定に失敗しました。",
+                L"failed set a filter graph",
+                L"设置滤镜图失败。"),
+            L"DirectShow", 0);
         builder->Release();
         TeardownDShowGraph(rec);
         return false;
@@ -797,8 +1066,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     if (builder->SetOutputFileName(
             &MEDIASUBTYPE_Avi, static_cast<LPCOLESTR>(outPath),
             &rec->aviMux, &rec->fileWriter) < 0) {
-        MessageBoxA(hwnd, english ? "Cannot set up MUX and File Writer"
-                                  : JP_MUX, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"MUX およびファイルライターを設定できません。",
+                L"Cannot set up MUX and File Writer",
+                L"无法设置 MUX 和文件写入器。"),
+            L"DirectShow", 0);
         builder->Release();
         TeardownDShowGraph(rec);
         return false;
@@ -819,29 +1092,40 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     IPin* compOut = rec->compressorOutput;
     IPin* muxIn = rec->muxVideoInput;
 
-    hr = rgb32 ? graph->ConnectDirect(srcOut, grabIn, rgb32.get())
+    hr = compressorType ? graph->ConnectDirect(srcOut, grabIn, compressorType.get())
                : graph->Connect(srcOut, grabIn);
     if (FAILED(hr)) {
-        MessageBoxA(hwnd, english
-                    ? "Could not connect SourcePin to pVideoIn."
-                    : JP_SRC_PIN, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"SourcePin を pVideoIn に接続できませんでした。",
+                L"Could not connect SourcePin to pVideoIn.",
+                L"无法将 SourcePin 连接到 pVideoIn。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
     if (comp != nullptr) {
-        hr = rgb32 ? graph->ConnectDirect(grabOut, compIn, rgb32.get())
+        hr = compressorType ? graph->ConnectDirect(grabOut, compIn, compressorType.get())
                    : graph->Connect(grabOut, compIn);
         if (FAILED(hr)) {
-            MessageBoxA(hwnd, english
-                        ? "Could not connect pVideoOut to CompressorIn."
-                        : JP_COMP_IN, "DirectShow", 0);
+            const auto* bitmap = static_cast<const BITMAPINFOHEADER*>(config);
+            const wchar_t* format = uiLanguage == kUiChinese
+                ? L"所选视频编码器未能连接输入流（%ld × %ld）。\nDirectShow HRESULT 0x%08lX"
+                : english ? L"Could not connect the input stream to the selected video encoder (%ld × %ld).\nDirectShow HRESULT 0x%08lX"
+                          : L"選択した映像エンコーダーに入力ストリームを接続できません（%ld × %ld）。\nDirectShow HRESULT 0x%08lX";
+            wchar_t message[256];
+            swprintf_s(message, format, bitmap->biWidth, bitmap->biHeight, static_cast<unsigned long>(hr));
+            MessageBoxW(hwnd, message, L"DirectShow", MB_OK | MB_ICONERROR);
             TeardownDShowGraph(rec);
             return false;
         }
         if (graph->Connect(compOut, muxIn) < 0) {
-            MessageBoxA(hwnd, english
-                        ? "Could not use selected compressor"
-                        : JP_CANNOT_USE, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"選択した圧縮フィルターを使用できません。",
+                    L"Could not use selected compressor",
+                    L"无法使用所选压缩器。"),
+                L"DirectShow", 0);
             TeardownDShowGraph(rec);
             return false;
         }
@@ -856,24 +1140,54 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                 rec->compressorStateSize);
         }
     } else if (graph->Connect(grabOut, muxIn) < 0) {
-        MessageBoxA(hwnd, english
-                    ? "Could not connect pVideoOut to pMuxIn1."
-                    : JP_MUX_IN1, "DirectShow", 0);
+        MessageBoxW(hwnd,
+            UiText3(uiLanguage,
+                L"pVideoOut を pMuxIn1 に接続できませんでした。",
+                L"Could not connect pVideoOut to pMuxIn1.",
+                L"无法将 pVideoOut 连接到 pMuxIn1。"),
+            L"DirectShow", 0);
         TeardownDShowGraph(rec);
         return false;
     }
 
-    // 6: optional wave branch (wavPath == 0 skips silently; a failed
-    // AddSourceFilter is what shows the "read WAVE" message)
-    if (wavPath != nullptr) {
+    // 6: optional PCM branch. Set the segment at the WAV parser before Run.
+    if (audio != nullptr && audioSampleCount != 0) {
+        std::wstring tempWav;
+        const wchar_t* sourcePath = audio->path;
+        std::uint64_t effectiveStartSample = audioStartSample;
+        if (leadingSilenceSamples > 0) {
+            const std::uint64_t activeSamples =
+                audioSampleCount > leadingSilenceSamples
+                    ? audioSampleCount - leadingSilenceSamples : 0;
+            if (!CreateSilencePrependedWavTempFile(*audio, leadingSilenceSamples,
+                                                   activeSamples, tempWav)) {
+                const wchar_t* messages[] = {
+                    L"無音区間付き WAVE ファイルを準備できません。AVI の出力を中止しました。",
+                    L"Could not prepare the delayed WAVE audio track. AVI export was stopped.",
+                    L"无法准备带前置静音的 WAV 音轨，AVI 导出已停止。"
+                };
+                MessageBoxW(hwnd, messages[uiLanguage <= 2 ? uiLanguage : 1],
+                            L"DirectShow", MB_OK | MB_ICONERROR);
+                TeardownDShowGraph(rec);
+                return false;
+            }
+            {
+                std::lock_guard<std::mutex> lock(gAudioDelayMutex);
+                gAudioTempFiles[rec] = tempWav;
+            }
+            sourcePath = tempWav.c_str();
+            effectiveStartSample = 0;
+        }
         IBaseFilter* waveSrc = nullptr;
-        graph->AddSourceFilter(wavPath, L"Source", &waveSrc);     // -> [18]
+        graph->AddSourceFilter(sourcePath, L"Source", &waveSrc);
         rec->waveSource = waveSrc;
         if (waveSrc == nullptr) {
-            MessageBoxA(hwnd, english
-                        ? "Could not read WAVE file.\n\nTrying output "
-                          "only movie."
-                        : JP_WAVE_READ, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"WAVE ファイルを読み込めませんでした。\n\n映像のみ出力を試みます。",
+                    L"Could not read WAVE file.\n\nTrying output only movie.",
+                    L"无法读取 WAVE 文件。\n\n将尝试仅输出视频。"),
+                L"DirectShow", 0);
         } else {
             rec->waveOutput = FindOutputPin(rec, waveSrc, 0);
             rec->muxAudioInput = FindInputPin(rec, mux, 1);
@@ -897,24 +1211,33 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                 graph->AddFilter(grabber2, L"AudioGrabber");
             rec->audioGrabberInput = FindInputPin(rec, grabber2, 0);
             rec->audioGrabberOutput = FindOutputPin(rec, grabber2, 0);
-            graph->Connect(
-                rec->waveOutput, rec->audioGrabberInput);
-            if (graph->Connect(
-                    rec->audioGrabberOutput, rec->muxAudioInput) >= 0) {
-                // bound the audio stream: StartAt(now), StopAt(seconds)
-                IAMStreamControl* stream = nullptr;
-                IPin* muxAudioIn = rec->muxAudioInput;
-                if (muxAudioIn != nullptr)
-                    muxAudioIn->QueryInterface(
-                        IID_IAMStreamControl,
-                        reinterpret_cast<void**>(&stream));
-                if (stream != nullptr) {
-                    stream->StartAt(nullptr, 0);                  // 0x40A43B
-                    REFERENCE_TIME stop =
-                        static_cast<REFERENCE_TIME>(
-                            static_cast<double>(seconds) * 10000000.0);
-                    stream->StopAt(&stop, 0, 0);                  // 0x40A46B
-                    stream->Release();
+            if (SUCCEEDED(graph->Connect(rec->waveOutput, rec->audioGrabberInput)) &&
+                SUCCEEDED(graph->Connect(rec->audioGrabberOutput, rec->muxAudioInput))) {
+                IPin* parser = nullptr;
+                IMediaSeeking* seeking = nullptr;
+                if (SUCCEEDED(rec->audioGrabberInput->ConnectedTo(&parser))) {
+                    parser->QueryInterface(IID_IMediaSeeking, reinterpret_cast<void**>(&seeking));
+                    parser->Release();
+                }
+                const auto sampleRate = audio->format.nSamplesPerSec;
+                // The parser rounds the requested start down and the stop up
+                // to PCM boundaries. Round the 100 ns conversion inward.
+                constexpr std::uint64_t ticksPerSecond = 10000000;
+                REFERENCE_TIME start = (effectiveStartSample * ticksPerSecond + sampleRate - 1) / sampleRate;
+                REFERENCE_TIME stop = (effectiveStartSample + audioSampleCount) * ticksPerSecond / sampleRate;
+                const bool positioned = seeking && SUCCEEDED(seeking->SetPositions(
+                    &start, AM_SEEKING_AbsolutePositioning, &stop, AM_SEEKING_AbsolutePositioning));
+                if (seeking) seeking->Release();
+                if (!positioned) {
+                    const wchar_t* messages[] = {
+                        L"WAVE ファイルを指定範囲に設定できません。AVI の出力を中止しました。",
+                        L"Could not set the requested WAVE range. AVI export was stopped.",
+                        L"无法设置 WAV 音频范围，AVI 导出已停止。"
+                    };
+                    MessageBoxW(hwnd, messages[uiLanguage <= 2 ? uiLanguage : 1],
+                                L"DirectShow", MB_OK | MB_ICONERROR);
+                    TeardownDShowGraph(rec);
+                    return false;
                 }
                 IConfigAviMux* aviMux = nullptr;
                 if (mux != nullptr)
@@ -925,10 +1248,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                     aviMux->Release();
                 }
             } else {
-                MessageBoxA(hwnd, english
-                            ? "Could not out Wave file.\n\nTrying "
-                              "output only movie."
-                            : JP_WAVE_OUT, "DirectShow", 0);
+                MessageBoxW(hwnd,
+                    UiText3(uiLanguage,
+                        L"WAVE ファイルを出力できませんでした。\n\n映像のみ出力を試みます。",
+                        L"Could not out Wave file.\n\nTrying output only movie.",
+                        L"无法输出 WAVE 文件。\n\n将尝试仅输出视频。"),
+                    L"DirectShow", 0);
             }
         }
     }
@@ -939,9 +1264,12 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
                           reinterpret_cast<void**>(&mediaFilter));
     if (mediaFilter != nullptr) {
         if (mediaFilter->SetSyncSource(nullptr) < 0)
-            MessageBoxA(hwnd, english
-                        ? "Could not SetSyncSource NULL on the graph"
-                        : JP_SYNC, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"グラフに SetSyncSource(NULL) を設定できませんでした。",
+                    L"Could not SetSyncSource NULL on the graph",
+                    L"无法对滤镜图调用 SetSyncSource(NULL)。"),
+                L"DirectShow", 0);
         mediaFilter->Release();
     }
     IConfigInterleaving* interleave = nullptr;
@@ -952,15 +1280,22 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english,
     if (interleave != nullptr) {
         if (interleave->put_Mode(
                 static_cast<InterleavingMode>(2)) < 0) {
-            MessageBoxA(hwnd, english ? "Could not set interleaving mode"
-                                      : JP_ILV_MODE, "DirectShow", 0);
+            MessageBoxW(hwnd,
+                UiText3(uiLanguage,
+                    L"インターリーブモードを設定できませんでした。",
+                    L"Could not set interleaving mode",
+                    L"无法设置交错模式。"),
+                L"DirectShow", 0);
         } else {
             // 0x40A620: 1s interleave / 0.75s preroll on the mux
             REFERENCE_TIME full = 10000000, cap = 7500000;
             if (interleave->put_Interleaving(&full, &cap) < 0) {
-                MessageBoxA(hwnd, english
-                            ? "Could not put interleave time"
-                            : JP_ILV_TIME, "DirectShow", 0);
+                MessageBoxW(hwnd,
+                    UiText3(uiLanguage,
+                        L"インターリーブ時間を設定できませんでした。",
+                        L"Could not put interleave time",
+                        L"无法设置交错时间。"),
+                    L"DirectShow", 0);
             } else {
                 interleaveOk = true;
             }

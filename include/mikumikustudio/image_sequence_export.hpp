@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 struct IDirect3DSurface9;
@@ -27,10 +29,19 @@ struct Options {
 int FormatFromPath(const wchar_t*);
 bool SupportsAlpha(int format);
 bool Transparent(MMDApp*);
-void BeginStill(MMDApp*, int format);
+struct StillFileIdentity {
+    std::uint32_t volume;
+    std::uint64_t file, lastWrite, size;
+    bool operator==(const StillFileIdentity& other) const noexcept {
+        return volume == other.volume && file == other.file && lastWrite == other.lastWrite && size == other.size;
+    }
+};
+std::optional<StillFileIdentity> ReadStillFileIdentity(const wchar_t* path) noexcept;
+void BeginStill(MMDApp*, int format, std::optional<StillFileIdentity> overwrite = std::nullopt);
 void EndStill(MMDApp*);
 // Alpha render targets contain premultiplied colour. Image files use straight alpha.
 long SaveSurface(const wchar_t*, int format, IDirect3DSurface9*, bool transparent);
+long SaveStillSurface(MMDApp*, const wchar_t*, IDirect3DSurface9*, bool transparent, std::wstring& retained);
 const wchar_t* Text(MMDApp*, const wchar_t* zh, const wchar_t* en, const wchar_t* ja);
 std::uint32_t DefaultEndFrame(MMDApp*);
 // Actual scene tracks and audio, independent of the editor's playback range.
@@ -42,6 +53,11 @@ bool Validate(MMDApp*, const Options&, std::wstring& error);
 bool Prepare(MMDApp*, const Options&, std::wstring& error);
 bool Active(MMDApp*);
 bool WriteFrame(MMDApp*, IDirect3DSurface9*, std::wstring& error);
+// Call on the recording thread after Prepare. A false result selects WriteFrame.
+bool SupportsAsyncWrite(MMDApp*);
+// Copies top-down BGRA (premultiplied for PNG) before returning. Finish(true)
+// waits for all accepted frames to be published and reports late write errors.
+bool QueueFrame(MMDApp*, const void* topDownBgra, std::size_t pitch, std::size_t bytes, std::wstring& error);
 bool Finish(MMDApp*, bool reachedRequestedEnd, std::wstring& error);
 void Abort(MMDApp*);
 void RefreshMenu(MMDApp*);

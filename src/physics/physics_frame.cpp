@@ -70,6 +70,7 @@
 
 #include "mikumikustudio/d3dx_dyn.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -83,7 +84,9 @@
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/bone_pose_safety.hpp"
 #include "mikumikustudio/dynamics_world.hpp"
+#include "mikumikustudio/physics_scale.hpp"
 #include "playback_constraint.hpp"
+#include "physics_parallel_pool.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
 #include "../app/frame_state_dump.hpp"
 
@@ -1331,20 +1334,28 @@ void PhysicsFrame(MMDApp* app, unsigned char selActive) {
     const int posePassMode = s.PhysicsResetPending() != 0
                        ? 0
                        : count;
-    // x64 pump sub_7FF7CB4474F0: both pose passes run order and slot walks
-    // to 255 (pass 1: cmp rbx/edi, 0FFh at 0x7FF7CB44C69A/0x7FF7CB44C6DD;
-    // pass 2: 0x7FF7CB44C89A/0x7FF7CB44C8CE; comboSelIndex2 = model+0x3109).
+    // Collect active models once in exact PMM display order (comboSelIndex2,
+    // then slot index) and reuse across both pose passes and parallel model
+    // sync/readback without changing model processing order or step cadence.
+    std::array<unsigned char*, kModelSlotCount> activeModels{};
+    std::size_t activeModelCount = 0;
+    unsigned char* skippedModel = (trackedSlot >= 0 && trackedSlot < kModelSlotCount)
+        ? models[trackedSlot] : nullptr;
     for (int order = 0; order < kModelSlotCount; ++order) {
         for (int j = 0; j < kModelSlotCount; ++j) {
             unsigned char* mdl = models[j];
-            // Live tracking updates after catch-up. Preserve its previous
-            // kinematic sample until the new skeleton has been received.
-            if (j == trackedSlot) continue;
             if (mdl != nullptr && mdl::Mdl(mdl)->comboSelIndex2 == order) {
-                ModelApplyMorphs(mdl);                            // 0x46FCB1
-                SetPhysicsMode(mdl, 0, models, posePassMode);
+                activeModels[activeModelCount++] = mdl;
             }
         }
+    }
+    for (std::size_t idx = 0; idx < activeModelCount; ++idx) {
+        unsigned char* mdl = activeModels[idx];
+        // Live tracking updates after catch-up. Preserve its previous
+        // kinematic sample until the new skeleton has been received.
+        if (mdl == skippedModel) continue;
+        ModelApplyMorphs(mdl);                            // 0x46FCB1
+        SetPhysicsMode(mdl, 0, models, posePassMode);
     }
 #ifdef MIKUMIKUSTUDIO_DIAG
     if (captureStages)
@@ -1387,10 +1398,33 @@ void PhysicsFrame(MMDApp* app, unsigned char selActive) {
                                            value, sizeof(value)) > 0 &&
                    value[0] != '\0' && value[0] != '0';
         }();
-        // x64 twin: 255 count-down walk (mov edi, 0FFh at 0x7FF7CB44C74B).
-        for (int j = 0; j < kModelSlotCount; ++j)
-            if (models[j] != nullptr && !skipSync && j != trackedSlot)
-                ModelKinematicSync(models[j]);              // 0x46FD4D
+        static const bool parallelModelPhysics = [] {
+            const char* value = std::getenv("MMS_PARALLEL_MODEL_PHYSICS");
+            return !value || value[0] != '0';
+        }();
+        bool anyScaledModels = false;
+        for (std::size_t idx = 0; idx < activeModelCount; ++idx) {
+            if (physics_scale::HasScaledState(activeModels[idx])) {
+                anyScaledModels = true;
+                break;
+            }
+        }
+        const bool canParallelModels =
+            parallelModelPhysics && !anyScaledModels && activeModelCount >= 2;
+        if (!skipSync) {
+            if (canParallelModels) {
+                PhysicsParallelPool::Instance().ParallelFor(
+                    activeModelCount,
+                    [&](std::size_t, std::size_t idx) {
+                        if (activeModels[idx] != skippedModel)
+                            ModelKinematicSync(activeModels[idx]);
+                    });
+            } else {
+                for (std::size_t idx = 0; idx < activeModelCount; ++idx)
+                    if (activeModels[idx] != skippedModel)
+                        ModelKinematicSync(activeModels[idx]);  // 0x46FD4D
+            }
+        }
 #ifdef MIKUMIKUSTUDIO_DIAG
         if (captureStages)
             DumpRigidBodyState(app, "physics_sync.rigids.json");
@@ -1470,9 +1504,16 @@ void PhysicsFrame(MMDApp* app, unsigned char selActive) {
         // 0x7FF7CB44C85F - PAST the 255-slot readback walk (mov edi,0FFh
         // at 0x7FF7CB44C83C, sub_7FF7CB4E3470 per model) and past the
         // moved clear (`mov byte [app+0xA1678],0` at 0x7FF7CB44C857).
-        for (int j = 0; j < kModelSlotCount; ++j)
-            if (models[j] != nullptr)
-                ModelPhysicsReadback(models[j]);            // 0x46FE49
+        if (canParallelModels) {
+            PhysicsParallelPool::Instance().ParallelFor(
+                activeModelCount,
+                [&](std::size_t, std::size_t idx) {
+                    ModelPhysicsReadback(activeModels[idx]);    // 0x46FE49
+                });
+        } else {
+            for (std::size_t idx = 0; idx < activeModelCount; ++idx)
+                ModelPhysicsReadback(activeModels[idx]);        // 0x46FE49
+        }
 #ifdef MIKUMIKUSTUDIO_DIAG
         if (captureStages)
             DumpRigidBodyState(app, "physics_readback.rigids.json");
@@ -1498,14 +1539,10 @@ void PhysicsFrame(MMDApp* app, unsigned char selActive) {
     // 0x7FF7CB44C85F..0x7FF7CB44C8D4, morph call / SetPhysicsMode twin at
     // 0x7FF7CB44C8A8/0x7FF7CB44C8C7).  x64 keeps this pass INSIDE gate B -
     // it is skipped while the accessory-edit dialog holds physics.
-    for (int order = 0; order < kModelSlotCount; ++order) {
-        for (int j = 0; j < kModelSlotCount; ++j) {
-            unsigned char* mdl = models[j];
-            if (mdl != nullptr && mdl::Mdl(mdl)->comboSelIndex2 == order) {
-                ModelApplyMorphs(mdl);                            // 0x46FE93
-                SetPhysicsMode(mdl, 1, models, count);
-            }
-        }
+    for (std::size_t idx = 0; idx < activeModelCount; ++idx) {
+        unsigned char* mdl = activeModels[idx];
+        ModelApplyMorphs(mdl);                            // 0x46FE93
+        SetPhysicsMode(mdl, 1, models, count);
     }
 #ifdef MIKUMIKUSTUDIO_DIAG
     if (zeroLocalTimeAfterLoad) {

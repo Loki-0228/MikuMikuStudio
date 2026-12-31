@@ -11,6 +11,9 @@ public:
     using btDiscreteDynamicsWorld::btDiscreteDynamicsWorld;
     btScalar LocalTime() const { return m_localTime; }
     void ResetLocalTime() { m_localTime = btScalar(0); }
+
+protected:
+    void solveConstraints(btContactSolverInfo& solverInfo) override;
 };
 
 }  // namespace mikumikustudio
