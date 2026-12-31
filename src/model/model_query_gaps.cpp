@@ -99,7 +99,14 @@ inline void KeyEdgeScan(MMDApp* app, int vk, std::uint32_t* cell) {
         return;
     }
     const std::uint32_t oldCell = *cell;
-    if ((ReadPolledKeyState(vk) & 0x8000) != 0) {
+    const bool down = (ReadPolledKeyState(vk) & 0x8000) != 0;
+    if (keyboardCell &&
+        ConsumeSuppressedPolledKey(app, vk, down,
+                                   oldCell == 1u || oldCell == 3u)) {
+        *cell = 0;
+        return;
+    }
+    if (down) {
         if (keyboardCell) {
             if (PollKeyRegained(app) || oldCell == 1u || oldCell == 3u) {
                 *cell = 3;                           // held repeat / regained

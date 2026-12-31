@@ -249,6 +249,31 @@ struct Anchor {
                 throw std::runtime_error("legacy getter: cannot protect header anchor");
             }
         }
+        // MMD 9.26 layout probe (read-only): some legacy wrappers verify that
+        // the two ExpGetPmdNum/ExpGetPmdBoneNum entry RVAs still load the
+        // global MMDMainData* slot at RVA 0x1445F8. Only commit this single
+        // PAGE_READONLY data page when running the 9.26 layout.
+        if (is926) {
+            constexpr size_t expPmdNumRva = 0xDB5C0u;
+            constexpr size_t expPmdBoneNumRva = 0xDB690u;
+            static constexpr unsigned char expPmdNumSig[7] = {0x48, 0x8B, 0x05, 0x31, 0x90, 0x06, 0x00};
+            static constexpr unsigned char expPmdBoneNumSig[7] = {0x4C, 0x8B, 0x15, 0x61, 0x8F, 0x06, 0x00};
+            auto* sigPage = static_cast<unsigned char*>(base) + (expPmdNumRva / info.dwPageSize) * info.dwPageSize;
+            const size_t sigPageOffset = static_cast<size_t>(sigPage - static_cast<unsigned char*>(base));
+            if (sigPage != rootPage && sigPage != verPage && sigPage != headerPage &&
+                expPmdBoneNumRva + sizeof(expPmdBoneNumSig) <= sigPageOffset + info.dwPageSize) {
+                if (!VirtualAlloc(sigPage, info.dwPageSize, MEM_COMMIT, PAGE_READWRITE)) {
+                    VirtualFree(base, 0, MEM_RELEASE); base = nullptr;
+                    throw std::runtime_error("legacy getter: cannot commit signature anchor");
+                }
+                std::memcpy(static_cast<unsigned char*>(base) + expPmdNumRva, expPmdNumSig, sizeof(expPmdNumSig));
+                std::memcpy(static_cast<unsigned char*>(base) + expPmdBoneNumRva, expPmdBoneNumSig, sizeof(expPmdBoneNumSig));
+                if (!VirtualProtect(sigPage, info.dwPageSize, PAGE_READONLY, &ignored)) {
+                    VirtualFree(base, 0, MEM_RELEASE); base = nullptr;
+                    throw std::runtime_error("legacy getter: cannot protect signature anchor");
+                }
+            }
+        }
         AnchorRegistry::Instance().Add(base, sizeOfImage, entryRva, mmdVersion);
     }
     ~Anchor() {
@@ -404,6 +429,25 @@ GetterKind GetterUse(const unsigned char* code, size_t available, uintptr_t begi
     if (mme && SplitHeaderCheck(code, available, bases)) {
         reason = "split-mz-check";
         return GetterKind::Header;
+    }
+    // Some MME wrappers guard a VirtualQuery-based DOS/PE header probe with:
+    //   lea reg, [base-1]; cmp reg, -0x42; ja ...; lea reg2, [base+0x40]
+    if (mme && available >= 18 && code[0] == 0x48 && code[1] == 0x8D &&
+        (code[2] & 0xC0) == 0x40 && code[3] == 0xFF &&
+        (code[2] & 7) != 4 && (bases & (1u << (code[2] & 7)))) {
+        const unsigned rangeReg = (code[2] >> 3) & 7;
+        const size_t jaLen = (code[8] == 0x77) ? 2 : (code[8] == 0x0F && code[9] == 0x87 ? 6 : 0);
+        if (jaLen && code[4] == 0x48 && code[5] == 0x83 && code[6] == static_cast<unsigned char>(0xF8 + rangeReg) &&
+            code[7] == 0xBE && available >= 8 + jaLen + 4) {
+            const auto* after = code + 8 + jaLen;
+            if ((after[0] & 0xFA) == 0x48 && after[1] == 0x8D &&
+                (after[2] & 0xC0) == 0x40 && (after[2] & 7) != 4 &&
+                (bases & (1u << ((after[2] & 7) + 8 * (after[0] & 1)))) &&
+                after[3] == sizeof(IMAGE_DOS_HEADER)) {
+                reason = "guarded-dos-range";
+                return GetterKind::Header;
+            }
+        }
     }
     reason = "direct";
     const auto atOffset = [&](uint32_t rva) {

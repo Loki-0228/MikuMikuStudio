@@ -192,6 +192,7 @@ Manifest ParseManifest(const fs::path& file, const Json& j, const Log& log) {
         if (profile == "device_reset_v1") m.major = 1;
         else if (profile == "device_reset_v2") m.major = 2;
         else if (profile == "window_observer_v4") m.major = 4;
+        else if (profile == "dll_entry") m.major = 0;
         else if (profile != "window_observer_v3")
             throw std::invalid_argument("unsupported legacy MMDPlugin profile");
         m.minWindows = ParseVersion(j.At("minWindows").String());
@@ -310,6 +311,17 @@ Discovery Discover(const fs::path& directory, bool useCache) {
                     recordPackages(before);
                 }
         }
+        const auto isExcludedRuntimeStem = [](const std::wstring& stem) {
+            if (stem == L"mmdplugin" || stem == L"mmhack" || stem == L"mmeffect" ||
+                stem == L"mmdfacade" || stem == L"d3d9" || stem == L"ucrtbase")
+                return true;
+            for (const auto* prefix : {L"d3dx9_", L"vcruntime", L"msvcp", L"msvcr", L"python", L"cudart", L"api-ms-win-"})
+                if (stem.rfind(prefix, 0) == 0) return true;
+            return false;
+        };
+        const size_t dirPackagesBefore = result.packages.size();
+        const std::wstring dirNameLower = Lower(dir.filename().native());
+        fs::path sameNameDllCandidate;
         for (const auto& p : children) {
             if (!Plain(p)) continue;
             if (fs::is_directory(Extended(p))) {
@@ -338,10 +350,19 @@ Discovery Discover(const fs::path& directory, bool useCache) {
                     if (native) {
                         try { result.packages.push_back(ReadAutomaticNative(p, log)); }
                         catch (const std::exception& e) { fail(Utf8(p.native()) + ": " + e.what()); }
-                    } else automatic.Inspect(p);
+                    } else if (!automatic.Inspect(p) && hasFolderVersion && depth >= 1) {
+                        const auto stem = Lower(p.stem().native());
+                        if (stem == dirNameLower && !isExcludedRuntimeStem(stem))
+                            sameNameDllCandidate = p;
+                    }
                     recordPackages(before);
                 }
             }
+        }
+        if (!flatManifest && !sameNameDllCandidate.empty() && result.packages.size() == dirPackagesBefore) {
+            const size_t before = result.packages.size();
+            if (automatic.PromoteDllEntry(sameNameDllCandidate))
+                recordPackages(before);
         }
     };
     try { scan(root, 0, false, false, LegacyMmdVersion::V932); } catch (const std::exception& e) { fail(e.what()); result.packages.clear(); }

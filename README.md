@@ -223,7 +223,7 @@ them by editing the code.
 
 - **View → Playback frame rate…** accepts integers from 1 to 240 and defaults to 30 FPS. At 60 FPS the same frame sequence plays twice as fast. The timeline adjusts its ticks and highlights the frame at each whole second.
 - **Use playback frame rate as limit** makes the display cap follow the playback FPS. Choose a fixed 30 or 60 FPS cap or the unlimited option to set the cap separately.
-- **Smooth playback above timeline FPS** is off by default. Enable it to sample supported continuous tracks between adjacent keys using their interpolation curves. Explicit Step intervals still switch directly.
+- **Adjacent-key interpolation (camera/accessory/shadow)** is off by default. Enable it to sample camera, accessory, and self-shadow tracks between adjacent keyframes using their interpolation curves during playback (bone tracks are unaffected). Explicit Step intervals still switch directly.
 - **Video export** starts with the current playback range and remembers the last confirmed output FPS during the session. Playback FPS determines the duration, and output FPS determines how often frames are sampled.
 
 Playback and display settings apply to the current session.
@@ -467,7 +467,7 @@ ctest --test-dir build/modern -C Release -R keyboard_input_regressions --output-
 
 - **显示 → 播放帧率…** 默认 30 FPS，只接受 1–240 的整数。设为 60 FPS 时，同一段帧序列以默认速度的两倍播放。时间轴刻度随播放帧率调整，每个整秒对应的帧以重点色标出。
 - **采用播放帧率作为上限** 让显示帧率上限跟随播放帧率。也可选择固定的 30、60 FPS 上限，或选择不限帧率。
-- **连续帧超帧率优化** 默认关闭。开启后，支持的连续通道会按补间曲线在相邻关键帧之间取样。显式设为直接切换的区间仍会跳变。
+- **相邻帧补间（镜头/附件/阴影）** 默认关闭。开启后，播放时镜头、附件和自阴影轨道会按补间曲线在相邻关键帧之间取样（不影响骨骼帧）。显式设为直接切换的区间仍会跳变。
 - **视频输出** 会带入当前播放范围，并在本次运行内记住上次确认的输出帧率。播放帧率决定片段时长，输出帧率决定每秒取样多少张画面。
 
 播放与显示设置在本次运行内生效。
@@ -670,7 +670,7 @@ cmake --install build/modern --config Release --prefix build/install/modern-x64
 
 - **表示 → 再生フレームレート…** の既定値は 30 FPS で、1～240 の整数を入力できます。60 FPS では同じフレーム列を既定の 2 倍の速さで再生します。タイムラインの目盛りは再生 FPS に合わせて変わり、毎秒の位置を強調表示します。
 - **再生フレームレートを上限にする** では、表示 FPS の上限を再生 FPS に合わせます。上限は 30 FPS、60 FPS、無制限からも選べます。
-- **再生フレーム間を補間する** は既定で無効です。有効にすると、対応する連続チャンネルは隣接キー間を補間カーブで評価します。明示的な Step 区間は直接切り替わります。
+- **隣接フレーム補間（カメラ・アクセ・影）** は既定で無効です。有効にすると、再生時にカメラ・アクセサリ・セルフ影の隣接キー間を補間カーブで評価します（ボーンには影響しません）。明示的な Step 区間は直接切り替わります。
 - **動画出力** ダイアログには現在の再生範囲が入り、その起動中は最後に確定した出力 FPS を記憶します。再生 FPS が長さを、出力 FPS が 1 秒あたりのサンプル数を決めます。
 
 再生と表示の設定は、その起動中に有効です。

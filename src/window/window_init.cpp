@@ -16,6 +16,7 @@
 #include "mikumikustudio/geometry_workers.hpp"
 #include "mikumikustudio/error_dialogs.hpp"
 #include "mikumikustudio/runtime_log.hpp"
+#include "window_settings.hpp"
 // ===========================================================================
 // VA 0x0047A5B0 - InitMainWindowAndD3D  (original: sub_47A5B0, 0x1AE4 bytes)
 // ===========================================================================
@@ -387,6 +388,7 @@ bool InitMainWindowAndD3D(MMDApp* app, void* hInstanceIn, int nShowCmd) {
         s.SidebarRatio() =
             static_cast<float>(static_cast<double>(s.SidebarWidth()) /
                                static_cast<double>(nWidth));
+    window_settings::LoadBottomPanelSizing(s);
 
     // ---- phase 6: window classes + CreateWindowExA ----------------------
     InitCommonControls();                                       // 0x47BB90

@@ -157,6 +157,12 @@ void PollKey(MMDApp* app, std::int32_t& keyState, int virtualKey) {
             (ReadPolledAsyncKeyState(virtualKey) & 0x8000) != 0)
             down = true;
     }
+    if (keyboardCell &&
+        ConsumeSuppressedPolledKey(app, virtualKey, down,
+                                   oldState == 1 || oldState == 3)) {
+        keyState = 0;
+        return;
+    }
     std::int32_t state = 0;
     if (down) {
         if (keyboardCell)

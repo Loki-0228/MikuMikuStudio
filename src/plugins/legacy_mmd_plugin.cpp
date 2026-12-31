@@ -10,6 +10,8 @@
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/mmd_app.hpp"
+#include "mikumikustudio/model_layout.hpp"
+#include "mikumikustudio/bone_layout.hpp"
 #include "mikumikustudio/nvidia_antialias_menu.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/ui_translation.hpp"
@@ -382,6 +384,25 @@ struct Host {
     }
     std::shared_ptr<plugins::LegacySceneSession> scenes[2];
     std::shared_ptr<plugins::LegacySceneSession> mmeReadScenes[2];
+    struct MmeReadSignature {
+        uint64_t sceneGeneration = 0;
+        uint64_t sceneRevision = 0;
+        int currentFrame = 0;
+        uint8_t slotIdx = 0;
+        uint8_t cameraMode = 0;
+        uint32_t comboSelection = 0;
+        bool valid = false;
+        bool operator==(const MmeReadSignature& o) const noexcept {
+            return valid == o.valid && sceneGeneration == o.sceneGeneration &&
+                sceneRevision == o.sceneRevision && currentFrame == o.currentFrame &&
+                slotIdx == o.slotIdx && cameraMode == o.cameraMode &&
+                comboSelection == o.comboSelection;
+        }
+    };
+    bool mmeReadQueried[2] = {};
+    bool refreshingMmeRead = false;
+    MmeReadSignature mmeReadSignatures[2] = {};
+    std::shared_ptr<void> mmeReadRoots[2];
     std::wstring mmeDirectory;
     std::map<std::wstring, std::set<std::string>> mmeExportFailures;
     plugins::LegacyMmdVersion layoutVersion = plugins::LegacyMmdVersion::V932;
@@ -438,7 +459,12 @@ struct Host {
         for (auto& s : scenes) if (s) s->Cancel();
     }
     void RetireAllScenes() noexcept {
-        for (auto& s : mmeReadScenes) if (s) s->Retire();
+        for (size_t i = 0; i < 2; ++i) {
+            mmeReadRoots[i].reset();
+            mmeReadQueried[i] = false;
+            mmeReadSignatures[i] = {};
+            if (mmeReadScenes[i]) mmeReadScenes[i]->Retire();
+        }
         for (auto& s : scenes) if (s) s->Retire();
     }
     void PublishAllWorkers(bool onlyIfTrackingOrReaders = false) noexcept {
@@ -449,10 +475,36 @@ struct Host {
             workerScenes[i]->Publish(*app, *scenes[i]);
         }
     }
+    MmeReadSignature CurrentMmeReadSignature() const noexcept {
+        if (!app) return {};
+        return {app->SceneGeneration(), app->SceneRevision(), app->CurrentFrame(),
+                app->SelectedModelSlot(), app->CameraMode(),
+                app->state.mainModelComboSelection, true};
+    }
+    void RefreshMmeReadScenes() noexcept {
+        if (!app || stopRequested || busy || refreshingMmeRead) return;
+        const auto signature = CurrentMmeReadSignature();
+        if (!signature.valid) return;
+        refreshingMmeRead = true;
+        for (size_t i = 0; i < 2; ++i) {
+            if (!mmeReadQueried[i] || !mmeReadScenes[i]) continue;
+            if (mmeReadSignatures[i] == signature) continue;
+            if (mmeReadScenes[i]->Begin() != MMS_OK) continue;
+            auto root = mmeReadScenes[i]->Acquire();
+            const bool ok = mmeReadScenes[i]->End().result == MMS_OK && bool(root);
+            if (ok) {
+                mmeReadSignatures[i] = signature;
+                mmeReadRoots[i] = std::move(root);
+            }
+        }
+        refreshingMmeRead = false;
+    }
+    plugins::LegacyMcpPipeServer mcpPipe;
     void PublishAllHostChanges() noexcept {
         if (!app) return;
         for (size_t i = 0; i < 2; ++i)
             if (scenes[i]) workerScenes[i]->PublishHostChanges(*app, *scenes[i]);
+        RefreshMmeReadScenes();
     }
 };
 thread_local Host* host;
@@ -595,10 +647,23 @@ std::shared_ptr<plugins::LegacyMainDataBinding> BindLoadedModule(Host& current, 
         // MMDPlugin factory/event scopes. Capture only when a getter asks.
         // Use an independent, history-free view so these reads cannot open
         // a write transaction or modify another plugin's cached scene.
+        if (host) {
+            const auto idx = Host::LayoutIndex(moduleVersion);
+            const auto signature = host->CurrentMmeReadSignature();
+            if (host->mmeReadQueried[idx] && host->mmeReadRoots[idx] &&
+                host->mmeReadSignatures[idx] == signature)
+                return host->mmeReadRoots[idx];
+        }
         const auto reader = mmeReader.lock();
         if (!reader || reader->Begin() != MMS_OK) return {};
         auto root = reader->Acquire();
         if (reader->End().result != MMS_OK) return {};
+        if (host && root) {
+            const auto idx = Host::LayoutIndex(moduleVersion);
+            host->mmeReadQueried[idx] = true;
+            host->mmeReadSignatures[idx] = host->CurrentMmeReadSignature();
+            host->mmeReadRoots[idx] = root;
+        }
         return root;
     });
     current.sceneModules[module] = binding;
@@ -834,7 +899,8 @@ void Retire(Host& current, std::unique_ptr<Session>& package) noexcept {
     if (package->pressedObjects) ReleaseCameraDrag(current);
     current.active = package.get();
     SceneCall teardown(current);
-    const bool processOwned = package->object && !package->objectArray && !package->destroy;
+    const bool processOwned = (package->object && !package->objectArray && !package->destroy) ||
+                              package->profile == "dll_entry";
     bool teardownFailed = false, liveListener = false;
     try {
         bool stopFailed = false;
@@ -995,6 +1061,105 @@ WindowResult DispatchWindow(HWND window, UINT message, WPARAM wp, LPARAM lp) noe
     return result;
 }
 
+UINT McpQueryMessage() noexcept {
+    static const UINT message = RegisterWindowMessageW(L"MikuMikuStudio.LegacyMcpQuery");
+    return message;
+}
+
+std::string LegacySjisToUtf8(const char* raw, size_t maxLen) {
+    if (!raw || !maxLen) return {};
+    size_t len = 0;
+    while (len < maxLen && raw[len] != '\0') ++len;
+    if (!len) return {};
+    const int wlen = MultiByteToWideChar(932, 0, raw, static_cast<int>(len), nullptr, 0);
+    if (wlen <= 0) return {};
+    std::wstring wide(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(932, 0, raw, static_cast<int>(len), wide.data(), wlen);
+    const int ulen = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wlen, nullptr, 0, nullptr, nullptr);
+    if (ulen <= 0) return {};
+    std::string out(static_cast<size_t>(ulen), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), wlen, out.data(), ulen, nullptr, nullptr);
+    return out;
+}
+
+std::string LegacyWidePtrToUtf8(const wchar_t* wide) {
+    if (!wide || !*wide) return {};
+    const int ulen = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+    if (ulen <= 1) return {};
+    std::string out(static_cast<size_t>(ulen - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), ulen, nullptr, nullptr);
+    return out;
+}
+
+std::string BuildMcpSceneSummaryJson(MMDApp* app, std::string_view op) {
+    if (!app) return "{\"ok\":false}\n";
+    const DWORD pid = GetCurrentProcessId();
+    const auto hwndVal = reinterpret_cast<std::uintptr_t>(app->MainWindow());
+    const bool english = app->IsEnglishUI();
+    const int frame = app->CurrentFrame();
+    if (op == "ping") {
+        return "{\"ok\":true,\"pid\":" + std::to_string(pid) +
+               ",\"hwnd\":" + std::to_string(hwndVal) +
+               ",\"english\":" + (english ? "true" : "false") +
+               ",\"frame\":" + std::to_string(frame) + "}\n";
+    }
+    std::string json;
+    json.reserve(4096);
+    json += "{\"ok\":true,\"pid\":";
+    json += std::to_string(pid);
+    json += ",\"hwnd\":";
+    json += std::to_string(hwndVal);
+    json += ",\"english\":";
+    json += english ? "true" : "false";
+    json += ",\"frame\":";
+    json += std::to_string(frame);
+    json += ",\"selected_model\":";
+    json += std::to_string(static_cast<int>(app->SelectedModelSlot()));
+    json += ",\"operation_mode\":0,\"models\":[";
+    bool firstModel = true;
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        auto* raw = app->ModelSlot(slot);
+        if (!raw) continue;
+        const auto* model = reinterpret_cast<const mdl::ModelRecord*>(raw);
+        std::string nameJa = LegacyWidePtrToUtf8(model->pmxTextBuffers[0]);
+        if (nameJa.empty()) nameJa = LegacySjisToUtf8(model->name, sizeof(model->name));
+        std::string nameEn = LegacyWidePtrToUtf8(model->pmxTextBuffers[1]);
+        if (nameEn.empty()) nameEn = LegacySjisToUtf8(model->nameEn, sizeof(model->nameEn));
+        if (!firstModel) json += ',';
+        firstModel = false;
+        json += "{\"index\":";
+        json += std::to_string(slot);
+        json += ",\"name_ja\":\"";
+        json += plugins::detail::JsonEscapeMcp(nameJa);
+        json += "\",\"name_en\":\"";
+        json += plugins::detail::JsonEscapeMcp(nameEn);
+        json += "\",\"selected_bone\":";
+        json += std::to_string(model->selectedBone);
+        json += ",\"bones\":[";
+        if (model->boneTable && model->boneCount > 0 && model->boneCount <= 65535) {
+            for (std::uint32_t b = 0; b < model->boneCount; ++b) {
+                if (b) json += ',';
+                const auto& bone = model->boneTable[b];
+                std::string bname = english ? LegacyWidePtrToUtf8(bone.enText) : LegacyWidePtrToUtf8(bone.jpText);
+                if (bname.empty()) bname = LegacyWidePtrToUtf8(bone.jpText);
+                if (bname.empty()) bname = english ? LegacySjisToUtf8(bone.nameEn, sizeof(bone.nameEn)) : LegacySjisToUtf8(bone.name, sizeof(bone.name));
+                if (bname.empty()) bname = LegacySjisToUtf8(bone.name, sizeof(bone.name));
+                json += '"';
+                json += plugins::detail::JsonEscapeMcp(bname);
+                json += '"';
+            }
+        }
+        json += "]}";
+    }
+    json += "]}\n";
+    return json;
+}
+
+struct McpUiQueryRequest {
+    std::string_view op;
+    std::string response;
+};
+
 LRESULT CALLBACK ObserveMainWindow(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
     if (host && host->cameraDrag && host->window == window &&
         (message == WM_KILLFOCUS || message == WM_CANCELMODE || message == WM_ENTERMENULOOP ||
@@ -1014,6 +1179,14 @@ LRESULT CALLBACK ObserveMainWindow(HWND window, UINT message, WPARAM wp, LPARAM 
         if (host && window == host->window)
             for (auto& package : host->packages)
                 if (package) package->cameraKeysDown.reset();
+    }
+    if (message == McpQueryMessage()) {
+        if (auto* req = reinterpret_cast<McpUiQueryRequest*>(lp); req && host && host->app && !host->stopRequested) {
+            try { req->response = BuildMcpSceneSummaryJson(host->app, req->op); }
+            catch (...) { req->response = "{\"ok\":false}\n"; }
+            return 1;
+        }
+        return 0;
     }
     if (message == EffectRetireMessage()) {
         if (auto* current = host) {
@@ -1533,6 +1706,22 @@ void Start(MMDApp* app) noexcept {
         host->windowSubclass = SetWindowSubclass(host->window, ObserveMainWindow,
             reinterpret_cast<UINT_PTR>(&ObserveMainWindow), 0) != FALSE;
         if (!host->windowSubclass) throw std::runtime_error("legacy MMDPlugin main-window observer failed");
+        {
+            const std::wstring pipeName = L"\\\\.\\pipe\\mms-legacy-mcp-" + std::to_wstring(GetCurrentProcessId());
+            const HWND targetWindow = host->window;
+            host->mcpPipe.Start(pipeName, [targetWindow](std::string_view op) -> std::string {
+                McpUiQueryRequest req{op, "{\"ok\":false}\n"};
+                DWORD_PTR ignored = 0;
+                if (IsWindow(targetWindow) &&
+                    SendMessageTimeoutW(targetWindow, McpQueryMessage(), 0,
+                                        reinterpret_cast<LPARAM>(&req),
+                                        SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &ignored) != 0) {
+                    return req.response;
+                }
+                return "{\"ok\":false}\n";
+            });
+            plugins::SetLegacyMcpBridgeActive(host->window, install / L"cache" / L"mmd_mcp_shim", pipeName);
+        }
         if (mmeModule) {
             if (const HMODULE facade = GetModuleHandleW(L"MMDFacade.dll")) {
                 if (plugins::AttachFacadeNativeClient(facade) != MMS_OK)
@@ -1661,6 +1850,11 @@ void Start(MMDApp* app) noexcept {
                     if (other && other.get() != package.get() && other->code.entry == module)
                         throw std::runtime_error("legacy MMDPlugin DLL is already active in another package");
                 BindSceneModules(*host, *package, image.manifest);
+                if (package->profile == "dll_entry") {
+                    if (host->stopRequested) throw std::runtime_error("host closed during plugin load");
+                    PrepareEffectCompiler(*package);
+                    Log(package->id + " loaded (dll_entry)");
+                } else {
                 SceneCall scene(*host);
                 if (!scene.Ready()) throw std::runtime_error("legacy scene unavailable during factory");
                 const auto version = reinterpret_cast<Version>(GetProcAddress(module, "version"));
@@ -1709,6 +1903,7 @@ void Start(MMDApp* app) noexcept {
                 // A factory can load a compiler that was not in its imports.
                 PrepareEffectCompiler(*package);
                 if (!scene.Finish()) throw std::runtime_error("legacy factory scene writeback rejected");
+                }
             } catch (const plugins::MissingLegacyMmdProvider& error) {
                 Log(manifest->id + ": " + error.what());
                 failed = true;
@@ -1973,6 +2168,8 @@ void Stop() noexcept {
         MakeIdle(*current);
         return;
     }
+    plugins::ClearLegacyMcpBridgeActive();
+    current->mcpPipe.Stop();
     RemoveObserverHooks(*current);
     if (current->windowSubclass) RemoveWindowSubclass(current->window, ObserveMainWindow,
         reinterpret_cast<UINT_PTR>(&ObserveMainWindow));

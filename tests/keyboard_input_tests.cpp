@@ -350,6 +350,22 @@ int main() {
         app->Hwnd() = nullptr;
         app->state.floatingWindow = nullptr;
         AdvancePollKeyEligibility(app.get(), false);
+
+        // Consuming a WM_KEYDOWN shortcut must suppress the same virtual key in
+        // the polled legacy paths until the physical key is released.
+        SuppressPolledKeyUntilRelease(app.get(), 'V');
+        Check(ConsumeSuppressedPolledKey(app.get(), 'V', true, false),
+              "Consumed shortcut suppresses initial polled press");
+        Check(ConsumeSuppressedPolledKey(app.get(), 'V', true, false),
+              "Consumed shortcut stays suppressed while key remains held");
+        Check(!ConsumeSuppressedPolledKey(app.get(), 'V', false, false),
+              "Key release clears consumed-shortcut suppression");
+        Check(!ConsumeSuppressedPolledKey(app.get(), 'V', true, false),
+              "Subsequent unbound press is no longer suppressed");
+        SuppressPolledKeyUntilRelease(app.get(), VK_SHIFT);
+        Check(!ConsumeSuppressedPolledKey(app.get(), VK_SHIFT, true, false),
+              "Modifier keys are never suppressed");
+        std::puts("PASS consumed shortcut polled-key suppression");
     }
     return 0;
 }

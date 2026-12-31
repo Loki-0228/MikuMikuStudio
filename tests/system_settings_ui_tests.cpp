@@ -287,9 +287,35 @@ VOID CALLBACK EditShortcut(HWND, UINT, UINT_PTR timer, DWORD) {
           std::wstring(recCell).find(L"Recording") != std::wstring::npos ||
           std::wstring(recCell).find(L"录制中") != std::wstring::npos,
           "clicking Record switches column 3 into recording state");
-    // Post a keyboard press directly through the thread's WH_GETMESSAGE hook.
-    PostMessageW(dialog, WM_KEYDOWN, VK_F6, 0);
+    // Unresolvable VK_PROCESSKEY (lParam == 0) is ignored without binding VK 229 or aborting recording.
+    PostMessageW(dialog, WM_KEYDOWN, VK_PROCESSKEY, 0);
     MSG pumped{};
+    while (PeekMessageW(&pumped, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&pumped);
+        DispatchMessageW(&pumped);
+    }
+    getCell(6, 2, keyCell, 128);
+    Check(std::wstring(keyCell) == L"F7", "unresolvable VK_PROCESSKEY does not bind VK 229");
+    // VK_PROCESSKEY carrying the physical scan code of 'S' with Ctrl+Shift resolves to Ctrl+Shift+S.
+    {
+        BYTE savedKb[256]{}, csKb[256]{};
+        Check(GetKeyboardState(savedKb) != FALSE, "save keyboard state before IME capture");
+        csKb[VK_CONTROL] = 0x80;
+        csKb[VK_SHIFT] = 0x80;
+        Check(SetKeyboardState(csKb) != FALSE, "hold Ctrl+Shift for IME capture");
+        const LPARAM scanS = static_cast<LPARAM>(MapVirtualKeyW('S', MAPVK_VK_TO_VSC)) << 16;
+        PostMessageW(dialog, WM_KEYDOWN, VK_PROCESSKEY, scanS);
+        while (PeekMessageW(&pumped, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&pumped);
+            DispatchMessageW(&pumped);
+        }
+        Check(SetKeyboardState(savedKb) != FALSE, "restore keyboard state after IME capture");
+    }
+    getCell(6, 2, keyCell, 128);
+    Check(std::wstring(keyCell) == L"Ctrl+Shift+S", "IME VK_PROCESSKEY resolves via scan code to Ctrl+Shift+S");
+    // Re-enter recording on row 6 and capture F6 as originally expected.
+    SendMessageW(dialog, WM_NOTIFY, 101, reinterpret_cast<LPARAM>(&click));
+    PostMessageW(dialog, WM_KEYDOWN, VK_F6, 0);
     while (PeekMessageW(&pumped, nullptr, 0, 0, PM_REMOVE)) {
         TranslateMessage(&pumped);
         DispatchMessageW(&pumped);
@@ -380,6 +406,14 @@ void ShortcutChecks(const fs::path& directory) {
           "surface pick cannot take over an unmodified right click");
     Check(!shortcut_settings::ValidSection(R"({"view.front":)" + std::to_string(MAKEWORD(VK_F10,0)) + "}"),
           "bare F10 is reserved for menus");
+    Check(!shortcut_settings::ValidSection(R"({"view.front":)" +
+                                           std::to_string(MAKEWORD(VK_PROCESSKEY, HOTKEYF_CONTROL | HOTKEYF_SHIFT)) + "}"),
+          "IME VK_PROCESSKEY cannot be persisted as a shortcut");
+    Check(!shortcut_settings::ValidSection(R"({"view.front":)" + std::to_string(MAKEWORD(VK_PACKET, 0)) + "}"),
+          "synthetic VK_PACKET cannot be persisted as a shortcut");
+    Check(shortcut_settings::ChordText(MAKEWORD(VK_SNAPSHOT, HOTKEYF_CONTROL)) == L"Ctrl+PrintScreen" &&
+          shortcut_settings::ChordText(MAKEWORD(VK_PAUSE, 0)) == L"Pause",
+          "special non-scan-mapped keys format with readable names");
     const auto f8Left = std::to_string(MAKEWORD(VK_LBUTTON,VK_F8));
     Check(!shortcut_settings::ValidSection(R"({"view.front":119,"viewport.surfacePick":)" + f8Left + "}"),
           "F8 on key down conflicts with F8 held for a click");
@@ -414,8 +448,60 @@ void ShortcutChecks(const fs::path& directory) {
     MSG msg{};msg.hwnd=window;msg.message=WM_KEYDOWN;msg.wParam=VK_F7;
     Check(!shortcut_settings::Handle(view.get(),msg) && !shortcutClicks,"unavailable action is neither consumed nor executed");
     msg.wParam=VK_F8;Check(shortcut_settings::Handle(view.get(),msg) && shortcutClicks==1,"configured view action dispatches its button once");
-    msg.lParam=(1LL<<30);Check(!shortcut_settings::Handle(view.get(),msg) && shortcutClicks==1,"key repeat does not issue another command");
+    msg.wParam=VK_PROCESSKEY;msg.lParam=static_cast<LPARAM>(MapVirtualKeyW(VK_F8, MAPVK_VK_TO_VSC))<<16;
+    Check(shortcut_settings::Handle(view.get(),msg) && shortcutClicks==2,"IME VK_PROCESSKEY dispatches configured action via scan code");
+    msg.wParam=VK_F8;msg.lParam=(1LL<<30);Check(!shortcut_settings::Handle(view.get(),msg) && shortcutClicks==2,"key repeat does not issue another command");
     msg.lParam=0;EnableWindow(front,FALSE);Check(!shortcut_settings::Handle(view.get(),msg),"disabled action stays unavailable");
+    // Rebinding a legacy polled chord (such as Shift+V -> viewport.toggleAxisGuide)
+    // must suppress the legacy polled key so Shift+V does not also hide models.
+    {
+        const WORD shiftV = MAKEWORD('V', HOTKEYF_SHIFT);
+        const std::string shiftVJson =
+            "{\"format\":\"mms-shortcuts\",\"version\":1,\"bindings\":{\"viewport.toggleAxisGuide\":" +
+            std::to_string(shiftV) + "}}\n";
+        write(shiftVJson.c_str());
+        Check(shortcut_settings::TransferFile(profile, true), "import Shift+V axis-guide shortcut");
+        shortcut_settings::Reload();
+        Check(shortcut_settings::MatchesKeyboardBinding('V', HOTKEYF_SHIFT) &&
+                  !shortcut_settings::MatchesKeyboardBinding('V', 0),
+              "MatchesKeyboardBinding matches Shift+V only");
+        unsigned char polledKeys[256]{};
+        polledKeys[VK_SHIFT] = 0x80;
+        polledKeys['V'] = 0x80;
+        SetPolledKeyStateForTests(polledKeys);
+        Check(ConsumeSuppressedPolledKey(view.get(), 'V', true, false),
+              "pre-WM_KEYDOWN poll yields bound Shift+V chord");
+        Check(ConsumeSuppressedPolledKey(view.get(), 'V', true, false),
+              "bound Shift+V stays suppressed while held");
+        Check(!ConsumeSuppressedPolledKey(view.get(), 'V', false, false),
+              "releasing V clears pre-WM_KEYDOWN suppression");
+        polledKeys[VK_SHIFT] = 0;
+        SetPolledKeyStateForTests(polledKeys);
+        Check(!ConsumeSuppressedPolledKey(view.get(), 'V', true, false),
+              "unbound plain V is not suppressed");
+        ClearPolledKeyStateForTests();
+        // Also verify WM_KEYDOWN Handle path suppresses polled V until release.
+        BYTE shiftOnly[256]{};
+        shiftOnly[VK_SHIFT] = 0x80;
+        Check(SetKeyboardState(shiftOnly) != FALSE, "set Shift modifier for WM_KEYDOWN test");
+        MSG shiftVMsg{};
+        shiftVMsg.hwnd = window;
+        shiftVMsg.message = WM_KEYDOWN;
+        shiftVMsg.wParam = 'V';
+        Check(shortcut_settings::Handle(view.get(), shiftVMsg),
+              "Shift+V axis-guide shortcut dispatches via Handle");
+        Check(view->PolledKeys().IsKeySuppressed('V'),
+              "Handle marks V suppressed in polled input until release");
+        Check(ConsumeSuppressedPolledKey(view.get(), 'V', true, false),
+              "polled V stays suppressed right after Handle");
+        Check(!ConsumeSuppressedPolledKey(view.get(), 'V', false, false) &&
+                  !view->PolledKeys().IsKeySuppressed('V'),
+              "releasing V clears Handle suppression");
+        // Restore previous shortcuts for the remaining editor checks.
+        write(R"({"format":"mms-shortcuts","version":1,"bindings":{"view.front":119,"view.axis":118}})");
+        Check(shortcut_settings::TransferFile(profile, true), "restore test shortcut bindings");
+        shortcut_settings::Reload();
+    }
     Check(SetKeyboardState(saved)!=FALSE,"restore only the test thread keyboard state");
     owner=window;
     const auto guard=SetWindowsHookExW(WH_CBT,Guard,nullptr,GetCurrentThreadId());

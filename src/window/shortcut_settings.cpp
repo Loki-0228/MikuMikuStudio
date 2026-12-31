@@ -1,5 +1,6 @@
 #include "mikumikustudio/shortcut_settings.hpp"
 #include "mikumikustudio/frame_presentation.hpp"
+#include "mikumikustudio/keyboard_input.hpp"
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/model.hpp"
 #include "mikumikustudio/ported_funcs.hpp"
@@ -11,6 +12,7 @@
 #include "../plugins/shortcut_conflict.hpp"
 #include <commctrl.h>
 #include <commdlg.h>
+#include <imm.h>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -303,6 +305,8 @@ bool Supported(std::size_t action, unsigned chord) {
     if (chord > 0xffff) return false;
     const auto key = LOBYTE(chord);
     const auto mods = HIBYTE(chord);
+    if (key == VK_PROCESSKEY || key == VK_PACKET)
+        return false;
     if (BareModifierKey(key))
         return false;
     if (MouseKey(key)) {
@@ -362,6 +366,11 @@ Bindings Decode(const plugins::Json &obj, bool importing = false) {
         if (it == obj.object.end())
             continue;
         const auto value = it->second.UInt();
+        if (!importing && value <= 0xffff &&
+            (LOBYTE(value) == VK_PROCESSKEY || LOBYTE(value) == VK_PACKET)) {
+            result[i] = 0;
+            continue;
+        }
         if (!Supported(i, value))
             throw std::invalid_argument("key");
         result[i] = static_cast<WORD>(value);
@@ -423,7 +432,9 @@ std::wstring KeyName(unsigned key, int language) {
     case VK_XBUTTON2: return Local(kX2Click, language);
     case VK_BACK: return L"Backspace";
     case VK_TAB: return L"Tab";
+    case VK_CLEAR: return L"Clear";
     case VK_RETURN: return L"Enter";
+    case VK_PAUSE: return L"Pause";
     case VK_ESCAPE: return L"Esc";
     case VK_SPACE: return L"Space";
     case VK_PRIOR: return L"PgUp";
@@ -434,13 +445,35 @@ std::wstring KeyName(unsigned key, int language) {
     case VK_UP: return L"↑";
     case VK_RIGHT: return L"→";
     case VK_DOWN: return L"↓";
+    case VK_SNAPSHOT: return L"PrintScreen";
     case VK_INSERT: return L"Insert";
     case VK_DELETE: return L"Delete";
+    case VK_HELP: return L"Help";
+    case VK_APPS: return L"Menu";
+    case VK_SLEEP: return L"Sleep";
     case VK_MULTIPLY: return std::wstring(Local(kNumpadPrefix, language)) + L"*";
     case VK_ADD: return std::wstring(Local(kNumpadPrefix, language)) + L"+";
     case VK_SUBTRACT: return std::wstring(Local(kNumpadPrefix, language)) + L"-";
     case VK_DECIMAL: return std::wstring(Local(kNumpadPrefix, language)) + L".";
     case VK_DIVIDE: return std::wstring(Local(kNumpadPrefix, language)) + L"/";
+    case VK_BROWSER_BACK: return L"Browser Back";
+    case VK_BROWSER_FORWARD: return L"Browser Forward";
+    case VK_BROWSER_REFRESH: return L"Browser Refresh";
+    case VK_BROWSER_STOP: return L"Browser Stop";
+    case VK_BROWSER_SEARCH: return L"Browser Search";
+    case VK_BROWSER_FAVORITES: return L"Browser Favorites";
+    case VK_BROWSER_HOME: return L"Browser Home";
+    case VK_VOLUME_MUTE: return L"Volume Mute";
+    case VK_VOLUME_DOWN: return L"Volume Down";
+    case VK_VOLUME_UP: return L"Volume Up";
+    case VK_MEDIA_NEXT_TRACK: return L"Next Track";
+    case VK_MEDIA_PREV_TRACK: return L"Prev Track";
+    case VK_MEDIA_STOP: return L"Media Stop";
+    case VK_MEDIA_PLAY_PAUSE: return L"Play/Pause";
+    case VK_LAUNCH_MAIL: return L"Mail";
+    case VK_LAUNCH_MEDIA_SELECT: return L"Media";
+    case VK_LAUNCH_APP1: return L"App1";
+    case VK_LAUNCH_APP2: return L"App2";
     case VK_OEM_PLUS: return L"+";
     case VK_OEM_MINUS: return L"-";
     case VK_OEM_COMMA: return L",";
@@ -452,6 +485,8 @@ std::wstring KeyName(unsigned key, int language) {
     case VK_OEM_5: return L"\\";
     case VK_OEM_6: return L"]";
     case VK_OEM_7: return L"'";
+    case VK_OEM_8: return L"OEM8";
+    case VK_OEM_102: return L"\\";
     default: break;
     }
     if (key >= VK_F1 && key <= VK_F24)
@@ -460,10 +495,13 @@ std::wstring KeyName(unsigned key, int language) {
         return std::wstring(Local(kNumpadPrefix, language)) + std::to_wstring(key - VK_NUMPAD0);
     if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9'))
         return std::wstring(1, static_cast<wchar_t>(key));
-    const UINT scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
+    const UINT scanEx = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
+    const UINT scan = scanEx ? (scanEx & 0xFFu) : MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
     if (scan) {
+        const bool extended = (scanEx & 0xFF00u) == 0xE000u || (scanEx & 0xFF00u) == 0xE100u;
+        const LONG lParam = static_cast<LONG>((scan << 16) | (extended ? (1u << 24) : 0u));
         wchar_t name[64]{};
-        if (GetKeyNameTextW(static_cast<LONG>(scan << 16), name, static_cast<int>(std::size(name))) > 0)
+        if (GetKeyNameTextW(lParam, name, static_cast<int>(std::size(name))) > 0)
             return name;
     }
     return L"VK " + std::to_wstring(key);
@@ -512,10 +550,39 @@ struct Editor {
     int selected = 0;
     int recordingRow = -1;
     HIMAGELIST rowImageList = nullptr;
+    HIMC savedDialogImc = nullptr;
+    HIMC savedListImc = nullptr;
+    bool imeSuspended = false;
 };
 
 Editor *g_recordingEditor = nullptr;
 HHOOK g_recordingHook = nullptr;
+
+// When an IME (e.g. Chinese/Japanese) is active, Windows replaces wParam with
+// VK_PROCESSKEY (229) in WM_KEYDOWN. Recover the actual virtual key via IMM or
+// the hardware scan code in lParam so recording and dispatch never bind VK 229.
+unsigned ResolveMessageKey(const MSG &msg) {
+    unsigned key = static_cast<unsigned>(msg.wParam);
+    if (key != VK_PROCESSKEY)
+        return key;
+    if (msg.hwnd) {
+        const UINT immVk = ImmGetVirtualKey(msg.hwnd);
+        if (immVk != 0 && immVk != VK_PROCESSKEY && immVk != VK_PACKET)
+            return immVk;
+    }
+    const UINT scan = (static_cast<UINT>(msg.lParam) >> 16) & 0xFFu;
+    if (scan != 0) {
+        const bool extended = (msg.lParam & (LPARAM(1) << 24)) != 0;
+        UINT mapped = 0;
+        if (extended)
+            mapped = MapVirtualKeyW(0xE000u | scan, MAPVK_VSC_TO_VK_EX);
+        if (!mapped)
+            mapped = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
+        if (mapped != 0 && mapped != VK_PROCESSKEY && mapped != VK_PACKET)
+            return mapped;
+    }
+    return VK_PROCESSKEY;
+}
 
 BYTE CurrentModifiers() {
     BYTE mods = 0;
@@ -578,6 +645,15 @@ void StopRecording(Editor &editor, bool updateHint = true) {
         g_recordingEditor = nullptr;
     if (GetCapture() == editor.dialog)
         ReleaseCapture();
+    if (editor.imeSuspended) {
+        if (editor.list && IsWindow(editor.list))
+            ImmAssociateContext(editor.list, editor.savedListImc);
+        if (editor.dialog && IsWindow(editor.dialog))
+            ImmAssociateContext(editor.dialog, editor.savedDialogImc);
+        editor.savedDialogImc = nullptr;
+        editor.savedListImc = nullptr;
+        editor.imeSuspended = false;
+    }
     const int oldRow = editor.recordingRow;
     editor.recordingRow = -1;
     if (oldRow >= 0)
@@ -625,8 +701,8 @@ LRESULT CALLBACK RecordMsgHook(int code, WPARAM wp, LPARAM lp) {
         Editor &editor = *g_recordingEditor;
         const int row = editor.recordingRow;
         if (msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN) {
-            const unsigned key = static_cast<unsigned>(msg->wParam);
-            if (BareModifierKey(key)) {
+            const unsigned key = ResolveMessageKey(*msg);
+            if (BareModifierKey(key) || key == VK_PROCESSKEY || key == VK_PACKET) {
                 msg->message = WM_NULL;
                 return CallNextHookEx(g_recordingHook, code, wp, lp);
             }
@@ -688,6 +764,11 @@ void StartRecording(Editor &editor, int row) {
     ListView_SetItemState(editor.list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     RefreshRow(editor, row);
     UpdateHint(editor);
+    if (!editor.imeSuspended) {
+        editor.savedDialogImc = editor.dialog ? ImmAssociateContext(editor.dialog, nullptr) : nullptr;
+        editor.savedListImc = editor.list ? ImmAssociateContext(editor.list, nullptr) : nullptr;
+        editor.imeSuspended = true;
+    }
     g_recordingEditor = &editor;
     g_recordingHook = SetWindowsHookExW(WH_GETMESSAGE, RecordMsgHook, nullptr, GetCurrentThreadId());
     SetCapture(editor.dialog);
@@ -1052,10 +1133,34 @@ bool TransferFile(const std::filesystem::path &path, bool importing) {
         return false;
     }
 }
+bool MatchesKeyboardBinding(unsigned key, BYTE mods) {
+    if (BareModifierKey(key) || MouseKey(key) || key == VK_PROCESSKEY || key == VK_PACKET)
+        return false;
+    try {
+        if (!cached)
+            cached = Read().bindings;
+    } catch (...) {
+        return false;
+    }
+    const auto chord = MAKEWORD(key, mods);
+    const unsigned fallbackKey =
+        key == VK_ADD ? VK_OEM_PLUS :
+        key == VK_SUBTRACT ? VK_OEM_MINUS : 0;
+    const WORD fallbackChord = fallbackKey ? MAKEWORD(fallbackKey, mods) : 0;
+    for (std::size_t i = 0; i < cached->size(); ++i) {
+        const WORD bound = (*cached)[i];
+        if (!bound || MouseKey(LOBYTE(bound)))
+            continue;
+        if (bound == chord || (fallbackChord && bound == fallbackChord && IsBoneHierarchyId(kActions[i].id)))
+            return true;
+    }
+    return false;
+}
 bool Handle(MMDApp *app, const MSG &msg) {
     if (msg.message != WM_KEYDOWN || (msg.lParam & (1LL << 30)))
         return false;
-    if (BareModifierKey(static_cast<unsigned>(msg.wParam)))
+    const unsigned key = ResolveMessageKey(msg);
+    if (BareModifierKey(key) || key == VK_PROCESSKEY || key == VK_PACKET)
         return false;
     HWND main = app->MainWindow(), floating = app->FloatingWindow();
     if (msg.hwnd != main && !IsChild(main, msg.hwnd) &&
@@ -1074,17 +1179,21 @@ bool Handle(MMDApp *app, const MSG &msg) {
         return false;
     }
     const BYTE mods = CurrentModifiers();
-    const auto chord = MAKEWORD(msg.wParam, mods);
+    const auto chord = MAKEWORD(key, mods);
     const unsigned fallbackKey =
-        msg.wParam == VK_ADD ? VK_OEM_PLUS :
-        msg.wParam == VK_SUBTRACT ? VK_OEM_MINUS : 0;
+        key == VK_ADD ? VK_OEM_PLUS :
+        key == VK_SUBTRACT ? VK_OEM_MINUS : 0;
     const WORD fallbackChord = fallbackKey ? MAKEWORD(fallbackKey, mods) : 0;
     for (std::size_t i = 0; i < cached->size(); ++i) {
         const WORD bound = (*cached)[i];
         if (!bound || MouseKey(LOBYTE(bound)))
             continue;
-        if (bound == chord || (fallbackChord && bound == fallbackChord && IsBoneHierarchyId(kActions[i].id)))
-            return DispatchAction(app, main, i);
+        if (bound == chord || (fallbackChord && bound == fallbackChord && IsBoneHierarchyId(kActions[i].id))) {
+            if (!DispatchAction(app, main, i))
+                return false;
+            SuppressPolledKeyUntilRelease(app, static_cast<int>(key));
+            return true;
+        }
     }
     return false;
 }

@@ -1,5 +1,6 @@
 #include "manifest.hpp"
 #include "loader_win32.hpp"
+#include "legacy_module_redirect.hpp"
 #include "json.hpp"
 #include "mikumikustudio/win32_file_path.hpp"
 
@@ -177,7 +178,7 @@ void CheckMmeCallbacks(const fs::path& complete, const fs::path& incomplete) {
         Check(at != std::string::npos, "expected discovery cache field");
         old.replace(at,from.size(),to);
     };
-    replace("\"schemaVersion\":6", "\"schemaVersion\":5");
+    replace("\"schemaVersion\":7", "\"schemaVersion\":5");
     replace("\"profile\":\"mme_callbacks\"", "\"profile\":\"\"");
     replace("\"error\":\"\"", "\"error\":\"unsupported MME build\"");
     { std::ofstream out(cache); out << old; }
@@ -236,9 +237,175 @@ void ConcurrentCacheReadWrite(const fs::path& legacyDll) {
     std::cout << "PASS discovery cache waits for concurrent reads and publication\n";
 }
 }
+void CheckDllEntryDiscoveryAndExpFilter() {
+    Check(IsLegacyHostExpLookup("ExpGetPmdNum"), "Exp* name should forward");
+    Check(IsLegacyHostExpLookup("ExpSetRenderRepeatCount"), "ExpSet* name should forward");
+    Check(!IsLegacyHostExpLookup("MMSPluginGetApi"), "non-Exp name must not forward");
+    Check(!IsLegacyHostExpLookup("NonExistentProc"), "unknown name must not forward");
+    Check(IsLegacyHostExpLookup(MAKEINTRESOURCEA(1)), "ordinal 1 should forward");
+    Check(IsLegacyHostExpLookup(MAKEINTRESOURCEA(37)), "ordinal 37 should forward");
+    Check(!IsLegacyHostExpLookup(MAKEINTRESOURCEA(38)), "ordinal 38 must not forward");
+    Check(!IsLegacyHostExpLookup(nullptr), "null procName must not forward");
+
+    wchar_t sysDir[MAX_PATH]{};
+    const UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+    Check(n > 0 && n < MAX_PATH, "system directory available");
+    const fs::path benignX64Dll = fs::path(sysDir) / L"version.dll";
+    Check(fs::is_regular_file(benignX64Dll), "system version.dll available as benign x64 PE");
+
+    Installation install;
+    const auto plugins = install.root / L"PLUGINS";
+    const auto yuiDir = plugins / L"legacy932" / L"YuiDemo";
+    const auto excludedDir = plugins / L"legacy932" / L"d3d9";
+    const auto explicitDir = plugins / L"legacy926" / L"ExplicitDllEntry";
+    fs::create_directories(yuiDir);
+    fs::create_directories(excludedDir);
+    fs::create_directories(explicitDir);
+
+    const auto yuiDll = yuiDir / L"YuiDemo.dll";
+    const auto helperDll = yuiDir / L"helper.dll";
+    const auto excludedDll = excludedDir / L"d3d9.dll";
+    const auto explicitDll = explicitDir / L"CustomEntry.dll";
+    fs::copy_file(benignX64Dll, yuiDll);
+    fs::copy_file(benignX64Dll, helperDll);
+    fs::copy_file(benignX64Dll, excludedDll);
+    fs::copy_file(benignX64Dll, explicitDll);
+
+    const auto explicitHash = Sha256(explicitDll);
+    std::ofstream(explicitDir / L"plugin.json")
+        << R"({"schemaVersion":1,"id":"test.legacy.dllentry","name":"ExplicitDllEntry","version":"1.0.0","kind":"legacy_mmdplugin","entry":"CustomEntry.dll","sha256":")"
+        << explicitHash
+        << R"(","profile":"dll_entry","architecture":"x64","minWindows":"6.1.7601","reloadPolicy":"restart"})";
+
+    for (bool warm : {false, true}) {
+        const auto d = Discover(plugins);
+        Check(d.errors.empty(), "dll_entry discovery should produce no errors");
+        Check(d.packages.size() == 2, "expected auto same-name dll_entry + explicit dll_entry only");
+        bool sawAuto = false, sawExplicit = false;
+        for (const auto& m : d.packages) {
+            Check(m.kind == Manifest::Kind::LegacyMmdPlugin && m.legacyProfile == "dll_entry" && m.major == 0,
+                  "dll_entry package metadata mismatch");
+            if (SamePath(m.entry, yuiDll)) {
+                Check(m.legacyMmdVersion == LegacyMmdVersion::V932, "legacy932 layout expected");
+                Check(m.nativeDependencies.empty(), "unimported adjacent helper is not added as dependency");
+                sawAuto = true;
+            } else if (SamePath(m.entry, explicitDll)) {
+                Check(m.id == "test.legacy.dllentry" && m.legacyMmdVersion == LegacyMmdVersion::V926,
+                      "explicit dll_entry manifest identity and layout expected");
+                sawExplicit = true;
+            }
+        }
+        Check(sawAuto && sawExplicit, "both auto and explicit dll_entry packages discovered");
+        if (warm) Check(d.inspectedDlls == 0 && d.cachedDlls == 3, "warm cache reuses dll_entry and negative records");
+    }
+    std::cout << "PASS dll_entry discovery, exclusions, explicit manifest and Exp* lookup filter\n";
+
+    // Verify bcrypt.dll CNG SHA-256 spoof on the current host executable vs non-host data.
+    HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
+    Check(bcrypt != nullptr, "bcrypt.dll available for CNG SHA-256 test");
+    wchar_t exePath[32768]{};
+    const DWORD exeLen = GetModuleFileNameW(nullptr, exePath, 32768);
+    Check(exeLen > 0 && exeLen < 32768, "current executable path readable");
+    const std::string exeBytes = ReadFile(exePath, 64 * 1024 * 1024);
+    Check(!exeBytes.empty(), "current executable bytes readable");
+
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    Check(LegacyBCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 && alg != nullptr,
+          "LegacyBCryptOpenAlgorithmProvider succeeded");
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    Check(LegacyBCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) >= 0 && hash != nullptr,
+          "LegacyBCryptCreateHash succeeded");
+    Check(LegacyBCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(exeBytes.data())),
+                               static_cast<ULONG>(exeBytes.size()), 0) >= 0,
+          "LegacyBCryptHashData succeeded for host EXE");
+    std::array<unsigned char, 32> digest{};
+    Check(LegacyBCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0,
+          "LegacyBCryptFinishHash succeeded for host EXE");
+    Check(LegacyBCryptDestroyHash(hash) >= 0, "LegacyBCryptDestroyHash succeeded");
+    const auto& expected932 = detail::LegacyHostSha256ForVersion(9.32);
+    Check(digest == expected932, "CNG SHA-256 of host EXE returns spoofed 9.32 digest");
+
+    // Non-host payload must stay on real SHA-256.
+    const char sample[] = "hello-mms-cng";
+    Check(LegacyBCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) >= 0 && hash != nullptr,
+          "LegacyBCryptCreateHash succeeded for non-host data");
+    Check(LegacyBCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(sample)),
+                               static_cast<ULONG>(sizeof(sample) - 1), 0) >= 0,
+          "LegacyBCryptHashData succeeded for non-host data");
+    std::array<unsigned char, 32> nonHostDigest{};
+    Check(LegacyBCryptFinishHash(hash, nonHostDigest.data(), static_cast<ULONG>(nonHostDigest.size()), 0) >= 0,
+          "LegacyBCryptFinishHash succeeded for non-host data");
+    Check(LegacyBCryptDestroyHash(hash) >= 0, "LegacyBCryptDestroyHash succeeded for non-host data");
+    Check(nonHostDigest != expected932, "CNG SHA-256 of non-host data must not be spoofed");
+    Check(LegacyBCryptCloseAlgorithmProvider(alg, 0) >= 0, "LegacyBCryptCloseAlgorithmProvider succeeded");
+    Check(detail::LegacyCryptExportReplacement(GetProcAddress(bcrypt, "BCryptFinishHash")) ==
+          reinterpret_cast<FARPROC>(&LegacyBCryptFinishHash),
+          "dynamic GetProcAddress replacement covers BCryptFinishHash");
+    FreeLibrary(bcrypt);
+    std::cout << "PASS bcrypt.dll CNG SHA-256 host-only spoof and dynamic export replacement\n";
+
+    // Verify built-in mmd_mcp CreateProcessW rewrite, environment merge, shim file, and Named Pipe server.
+    Check(IsPythonExecutableCommand(nullptr, L"\"C:\\YuiFX\\System\\python\\pythonw.exe\" -I -X utf8 \"tool.py\""),
+          "detect pythonw.exe in command line");
+    Check(IsPythonExecutableCommand(L"C:\\Python310\\python.exe", nullptr), "detect python.exe in applicationName");
+    Check(!IsPythonExecutableCommand(L"C:\\Windows\\notepad.exe", L"notepad.exe -I"), "ignore non-python process");
+    const std::wstring rewritten = RewritePythonCommandLineForMcpShim(
+        L"\"C:\\Dir-I\\pythonw.exe\" -I -X utf8 \"C:\\YuiFX\\tool-I.py\" --menu open");
+    Check(rewritten == L"\"C:\\Dir-I\\pythonw.exe\" -s -X utf8 \"C:\\YuiFX\\tool-I.py\" --menu open",
+          "rewrite standalone -I to -s without altering quoted paths");
+
+    const auto shimDir = install.root / L"cache" / L"mmd_mcp_shim";
+    Check(EnsureEmbeddedMcpShimFile(shimDir), "write embedded sitecustomize.py shim");
+    Check(EnsureEmbeddedMcpShimFile(shimDir), "idempotent embedded sitecustomize.py shim");
+    Check(fs::is_regular_file(shimDir / L"sitecustomize.py"), "sitecustomize.py exists");
+
+    const std::wstring baseEnvStr = std::wstring(L"PYTHONPATH=C:\\orig\0OTHER=1\0", 28);
+    const std::wstring testPipe = L"\\\\.\\pipe\\mms-legacy-mcp-test-" + std::to_wstring(GetCurrentProcessId());
+    auto mergedEnv = BuildMcpPythonEnvironment(
+        const_cast<wchar_t*>(baseEnvStr.data()), true,
+        shimDir.native(), GetCurrentProcessId(), reinterpret_cast<HWND>(0x1234),
+        L"D:\\MMD\\MikuMikuStudio.exe", testPipe);
+    bool sawPythonPath = false, sawPipeEnv = false, sawHostPid = false;
+    for (const wchar_t* p = mergedEnv.data(); *p; p += std::wcslen(p) + 1) {
+        std::wstring_view entry(p);
+        if (entry == (L"PYTHONPATH=" + shimDir.native() + L";C:\\orig")) sawPythonPath = true;
+        if (entry == (L"MMS_LEGACY_MCP_PIPE=" + testPipe)) sawPipeEnv = true;
+        if (entry == (L"MMS_LEGACY_HOST_PID=" + std::to_wstring(GetCurrentProcessId()))) sawHostPid = true;
+    }
+    Check(sawPythonPath && sawPipeEnv && sawHostPid, "merged Python environment prepends shimDir and sets MMS_LEGACY_*");
+
+    LegacyMcpPipeServer pipeServer;
+    Check(pipeServer.Start(testPipe, [](std::string_view op) -> std::string {
+        if (op == "scene_summary") return "{\"ok\":true,\"models\":[{\"index\":0,\"name_ja\":\"Miku\"}]}\n";
+        return "{\"ok\":true,\"op\":\"ping\"}\n";
+    }), "start LegacyMcpPipeServer");
+    Sleep(30);
+    auto queryPipe = [&](const char* payload) -> std::string {
+        HANDLE h = INVALID_HANDLE_VALUE;
+        for (int attempt = 0; attempt < 20 && h == INVALID_HANDLE_VALUE; ++attempt) {
+            h = CreateFileW(testPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) Sleep(20);
+        }
+        Check(h != INVALID_HANDLE_VALUE, "connect to LegacyMcpPipeServer");
+        DWORD written = 0, read = 0;
+        Check(WriteFile(h, payload, static_cast<DWORD>(std::strlen(payload)), &written, nullptr) != FALSE, "write pipe request");
+        char buf[512]{};
+        Check(ReadFile(h, buf, sizeof(buf) - 1, &read, nullptr) != FALSE && read > 0, "read pipe response");
+        CloseHandle(h);
+        return std::string(buf, read);
+    };
+    const std::string pingResp = queryPipe("{\"op\":\"ping\"}\n");
+    const std::string sceneResp = queryPipe("{\"op\":\"scene_summary\"}\n");
+    pipeServer.Stop();
+    Check(pingResp.find("\"ping\"") != std::string::npos, "pipe ping response valid");
+    Check(sceneResp.find("\"Miku\"") != std::string::npos, "pipe scene_summary response valid");
+    std::cout << "PASS built-in Facade mmd_mcp shim, CreateProcessW rewrite, env merge and Named Pipe bridge\n";
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
         CheckLegacyEntryOrder();
+        CheckDllEntryDiscoveryAndExpFilter();
         if (argc == 4 && std::wstring_view(argv[1]) == L"--mme-callbacks") {
             CheckMmeCallbacks(argv[2], argv[3]);
             return 0;

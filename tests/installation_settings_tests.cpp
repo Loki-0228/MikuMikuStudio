@@ -44,6 +44,54 @@ void WindowSettingsLocaleChecks() {
             store.ReadSection("resources", body) == Result::Ok && settings_json::Object(body).At("future").UInt() == 9,
             "central store round-trips ratios while preserving unknown keys and sections");
     });
+
+    // Bottom panel sizing persistence checks.
+    {
+        const auto sizingPath = root / L"window-bottom-sizing" / L"settings.json";
+        Check(!fs::exists(sizingPath), "bottom panel sizing test needs a fresh fixture");
+        system_settings::Store sizingStore(sizingPath);
+        auto fresh = std::make_unique<MMDApp>();
+        ::new(static_cast<void*>(&fresh->state)) MMDAppState{};
+        Check(!window_settings::LoadBottomPanelSizing(sizingStore, *fresh),
+            "missing settings file leaves bottom panel sizing at defaults");
+        Check(window_settings::SaveBottomPanelSizing(sizingStore, *fresh) && !fs::exists(sizingPath),
+            "all-zero sizing does not create settings.json when absent");
+
+        const std::array<int, 11> expected{18, 42, 65, 30, 84, 24, 55, 72, 16, 40, 28};
+        fresh->bottomPanelSizing.extra = expected;
+        Check(sizingStore.WriteSection("window", R"({"future":{"keep":11}})") == Result::Ok &&
+            window_settings::SaveBottomPanelSizing(sizingStore, *fresh),
+            "save non-zero bottom panel sizing into window section");
+
+        auto reloaded = std::make_unique<MMDApp>();
+        ::new(static_cast<void*>(&reloaded->state)) MMDAppState{};
+        Check(window_settings::LoadBottomPanelSizing(sizingStore, *reloaded) &&
+            reloaded->bottomPanelSizing.extra == expected,
+            "reload exact bottom panel widths and heights");
+
+        std::string body;
+        Check(sizingStore.ReadSection("window", body) == Result::Ok &&
+            settings_json::Object(body).At("future").At("keep").UInt() == 11,
+            "saving bottom panel sizing preserves unrelated keys in window section");
+
+        reloaded->bottomPanelSizing.extra.fill(0);
+        Check(window_settings::SaveBottomPanelSizing(sizingStore, *reloaded),
+            "resetting all panels back to zero updates existing entry");
+        reloaded->bottomPanelSizing.extra.fill(99);
+        Check(window_settings::LoadBottomPanelSizing(sizingStore, *reloaded) &&
+            reloaded->bottomPanelSizing.extra == std::array<int, 11>{},
+            "reloading after reset restores zeros");
+
+        // Clamping, malformed entries, and short arrays.
+        Check(sizingStore.WriteSection("window",
+            R"({"bottomPanelExtra":[-5,12,99999,"bad",null,true,12.5,33]})") == Result::Ok,
+            "write edge-case bottomPanelExtra array");
+        reloaded->bottomPanelSizing.extra.fill(77);
+        Check(window_settings::LoadBottomPanelSizing(sizingStore, *reloaded) &&
+            reloaded->bottomPanelSizing.extra ==
+                std::array<int, 11>{0, 12, window_settings::kMaxBottomPanelExtra, 0, 0, 0, 0, 33, 0, 0, 0},
+            "clamp negative/oversized values, ignore malformed entries, and zero-pad short arrays");
+    }
     std::printf("PASS window settings locale (%u checks)\n", checks);
 }
 }

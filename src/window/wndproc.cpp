@@ -23,6 +23,7 @@
 #include "mikumikustudio/frame_limits.hpp"
 #include "mikumikustudio/main_panel_layout.hpp"
 #include "bottom_panel_control_paint.hpp"
+#include "window_settings.hpp"
 #include <algorithm>
 #include <cmath>
 #include "mikumikustudio/menu_initial_paint.hpp"
@@ -609,6 +610,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 fprintf(f, (GetMenuState(menu, 0x12D, 0) & 8) ? "1\n" : "0\n");
                 fclose(f);
             }
+            window_settings::SaveBottomPanelSizing(s);
             PostQuitMessage(0);
             return 0;
         }

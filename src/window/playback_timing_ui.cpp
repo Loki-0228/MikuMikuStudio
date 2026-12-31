@@ -767,7 +767,7 @@ void RefreshMenu(MMDApp* app) {
         SetItem(view, kPlaybackFps,
             Tr(*app, {L"播放帧率…", L"Playback frame rate…", L"再生フレームレート…"}), enabled);
         SetItem(view, kInterpolate,
-            Tr(*app, {L"连续帧超帧率优化", L"Smooth playback above timeline FPS", L"再生フレーム間を補間する"}),
+            Tr(*app, {L"相邻帧补间（镜头/附件/阴影）", L"Adjacent-key interpolation (camera/accessory/shadow)", L"隣接フレーム補間（カメラ・アクセ・影）"}),
             enabled, settings.interpolate);
         for (const auto& [id, limit] : {std::pair{234u, 1000.f}, {235u, 30.f}, {236u, 60.f}})
             CheckMenuItem(view, id, MF_BYCOMMAND |

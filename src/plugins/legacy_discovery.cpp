@@ -6,7 +6,7 @@
 
 namespace mikumikustudio::plugins {
 namespace {
-constexpr unsigned kDiscoverySchema = 6;
+constexpr unsigned kDiscoverySchema = 7;
 constexpr size_t kCacheLimit = 16 * 1024 * 1024;
 bool Plain(const fs::path& path) {
     auto a = GetFileAttributesW(win32_file_path::Extended(path).c_str());
@@ -101,6 +101,10 @@ Manifest Automatic(const fs::path& file, const std::string& hash, const std::str
         m.id = AutomaticIdentity(file); m.name = Utf8(file.stem().native());
         m.major = 0; // Selected from version() after dependency preflight and loading.
         DiscoverAdjacentDependencies(m);
+    } else if (profile == "dll_entry") {
+        m.id = AutomaticIdentity(file); m.name = Utf8(file.stem().native());
+        m.major = 0; // No MMDPlugin factory; runs via DllMain under Facade import hooks.
+        DiscoverAdjacentDependencies(m);
     } else throw std::runtime_error("unrecognized cached legacy profile");
     return m;
 }
@@ -141,7 +145,7 @@ LegacyDiscovery::LegacyDiscovery(const fs::path& root, Discovery& result, bool u
         previous_.clear(); result_.diagnostics.push_back("legacy discovery cache ignored; rebuilding");
     }
 }
-void LegacyDiscovery::Inspect(const fs::path& file) {
+bool LegacyDiscovery::Inspect(const fs::path& file) {
     if (current_.size() >= 32768) throw std::runtime_error("discovery DLL limit");
     const auto key = Utf8(Lower(file.lexically_relative(root_).native()));
     try {
@@ -180,8 +184,30 @@ void LegacyDiscovery::Inspect(const fs::path& file) {
             const auto error = Utf8(file.native()) + ": " + entry.error;
             result_.diagnostics.push_back(error); result_.errors.push_back(error);
         }
-        if (!entry.profile.empty()) result_.packages.push_back(Automatic(file, entry.hash, entry.profile));
+        if (!entry.profile.empty()) {
+            result_.packages.push_back(Automatic(file, entry.hash, entry.profile));
+            return true;
+        }
     } catch (const std::exception& e) { const auto error = Utf8(file.native()) + ": " + e.what(); result_.diagnostics.push_back(error); result_.errors.push_back(error); }
+    return false;
+}
+bool LegacyDiscovery::PromoteDllEntry(const fs::path& file) {
+    const auto key = Utf8(Lower(file.lexically_relative(root_).native()));
+    auto it = current_.find(key);
+    if (it == current_.end() || !it->second.error.empty() || !it->second.profile.empty()) return false;
+    try {
+        // Confirm the file is a readable x64 PE before promoting it as a DllMain-only legacy plugin.
+        (void)InspectLegacyExports(file);
+        it->second.hash = Sha256(file);
+        it->second.profile = "dll_entry";
+        result_.packages.push_back(Automatic(file, it->second.hash, it->second.profile));
+        return true;
+    } catch (const std::exception& e) {
+        it->second.error = std::string("DLL inspection failed: ") + e.what();
+        const auto error = Utf8(file.native()) + ": " + it->second.error;
+        result_.diagnostics.push_back(error); result_.errors.push_back(error);
+        return false;
+    }
 }
 void LegacyDiscovery::Save() noexcept {
     if (cache_.empty()) return;

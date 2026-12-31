@@ -362,7 +362,7 @@ LoadedPackage NativeLoader::Load(const Manifest& manifest, const Log& log, const
             (!pe.HasDirectExport("ExpGetPmdNum") || !pe.HasDirectExport("getHWND") ||
              !pe.HasDirectExport("MMSRegisterLegacyEffectOwner")))
             throw std::invalid_argument("MMDFacade.dll must match this MMS build");
-        if (legacyMmd && path == manifest.entry) pe.VerifyLegacyObserverExports(manifest.major,
+        if (legacyMmd && path == manifest.entry && manifest.legacyProfile != "dll_entry") pe.VerifyLegacyObserverExports(manifest.major,
             manifest.legacyProfile == "window_observer_v4", manifest.legacyProfile == "mmd_plugin_auto");
         for (const auto& imported : pe.Info().imports) {
             if (legacyMmd && !hasProvider && imported == "mmdplugin.dll")

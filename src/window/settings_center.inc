@@ -1,3 +1,4 @@
+#include <commctrl.h>
 #include <commdlg.h>
 #include <algorithm>
 #include <string>
@@ -236,6 +237,8 @@ struct CenterState {
     int scrollY = 0;
     int contentHeightPx = 0;
     int lineStepPx = 24;
+    int wheelRemainder = 0;
+    int catalogWheelRemainder = 0;
     bool hasVScroll = false;
 };
 HWND DynamicCtrl(const CenterState& state, int id) {
@@ -260,8 +263,7 @@ void ApplyScrollDelta(CenterState& state, int newScrollY) {
     if (delta != 0) {
         ScrollWindowEx(state.scrollHost, 0, delta, nullptr, nullptr, nullptr, nullptr,
                        SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
-        RedrawWindow(state.scrollHost, nullptr, nullptr,
-                     RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        UpdateWindow(state.scrollHost);
     }
 }
 void UpdateScrollBar(CenterState& state, int contentHeightPx) {
@@ -329,11 +331,22 @@ LRESULT CALLBACK ScrollHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_MOUSEWHEEL && state && state->hasVScroll) {
         const short wheelDelta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (wheelDelta == 0) return 0;
         UINT lines = 3;
-        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
-        const int step = (std::max)(12, state->lineStepPx) * static_cast<int>(lines == 0 ? 1 : (std::min)(UINT(lines), UINT(6)));
-        const int offset = -(wheelDelta * step) / WHEEL_DELTA;
-        ApplyScrollDelta(*state, state->scrollY + offset);
+        if (!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) lines = 3;
+        if (lines == 0) return 0;
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        const int pagePx = (std::max)(12, static_cast<int>(rc.bottom - rc.top));
+        const int lineStep = (std::max)(12, state->lineStepPx);
+        const int step = lines == WHEEL_PAGESCROLL
+            ? (std::max)(lineStep, pagePx - lineStep)
+            : lineStep * static_cast<int>(lines);
+        // Accumulate high-precision wheel / touchpad deltas so small ticks are never dropped.
+        const int total = state->wheelRemainder - static_cast<int>(wheelDelta) * step;
+        const int offset = total / WHEEL_DELTA;
+        state->wheelRemainder = total % WHEEL_DELTA;
+        if (offset != 0) ApplyScrollDelta(*state, state->scrollY + offset);
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -401,6 +414,64 @@ void RefreshChrome(HWND dlg, CenterState& state) {
 // The keyboard page lists the complete map: the rebindable actions first and
 // then the shortcuts the legacy input pump consumes, so the page never looks
 // like it only covers a handful of commands.
+// Forward wheel input from the left navigation ListBox to the dialog when the
+// pointer is hovering over the right-hand settings page or shortcut catalog.
+LRESULT CALLBACK NavWheelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                              UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, NavWheelProc, id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (msg == WM_MOUSEWHEEL) {
+        const POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        RECT navRc{};
+        if (GetWindowRect(hwnd, &navRc) && !PtInRect(&navRc, pt)) {
+            if (HWND parent = GetParent(hwnd))
+                return SendMessageW(parent, WM_MOUSEWHEEL, wp, lp);
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+// Bypass Windows' slow ListBox smooth-scroll animation so wheel scrolling in
+// the shortcut catalog tracks finger movement immediately without lag.
+LRESULT CALLBACK CatalogWheelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                  UINT_PTR id, DWORD_PTR refData) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, CatalogWheelProc, id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (msg == WM_MOUSEWHEEL) {
+        auto* state = reinterpret_cast<CenterState*>(refData);
+        const short wheelDelta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (!state || wheelDelta == 0) return 0;
+        UINT lines = 3;
+        if (!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) lines = 3;
+        if (lines == 0) return 0;
+        const int count = static_cast<int>(SendMessageW(hwnd, LB_GETCOUNT, 0, 0));
+        if (count <= 0) return 0;
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        const int itemH = (std::max)(1, static_cast<int>(SendMessageW(hwnd, LB_GETITEMHEIGHT, 0, 0)));
+        const int visibleRows = (std::max)(1, static_cast<int>(rc.bottom - rc.top) / itemH);
+        const int maxTop = (std::max)(0, count - visibleRows);
+        const int stepLines = lines == WHEEL_PAGESCROLL
+            ? (std::max)(1, visibleRows - 1)
+            : static_cast<int>(lines);
+        const int total = state->catalogWheelRemainder - static_cast<int>(wheelDelta) * stepLines;
+        const int deltaRows = total / WHEEL_DELTA;
+        state->catalogWheelRemainder = total % WHEEL_DELTA;
+        if (deltaRows != 0) {
+            const int curTop = static_cast<int>(SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0));
+            const int nextTop = std::clamp(curTop + deltaRows, 0, maxTop);
+            if (nextTop != curTop) {
+                SendMessageW(hwnd, LB_SETTOPINDEX, static_cast<WPARAM>(nextTop), 0);
+                UpdateWindow(hwnd);
+            }
+        }
+        return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
 void FillShortcutCatalog(HWND dlg, CenterState& state, LONG w, LONG h) {
     const LONG btnH = DluY(dlg, 17);
     const LONG gapY = DluY(dlg, 6);
@@ -409,6 +480,8 @@ void FillShortcutCatalog(HWND dlg, CenterState& state, LONG w, LONG h) {
         WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | WS_BORDER | LBS_NOINTEGRALHEIGHT,
         catalogList, 0, 0, w, listH);
     if (!state.catalog) return;
+    state.catalogWheelRemainder = 0;
+    SetWindowSubclass(state.catalog, CatalogWheelProc, 1, reinterpret_cast<DWORD_PTR>(&state));
     state.dynamicControls.push_back(state.catalog);
     const int language = state.app->EnglishUI();
     const auto add = [&](const std::wstring& text) {
@@ -434,7 +507,12 @@ void RefreshPage(HWND dlg, CenterState& state, bool resetScroll = false) {
     state.page = std::clamp(state.page, 0, PageCount - 1);
     SetDlgItemTextW(dlg, headerTitleId, Local(state.app, pages[state.page]));
     if (!state.scrollHost || !IsWindow(state.scrollHost)) return;
-    if (resetScroll) state.scrollY = 0;
+    state.lineStepPx = (std::max)(16, static_cast<int>(DluY(dlg, 14)));
+    if (resetScroll) {
+        state.scrollY = 0;
+        state.wheelRemainder = 0;
+        state.catalogWheelRemainder = 0;
+    }
 
     std::vector<Row> allRows;
     if (state.page == Backup) cache_manager_ui::RefreshMenu(state.app);
@@ -762,6 +840,8 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             MapDialogRect(dlg, &itemUnit);
             if (itemUnit.bottom > 0)
                 SendDlgItemMessageW(dlg, navId, LB_SETITEMHEIGHT, 0, itemUnit.bottom);
+            if (HWND nav = GetDlgItem(dlg, navId))
+                SetWindowSubclass(nav, NavWheelProc, 1, 0);
             RefreshChrome(dlg, *state);
             RefreshPage(dlg, *state);
             return TRUE;
@@ -778,8 +858,18 @@ INT_PTR CALLBACK CenterProcedure(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             if (state) state->scrollHost = nullptr;
             return FALSE;
         }
-        if (msg == WM_MOUSEWHEEL && state && state->scrollHost && state->hasVScroll) {
-            return SendMessageW(state->scrollHost, WM_MOUSEWHEEL, wp, lp);
+        if (msg == WM_MOUSEWHEEL && state) {
+            const POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            if (state->catalog && IsWindow(state->catalog)) {
+                RECT catRc{};
+                if (GetWindowRect(state->catalog, &catRc) && PtInRect(&catRc, pt))
+                    return SendMessageW(state->catalog, WM_MOUSEWHEEL, wp, lp);
+            }
+            if (state->scrollHost && state->hasVScroll) {
+                RECT hostRc{};
+                if (GetWindowRect(state->scrollHost, &hostRc) && PtInRect(&hostRc, pt))
+                    return SendMessageW(state->scrollHost, WM_MOUSEWHEEL, wp, lp);
+            }
         }
         if (msg == WM_DRAWITEM) {
             auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);

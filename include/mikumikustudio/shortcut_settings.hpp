@@ -48,6 +48,7 @@ void Show(MMDApp *, HWND owner);
 void Transfer(MMDApp *, HWND owner, bool importing);
 bool ValidSection(std::string_view json);
 bool TransferFile(const std::filesystem::path &path, bool importing);
+bool MatchesKeyboardBinding(unsigned key, BYTE mods);
 bool Handle(MMDApp *, const MSG &);
 }
 }

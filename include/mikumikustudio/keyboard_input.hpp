@@ -73,6 +73,17 @@ public:
     }
     bool HasForegroundOverride() const noexcept { return foregroundOverrideEnabled_; }
     void* ForegroundOverride() const noexcept { return foregroundOverride_; }
+    void SuppressKeyUntilRelease(int virtualKey) noexcept {
+        if (virtualKey < 0 || virtualKey > 255) return;
+        suppressedKeys_[virtualKey] = true;
+    }
+    bool IsKeySuppressed(int virtualKey) const noexcept {
+        return virtualKey >= 0 && virtualKey <= 255 && suppressedKeys_[virtualKey];
+    }
+    void ClearSuppressedKey(int virtualKey) noexcept {
+        if (virtualKey < 0 || virtualKey > 255) return;
+        suppressedKeys_[virtualKey] = false;
+    }
 private:
     void* mainWindow_ = nullptr;
     void* floatingWindow_ = nullptr;
@@ -80,6 +91,7 @@ private:
     bool regained_ = false;
     bool foregroundOverrideEnabled_ = false;
     void* foregroundOverride_ = nullptr;
+    bool suppressedKeys_[256]{};
 };
 
 // Input is eligible while the main (or floating) window owns the foreground
@@ -109,6 +121,12 @@ bool PollKeyRegained(const MMDApp* app) noexcept;
 // foreground query; the latched eligibility value is left untouched.
 void SetPollKeyForegroundForTests(MMDApp* app, void* foreground) noexcept;
 void ClearPollKeyForegroundForTests(MMDApp* app) noexcept;
+// Suppresses a virtual key in the legacy polled keyboard paths (letter ladder,
+// PollKey, KeyEdgeScan) until the physical key is released, preventing a custom
+// or plugin WM_KEYDOWN shortcut from also firing an overlapping legacy hotkey.
+void SuppressPolledKeyUntilRelease(MMDApp* app, int virtualKey) noexcept;
+bool ConsumeSuppressedPolledKey(MMDApp* app, int virtualKey, bool down,
+                                bool wasDown) noexcept;
 
 // Test-only raw key source for the polled keyboard path.  The regression
 // fixture read the thread key-state table back as zero after SetKeyboardState

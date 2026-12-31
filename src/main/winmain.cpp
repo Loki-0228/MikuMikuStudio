@@ -487,6 +487,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                 !plugins::OwnsPropertyInput(msg.hwnd) &&
                 (plugin_menu::HandleShortcut(app,unsigned(msg.wParam)) ||
                  plugins::HandleShortcut(unsigned(msg.wParam), msg.hwnd == app->MainWindow()))) {
+                SuppressPolledKeyUntilRelease(app, static_cast<int>(msg.wParam));
                 shortcut_settings::ObserveFunctionKey(msg, true);
                 continue;
             }

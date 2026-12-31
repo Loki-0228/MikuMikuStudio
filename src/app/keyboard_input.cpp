@@ -1,5 +1,7 @@
 #include "mikumikustudio/mmd_app.hpp"
 #include "mikumikustudio/keyboard_input.hpp"
+#include "mikumikustudio/shortcut_settings.hpp"
+#include <commctrl.h>
 #include <cwchar>
 
 namespace mikumikustudio {
@@ -73,6 +75,13 @@ void PollLetterHotkeys(MMDApp* app) {
         }
     }
     auto& input = app->LetterHotkeys();
+    for (int i = 0; i < 18; ++i) {
+        const int vk = kLetterVirtualKeys[i];
+        const bool down = eligible && (keys[vk] & 0x80) != 0;
+        const bool wasDown = input.Value(i) == 1 || input.Value(i) == 3;
+        if (ConsumeSuppressedPolledKey(app, vk, down, wasDown))
+            keys[vk] &= static_cast<unsigned char>(~0x80u);
+    }
     input.Update(keys, eligible);
     for (int i = 0; i < 18; ++i) {
         // Retain the command/dialog compatibility cells, but shortcut
@@ -125,6 +134,58 @@ void SetPollKeyForegroundForTests(MMDApp* app, void* foreground) noexcept {
 
 void ClearPollKeyForegroundForTests(MMDApp* app) noexcept {
     if (app) app->PolledKeys().ClearForegroundOverride();
+}
+
+namespace {
+bool IsModifierOrMouseKey(int virtualKey) noexcept {
+    return virtualKey == VK_LBUTTON || virtualKey == VK_RBUTTON ||
+           virtualKey == VK_MBUTTON || virtualKey == VK_SHIFT ||
+           virtualKey == VK_CONTROL || virtualKey == VK_MENU ||
+           virtualKey == VK_LSHIFT || virtualKey == VK_RSHIFT ||
+           virtualKey == VK_LCONTROL || virtualKey == VK_RCONTROL ||
+           virtualKey == VK_LMENU || virtualKey == VK_RMENU;
+}
+
+bool IsPolledModifierDown(const MMDApp* app, int virtualKey) noexcept {
+    if ((ReadPolledKeyState(virtualKey) & 0x8000) != 0) return true;
+    if (HasPolledKeyStateForTests()) return false;
+    if (!app) return false;
+    const HWND foreground = GetForegroundWindow();
+    const HWND main = app->state.hwnd;
+    return foreground != nullptr &&
+           (foreground == main || foreground == app->state.floatingWindow) &&
+           (ReadPolledAsyncKeyState(virtualKey) & 0x8000) != 0;
+}
+}  // namespace
+
+void SuppressPolledKeyUntilRelease(MMDApp* app, int virtualKey) noexcept {
+    if (!app || IsModifierOrMouseKey(virtualKey)) return;
+    app->PolledKeys().SuppressKeyUntilRelease(virtualKey);
+}
+
+bool ConsumeSuppressedPolledKey(MMDApp* app, int virtualKey, bool down,
+                                bool wasDown) noexcept {
+    if (!app || virtualKey < 0 || virtualKey > 255 ||
+        IsModifierOrMouseKey(virtualKey))
+        return false;
+    auto& polled = app->PolledKeys();
+    if (polled.IsKeySuppressed(virtualKey)) {
+        if (down) return true;
+        polled.ClearSuppressedKey(virtualKey);
+        return false;
+    }
+    if (down && !wasDown) {
+        BYTE mods = 0;
+        if (IsPolledModifierDown(app, VK_CONTROL)) mods |= HOTKEYF_CONTROL;
+        if (IsPolledModifierDown(app, VK_SHIFT)) mods |= HOTKEYF_SHIFT;
+        if (IsPolledModifierDown(app, VK_MENU)) mods |= HOTKEYF_ALT;
+        if (shortcut_settings::MatchesKeyboardBinding(
+                static_cast<unsigned>(virtualKey), mods)) {
+            polled.SuppressKeyUntilRelease(virtualKey);
+            return true;
+        }
+    }
+    return false;
 }
 
 namespace {

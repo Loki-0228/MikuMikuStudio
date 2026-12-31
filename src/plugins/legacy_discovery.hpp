@@ -10,7 +10,8 @@ class LegacyDiscovery {
     Discovery& result_;
 public:
     LegacyDiscovery(const fs::path& root, Discovery&, bool useCache);
-    void Inspect(const fs::path& file);
+    bool Inspect(const fs::path& file);
+    bool PromoteDllEntry(const fs::path& file);
     void Save() noexcept;
 };
 std::string JsonQuote(std::string_view);

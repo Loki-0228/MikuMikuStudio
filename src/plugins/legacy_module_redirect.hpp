@@ -2,6 +2,7 @@
 #include "../../include/mikumikustudio/win32_file_path.hpp"
 #include "legacy_main_data_binding.hpp"
 #include "legacy_crypt_hash_spoof.hpp"
+#include "legacy_mcp_bridge.hpp"
 #include <windows.h>
 #include <Psapi.h>
 #include <winver.h>
@@ -260,12 +261,26 @@ inline BOOL WINAPI LegacyGetModuleHandleExA(DWORD flags, LPCSTR name, HMODULE* o
 using LegacyExportFailureObserver = void(*)(const void*, HMODULE, LPCSTR, DWORD) noexcept;
 inline thread_local LegacyExportFailureObserver legacyExportFailureObserver = nullptr;
 
+inline bool IsLegacyHostExpLookup(LPCSTR procName) noexcept {
+    const auto raw = reinterpret_cast<std::uintptr_t>(procName);
+    if (!raw) return false;
+    if ((raw >> 16) == 0) return raw >= 1 && raw <= 37;
+    return std::strncmp(procName, "Exp", 3) == 0;
+}
+
 __declspec(noinline) inline FARPROC WINAPI LegacyGetProcAddress(HMODULE module, LPCSTR procName) noexcept {
     const bool alias = IsHackAliasHandle(module);
     const auto raw = reinterpret_cast<std::uintptr_t>(procName);
     const auto lookup = alias && raw && (raw >> 16) == 0
         ? reinterpret_cast<LPCSTR>(MapMMHackOrdinal(raw)) : procName;
-    const auto result = ::GetProcAddress(alias ? UnwrapHackAliasHandle(module) : module, lookup);
+    auto result = ::GetProcAddress(alias ? UnwrapHackAliasHandle(module) : module, lookup);
+    if (!result && !alias && IsLegacyHostExpLookup(procName)) {
+        LegacyAnchorInfo anchor{};
+        if (module == ::GetModuleHandleW(nullptr) || QueryLegacyAnchor(module, anchor)) {
+            if (const HMODULE facade = ::GetModuleHandleW(L"MMDFacade.dll"))
+                result = ::GetProcAddress(facade, procName);
+        }
+    }
     if (result) {
         if (FARPROC replacement = detail::LegacyCryptExportReplacement(result))
             return replacement;
@@ -439,6 +454,14 @@ inline constexpr const char* legacyVersionLibraries[] = {
 };
 inline constexpr const char* legacyCryptLibraries[] = {
     "advapi32.dll", "cryptbase.dll",
+};
+inline constexpr const char* legacyBcryptLibraries[] = {
+    "bcrypt.dll", "bcryptprimitives.dll",
+};
+inline constexpr const char* legacyProcessLibraries[] = {
+    "kernel32.dll", "kernelbase.dll",
+    "api-ms-win-core-processthreads-l1-1-0.dll",
+    "api-ms-win-core-processthreads-l1-1-2.dll",
 };
 
 namespace detail {
@@ -808,6 +831,18 @@ inline void BindLegacyModuleLookups(HMODULE module, bool bindHandles,
         add(library, "CryptHashData", &LegacyCryptHashData);
         add(library, "CryptGetHashParam", &LegacyCryptGetHashParam);
         add(library, "CryptDestroyHash", &LegacyCryptDestroyHash);
+    }
+    for (const auto* library : legacyBcryptLibraries) {
+        add(library, "BCryptOpenAlgorithmProvider", &LegacyBCryptOpenAlgorithmProvider);
+        add(library, "BCryptCloseAlgorithmProvider", &LegacyBCryptCloseAlgorithmProvider);
+        add(library, "BCryptCreateHash", &LegacyBCryptCreateHash);
+        add(library, "BCryptHashData", &LegacyBCryptHashData);
+        add(library, "BCryptFinishHash", &LegacyBCryptFinishHash);
+        add(library, "BCryptDestroyHash", &LegacyBCryptDestroyHash);
+        add(library, "BCryptHash", &LegacyBCryptHash);
+    }
+    for (const auto* library : legacyProcessLibraries) {
+        add(library, "CreateProcessW", &LegacyCreateProcessW);
     }
 }
 }  // namespace mikumikustudio::plugins
