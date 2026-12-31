@@ -10,8 +10,6 @@
 #include "mikumikustudio/local_data_path.hpp"
 #include "mikumikustudio/antialias.hpp"
 #include "mikumikustudio/mmd_app.hpp"
-#include "mikumikustudio/model_layout.hpp"
-#include "mikumikustudio/bone_layout.hpp"
 #include "mikumikustudio/nvidia_antialias_menu.hpp"
 #include "mikumikustudio/runtime_log.hpp"
 #include "mikumikustudio/ui_translation.hpp"
@@ -499,7 +497,8 @@ struct Host {
         }
         refreshingMmeRead = false;
     }
-    plugins::LegacyMcpPipeServer mcpPipe;
+    bool mcpBridgeStarted = false;
+    HMODULE mcpBridgeFacade = nullptr;
     void PublishAllHostChanges() noexcept {
         if (!app) return;
         for (size_t i = 0; i < 2; ++i)
@@ -1061,104 +1060,30 @@ WindowResult DispatchWindow(HWND window, UINT message, WPARAM wp, LPARAM lp) noe
     return result;
 }
 
-UINT McpQueryMessage() noexcept {
-    static const UINT message = RegisterWindowMessageW(L"MikuMikuStudio.LegacyMcpQuery");
-    return message;
-}
-
-std::string LegacySjisToUtf8(const char* raw, size_t maxLen) {
-    if (!raw || !maxLen) return {};
-    size_t len = 0;
-    while (len < maxLen && raw[len] != '\0') ++len;
-    if (!len) return {};
-    const int wlen = MultiByteToWideChar(932, 0, raw, static_cast<int>(len), nullptr, 0);
-    if (wlen <= 0) return {};
-    std::wstring wide(static_cast<size_t>(wlen), L'\0');
-    MultiByteToWideChar(932, 0, raw, static_cast<int>(len), wide.data(), wlen);
-    const int ulen = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wlen, nullptr, 0, nullptr, nullptr);
-    if (ulen <= 0) return {};
-    std::string out(static_cast<size_t>(ulen), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), wlen, out.data(), ulen, nullptr, nullptr);
-    return out;
-}
-
-std::string LegacyWidePtrToUtf8(const wchar_t* wide) {
-    if (!wide || !*wide) return {};
-    const int ulen = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
-    if (ulen <= 1) return {};
-    std::string out(static_cast<size_t>(ulen - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), ulen, nullptr, nullptr);
-    return out;
-}
-
-std::string BuildMcpSceneSummaryJson(MMDApp* app, std::string_view op) {
-    if (!app) return "{\"ok\":false}\n";
-    const DWORD pid = GetCurrentProcessId();
-    const auto hwndVal = reinterpret_cast<std::uintptr_t>(app->MainWindow());
-    const bool english = app->IsEnglishUI();
-    const int frame = app->CurrentFrame();
-    if (op == "ping") {
-        return "{\"ok\":true,\"pid\":" + std::to_string(pid) +
-               ",\"hwnd\":" + std::to_string(hwndVal) +
-               ",\"english\":" + (english ? "true" : "false") +
-               ",\"frame\":" + std::to_string(frame) + "}\n";
+void EnsureFacadeMcpBridgeStarted(Host& current, HMODULE facade, const plugins::fs::path& install) noexcept {
+    if (current.mcpBridgeStarted || !facade || !current.window) return;
+    const auto startFn = reinterpret_cast<MMSFacadeStartMcpBridgeFn>(
+        GetProcAddress(facade, "MMSFacadeStartMcpBridge"));
+    if (!startFn) return;
+    const std::wstring pipeName = L"\\\\.\\pipe\\mms-legacy-mcp-" + std::to_wstring(GetCurrentProcessId());
+    const auto shimDir = install / L"cache" / L"mmd_mcp_shim";
+    if (startFn(current.window, shimDir.c_str(), pipeName.c_str())) {
+        current.mcpBridgeStarted = true;
+        current.mcpBridgeFacade = facade;
     }
-    std::string json;
-    json.reserve(4096);
-    json += "{\"ok\":true,\"pid\":";
-    json += std::to_string(pid);
-    json += ",\"hwnd\":";
-    json += std::to_string(hwndVal);
-    json += ",\"english\":";
-    json += english ? "true" : "false";
-    json += ",\"frame\":";
-    json += std::to_string(frame);
-    json += ",\"selected_model\":";
-    json += std::to_string(static_cast<int>(app->SelectedModelSlot()));
-    json += ",\"operation_mode\":0,\"models\":[";
-    bool firstModel = true;
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        auto* raw = app->ModelSlot(slot);
-        if (!raw) continue;
-        const auto* model = reinterpret_cast<const mdl::ModelRecord*>(raw);
-        std::string nameJa = LegacyWidePtrToUtf8(model->pmxTextBuffers[0]);
-        if (nameJa.empty()) nameJa = LegacySjisToUtf8(model->name, sizeof(model->name));
-        std::string nameEn = LegacyWidePtrToUtf8(model->pmxTextBuffers[1]);
-        if (nameEn.empty()) nameEn = LegacySjisToUtf8(model->nameEn, sizeof(model->nameEn));
-        if (!firstModel) json += ',';
-        firstModel = false;
-        json += "{\"index\":";
-        json += std::to_string(slot);
-        json += ",\"name_ja\":\"";
-        json += plugins::detail::JsonEscapeMcp(nameJa);
-        json += "\",\"name_en\":\"";
-        json += plugins::detail::JsonEscapeMcp(nameEn);
-        json += "\",\"selected_bone\":";
-        json += std::to_string(model->selectedBone);
-        json += ",\"bones\":[";
-        if (model->boneTable && model->boneCount > 0 && model->boneCount <= 65535) {
-            for (std::uint32_t b = 0; b < model->boneCount; ++b) {
-                if (b) json += ',';
-                const auto& bone = model->boneTable[b];
-                std::string bname = english ? LegacyWidePtrToUtf8(bone.enText) : LegacyWidePtrToUtf8(bone.jpText);
-                if (bname.empty()) bname = LegacyWidePtrToUtf8(bone.jpText);
-                if (bname.empty()) bname = english ? LegacySjisToUtf8(bone.nameEn, sizeof(bone.nameEn)) : LegacySjisToUtf8(bone.name, sizeof(bone.name));
-                if (bname.empty()) bname = LegacySjisToUtf8(bone.name, sizeof(bone.name));
-                json += '"';
-                json += plugins::detail::JsonEscapeMcp(bname);
-                json += '"';
-            }
+}
+
+void StopFacadeMcpBridge(Host& current) noexcept {
+    if (!current.mcpBridgeStarted) return;
+    if (current.mcpBridgeFacade) {
+        if (const auto stopFn = reinterpret_cast<MMSFacadeStopMcpBridgeFn>(
+                GetProcAddress(current.mcpBridgeFacade, "MMSFacadeStopMcpBridge"))) {
+            stopFn();
         }
-        json += "]}";
     }
-    json += "]}\n";
-    return json;
+    current.mcpBridgeStarted = false;
+    current.mcpBridgeFacade = nullptr;
 }
-
-struct McpUiQueryRequest {
-    std::string_view op;
-    std::string response;
-};
 
 LRESULT CALLBACK ObserveMainWindow(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
     if (host && host->cameraDrag && host->window == window &&
@@ -1179,14 +1104,6 @@ LRESULT CALLBACK ObserveMainWindow(HWND window, UINT message, WPARAM wp, LPARAM 
         if (host && window == host->window)
             for (auto& package : host->packages)
                 if (package) package->cameraKeysDown.reset();
-    }
-    if (message == McpQueryMessage()) {
-        if (auto* req = reinterpret_cast<McpUiQueryRequest*>(lp); req && host && host->app && !host->stopRequested) {
-            try { req->response = BuildMcpSceneSummaryJson(host->app, req->op); }
-            catch (...) { req->response = "{\"ok\":false}\n"; }
-            return 1;
-        }
-        return 0;
     }
     if (message == EffectRetireMessage()) {
         if (auto* current = host) {
@@ -1706,21 +1623,8 @@ void Start(MMDApp* app) noexcept {
         host->windowSubclass = SetWindowSubclass(host->window, ObserveMainWindow,
             reinterpret_cast<UINT_PTR>(&ObserveMainWindow), 0) != FALSE;
         if (!host->windowSubclass) throw std::runtime_error("legacy MMDPlugin main-window observer failed");
-        {
-            const std::wstring pipeName = L"\\\\.\\pipe\\mms-legacy-mcp-" + std::to_wstring(GetCurrentProcessId());
-            const HWND targetWindow = host->window;
-            host->mcpPipe.Start(pipeName, [targetWindow](std::string_view op) -> std::string {
-                McpUiQueryRequest req{op, "{\"ok\":false}\n"};
-                DWORD_PTR ignored = 0;
-                if (IsWindow(targetWindow) &&
-                    SendMessageTimeoutW(targetWindow, McpQueryMessage(), 0,
-                                        reinterpret_cast<LPARAM>(&req),
-                                        SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &ignored) != 0) {
-                    return req.response;
-                }
-                return "{\"ok\":false}\n";
-            });
-            plugins::SetLegacyMcpBridgeActive(host->window, install / L"cache" / L"mmd_mcp_shim", pipeName);
+        if (const HMODULE alreadyLoadedFacade = GetModuleHandleW(L"MMDFacade.dll")) {
+            EnsureFacadeMcpBridgeStarted(*host, alreadyLoadedFacade, install);
         }
         if (mmeModule) {
             if (const HMODULE facade = GetModuleHandleW(L"MMDFacade.dll")) {
@@ -1840,6 +1744,7 @@ void Start(MMDApp* app) noexcept {
                         if (plugins::Lower(module->path.filename().native()) == L"mmdfacade.dll") package->provider = module->handle;
                     if (package->provider && plugins::AttachFacadeNativeClient(package->provider) != MMS_OK)
                         throw std::runtime_error("cannot attach Facade native services");
+                    if (package->provider) EnsureFacadeMcpBridgeStarted(*host, package->provider, install);
                     package->moduleImports.BindSources(image, package->code);
                     package->moduleImports.Bind(PrivateModules(*package, image.manifest), false);
                 }
@@ -2168,8 +2073,7 @@ void Stop() noexcept {
         MakeIdle(*current);
         return;
     }
-    plugins::ClearLegacyMcpBridgeActive();
-    current->mcpPipe.Stop();
+    StopFacadeMcpBridge(*current);
     RemoveObserverHooks(*current);
     if (current->windowSubclass) RemoveWindowSubclass(current->window, ObserveMainWindow,
         reinterpret_cast<UINT_PTR>(&ObserveMainWindow));

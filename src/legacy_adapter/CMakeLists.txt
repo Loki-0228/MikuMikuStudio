@@ -39,6 +39,7 @@ endif()
 # MSVC keeps the ordinal numbers from the .def file.
 add_library(MMDFacade SHARED
     adapter.cpp
+    facade_compat_hooks.cpp
     native_scene.cpp
     native_attachment.cpp
     parent_projection.cpp
@@ -46,6 +47,7 @@ add_library(MMDFacade SHARED
     ../plugins/legacy_effect_vtable.cpp
     "${facade_exports}")
 target_include_directories(MMDFacade PRIVATE ../../third_party/dxsdk-d3dx/include)
+target_link_libraries(MMDFacade PRIVATE comctl32 psapi)
 if(TARGET mms_legacy_mmhack_core)
     target_sources(MMDFacade PRIVATE "${mmhack_dir}/dll_entry.cpp")
     target_compile_definitions(MMDFacade PRIVATE MMS_COMBINED_LEGACY_BRIDGE=1)
@@ -53,7 +55,7 @@ if(TARGET mms_legacy_mmhack_core)
 endif()
 
 target_compile_features(MMDFacade PRIVATE cxx_std_17)
-target_link_options(MMDFacade PRIVATE /EXPORT:MMSPluginGetApi /EXPORT:MMSFacadeProjectEditorFlags /EXPORT:MMSFacadeReadAccessoryAttachment /EXPORT:MMSFacadeReadObjectNameW /EXPORT:MMSFacadeReadObjectSourcePathW /EXPORT:MMSFacadeReadObjectSourcePathAtW)
+target_link_options(MMDFacade PRIVATE /EXPORT:MMSPluginGetApi /EXPORT:MMSFacadeProjectEditorFlags /EXPORT:MMSFacadeReadAccessoryAttachment /EXPORT:MMSFacadeReadObjectNameW /EXPORT:MMSFacadeReadObjectSourcePathW /EXPORT:MMSFacadeReadObjectSourcePathAtW /EXPORT:MMSFacadeSetHostBridgeV1 /EXPORT:MMSFacadeQueryCompatHooksV1 /EXPORT:MMSFacadeStartMcpBridge /EXPORT:MMSFacadeStopMcpBridge)
 target_link_options(MMDFacade PRIVATE /EXPORT:MMSFacadeReadTimeline /EXPORT:MMSFacadeReadAccessoryTracks /EXPORT:MMSFacadeReadModelRow /EXPORT:MMSFacadeCaptureAccessoryParents /EXPORT:MMSFacadeApplyAccessoryParents
     /EXPORT:MMSFacadeReadModelTracks /EXPORT:MMSFacadeReadModelTrackLabels /EXPORT:MMSFacadeReadModelMarks
     /EXPORT:MMSFacadeReadBoneEdits /EXPORT:MMSFacadeReadLocalBoneSamples /EXPORT:MMSFacadeReadBoneKeys

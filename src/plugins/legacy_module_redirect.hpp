@@ -1,8 +1,11 @@
 #pragma once
 #include "../../include/mikumikustudio/win32_file_path.hpp"
+#ifndef MMS_FACADE_COMPAT_STANDALONE
 #include "legacy_main_data_binding.hpp"
+#endif
 #include "legacy_crypt_hash_spoof.hpp"
 #include "legacy_mcp_bridge.hpp"
+#include "../legacy_adapter/facade_compat_hooks.hpp"
 #include <windows.h>
 #include <Psapi.h>
 #include <winver.h>
@@ -86,11 +89,26 @@ inline bool IsUnderLegacyModuleTree(HMODULE module) noexcept {
             std::vector<std::wstring> out;
             std::wstring exe = ModulePathLower(nullptr);
             const auto slash = exe.find_last_of(L'\\');
-            if (slash == std::wstring::npos) return out;
-            const std::wstring root = exe.substr(0, slash + 1);
-            out.push_back(root + L"plugins\\");
-            out.push_back(root + L"cache\\e\\");
-            out.push_back(root + L"cache\\m\\");
+            if (slash != std::wstring::npos) {
+                const std::wstring root = exe.substr(0, slash + 1);
+                out.push_back(root);
+            }
+            std::wstring temp(32768, L'\0');
+            const DWORD tlen = ::GetTempPathW(static_cast<DWORD>(temp.size()), temp.data());
+            if (tlen > 0 && tlen < temp.size()) {
+                temp.resize(tlen);
+                if (temp.find(L'~') != std::wstring::npos) {
+                    std::wstring expanded(32768, L'\0');
+                    const DWORD count = ::GetLongPathNameW(temp.c_str(), expanded.data(), static_cast<DWORD>(expanded.size()));
+                    if (count && count < expanded.size()) {
+                        expanded.resize(count);
+                        temp.swap(expanded);
+                    }
+                }
+                std::wstring norm = LowerPath(win32_file_path::Ordinary(std::move(temp)).native());
+                if (!norm.empty() && norm.back() != L'\\') norm.push_back(L'\\');
+                if (!norm.empty()) out.push_back(std::move(norm));
+            }
             return out;
         }();
         if (prefixes.empty()) return false;
@@ -268,6 +286,64 @@ inline bool IsLegacyHostExpLookup(LPCSTR procName) noexcept {
     return std::strncmp(procName, "Exp", 3) == 0;
 }
 
+inline BOOL __cdecl HostBridgeQueryAnchor(HMODULE module, MmsFacadeAnchorInfoV1* out) noexcept {
+    if (!out) return FALSE;
+    LegacyAnchorInfo info{};
+    if (!QueryLegacyAnchor(module, info)) return FALSE;
+    out->base = info.base;
+    out->sizeOfImage = info.sizeOfImage;
+    out->entryRva = info.entryRva;
+    out->version = info.version;
+    return TRUE;
+}
+
+inline BOOL __cdecl HostBridgeQueryAnchorByAddress(const void* address, MmsFacadeAnchorInfoV1* out) noexcept {
+    if (!out) return FALSE;
+    LegacyAnchorInfo info{};
+    if (!QueryLegacyAnchorByAddress(address, info)) return FALSE;
+    out->base = info.base;
+    out->sizeOfImage = info.sizeOfImage;
+    out->entryRva = info.entryRva;
+    out->version = info.version;
+    return TRUE;
+}
+
+inline void __cdecl HostBridgeReportExportFailure(const void* retAddr, HMODULE module, LPCSTR procName, DWORD error) noexcept {
+    static thread_local bool reporting = false;
+    if (legacyExportFailureObserver && !reporting) {
+        reporting = true;
+        legacyExportFailureObserver(retAddr, module, procName, error);
+        reporting = false;
+    }
+}
+
+inline bool QueryLoadedFacadeCompatHooks(MmsFacadeCompatHooksV1& out) noexcept {
+#ifdef MMS_FACADE_COMPAT_STANDALONE
+    (void)out;
+    return false;
+#else
+    const HMODULE facade = ::GetModuleHandleW(L"MMDFacade.dll");
+    if (!facade) return false;
+    if (const auto setBridge = reinterpret_cast<MMSFacadeSetHostBridgeV1Fn>(
+            ::GetProcAddress(facade, "MMSFacadeSetHostBridgeV1"))) {
+        MmsFacadeHostBridgeV1 bridge{};
+        bridge.size = sizeof(bridge);
+        bridge.queryVersionForCaller = &QueryLegacyVersionForCaller;
+        bridge.queryActiveVersion = &QueryActiveLegacyVersion;
+        bridge.queryAnchor = &HostBridgeQueryAnchor;
+        bridge.queryAnchorByAddress = &HostBridgeQueryAnchorByAddress;
+        bridge.reportExportFailure = &HostBridgeReportExportFailure;
+        setBridge(&bridge);
+    }
+    const auto query = reinterpret_cast<MMSFacadeQueryCompatHooksV1Fn>(
+        ::GetProcAddress(facade, "MMSFacadeQueryCompatHooksV1"));
+    if (!query) return false;
+    out = {};
+    out.size = sizeof(out);
+    return query(&out) != FALSE;
+#endif
+}
+
 __declspec(noinline) inline FARPROC WINAPI LegacyGetProcAddress(HMODULE module, LPCSTR procName) noexcept {
     const bool alias = IsHackAliasHandle(module);
     const auto raw = reinterpret_cast<std::uintptr_t>(procName);
@@ -282,19 +358,33 @@ __declspec(noinline) inline FARPROC WINAPI LegacyGetProcAddress(HMODULE module, 
         }
     }
     if (result) {
+#ifdef MMS_FACADE_COMPAT_STANDALONE
         if (FARPROC replacement = detail::LegacyCryptExportReplacement(result))
             return replacement;
+#else
+        MmsFacadeCompatHooksV1 facadeHooks{};
+        if (QueryLoadedFacadeCompatHooks(facadeHooks) && facadeHooks.cryptExportReplacement) {
+            if (FARPROC replacement = facadeHooks.cryptExportReplacement(result))
+                return replacement;
+        } else if (FARPROC replacement = detail::LegacyCryptExportReplacement(result)) {
+            return replacement;
+        }
+#endif
     }
     if (!result) {
         const DWORD error = ::GetLastError();
         // Report the caller's original request, including unshifted MMHack
         // ordinals. Diagnostics may themselves perform module lookups.
+#ifdef MMS_FACADE_COMPAT_STANDALONE
+        FacadeReportExportFailure(_ReturnAddress(), module, procName, error);
+#else
         static thread_local bool reporting = false;
         if (legacyExportFailureObserver && !reporting) {
             reporting = true;
             legacyExportFailureObserver(_ReturnAddress(), module, procName, error);
             reporting = false;
         }
+#endif
         ::SetLastError(error);
     }
     return result;
@@ -462,6 +552,9 @@ inline constexpr const char* legacyProcessLibraries[] = {
     "kernel32.dll", "kernelbase.dll",
     "api-ms-win-core-processthreads-l1-1-0.dll",
     "api-ms-win-core-processthreads-l1-1-2.dll",
+};
+inline constexpr const char* legacyUserLibraries[] = {
+    "user32.dll",
 };
 
 namespace detail {
@@ -759,6 +852,66 @@ inline BOOL WINAPI LegacyVerQueryValueA(LPCVOID block, LPCSTR subBlock, LPVOID* 
     return detail::NativeVerQueryValueA(block, subBlock, buffer, len);
 }
 
+inline bool IsLegacyHostMainWindow(HWND hwnd) noexcept {
+    if (!hwnd) return false;
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != ::GetCurrentProcessId()) return false;
+    wchar_t cls[64]{};
+    const int n = ::GetClassNameW(hwnd, cls, 64);
+    return n > 0 && std::wcscmp(cls, L"Polygon Movie Maker") == 0;
+}
+
+inline int WINAPI LegacyGetWindowTextW(HWND hwnd, LPWSTR out, int maxCount) noexcept {
+    const int len = ::GetWindowTextW(hwnd, out, maxCount);
+    if (len >= 14 && out && maxCount > 14 && IsLegacyHostMainWindow(hwnd) &&
+        std::wcsncmp(out, L"MikuMikuStudio", 14) == 0) {
+        std::wmemcpy(out, L"MikuMikuDance", 13);
+        std::wmemmove(out + 13, out + 14, static_cast<std::size_t>(len - 14) + 1);
+        return len - 1;
+    }
+    return len;
+}
+
+inline int WINAPI LegacyGetWindowTextA(HWND hwnd, LPSTR out, int maxCount) noexcept {
+    const int len = ::GetWindowTextA(hwnd, out, maxCount);
+    if (len >= 14 && out && maxCount > 14 && IsLegacyHostMainWindow(hwnd) &&
+        std::strncmp(out, "MikuMikuStudio", 14) == 0) {
+        std::memcpy(out, "MikuMikuDance", 13);
+        std::memmove(out + 13, out + 14, static_cast<std::size_t>(len - 14) + 1);
+        return len - 1;
+    }
+    return len;
+}
+
+inline HWND WINAPI LegacyFindWindowW(LPCWSTR className, LPCWSTR windowName) noexcept {
+    HWND found = ::FindWindowW(className, windowName);
+    if (found || !windowName) return found;
+    const bool classMatches = !className ||
+        (reinterpret_cast<std::uintptr_t>(className) > 0xFFFF &&
+         _wcsicmp(className, L"Polygon Movie Maker") == 0);
+    if (classMatches && std::wcsncmp(windowName, L"MikuMikuDance", 13) == 0) {
+        std::wstring translated = L"MikuMikuStudio";
+        translated += (windowName + 13);
+        found = ::FindWindowW(className, translated.c_str());
+    }
+    return found;
+}
+
+inline HWND WINAPI LegacyFindWindowA(LPCSTR className, LPCSTR windowName) noexcept {
+    HWND found = ::FindWindowA(className, windowName);
+    if (found || !windowName) return found;
+    const bool classMatches = !className ||
+        (reinterpret_cast<std::uintptr_t>(className) > 0xFFFF &&
+         _stricmp(className, "Polygon Movie Maker") == 0);
+    if (classMatches && std::strncmp(windowName, "MikuMikuDance", 13) == 0) {
+        std::string translated = "MikuMikuStudio";
+        translated += (windowName + 13);
+        found = ::FindWindowA(className, translated.c_str());
+    }
+    return found;
+}
+
 template<class Rewrite>
 inline void BindLegacyLookup(HMODULE module, const char* library, const char* name, void* address,
                              std::vector<std::unique_ptr<Rewrite>>& routes) {
@@ -772,9 +925,13 @@ inline void BindLegacyLookup(HMODULE module, const char* library, const char* na
 // owner even when the module also has permanent LoadLibrary/GetProcAddress routes.
 template<class Rewrite>
 inline void BindLegacyModuleHandles(HMODULE module, std::vector<std::unique_ptr<Rewrite>>& routes) {
+    MmsFacadeCompatHooksV1 facadeHooks{};
+    const bool hasFacadeHooks = QueryLoadedFacadeCompatHooks(facadeHooks);
     for (const auto* library : legacyLoaderLibraries) {
-        BindLegacyLookup(module, library, "GetModuleHandleW", reinterpret_cast<void*>(&LegacyGetModuleHandleW), routes);
-        BindLegacyLookup(module, library, "GetModuleHandleA", reinterpret_cast<void*>(&LegacyGetModuleHandleA), routes);
+        BindLegacyLookup(module, library, "GetModuleHandleW",
+            hasFacadeHooks && facadeHooks.getModuleHandleW ? facadeHooks.getModuleHandleW : reinterpret_cast<void*>(&LegacyGetModuleHandleW), routes);
+        BindLegacyLookup(module, library, "GetModuleHandleA",
+            hasFacadeHooks && facadeHooks.getModuleHandleA ? facadeHooks.getModuleHandleA : reinterpret_cast<void*>(&LegacyGetModuleHandleA), routes);
     }
 }
 
@@ -783,66 +940,78 @@ inline void BindLegacyModuleLookups(HMODULE module, bool bindHandles,
                                     std::vector<std::unique_ptr<Rewrite>>& routes) {
     if (!module) return;
     if (bindHandles) BindLegacyModuleHandles(module, routes);
+    MmsFacadeCompatHooksV1 facadeHooks{};
+    const bool hasFacadeHooks = QueryLoadedFacadeCompatHooks(facadeHooks);
+    const auto pick = [&](void* facadeFn, auto fallbackFn) -> void* {
+        return (hasFacadeHooks && facadeFn) ? facadeFn : reinterpret_cast<void*>(fallbackFn);
+    };
     const auto add = [&](const char* library, const char* name, auto address) {
         BindLegacyLookup(module, library, name, reinterpret_cast<void*>(address), routes);
     };
     for (const auto* library : legacyLoaderLibraries) {
-        add(library, "GetModuleHandleExW", &LegacyGetModuleHandleExW);
-        add(library, "GetModuleHandleExA", &LegacyGetModuleHandleExA);
-        add(library, "GetModuleFileNameW", &LegacyGetModuleFileNameW);
-        add(library, "GetModuleFileNameA", &LegacyGetModuleFileNameA);
+        add(library, "GetModuleHandleExW", pick(facadeHooks.getModuleHandleExW, &LegacyGetModuleHandleExW));
+        add(library, "GetModuleHandleExA", pick(facadeHooks.getModuleHandleExA, &LegacyGetModuleHandleExA));
+        add(library, "GetModuleFileNameW", pick(facadeHooks.getModuleFileNameW, &LegacyGetModuleFileNameW));
+        add(library, "GetModuleFileNameA", pick(facadeHooks.getModuleFileNameA, &LegacyGetModuleFileNameA));
         add(library, "LoadLibraryW", &LegacyLoadLibraryW<Rewrite>);
         add(library, "LoadLibraryA", &LegacyLoadLibraryA<Rewrite>);
         add(library, "LoadLibraryExW", &LegacyLoadLibraryExW<Rewrite>);
         add(library, "LoadLibraryExA", &LegacyLoadLibraryExA<Rewrite>);
-        add(library, "GetProcAddress", &LegacyGetProcAddress);
+        add(library, "GetProcAddress", pick(facadeHooks.getProcAddress, &LegacyGetProcAddress));
         add(library, "FreeLibrary", &LegacyFreeLibrary<Rewrite>);
     }
     for (const auto* library : legacyPsapiLibraries) {
-        add(library, "GetModuleInformation", &LegacyGetModuleInformation);
-        add(library, "K32GetModuleInformation", &LegacyGetModuleInformation);
-        add(library, "GetModuleBaseNameW", &LegacyGetModuleBaseNameW);
-        add(library, "K32GetModuleBaseNameW", &LegacyGetModuleBaseNameW);
-        add(library, "GetModuleBaseNameA", &LegacyGetModuleBaseNameA);
-        add(library, "K32GetModuleBaseNameA", &LegacyGetModuleBaseNameA);
-        add(library, "GetModuleFileNameExW", &LegacyGetModuleFileNameExW);
-        add(library, "K32GetModuleFileNameExW", &LegacyGetModuleFileNameExW);
-        add(library, "GetModuleFileNameExA", &LegacyGetModuleFileNameExA);
-        add(library, "K32GetModuleFileNameExA", &LegacyGetModuleFileNameExA);
+        add(library, "GetModuleInformation", pick(facadeHooks.getModuleInformation, &LegacyGetModuleInformation));
+        add(library, "K32GetModuleInformation", pick(facadeHooks.getModuleInformation, &LegacyGetModuleInformation));
+        add(library, "GetModuleBaseNameW", pick(facadeHooks.getModuleBaseNameW, &LegacyGetModuleBaseNameW));
+        add(library, "K32GetModuleBaseNameW", pick(facadeHooks.getModuleBaseNameW, &LegacyGetModuleBaseNameW));
+        add(library, "GetModuleBaseNameA", pick(facadeHooks.getModuleBaseNameA, &LegacyGetModuleBaseNameA));
+        add(library, "K32GetModuleBaseNameA", pick(facadeHooks.getModuleBaseNameA, &LegacyGetModuleBaseNameA));
+        add(library, "GetModuleFileNameExW", pick(facadeHooks.getModuleFileNameExW, &LegacyGetModuleFileNameExW));
+        add(library, "K32GetModuleFileNameExW", pick(facadeHooks.getModuleFileNameExW, &LegacyGetModuleFileNameExW));
+        add(library, "GetModuleFileNameExA", pick(facadeHooks.getModuleFileNameExA, &LegacyGetModuleFileNameExA));
+        add(library, "K32GetModuleFileNameExA", pick(facadeHooks.getModuleFileNameExA, &LegacyGetModuleFileNameExA));
     }
     for (const auto* library : legacyMemoryLibraries) {
-        add(library, "VirtualQuery", &LegacyVirtualQuery);
-        add(library, "VirtualQueryEx", &LegacyVirtualQueryEx);
+        add(library, "VirtualQuery", pick(facadeHooks.virtualQuery, &LegacyVirtualQuery));
+        add(library, "VirtualQueryEx", pick(facadeHooks.virtualQueryEx, &LegacyVirtualQueryEx));
     }
     for (const auto* library : legacyVersionLibraries) {
-        add(library, "GetFileVersionInfoSizeW", &LegacyGetFileVersionInfoSizeW);
-        add(library, "GetFileVersionInfoSizeA", &LegacyGetFileVersionInfoSizeA);
-        add(library, "GetFileVersionInfoSizeExW", &LegacyGetFileVersionInfoSizeExW);
-        add(library, "GetFileVersionInfoSizeExA", &LegacyGetFileVersionInfoSizeExA);
-        add(library, "GetFileVersionInfoW", &LegacyGetFileVersionInfoW);
-        add(library, "GetFileVersionInfoA", &LegacyGetFileVersionInfoA);
-        add(library, "GetFileVersionInfoExW", &LegacyGetFileVersionInfoExW);
-        add(library, "GetFileVersionInfoExA", &LegacyGetFileVersionInfoExA);
-        add(library, "VerQueryValueW", &LegacyVerQueryValueW);
-        add(library, "VerQueryValueA", &LegacyVerQueryValueA);
+        add(library, "GetFileVersionInfoSizeW", pick(facadeHooks.getFileVersionInfoSizeW, &LegacyGetFileVersionInfoSizeW));
+        add(library, "GetFileVersionInfoSizeA", pick(facadeHooks.getFileVersionInfoSizeA, &LegacyGetFileVersionInfoSizeA));
+        add(library, "GetFileVersionInfoSizeExW", pick(facadeHooks.getFileVersionInfoSizeExW, &LegacyGetFileVersionInfoSizeExW));
+        add(library, "GetFileVersionInfoSizeExA", pick(facadeHooks.getFileVersionInfoSizeExA, &LegacyGetFileVersionInfoSizeExA));
+        add(library, "GetFileVersionInfoW", pick(facadeHooks.getFileVersionInfoW, &LegacyGetFileVersionInfoW));
+        add(library, "GetFileVersionInfoA", pick(facadeHooks.getFileVersionInfoA, &LegacyGetFileVersionInfoA));
+        add(library, "GetFileVersionInfoExW", pick(facadeHooks.getFileVersionInfoExW, &LegacyGetFileVersionInfoExW));
+        add(library, "GetFileVersionInfoExA", pick(facadeHooks.getFileVersionInfoExA, &LegacyGetFileVersionInfoExA));
+        add(library, "VerQueryValueW", pick(facadeHooks.verQueryValueW, &LegacyVerQueryValueW));
+        add(library, "VerQueryValueA", pick(facadeHooks.verQueryValueA, &LegacyVerQueryValueA));
     }
     for (const auto* library : legacyCryptLibraries) {
-        add(library, "CryptCreateHash", &LegacyCryptCreateHash);
-        add(library, "CryptHashData", &LegacyCryptHashData);
-        add(library, "CryptGetHashParam", &LegacyCryptGetHashParam);
-        add(library, "CryptDestroyHash", &LegacyCryptDestroyHash);
+        add(library, "CryptCreateHash", pick(facadeHooks.cryptCreateHash, &LegacyCryptCreateHash));
+        add(library, "CryptHashData", pick(facadeHooks.cryptHashData, &LegacyCryptHashData));
+        add(library, "CryptGetHashParam", pick(facadeHooks.cryptGetHashParam, &LegacyCryptGetHashParam));
+        add(library, "CryptDestroyHash", pick(facadeHooks.cryptDestroyHash, &LegacyCryptDestroyHash));
     }
     for (const auto* library : legacyBcryptLibraries) {
-        add(library, "BCryptOpenAlgorithmProvider", &LegacyBCryptOpenAlgorithmProvider);
-        add(library, "BCryptCloseAlgorithmProvider", &LegacyBCryptCloseAlgorithmProvider);
-        add(library, "BCryptCreateHash", &LegacyBCryptCreateHash);
-        add(library, "BCryptHashData", &LegacyBCryptHashData);
-        add(library, "BCryptFinishHash", &LegacyBCryptFinishHash);
-        add(library, "BCryptDestroyHash", &LegacyBCryptDestroyHash);
-        add(library, "BCryptHash", &LegacyBCryptHash);
+        add(library, "BCryptOpenAlgorithmProvider", pick(facadeHooks.bcryptOpenAlgorithmProvider, &LegacyBCryptOpenAlgorithmProvider));
+        add(library, "BCryptCloseAlgorithmProvider", pick(facadeHooks.bcryptCloseAlgorithmProvider, &LegacyBCryptCloseAlgorithmProvider));
+        add(library, "BCryptCreateHash", pick(facadeHooks.bcryptCreateHash, &LegacyBCryptCreateHash));
+        add(library, "BCryptHashData", pick(facadeHooks.bcryptHashData, &LegacyBCryptHashData));
+        add(library, "BCryptFinishHash", pick(facadeHooks.bcryptFinishHash, &LegacyBCryptFinishHash));
+        add(library, "BCryptDestroyHash", pick(facadeHooks.bcryptDestroyHash, &LegacyBCryptDestroyHash));
+        add(library, "BCryptHash", pick(facadeHooks.bcryptHash, &LegacyBCryptHash));
     }
     for (const auto* library : legacyProcessLibraries) {
-        add(library, "CreateProcessW", &LegacyCreateProcessW);
+        add(library, "CreateProcessW", pick(facadeHooks.createProcessW, &LegacyCreateProcessW));
+        add(library, "CreateProcessA", pick(facadeHooks.createProcessA, &LegacyCreateProcessA));
+    }
+    for (const auto* library : legacyUserLibraries) {
+        add(library, "GetWindowTextW", pick(facadeHooks.getWindowTextW, &LegacyGetWindowTextW));
+        add(library, "GetWindowTextA", pick(facadeHooks.getWindowTextA, &LegacyGetWindowTextA));
+        add(library, "FindWindowW", pick(facadeHooks.findWindowW, &LegacyFindWindowW));
+        add(library, "FindWindowA", pick(facadeHooks.findWindowA, &LegacyFindWindowA));
     }
 }
 }  // namespace mikumikustudio::plugins

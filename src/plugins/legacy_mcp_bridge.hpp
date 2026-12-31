@@ -433,6 +433,8 @@ public:
 
     bool Start(std::wstring pipeName, QueryHandler handler) {
         Stop();
+        stopEvent_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stopEvent_) return false;
         pipeName_ = std::move(pipeName);
         handler_ = std::move(handler);
         stop_.store(false, std::memory_order_release);
@@ -441,13 +443,14 @@ public:
     }
 
     void Stop() noexcept {
-        if (stop_.exchange(true, std::memory_order_acq_rel)) return;
-        if (!pipeName_.empty()) {
-            HANDLE wake = ::CreateFileW(pipeName_.c_str(), GENERIC_READ | GENERIC_WRITE,
-                                        0, nullptr, OPEN_EXISTING, 0, nullptr);
-            if (wake != INVALID_HANDLE_VALUE) ::CloseHandle(wake);
+        if (!stop_.exchange(true, std::memory_order_acq_rel)) {
+            if (stopEvent_) ::SetEvent(stopEvent_);
         }
         if (thread_.joinable()) thread_.join();
+        if (stopEvent_) {
+            ::CloseHandle(stopEvent_);
+            stopEvent_ = nullptr;
+        }
         pipeName_.clear();
         handler_ = nullptr;
     }
@@ -456,26 +459,61 @@ public:
 
 private:
     void ServeLoop() {
+        HANDLE ioEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!ioEvent) return;
         while (!stop_.load(std::memory_order_acquire)) {
             HANDLE pipe = ::CreateNamedPipeW(
                 pipeName_.c_str(),
-                PIPE_ACCESS_DUPLEX,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 65536, 4096, 1000, nullptr);
             if (pipe == INVALID_HANDLE_VALUE) {
-                ::Sleep(50);
+                ::WaitForSingleObject(stopEvent_, 50);
                 continue;
             }
-            const BOOL connected = ::ConnectNamedPipe(pipe, nullptr)
-                ? TRUE : (::GetLastError() == ERROR_PIPE_CONNECTED);
+            ::ResetEvent(ioEvent);
+            OVERLAPPED ov{};
+            ov.hEvent = ioEvent;
+            BOOL connected = ::ConnectNamedPipe(pipe, &ov);
+            if (!connected) {
+                const DWORD err = ::GetLastError();
+                if (err == ERROR_PIPE_CONNECTED) {
+                    connected = TRUE;
+                } else if (err == ERROR_IO_PENDING) {
+                    HANDLE waits[2] = {ioEvent, stopEvent_};
+                    const DWORD w = ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                    if (w == WAIT_OBJECT_0) {
+                        DWORD ignored = 0;
+                        connected = ::GetOverlappedResult(pipe, &ov, &ignored, FALSE);
+                    } else {
+                        ::CancelIoEx(pipe, &ov);
+                        DWORD ignored = 0;
+                        ::GetOverlappedResult(pipe, &ov, &ignored, TRUE);
+                    }
+                }
+            }
             if (!connected || stop_.load(std::memory_order_acquire)) {
                 ::CloseHandle(pipe);
                 continue;
             }
             char buf[2048]{};
             DWORD read = 0;
-            if (::ReadFile(pipe, buf, sizeof(buf) - 1, &read, nullptr) && read > 0) {
+            ::ResetEvent(ioEvent);
+            ov = {};
+            ov.hEvent = ioEvent;
+            BOOL readOk = ::ReadFile(pipe, buf, sizeof(buf) - 1, &read, &ov);
+            if (!readOk && ::GetLastError() == ERROR_IO_PENDING) {
+                HANDLE waits[2] = {ioEvent, stopEvent_};
+                if (::WaitForMultipleObjects(2, waits, FALSE, 2000) == WAIT_OBJECT_0) {
+                    readOk = ::GetOverlappedResult(pipe, &ov, &read, FALSE);
+                } else {
+                    ::CancelIoEx(pipe, &ov);
+                    DWORD ignored = 0;
+                    ::GetOverlappedResult(pipe, &ov, &ignored, TRUE);
+                }
+            }
+            if (readOk && read > 0) {
                 std::string_view req(buf, read);
                 std::string op = "ping";
                 if (req.find("scene_summary") != std::string_view::npos) op = "scene_summary";
@@ -489,16 +527,31 @@ private:
                     resp = "{\"ok\":false}\n";
                 }
                 DWORD written = 0;
-                ::WriteFile(pipe, resp.data(), static_cast<DWORD>(resp.size()), &written, nullptr);
+                ::ResetEvent(ioEvent);
+                ov = {};
+                ov.hEvent = ioEvent;
+                BOOL writeOk = ::WriteFile(pipe, resp.data(), static_cast<DWORD>(resp.size()), &written, &ov);
+                if (!writeOk && ::GetLastError() == ERROR_IO_PENDING) {
+                    HANDLE waits[2] = {ioEvent, stopEvent_};
+                    if (::WaitForMultipleObjects(2, waits, FALSE, 2000) == WAIT_OBJECT_0) {
+                        ::GetOverlappedResult(pipe, &ov, &written, FALSE);
+                    } else {
+                        ::CancelIoEx(pipe, &ov);
+                        DWORD ignored = 0;
+                        ::GetOverlappedResult(pipe, &ov, &ignored, TRUE);
+                    }
+                }
                 ::FlushFileBuffers(pipe);
             }
             ::DisconnectNamedPipe(pipe);
             ::CloseHandle(pipe);
         }
+        ::CloseHandle(ioEvent);
     }
 
     std::wstring pipeName_;
     QueryHandler handler_;
+    HANDLE stopEvent_ = nullptr;
     std::atomic<bool> stop_{true};
     std::thread thread_;
 };
@@ -553,45 +606,110 @@ inline BOOL WINAPI LegacyCreateProcessW(
     BOOL inheritHandles, DWORD creationFlags, LPVOID environment,
     LPCWSTR currentDirectory, LPSTARTUPINFOW startupInfo,
     LPPROCESS_INFORMATION processInformation) noexcept {
-    if (IsPythonExecutableCommand(applicationName, commandLine)) {
-        bool active = false;
-        HWND hostHwnd = nullptr;
-        DWORD hostPid = 0;
-        std::wstring hostExe, shimDir, pipeName;
-        {
-            auto& cfg = detail::LegacyMcpBridgeConfig::Instance();
-            const std::lock_guard<std::mutex> lock(cfg.mutex);
-            active = cfg.active;
-            if (active) {
-                hostHwnd = cfg.hostHwnd;
-                hostPid = cfg.hostPid;
-                hostExe = cfg.hostExe;
-                shimDir = cfg.shimDir;
-                pipeName = cfg.pipeName;
-            }
+    const bool isPython = IsPythonExecutableCommand(applicationName, commandLine);
+    bool active = false;
+    HWND hostHwnd = nullptr;
+    DWORD hostPid = 0;
+    std::wstring hostExe, shimDir, pipeName;
+    {
+        auto& cfg = detail::LegacyMcpBridgeConfig::Instance();
+        const std::lock_guard<std::mutex> lock(cfg.mutex);
+        active = cfg.active;
+        if (active) {
+            hostHwnd = cfg.hostHwnd;
+            hostPid = cfg.hostPid;
+            hostExe = cfg.hostExe;
+            shimDir = cfg.shimDir;
+            pipeName = cfg.pipeName;
         }
-        if (active && !shimDir.empty() && !pipeName.empty()) {
-            try {
-                EnsureEmbeddedMcpShimFile(shimDir);
-                std::wstring rewrittenCmd;
-                LPWSTR cmdArg = commandLine;
-                if (commandLine && *commandLine) {
-                    rewrittenCmd = RewritePythonCommandLineForMcpShim(commandLine);
-                    cmdArg = rewrittenCmd.data();
-                }
-                const bool origUnicode = (creationFlags & CREATE_UNICODE_ENVIRONMENT) != 0;
-                auto envBlock = BuildMcpPythonEnvironment(
-                    environment, origUnicode, shimDir, hostPid, hostHwnd, hostExe, pipeName);
-                const DWORD flags = creationFlags | CREATE_UNICODE_ENVIRONMENT;
-                return ::CreateProcessW(
-                    applicationName, cmdArg, processAttributes, threadAttributes,
-                    inheritHandles, flags, envBlock.data(), currentDirectory,
-                    startupInfo, processInformation);
-            } catch (...) {
+    }
+    if (active && !shimDir.empty() && !pipeName.empty()) {
+        try {
+            EnsureEmbeddedMcpShimFile(shimDir);
+            std::wstring rewrittenCmd;
+            LPWSTR cmdArg = commandLine;
+            if (isPython && commandLine && *commandLine) {
+                rewrittenCmd = RewritePythonCommandLineForMcpShim(commandLine);
+                cmdArg = rewrittenCmd.data();
             }
+            const bool origUnicode = (creationFlags & CREATE_UNICODE_ENVIRONMENT) != 0;
+            auto envBlock = BuildMcpPythonEnvironment(
+                environment, origUnicode, shimDir, hostPid, hostHwnd, hostExe, pipeName);
+            const DWORD flags = creationFlags | CREATE_UNICODE_ENVIRONMENT;
+            return ::CreateProcessW(
+                applicationName, cmdArg, processAttributes, threadAttributes,
+                inheritHandles, flags, envBlock.data(), currentDirectory,
+                startupInfo, processInformation);
+        } catch (...) {
         }
     }
     return ::CreateProcessW(
+        applicationName, commandLine, processAttributes, threadAttributes,
+        inheritHandles, creationFlags, environment, currentDirectory,
+        startupInfo, processInformation);
+}
+
+inline BOOL WINAPI LegacyCreateProcessA(
+    LPCSTR applicationName, LPSTR commandLine,
+    LPSECURITY_ATTRIBUTES processAttributes, LPSECURITY_ATTRIBUTES threadAttributes,
+    BOOL inheritHandles, DWORD creationFlags, LPVOID environment,
+    LPCSTR currentDirectory, LPSTARTUPINFOA startupInfo,
+    LPPROCESS_INFORMATION processInformation) noexcept {
+    bool active = false;
+    HWND hostHwnd = nullptr;
+    DWORD hostPid = 0;
+    std::wstring hostExe, shimDir, pipeName;
+    {
+        auto& cfg = detail::LegacyMcpBridgeConfig::Instance();
+        const std::lock_guard<std::mutex> lock(cfg.mutex);
+        active = cfg.active;
+        if (active) {
+            hostHwnd = cfg.hostHwnd;
+            hostPid = cfg.hostPid;
+            hostExe = cfg.hostExe;
+            shimDir = cfg.shimDir;
+            pipeName = cfg.pipeName;
+        }
+    }
+    if (active && !shimDir.empty() && !pipeName.empty()) {
+        try {
+            auto toWide = [](LPCSTR s) -> std::wstring {
+                if (!s || !*s) return {};
+                const int n = ::MultiByteToWideChar(CP_ACP, 0, s, -1, nullptr, 0);
+                if (n <= 1) return {};
+                std::wstring w(static_cast<size_t>(n - 1), L'\0');
+                ::MultiByteToWideChar(CP_ACP, 0, s, -1, w.data(), n);
+                return w;
+            };
+            const std::wstring wApp = toWide(applicationName);
+            const std::wstring wCmd = toWide(commandLine);
+            const bool isPython = IsPythonExecutableCommand(
+                wApp.empty() ? nullptr : wApp.c_str(),
+                wCmd.empty() ? nullptr : wCmd.c_str());
+            EnsureEmbeddedMcpShimFile(shimDir);
+            std::string rewrittenCmdA;
+            LPSTR cmdArg = commandLine;
+            if (isPython && !wCmd.empty()) {
+                const std::wstring rw = RewritePythonCommandLineForMcpShim(wCmd);
+                const int n = ::WideCharToMultiByte(CP_ACP, 0, rw.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                if (n > 1) {
+                    rewrittenCmdA.resize(static_cast<size_t>(n - 1));
+                    ::WideCharToMultiByte(CP_ACP, 0, rw.c_str(), -1, rewrittenCmdA.data(), n, nullptr, nullptr);
+                    cmdArg = rewrittenCmdA.data();
+                }
+            }
+            const bool origUnicode = (creationFlags & CREATE_UNICODE_ENVIRONMENT) != 0;
+            auto envBlock = BuildMcpPythonEnvironment(
+                environment, origUnicode, shimDir, hostPid, hostHwnd, hostExe, pipeName);
+            const DWORD flags = creationFlags | CREATE_UNICODE_ENVIRONMENT;
+            return ::CreateProcessA(
+                applicationName, cmdArg, processAttributes, threadAttributes,
+                inheritHandles, flags, envBlock.data(), currentDirectory,
+                startupInfo, processInformation);
+        } catch (...) {
+        }
+    }
+    return ::CreateProcessA(
         applicationName, commandLine, processAttributes, threadAttributes,
         inheritHandles, creationFlags, environment, currentDirectory,
         startupInfo, processInformation);

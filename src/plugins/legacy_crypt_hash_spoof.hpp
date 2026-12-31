@@ -5,7 +5,9 @@
 // full-host SHA-256 result to the digest of the original 9.26 / 9.32 EXE while
 // every other hash stays on the real CryptoAPI path.
 
+#ifndef MMS_FACADE_COMPAT_STANDALONE
 #include "legacy_main_data_binding.hpp"
+#endif
 #include <windows.h>
 #include <wincrypt.h>
 #include <bcrypt.h>

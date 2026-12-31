@@ -322,6 +322,7 @@ Discovery Discover(const fs::path& directory, bool useCache) {
         const size_t dirPackagesBefore = result.packages.size();
         const std::wstring dirNameLower = Lower(dir.filename().native());
         fs::path sameNameDllCandidate;
+        std::vector<fs::path> fallbackDllCandidates;
         for (const auto& p : children) {
             if (!Plain(p)) continue;
             if (fs::is_directory(Extended(p))) {
@@ -352,17 +353,24 @@ Discovery Discover(const fs::path& directory, bool useCache) {
                         catch (const std::exception& e) { fail(Utf8(p.native()) + ": " + e.what()); }
                     } else if (!automatic.Inspect(p) && hasFolderVersion && depth >= 1) {
                         const auto stem = Lower(p.stem().native());
-                        if (stem == dirNameLower && !isExcludedRuntimeStem(stem))
-                            sameNameDllCandidate = p;
+                        if (!isExcludedRuntimeStem(stem)) {
+                            if (stem == dirNameLower) sameNameDllCandidate = p;
+                            fallbackDllCandidates.push_back(p);
+                        }
                     }
                     recordPackages(before);
                 }
             }
         }
-        if (!flatManifest && !sameNameDllCandidate.empty() && result.packages.size() == dirPackagesBefore) {
-            const size_t before = result.packages.size();
-            if (automatic.PromoteDllEntry(sameNameDllCandidate))
-                recordPackages(before);
+        if (!flatManifest && result.packages.size() == dirPackagesBefore) {
+            const fs::path* promoted = nullptr;
+            if (!sameNameDllCandidate.empty()) promoted = &sameNameDllCandidate;
+            else if (fallbackDllCandidates.size() == 1) promoted = &fallbackDllCandidates.front();
+            if (promoted) {
+                const size_t before = result.packages.size();
+                if (automatic.PromoteDllEntry(*promoted))
+                    recordPackages(before);
+            }
         }
     };
     try { scan(root, 0, false, false, LegacyMmdVersion::V932); } catch (const std::exception& e) { fail(e.what()); result.packages.clear(); }

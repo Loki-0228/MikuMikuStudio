@@ -256,18 +256,26 @@ void CheckDllEntryDiscoveryAndExpFilter() {
     Installation install;
     const auto plugins = install.root / L"PLUGINS";
     const auto yuiDir = plugins / L"legacy932" / L"YuiDemo";
+    const auto singleDir = plugins / L"legacy932" / L"VersionedTool_v1.2";
+    const auto ambigDir = plugins / L"legacy932" / L"AmbiguousHelpers";
     const auto excludedDir = plugins / L"legacy932" / L"d3d9";
     const auto explicitDir = plugins / L"legacy926" / L"ExplicitDllEntry";
     fs::create_directories(yuiDir);
+    fs::create_directories(singleDir);
+    fs::create_directories(ambigDir);
     fs::create_directories(excludedDir);
     fs::create_directories(explicitDir);
 
     const auto yuiDll = yuiDir / L"YuiDemo.dll";
     const auto helperDll = yuiDir / L"helper.dll";
+    const auto singleDll = singleDir / L"ToolEntry.dll";
     const auto excludedDll = excludedDir / L"d3d9.dll";
     const auto explicitDll = explicitDir / L"CustomEntry.dll";
     fs::copy_file(benignX64Dll, yuiDll);
     fs::copy_file(benignX64Dll, helperDll);
+    fs::copy_file(benignX64Dll, singleDll);
+    fs::copy_file(benignX64Dll, ambigDir / L"partA.dll");
+    fs::copy_file(benignX64Dll, ambigDir / L"partB.dll");
     fs::copy_file(benignX64Dll, excludedDll);
     fs::copy_file(benignX64Dll, explicitDll);
 
@@ -280,8 +288,8 @@ void CheckDllEntryDiscoveryAndExpFilter() {
     for (bool warm : {false, true}) {
         const auto d = Discover(plugins);
         Check(d.errors.empty(), "dll_entry discovery should produce no errors");
-        Check(d.packages.size() == 2, "expected auto same-name dll_entry + explicit dll_entry only");
-        bool sawAuto = false, sawExplicit = false;
+        Check(d.packages.size() == 3, "expected same-name + single-DLL + explicit dll_entry only");
+        bool sawAuto = false, sawSingle = false, sawExplicit = false;
         for (const auto& m : d.packages) {
             Check(m.kind == Manifest::Kind::LegacyMmdPlugin && m.legacyProfile == "dll_entry" && m.major == 0,
                   "dll_entry package metadata mismatch");
@@ -289,14 +297,17 @@ void CheckDllEntryDiscoveryAndExpFilter() {
                 Check(m.legacyMmdVersion == LegacyMmdVersion::V932, "legacy932 layout expected");
                 Check(m.nativeDependencies.empty(), "unimported adjacent helper is not added as dependency");
                 sawAuto = true;
+            } else if (SamePath(m.entry, singleDll)) {
+                Check(m.legacyMmdVersion == LegacyMmdVersion::V932, "single-DLL subfolder promoted in legacy932");
+                sawSingle = true;
             } else if (SamePath(m.entry, explicitDll)) {
                 Check(m.id == "test.legacy.dllentry" && m.legacyMmdVersion == LegacyMmdVersion::V926,
                       "explicit dll_entry manifest identity and layout expected");
                 sawExplicit = true;
             }
         }
-        Check(sawAuto && sawExplicit, "both auto and explicit dll_entry packages discovered");
-        if (warm) Check(d.inspectedDlls == 0 && d.cachedDlls == 3, "warm cache reuses dll_entry and negative records");
+        Check(sawAuto && sawSingle && sawExplicit, "same-name, single-DLL and explicit dll_entry packages discovered");
+        if (warm) Check(d.inspectedDlls == 0 && d.cachedDlls == 6, "warm cache reuses dll_entry and negative records");
     }
     std::cout << "PASS dll_entry discovery, exclusions, explicit manifest and Exp* lookup filter\n";
 
