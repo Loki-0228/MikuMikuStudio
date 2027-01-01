@@ -46,17 +46,3 @@ namespace mikumikustudio::native_frame_retime {
 bool Prepare(MMDApp&, const frame_rate_correction::Rates&, PlanPtr&, frame_rate_correction::Report&, std::wstring&) { return false; }
 bool Commit(MMDApp&, const PlanPtr&, std::wstring&, const std::function<bool(std::wstring&)>&) { return false; }
 }
-namespace mikumikustudio::bake {
-void RefreshMenu(MMDApp*) {}
-bool HandleCommand(MMDApp*, unsigned id) {
-    return id == kBakeMenuCommand || id == kExportMenuCommand || id == kClearMeshBakeMenuCommand || id == kBakeMeshMenuCommand;
-}
-void ShowDialog(MMDApp*) {}
-bool CanBake(MMDApp*) { return false; }
-bool HasExistingKeys(const unsigned char*, const Request&) { return false; }
-Result Compute(MMDApp&, const Request&, const Progress&) { Result result; result.error = Error::InvalidRequest; return result; }
-SceneResult ComputeScene(MMDApp&, const Request&, const Progress&) { SceneResult result; result.error = Error::InvalidRequest; return result; }
-KeyPreImage CaptureKeys(unsigned char*, const Result&) { return {}; }
-void SetLayerPhysicsSuppressed(bool) {}
-bool LayerPhysicsSuppressed() { return false; }
-}

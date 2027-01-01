@@ -35,7 +35,7 @@ BOOL CALLBACK Paint(HWND popup, LPARAM param) {
             if(!opening.first)opening.visibleSince=now;
             opening.first=true;opening.finished=final;
             // Set state before RedrawWindow, which can reenter the owner.
-            RedrawWindow(popup,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_FRAME|RDW_UPDATENOW);
+            RedrawWindow(popup,nullptr,nullptr,RDW_INVALIDATE|RDW_FRAME|RDW_UPDATENOW);
         }
         break;
     }

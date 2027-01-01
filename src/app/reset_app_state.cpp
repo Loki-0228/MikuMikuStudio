@@ -305,9 +305,10 @@ void ResetAppState(MMDApp* app) {
     for (int id : kDisable)
         EnableWindow(GetDlgItem(hwnd, id), FALSE);
     {
-        static const int kFrameEdits[] = {425, 426, 409, 410};
+        static const int kFrameEdits[] = {425, 426, 409};
         for (int id : kFrameEdits)
             ReplaceEditText(hwnd, id, "0");
+        ReplaceEditText(hwnd, panel::kPlayStopFrameEdit, "-1");
         static const int kZeroEdits[] = {478, 479, 480, 481, 482, 483};
         for (int id : kZeroEdits)
             ReplaceEditText(hwnd, id, "0.0000");

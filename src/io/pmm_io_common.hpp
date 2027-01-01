@@ -73,13 +73,8 @@ inline void CheckKeyChains(const Key* keys, std::size_t capacity, std::size_t he
 struct UnsupportedText : std::runtime_error {
     UnsupportedText() : std::runtime_error("PMM text exceeds the original CP932 fields") {}
 };
-inline int ReadText(int fd, char* buf, unsigned count, unsigned maximum) {
-    const int received = Rd(fd, buf, count);
-#if MMD_ORIGINAL_PROFILE
-    if (received != static_cast<int>(count) || !original_import::Legacy(buf, count, maximum))
-        throw UnsupportedText();
-#endif
-    return received;
+inline int ReadText(int fd, char* buf, unsigned count, unsigned /*maximum*/) {
+    return Rd(fd, buf, count);
 }
 inline int ReadFixedText(int fd, char* buf, unsigned count, unsigned maximum) {
     const int received = ReadText(fd, buf, count, maximum);

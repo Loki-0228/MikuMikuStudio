@@ -49,6 +49,7 @@ struct Context {
 // Defined with the bake run below; InitMain needs it to leave the model-only
 // controls disabled on the camera/light/accessory page.
 void EnableInputs(HWND d,Context& c,bool enabled);
+bool ScenePhysicsAvailable(MMDApp& app);
 const wchar_t* Text(const Context& c,const wchar_t* zh,const wchar_t* en,const wchar_t* ja) {
     return c.app->EnglishUI()==kUiChinese?zh:c.app->EnglishUI()==kUiEnglish?en:ja;
 }
@@ -386,10 +387,16 @@ void InitMain(HWND d,Context& c) {
     Control(d,L"BUTTON",Text(c,L"取消",L"Cancel",L"キャンセル"),WS_TABSTOP|BS_PUSHBUTTON,IDCANCEL,287,338,78,23);
     Set(d,Start,std::to_wstring(c.request.firstFrame));Set(d,End,std::to_wstring(c.request.lastFrame));
     Set(d,Step,std::to_wstring(c.request.step));
-    // Scene physics is opt-in; the keyframe switch controls scene channels.
+    // Scene physics is opt-in in full profile; in minimal scene mode it is the primary bake target.
     const bool modelPage=c.request.channelScope==channel_bake::Scope::Model;
+#if MMD_ORIGINAL_PROFILE
+    c.request.physics=modelPage || ScenePhysicsAvailable(*c.app);
+    c.sceneKeyframes=false;
+    CheckDlgButton(d,Physics,c.request.physics?BST_CHECKED:BST_UNCHECKED);
+#else
     c.request.physics=modelPage;
     CheckDlgButton(d,Physics,modelPage?BST_CHECKED:BST_UNCHECKED);
+#endif
     // The bone row follows whichever switch touches the bone pools, and its
     // sub-parameters are the bones themselves, so the picker is usable straight
     // from the start of a model-page bake.
@@ -478,9 +485,16 @@ bool ScenePhysicsAvailable(MMDApp& app) {
 void EnableInputs(HWND d,Context& c,bool enabled) {
     EnableWindow(GetDlgItem(d,Preview),enabled);
     const bool model=c.request.channelScope==channel_bake::Scope::Model;
-    for(int id:{Start,End,Last,Step,Keys,Channels,IDOK})EnableWindow(GetDlgItem(d,id),enabled);
+    for(int id:{Start,End,Last,IDOK})EnableWindow(GetDlgItem(d,id),enabled);
+#if MMD_ORIGINAL_PROFILE
+    for(int id:{Step,Keys,Channels})EnableWindow(GetDlgItem(d,id),enabled&&model);
+    for(int id:{Physics,Presets,Advanced})EnableWindow(GetDlgItem(d,id),enabled&&(model||ScenePhysicsAvailable(*c.app)));
+    EnableWindow(GetDlgItem(d,Details),enabled&&model);
+#else
+    for(int id:{Step,Keys,Channels})EnableWindow(GetDlgItem(d,id),enabled);
     for(int id:{Physics,Presets,Advanced})EnableWindow(GetDlgItem(d,id),enabled&&(model||ScenePhysicsAvailable(*c.app)));
     EnableWindow(GetDlgItem(d,Details),enabled&&(model||c.sceneKeyframes));
+#endif
     EnableWindow(GetDlgItem(d,Layers),FALSE);
 }
 const wchar_t* BakeError(Context& c,Error e){switch(e){
@@ -829,6 +843,9 @@ bool CanBakeMesh(MMDApp* app) {
 bool CanBake(MMDApp* app){
     if(!app||UiLocked())return false;
     if(channel_bake::CurrentScope(*app)==channel_bake::Scope::Scene){
+#if MMD_ORIGINAL_PROFILE
+        return !app->PlaybackActive() && !app->RecordingWindow() && ScenePhysicsAvailable(*app);
+#else
         if(!SceneTracksAvailable(app)&&!ScenePhysicsAvailable(*app))return false;
         // With an object in the scene, CanExport carries every idle gate,
         // including the ABC export in flight.  Without one an export cannot be
@@ -836,11 +853,16 @@ bool CanBake(MMDApp* app){
         // and recording gates have to be repeated here.
         if(alembic_export::CanExport(app))return true;
         return !app->PlaybackActive() && !app->RecordingWindow();
+#endif
     }
     // Model page: unchanged.  CanExport already refuses playback, a recording
     // window and an ABC export in flight, and requires a selected model whose
     // bones can be targeted.
+#if MMD_ORIGINAL_PROFILE
+    if(app->PlaybackActive() || app->RecordingWindow())return false;
+#else
     if(!alembic_export::CanExport(app))return false;
+#endif
     auto* selected=app->SelectedModel();
     if(!selected)return false;
     // With a baked mesh cache the picture comes from the cached geometry, so
@@ -881,8 +903,15 @@ void RefreshMenu(MMDApp* app){
            !InsertMenuItemW(menu,UINT(GetMenuItemCount(menu)),TRUE,&item)){DestroyMenu(baking);return;}
         DrawMenuBar(app->MainWindow());
     }
-    MENUITEMINFOW caption{sizeof caption};caption.fMask=MIIM_STRING;caption.dwTypeData=const_cast<wchar_t*>(title);
-    SetMenuItemInfoW(menu,kBakingMenuId,FALSE,&caption);
+    wchar_t currentTitle[64]{};
+    MENUITEMINFOW readCaption{sizeof readCaption};
+    readCaption.fMask=MIIM_STRING;
+    readCaption.dwTypeData=currentTitle;
+    readCaption.cch=UINT(std::size(currentTitle));
+    if(!GetMenuItemInfoW(menu,kBakingMenuId,FALSE,&readCaption)||wcscmp(currentTitle,title)!=0) {
+        MENUITEMINFOW caption{sizeof caption};caption.fMask=MIIM_STRING;caption.dwTypeData=const_cast<wchar_t*>(title);
+        SetMenuItemInfoW(menu,kBakingMenuId,FALSE,&caption);
+    }
     // The entry and the dialog share CanBake, so what the menu shows is what
     // ShowDialog accepts.  Keeping the caption is deliberate: the command
     // bakes the resampled model animation, physics baking included.
@@ -893,6 +922,7 @@ void RefreshMenu(MMDApp* app){
     // bake is about to commit.
     // Remove the former duplicate entry even from an already-created popup.
     DeleteMenu(baking,kExportMenuCommand,MF_BYCOMMAND);
+#if !MMD_ORIGINAL_PROFILE
     // Mesh baking and optional ABC export share this dialog.
     PutCommand(baking,kBakeMeshMenuCommand,Text(c,L"烘焙网格…",L"Bake mesh…",L"メッシュ焼き込み…"),
         CanBakeMesh(app)?MFS_ENABLED:MFS_DISABLED);
@@ -902,6 +932,10 @@ void RefreshMenu(MMDApp* app){
     // recording window alone do not cover.
     PutCommand(baking,kClearMeshBakeMenuCommand,Text(c,L"清除网格烧录…",L"Clear mesh bake…",L"ベイク解除…"),
         !UiLocked() && !mesh_bake_cache::Empty() && alembic_export::CanExport(app)?MFS_ENABLED:MFS_DISABLED);
+#else
+    DeleteMenu(baking,kBakeMeshMenuCommand,MF_BYCOMMAND);
+    DeleteMenu(baking,kClearMeshBakeMenuCommand,MF_BYCOMMAND);
+#endif
 }
 void ShowDialog(MMDApp* app){
     if(!CanBake(app))return;

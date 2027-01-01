@@ -220,12 +220,18 @@ void RefreshMenu(MMDApp* app) {
     for (int i = 0; i < GetMenuItemCount(bar); ++i) {
         HMENU help = GetSubMenu(bar, i);
         if (!help || GetMenuState(help, 201, MF_BYCOMMAND) == UINT(-1)) continue;
+        const wchar_t* label = Text(app, L"自动备份设置…", L"Automatic backup settings…", L"自動バックアップ設定…");
+        const UINT desiredCheck = Current().enabled ? MF_CHECKED : MF_UNCHECKED;
         if (GetMenuState(help, kSettingsCommand, MF_BYCOMMAND) == UINT(-1)) {
             AppendMenuW(help, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(help, MF_STRING, kSettingsCommand, L"Automatic backup settings…");
+            AppendMenuW(help, MF_STRING | desiredCheck, kSettingsCommand, label);
+        } else {
+            const UINT curState = GetMenuState(help, kSettingsCommand, MF_BYCOMMAND);
+            wchar_t curText[128]{};
+            GetMenuStringW(help, kSettingsCommand, curText, static_cast<int>(std::size(curText)), MF_BYCOMMAND);
+            if ((curState & MF_CHECKED) != desiredCheck || std::wcscmp(curText, label) != 0)
+                ModifyMenuW(help, kSettingsCommand, MF_BYCOMMAND | MF_STRING | desiredCheck, kSettingsCommand, label);
         }
-        ModifyMenuW(help, kSettingsCommand, MF_BYCOMMAND | MF_STRING | (Current().enabled ? MF_CHECKED : MF_UNCHECKED), kSettingsCommand,
-            Text(app, L"自动备份设置…", L"Automatic backup settings…", L"自動バックアップ設定…"));
         break;
     }
 }

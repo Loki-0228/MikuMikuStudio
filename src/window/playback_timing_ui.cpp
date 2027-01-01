@@ -63,8 +63,16 @@ int Position(HMENU menu, UINT id) {
 }
 
 void SetItem(HMENU menu, UINT id, const wchar_t* text, bool enabled, bool checked = false) {
-    ModifyMenuW(menu, id, MF_BYCOMMAND | MF_STRING |
-        (enabled ? MF_ENABLED : MF_GRAYED) | (checked ? MF_CHECKED : MF_UNCHECKED), id, text);
+    const UINT desiredFlags = (enabled ? MF_ENABLED : MF_GRAYED) | (checked ? MF_CHECKED : MF_UNCHECKED);
+    const UINT curState = GetMenuState(menu, id, MF_BYCOMMAND);
+    wchar_t curText[128]{};
+    if (curState != UINT(-1) &&
+        (curState & (MF_GRAYED | MF_DISABLED | MF_CHECKED)) == desiredFlags &&
+        GetMenuStringW(menu, id, curText, static_cast<int>(std::size(curText)), MF_BYCOMMAND) > 0 &&
+        std::wcscmp(curText, text) == 0) {
+        return;
+    }
+    ModifyMenuW(menu, id, MF_BYCOMMAND | MF_STRING | desiredFlags, id, text);
 }
 
 void InsertSeparator(HMENU menu, int pos) {

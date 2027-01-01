@@ -167,7 +167,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     if (nvidia_antialias_menu::HandleMessage(app, msg, wParam, lParam)) return 0;
     if (HandleBottomPanelResize(app, msg, wParam, lParam)) return msg == WM_SETCURSOR ? TRUE : 0;
     if (msg == WM_INITMENU) plugin_menu::Refresh(app);
-    if (msg == WM_INITMENUPOPUP) {
+    // Opening a nested submenu (2nd/3rd/deeper level) or the system menu must
+    // not re-run top-level menu refresh.
+    bool topLevelPopup = false;
+    if (msg == WM_INITMENUPOPUP && HIWORD(lParam) == 0) {
+        const HMENU popupMenu = reinterpret_cast<HMENU>(wParam);
+        const HMENU bar = GetMenu(hwnd);
+        const int count = bar ? GetMenuItemCount(bar) : 0;
+        for (int i = 0; i < count; ++i) {
+            if (GetSubMenu(bar, i) == popupMenu) { topLevelPopup = true; break; }
+        }
+    }
+    if (topLevelPopup) {
         // Menu state can survive a programmatic model/panel change. Resolve
         // availability from the current selection whenever a popup opens.
         SetModelExtensionMenuEnabled(app,
@@ -184,9 +195,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         playback_timing_ui::RefreshMenu(app);
         // Keep the Help menu's current dock-corner label and UI language fresh.
         viewport_corner_menu::EnsureItem(app);
+        autosave::RefreshMenu(app);
+        cache_manager_ui::RefreshMenu(app);
     }
-    if (msg == WM_INITMENUPOPUP) autosave::RefreshMenu(app);
-    if (msg == WM_INITMENUPOPUP) cache_manager_ui::RefreshMenu(app);
     if (msg == WM_NCPAINT || msg == WM_NCACTIVATE || msg == WM_SETTEXT || msg == WM_EXITMENULOOP) {
         const auto result = DefWindowProcW(hwnd, msg, wParam, lParam);
         autosave::PaintMenuWarning(app);

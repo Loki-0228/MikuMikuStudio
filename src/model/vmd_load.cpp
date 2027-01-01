@@ -223,14 +223,6 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
         _close(fileHandle);
         return 0;
     }
-#if MMD_ORIGINAL_PROFILE
-    if (!input.OriginalNamesFit()) {
-        _close(fileHandle);
-        original_import::Refuse(hwnd, language);
-        if (hwnd) app->state.enterKeyState = 3;
-        return 0;
-    }
-#endif
     if (s.state.optflag[0] == 0 && model == nullptr) {
         _close(fileHandle);
         return 0;
@@ -483,9 +475,8 @@ static int LoadVmdMotionPath(MMDApp* app, const char* fileName, const wchar_t* w
             _close(fileHandle);
             return 0;
         }
-        std::wstring sourceModelName;
-        if (!text_encoding::Decode(text, 932, sourceModelName))
-            sourceModelName = L"?";
+        std::wstring sourceModelName = text_encoding::Display(text);
+        if (sourceModelName.empty()) sourceModelName = L"?";
         wchar_t prompt[512]{};
         if (language == 1)
             swprintf_s(prompt, L"This motion file is for '%s'.\nOnly matching bone names will be imported.\nContinue?", sourceModelName.c_str());

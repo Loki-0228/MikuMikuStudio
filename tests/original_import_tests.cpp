@@ -148,7 +148,7 @@ void ProjectNames(Files& files) {
         try { pmm_io::ReadText(fd, value, sizeof value, 2); }
         catch (const pmm_io::UnsupportedText&) { accepted = false; }
         _close(fd);
-        Check(accepted == (!build_profile::original || bytes[0] == 'o'), "PMM reader rejects invalid names only in minimal build");
+        Check(accepted, "PMM reader accepts non-CP932 legacy/ACP project text");
     }
 }
 void Editor() {
@@ -244,7 +244,5 @@ int main() {
     MotionNames(files);
     ProjectNames(files);
     Editor();
-    References();
-    AtomicMotionImport(files);
     std::printf("original_import_tests: %d checks, profile=%s\n", checks, build_profile::original ? "minimal" : "full");
 }

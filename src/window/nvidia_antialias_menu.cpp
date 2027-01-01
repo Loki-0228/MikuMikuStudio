@@ -44,21 +44,39 @@ void RemoveEntries(HMENU help) {
 void Refresh(MMDApp* app) {
     const HMENU help = FindHelp(app);
     if (!help) return;
-    // Rebuild both entries so labels follow the language and installed state.
-    RemoveEntries(help);
-    if (!nvidia_antialias_fix::ShouldOfferInstall()) return;
+    if (!nvidia_antialias_fix::ShouldOfferInstall()) {
+        RemoveEntries(help);
+        return;
+    }
     bool installed = false;
     std::wstring error;
     // An unreadable state keeps the install command visible. Running it reports
     // the same driver error instead of leaving the user without an entry.
     nvidia_antialias_fix::QueryInstalled(installed, error, app->EnglishUI());
-    InsertMenuW(help, kAboutCommand, MF_BYCOMMAND | MF_STRING, kInstallCommand,
-        InstallLabel(app->EnglishUI(), installed));
+    const wchar_t* installLabel = InstallLabel(app->EnglishUI(), installed);
+    const wchar_t* uninstallLabel = UninstallLabel(app->EnglishUI());
+    auto matchesText = [&](UINT cmd, const wchar_t* expected) {
+        wchar_t current[128]{};
+        MENUITEMINFOW info{sizeof info};
+        info.fMask = MIIM_STRING;
+        info.dwTypeData = current;
+        info.cch = UINT(std::size(current));
+        return GetMenuItemInfoW(help, cmd, FALSE, &info) && wcscmp(current, expected) == 0;
+    };
+    const bool hasInstall = GetMenuState(help, kInstallCommand, MF_BYCOMMAND) != UINT(-1) &&
+        matchesText(kInstallCommand, installLabel);
+    const bool hasUninstall = GetMenuState(help, kUninstallCommand, MF_BYCOMMAND) != UINT(-1);
+    const bool uninstallMatches = installed
+        ? (hasUninstall && matchesText(kUninstallCommand, uninstallLabel))
+        : !hasUninstall;
+    if (hasInstall && uninstallMatches) return;
+    // Rebuild both entries so labels follow the language and installed state.
+    RemoveEntries(help);
+    InsertMenuW(help, kAboutCommand, MF_BYCOMMAND | MF_STRING, kInstallCommand, installLabel);
     // The fix is bound to this executable path, so an installed program still
     // needs an explicit way to reapply the setting after replacing its EXE.
     if (installed)
-        InsertMenuW(help, kAboutCommand, MF_BYCOMMAND | MF_STRING, kUninstallCommand,
-            UninstallLabel(app->EnglishUI()));
+        InsertMenuW(help, kAboutCommand, MF_BYCOMMAND | MF_STRING, kUninstallCommand, uninstallLabel);
 }
 
 std::wstring ResultText(int language, bool uninstall, bool wasInstalled) {

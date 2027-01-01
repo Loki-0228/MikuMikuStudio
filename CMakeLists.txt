@@ -506,8 +506,7 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
         src/animation/animation_curve_host.cpp src/animation/morph_curve.cpp src/animation/bone_curve.cpp
         src/window/animation_curve_host_ui.cpp src/window/frame_rate_dialog.cpp
         src/animation/frame_rate_correction.cpp src/animation/native_frame_retime.cpp
-        src/window/physics_bake_dialog.cpp src/physics/physics_bake.cpp
-        src/physics/physics_bake_settings.cpp src/animation/channel_bake.cpp
+        src/animation/channel_bake.cpp
         src/mmv4mms/host.cpp src/render/native_mesh.cpp
         src/render/deformed_mesh_capture.cpp src/render/vertex_capture.cpp
         src/io/alembic_export.cpp src/io/mesh_bake_cache.cpp
@@ -518,6 +517,7 @@ if(MIKUMIKUSTUDIO_PROFILE STREQUAL "mmd932")
     target_sources(mikumikustudio_core PRIVATE
         src/model/bone_scale_original.cpp src/physics/physics_scale_original.cpp
         src/animation/animation_extensions_original.cpp src/window/animation_ui_original.cpp
+        src/animation/channel_bake_original.cpp
         src/mmv4mms/host_original.cpp src/render/mesh_extensions_original.cpp
         src/media/native_media_original.cpp)
     add_executable(original_profile_io_tests EXCLUDE_FROM_ALL tests/original_profile_io_tests.cpp)

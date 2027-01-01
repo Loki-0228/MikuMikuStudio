@@ -69,7 +69,15 @@ Snapshot Capture(const unsigned char*) { return {}; }
 std::uint64_t Revision(const unsigned char*) { return 0; }
 bool Restore(unsigned char*, Snapshot value) { return value.pose.empty() && value.keys.empty() && value.curves.empty(); }
 void CaptureUndo(unsigned char*) {}
-bool StageBakeState(unsigned char*, Snapshot, std::size_t, StagedBakeState&) { return false; }
+bool StageBakeState(unsigned char* model, Snapshot current, std::size_t, StagedBakeState& out) {
+    if (!model || !current.pose.empty() || !current.keys.empty() || !current.curves.empty())
+        return false;
+    StagedBakeState staged;
+    staged.model = model;
+    staged.ring = (mdl::Mdl(model)->undoState[0] + 1) % 30;
+    out = std::move(staged);
+    return true;
+}
 void PublishBakeState(StagedBakeState&&) noexcept {}
 void Undo(unsigned char*, int) {}
 void Redo(unsigned char*, int) {}
