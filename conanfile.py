@@ -19,11 +19,8 @@ class MikuMikuStudioConan(ConanFile):
 
     requires = (
         "bullet275/2.75",
-        "alembic/1.8.8",
         "minhook/1.3.4",
     )
-
-    default_options = {"alembic/*:shared": False, "alembic/*:with_hdf5": False}
 
     # Sources stay in the source folder; nothing is packaged from here yet.
     exports_sources = (

@@ -14,7 +14,7 @@
         "CMAKE_TRY_COMPILE_CONFIGURATION": "Release",
         "MIKUMIKUSTUDIO_WIN7_BASELINE": "ON",
         "MIKUMIKUSTUDIO_ENABLE_DX12": "OFF",
-        "MIKUMIKUSTUDIO_PROFILE": "full"
+        "MIKUMIKUSTUDIO_PROFILE": "mmd932"
       }
     }
   ],
