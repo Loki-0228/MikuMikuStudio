@@ -28,7 +28,7 @@ MikuMikuStudio (MMS) is a Windows desktop application for creating and editing M
 
 ### ABI architecture refactoring
 
-- **Unified C ABI 1.0**: Plugins receive `MmsHostV1` and query full service tables with `(name, 1, 0)` through `queryService`, with no linking against the host EXE or legacy bridges. Native DLLs can embed `MMS_PLUGIN_MANIFEST_V1` as an `RCDATA` resource or be auto-discovered by exporting `MMSPluginGetApi` (assigned a deterministic `auto.native.*` ID). *(Personal development habit: before the official stable release, ABI changes are folded directly into `1.0` without keeping minor compatibility structs; formal versioned updates begin only after release.)*
+- **Unified C ABI 1.0**: Plugins receive `MmsHostV1` and query full service tables with `(name, 1, 0)` through `queryService`, with no linking against the host EXE or legacy bridges. Native DLLs can embed `MMS_PLUGIN_MANIFEST_V1` as an `RCDATA` resource or be auto-discovered by exporting `MMSPluginGetApi` (assigned a deterministic `auto.native.*` ID). *(Note: ABI changes are currently folded directly into `1.0`; once third-party plugins appear, we will consider stopping flattening and moving to versioned evolution.)*
 - **Modular service surface**: Core capabilities are separated into explicit services declared under `sdk/mms/include/mms/` and wired in `src/plugins/manager.cpp`:
   - Scene, animation & data: `mms.scene`, `mms.scene.evaluate`, `mms.scene.topology`, `mms.animation.time`, `mms.animation.layers`, `mms.animation.bone_curve`, `mms.edit`, `mms.events`, `mms.tasks`, `mms.data.schema`, `mms.formats`, `mms.settings`, `mms.cache`, `mms.storage`.
   - UI, layout & refresh: `mms.ui`, `mms.ui.catalog`, `mms.ui.surface`, `mms.ui.layout`, `mms.ui.layout.session`, `mms.ui.style`, `mms.ui.canvas`, and asynchronous `mms.ui.refresh` (`bind`, `subscribe`, `property`, `dependencies`, `state`), plus gesture/HUD interfaces on modern Windows builds.
@@ -275,7 +275,7 @@ MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌�
 
 ### ABI 版本结构重构特色
 
-- **统一 C ABI 1.0**：宿主通过 `MmsHostV1` 与 `queryService(name, 1, 0, ...)` 提供完整服务表，原生插件无需链接宿主 EXE 或旧插件桥。支持在 DLL 中嵌入 `MMS_PLUGIN_MANIFEST_V1`（`RCDATA` 资源）描述清单，也支持仅导出 `MMSPluginGetApi` 的无清单自动发现（生成确定性 `auto.native.*` ID）。*（注：正式发布前将 ABI 变更直接合入 `1.0`、不叠加历史次版本仅为个人开发习惯，不属于架构特色；正式发布后才会按版本演进更新。）*
+- **统一 C ABI 1.0**：宿主通过 `MmsHostV1` 与 `queryService(name, 1, 0, ...)` 提供完整服务表，原生插件无需链接宿主 EXE 或旧插件桥。支持在 DLL 中嵌入 `MMS_PLUGIN_MANIFEST_V1`（`RCDATA` 资源）描述清单，也支持仅导出 `MMSPluginGetApi` 的无清单自动发现（生成确定性 `auto.native.*` ID）。*（注：当前阶段 ABI 变更仍直接拍扁合入 `1.0`；待有第三方插件出现后，再考虑停止拍扁并转为按版本演进。）*
 - **模块化服务分层**：能力按职责拆分到 `sdk/mms/include/mms/` 并在 `src/plugins/manager.cpp` 注册：
   - 场景、动画与数据：`mms.scene`、`mms.scene.evaluate`、`mms.scene.topology`、`mms.animation.time`、`mms.animation.layers`、`mms.animation.bone_curve`、`mms.edit`、`mms.events`、`mms.tasks`、`mms.data.schema`、`mms.formats`、`mms.settings`、`mms.cache`、`mms.storage`。
   - 界面、布局与异步刷新：`mms.ui`、`mms.ui.catalog`、`mms.ui.surface`、`mms.ui.layout`、`mms.ui.layout.session`、`mms.ui.style`、`mms.ui.canvas` 及 `mms.ui.refresh`（含 `bind`、`subscribe`、`property`、`dependencies`、`state`），现代 Windows 档同时启用手势与 HUD 接口。
@@ -512,7 +512,7 @@ MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・�
 
 ### ABI 版の構造再構成の特徴
 
-- **統一 C ABI 1.0**：プラグインは `MmsHostV1` と `queryService(name, 1, 0, ...)` で完全なサービステーブルを取得し、ホスト EXE や旧ブリッジへのリンクは不要です。`MMS_PLUGIN_MANIFEST_V1`（`RCDATA` リソース）の埋め込み、または `MMSPluginGetApi` のみの自動検出（`auto.native.*` ID）に対応します。*（注：正式リリース前に ABI 変更を `1.0` に直接まとめる運用は個人の開発習慣であり、特徴ではありません。正式リリース後からバージョン管理による更新を行います。）*
+- **統一 C ABI 1.0**：プラグインは `MmsHostV1` と `queryService(name, 1, 0, ...)` で完全なサービステーブルを取得し、ホスト EXE や旧ブリッジへのリンクは不要です。`MMS_PLUGIN_MANIFEST_V1`（`RCDATA` リソース）の埋め込み、または `MMSPluginGetApi` のみの自動検出（`auto.native.*` ID）に対応します。*（注：現段階では ABI 変更を `1.0` に直接統合（フラット化）していますが、サードパーティ製プラグインが登場した段階でフラット化をやめ、バージョン進化による管理への移行を検討します。）*
 - **モジュール化されたサービス構成**：`sdk/mms/include/mms/` と `src/plugins/manager.cpp` により、シーン／アニメーション／データ、UI／レイアウト／非同期更新（`mms.ui.refresh`）、計算／描画（`mms.compute.deformer`、`mms.render`、DX12 拡張および名前付きフレームレイヤー）を分離しています。
 - **共有履歴とトランザクション編集**：`SharedHistory` により、本体・ABI プラグイン・旧プラグインの編集と元に戻す／やり直しを統一管理します。
 - **プラットフォームバックエンドの分離**：Windows は Win32 + DirectX（`modern-x64` と `win7-x64` を個別ビルド）を維持し、リポジトリには Linux ヘッドレス／Vulkan 計算（Verlet/Jacobi 布ソルバーを含む）、Qt 適応型 `QSplitter` コンパクトレイアウト、macOS/iOS arm64 ビルドワークフロー入口を含みます（一部 Apple 環境は実機検証待ち）。
