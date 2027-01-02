@@ -36,7 +36,7 @@ description: 在 MikuMikuStudio（MMS-ABI）中按问题查找产品需求、架
 
 - 管线审查的 P1、P2 标记该专题内的缺陷等级。安排工作时按需求 ID 查 ABI 执行优先级和当前阻塞条件。
 - Windows 保留 Win32、DirectX 和原版插件。按目标独立编译、打包，既有 Windows 档不得因跨平台改造增加体积或降低性能。Facade 按 `plugins/legacy932/` 与 `plugins/legacy926/` 为旧 `MMDPlugin` 模块分别提供隔离的 9.32 / 9.26 布局视图与版本/哈希转发（支持同进程并行，旧 MME 仍为每进程单套）。
-- 宿主只使用一份 C ABI 1.0。修改宿主 ABI 要同步结构、断言、所有受影响的插件和契约验证。历史次版本、MMV 接口快照、拟议服务名不能直接用于查询当前宿主。正式发布前将 ABI 变更直接合入 `1.0` 属于个人开发习惯，不应写成架构特色；正式发布后再按版本演进更新。
+- 宿主只使用一份 C ABI 1.0。修改宿主 ABI 要同步结构、断言、所有受影响的插件和契约验证。历史次版本、MMV 接口快照、拟议服务名不能直接用于查询当前宿主。当前阶段 ABI 变更仍直接拍扁合入 `1.0`；待有第三方插件出现后，再考虑停止拍扁并转为按版本演进。
 - Linux 已有无窗口 CPU、Vulkan 蒙皮、离屏 EXR 和 Qt 编辑器子集。软件驱动验证不代表真机性能。macOS arm64 核心、插件及 Metal 离屏有构建入口，尚待 Apple SDK 和真机验证。小屏 HTML 是交互原型，Qt 的内置三语和独立语言包分开验收。现代 Windows x64 完整档默认支持手势，Win7 关闭。
 - 物理世界的 `stepSoftWorld`、独立刚体仿真、蒙皮后 GPU 变形分别核对。能录制 DX12 命令也不能推断已支持完整替换渲染器。
 - **后台自渲染与可视化验收**：原生 DX12 帧捕获需显式设 `MMS_DX12_GPU_TIMING=1` 与 `MMS_DX12_GPU_CAPTURE=<目录>`；追加 `MMS_DX12_GPU_CAPTURE_DISPLAY=1` 才额外输出含 HUD 的 `.display.bmp` 与 `.display.json`（按 `sceneInDisplay` 与 DX9 对齐），**逐帧回读写盘不得用作性能数据**。隔离桌面验证原版 MME 静止图导出需设 `MMS_TEST_CLASSIC_DX9_EXPORT=1`；Linux 无显示会话离屏出图用 `mms_render --image`。
