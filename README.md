@@ -91,63 +91,19 @@ MikuMikuStudio (MMS) is a Windows desktop application for creating and editing M
   through Media Foundation, and transparent MOV. The export dialog lists
   registered H.264 encoders and supports aspect-ratio-preserving output sizes.
   VSQ and Kinect input are also supported.
-- **UI and compatibility**: English/Chinese/Japanese interface, Unicode file
-  paths, timeline, accessory editing, undo/redo
-
-#### Automatic editing capacity (unreleased source feature)
-
-Names retain their complete Unicode text. Bone, morph, display, camera, light, shadow, gravity, and accessory key pools grow as needed. Display groups and facial display lists also retain counts beyond the original byte fields. No capacity settings are required.
-
-Frame numbers use checked arithmetic through 2,147,483,646, with precise playback time for adjacent keys at large frames. Memory and file field sizes still bound automatic growth. For saving and legacy compatibility, see [PMM and VMD files](#pmm-and-vmd-files).
-
-#### Image sequence export and backups
-
-Both packages support image sequence export with a directory, filename prefix, image format, and frame range. The format choices match single-image export, and numbering width follows the output range.
-
-Auto-save settings control the interval in minutes, backup directory, maximum count, and replacement of older backups. The default is `data/backups` under the program directory. Backups leave manually saved projects intact.
-
-Crash recovery remains active when periodic backups are off. Look in `data/backups` for the crash PMM and in `cache/logs/error-*.log` for `crash_backup=`. When MMS catches a fatal error, including a plugin crash, it first tries to write the latest safe snapshot. This can omit recent edits. Plugins may defer snapshot updates while their state is changing. Recovery can fail if no safe scene is available, the process terminates abruptly, memory is corrupted, or the backup folder cannot accept another file.
-
-#### Viewport and shadow controls
-
-The full build can match the viewport to the window, render a lower-resolution preview, or use supersampling without changing export dimensions. Lower-resolution previews use nearest-neighbor upscaling. The HUD and toolbars render at display resolution across the full preview area, including letterbox bars. Numeric input fields shorten before text shrinks. When a toolbar does not fit on one row, it uses two rows if the adjacent letterbox bar has enough room. FPS text and HUD controls keep their normal size, shrinking only when the preview area cannot fit them. FPS counts completed, successfully submitted scene frames.
-
-The self-shadow slider sets the baseline sampling density for both fixed and dynamic precision. Fine Shadow doubles the reference resolution. Enhanced filtering is on by default unless you have saved a preference. Turning it off restores ordinary depth sampling without changing precision.
-
-#### Anti-aliasing and project settings
-
-The full build defaults to classic MMD outlines. In **Settings → Rendering & Devices → Model appearance → Model outlines**, choose **Outline overflow control** to retract the front-facing part of the hull. Push-back defaults to 25% of each vertex's extrusion distance. Negative values bring the outline closer to the camera. At 200% it moves back twice the extrusion distance. The slider starts at −200% to 200% and extends to match typed integers from −9999 to 9999. The installation remembers this choice independently of scene AA.
-
-The full build offers original MMD anti-aliasing (MSAA), FXAA, motion-vector TAA,
-and SMAA. In the current source, **SMAA** only opens its submenu; it has no default choice.
-Choose 1x or T2x in that submenu, with standard edges or diagonal and corner enhancement.
-Selection dots appear beside SMAA and its current variant only while SMAA is selected.
-T2x combines two jittered frames using motion vectors.
-TAA and T2x keep current and previous deformed positions in GPU textures when
-the adapter supports vertex texture sampling. They share captures across
-matching material inputs and reuse the original index buffers. Verified opaque
-native materials skip the extra coverage draw. MME shaders and alpha textures
-keep their coverage checks. Capability checks apply to NVIDIA, AMD, and Intel;
-devices without vertex texture sampling retain CPU geometry capture.
-Complex MME effects still add work. SMAA 1x avoids motion capture, and unsupported
-motion passes use spatial AA for that frame.
-
-Temporal image export fills missing samples at the same scene time, including
-projects containing only frame zero. A continuous image sequence retains its
-history: T2x needs two scene renders for the first image and one for each next
-image. Sampling does not advance animation or physics and does not add files.
-PMM v2 extensions store the AA switch, algorithm, and last SMAA choice. Loading
-a project does not overwrite local defaults. See [PMM settings](docs/reference/pmm-extensions.md).
-
-Download the optional `MMSNvidiaAAFix.dll` separately if you need the fix. Place it beside the full build's `MikuMikuStudio.exe` to manage the fix from **Help**. Copying the DLL does not install the driver setting. When the menu opens, the DLL checks this program's setting and offers **Install** or **Uninstall**. Either operation requests Windows administrator approval and takes effect the next time MMS starts.
-
-The fix applies to NVIDIA only. Installation stops if no usable NVIDIA driver is available; AMD and Intel do not receive this setting. Uninstalling warns that MSAA may show white edges or seams again and removes only this program's setting. Deleting the DLL hides the menu entry without undoing an installed setting.
-
-### Curve editor
-
-The native curve editor edits nine bone channels for position, XYZ rotation, and scale, plus morph, camera, lighting, self-shadow, gravity, and accessory tracks. It supports key insertion that preserves the curve shape, numeric control points, slope and weight dragging, and keyframe navigation.
-
-The source and history audit is in [MMS native feature audit](docs/records/development/features.md#record-mms-native-features-audit).
+- **UI and compatibility**: English/Chinese/Japanese interface, Unicode file paths, timeline, accessory editing, undo/redo
+- **Automatic editing capacity**: Names retain complete Unicode text; bone, morph, display, camera, light, shadow, gravity, and accessory key pools grow as needed without capacity settings, and display groups / facial display lists retain counts beyond original byte fields. Frame numbers extend through 2,147,483,646 with checked arithmetic and precise playback timing for adjacent keys (bounded by memory and file field sizes).
+- **Image sequence export and backups**: Supports image sequence export with configurable directory, filename prefix, image format, and frame range. Auto-save settings control interval (minutes), backup directory (default `data/backups`), max count, and rotation without overwriting manual saves. Crash recovery remains active even when periodic backups are off, prioritizing the latest safe snapshot on fatal errors (including plugin crashes) and recording `crash_backup=` in `cache/logs/error-*.log`.
+- **Viewport and shadow controls**: The full build supports window-matched viewports, low-resolution preview (nearest-neighbor upscaling), and supersampling without changing export dimensions, rendering HUD/toolbars at display resolution with adaptive layout and counting completed submitted scene frames for FPS. Fixed and dynamic self-shadow precision share one slider, Fine Shadow doubles baseline resolution (2048 → 4096), and enhanced filtering is on by default (can be disabled for standard depth sampling).
+- **Outlines, anti-aliasing, and project settings**: Defaults to classic MMD outlines, with optional **Outline overflow control** (Settings → Rendering & Devices → Model appearance → Model outlines, 25% default push-back, saved per installation) to retract front-facing hull extrusion. Offers MSAA, FXAA, motion-vector TAA, and SMAA (1x and T2x, standard or diagonal/corner enhancement), using GPU vertex-texture capture when supported, temporal sampling for single-frame and image-sequence exports, and [PMM v2 extension](docs/reference/pmm-extensions.md) persistence without overwriting local defaults. Optional `MMSNvidiaAAFix.dll` beside `MikuMikuStudio.exe` adds Help-menu install/uninstall for the NVIDIA-only MSAA white-edge/seam driver fix.
+- **Curve editor**: Native curve editor for nine bone channels (position, XYZ rotation, scale) plus morph, camera, lighting, self-shadow, gravity, and accessory tracks, supporting shape-preserving key insertion, numeric control points, slope/weight dragging, and keyframe navigation. See [MMS native feature audit](docs/records/development/features.md#record-mms-native-features-audit).
+- **Native bone scaling**: Uniform and XYZ controls support local, global, and view axes for every bone; PMM preserves full scale data, and VMD stores scale in a versioned tail extension while preserving its standard prefix. See [bone scaling](docs/guides/bone-scaling.md).
+- **Extended self-shadow range**: Removes the original MMD restriction on self-shadow generation range (note: because MMS changes the self-shadow lighting mode, non-rendered models containing a skybox may appear completely dark compared to original MMD).
+- **Dynamic shadow scaling**: Matches shadow-map resolution to projected geometry density within shadow-quality and device limits, sharing one shadow-range slider with fixed precision and preserving coverage at high precision.
+- **Error reporting**: Writes no log files by default (diagnostic file tracing can be enabled explicitly); fatal errors open a modal window copyable with `Ctrl+C`, with `build/symbols/` PDBs resolving source lines.
+- **IME and hotkeys**: Letter hotkeys (`P` play/stop and `A/S/D/F/G/H/I/J/K/L/U/V/X/Z/B/C/R`) remain active with a Chinese/Japanese IME enabled, except inside text fields.
+- **Transparent sorting preference**: Provides five selectable sorting levels (including disable) to tune transparency ordering per scene.
+- **Playback and output frame rates**: **View → Playback frame rate…** accepts 1–240 FPS (default 30) and adjusts timeline ticks/second highlights; display cap can follow playback FPS or use fixed 30 / 60 / unlimited. **Adjacent-key interpolation (camera/accessory/shadow)** (off by default) evaluates interpolation curves between adjacent keys during playback while preserving explicit Step cuts. **Video export** inherits the playback range and remembers output FPS for the session (settings apply to the current session).
 
 ### Building from Source
 
@@ -200,33 +156,6 @@ For another target, use its own dependency lock and build directory. See [platfo
 ### MikuMikuEffect (MME)
 
 Keep the matching `MMDFacade.dll` beside the Windows ABI executable. Install one compatible x64 `MMEffect.dll` in `plugins/legacy932/MME/` (or `plugins/legacy926/MME/` if targeting 9.26; keep only one `MMEffect.dll` per installation). Restart MMS. The built-in bridge works without renaming the EXE or adding a startup proxy. See [MME packages](docs/LEGACY_MME_PACKAGES.md) and [effect assignment](docs/guides/effects.md).
-
-### Personal usage changes
-
-These additions exist only for personal convenience; they are neither MMD's
-original usage habits nor compatibility requirements, and builders may delete
-them by editing the code.
-
-- **Native bone scaling**: Uniform and XYZ controls support local, global and view axes for every bone. PMM preserves full scale data; VMD stores scale in a versioned tail extension while preserving its standard prefix. See [bone scaling](docs/guides/bone-scaling.md).
-- **Extended self-shadow range**: Removes the original MMD restriction on the range where self-shadows can be generated. Note: because MMS changes the self-shadow lighting mode compared to original MMD, loading non-rendered models that contain a skybox may appear completely dark and produce different visual results.
-- **Dynamic shadow scaling**: Matches shadow-map resolution to the projected density of visible geometry within the shadow-quality and device limits. Dynamic and fixed resolution share one shadow-range slider; there is no separate precision value. The full build preserves shadow coverage at high precision to reduce clipping.
-- **Error reporting**: The program writes no log files by default; diagnostic file tracing can be enabled explicitly. A fatal error raises a
-  modal window whose text can be copied with Ctrl+C, and the PDB under
-  `build/symbols/` resolves source lines.
-- **IME and hotkeys**: Letter hotkeys keep working with a Chinese/Japanese IME
-  active - P play/stop plus A/S/D/F/G/H/I/J/K/L/U/V/X/Z/B/C/R - except inside
-  text fields.
-- **Transparent sorting preference**: Adds five selectable sorting levels,
-  including disable, to adjust transparency ordering for personal scenes.
-
-#### Playback and output frame rates
-
-- **View → Playback frame rate…** accepts integers from 1 to 240 and defaults to 30 FPS. At 60 FPS the same frame sequence plays twice as fast. The timeline adjusts its ticks and highlights the frame at each whole second.
-- **Use playback frame rate as limit** makes the display cap follow the playback FPS. Choose a fixed 30 or 60 FPS cap or the unlimited option to set the cap separately.
-- **Adjacent-key interpolation (camera/accessory/shadow)** is off by default. Enable it to sample camera, accessory, and self-shadow tracks between adjacent keyframes using their interpolation curves during playback (bone tracks are unaffected). Explicit Step intervals still switch directly.
-- **Video export** starts with the current playback range and remembers the last confirmed output FPS during the session. Playback FPS determines the duration, and output FPS determines how often frames are sampled.
-
-Playback and display settings apply to the current session.
 
 ### Contributions
 
@@ -322,64 +251,18 @@ MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌�
 - **渲染**：原生 DX12 预览与 GPU 蒙皮；DX12 不可用时回退到 DX9/CPU。支持 MME Effect、toon 纹理、地面阴影、立体视觉（NVIDIA 3D Vision），并可分别选择主渲染和顶点计算设备
 - **多媒体**：通过 Windows Media Foundation 导入多种音频格式和 MP4/MOV 视频，具体格式取决于系统媒体组件。支持 Wave 音频播放、DirectShow AVI（使用已安装的传统编码器）、Media Foundation MP4/H.264 录制，以及透明 MOV 录制。导出页列出系统已注册的 H.264 编码器并支持等比例修改分辨率。另支持 VSQ 乐谱导入和 Kinect 骨骼输入
 - **UI 与兼容**：英中日三语界面、Unicode 文件路径、时间轴、附件编辑、撤销/重做
-
-#### 编辑容量自动扩展（当前源码，尚未发布）
-
-名称保留完整 Unicode 文本。骨骼、表情、显示、镜头、灯光、自阴影、重力和附件关键帧按需扩容；显示分组和表情显示项也不再受原有单字节计数限制，无需手动填写容量。
-
-帧号通过溢出检查扩展至 2,147,483,646，大帧号播放仍能区分相邻关键帧。自动扩容受可用内存和文件字段范围约束。保存与旧版兼容规则见 [PMM 与 VMD 的区别和兼容性](#pmm-与-vmd-的区别和兼容性)。
-
-#### 图片序列与自动备份
-
-两个版本均支持图片序列输出，可设置目录、文件名前缀、图片格式和帧范围。格式与单帧图片输出一致，连号位数随输出范围调整。
-
-「自动保存设置…」可配置分钟间隔、备份目录、数量上限和覆盖旧备份。默认写入程序目录下的 `data/backups`，不覆盖手动保存的工程。
-
-关闭定时备份后，崩溃恢复仍然生效。可在 `data/backups` 查找崩溃备份 PMM，或在 `cache/logs/error-*.log` 搜索 `crash_backup=` 查看路径。MMS 捕获到致命异常时，包括插件触发的崩溃，会优先写出最近的安全快照。插件在状态切换期间可以请求暂缓刷新，备份可能缺少最近的编辑。尚无可用场景、进程被强制终止、内存损坏或目录无法写入新备份时，恢复可能失败。
-
-#### 视口与阴影控制
-
-完整包支持自动匹配窗口、低比例预览和超采样，不改变导出尺寸。低比例画面使用最近邻放大；HUD 和工具条在放大后按显示分辨率绘制，包含黑边区域。数值输入框会优先缩短，尽量保留文字大小。工具条一行排布不下时，若相邻黑边有足够空间，则改为两行。帧率文字和 HUD 保持正常大小，仅在预览区域容纳不下时缩小。FPS 统计实际完成并成功提交的场景帧。
-
-固定精度和动态精度共用自阴影滑块。「美影」将基准分辨率从 2048 提高到 4096。未保存滤波偏好时默认开启「滤波加强」。关闭后恢复普通深度采样，其他精度设置保持不变。
-
-#### 抗锯齿与工程设置
-
-完整版本默认使用经典 MMD 轮廓线。在「设置 → 渲染与设备 → 模型外观 → 模型轮廓线」中选择 **轮廓线溢出控制**，可收回朝向相机的顶点挤出。视线后推默认是每个顶点挤出距离的 25%。负值让轮廓线向相机靠近，200% 表示向后移动两倍挤出距离。滑块初始范围为 −200% 到 200%，手动输入 −9999 到 9999 之间的整数时，滑块会按需扩展。这项偏好随安装保存，可独立于场景抗锯齿切换。
-
-完整版本提供 MMD 原始（MSAA）、FXAA、带运动矢量的 TAA 和 SMAA。
-当前源码中的「SMAA」只展开子菜单，不设默认档位；只能在三级菜单中选择具体档位。
-只有当前选择 SMAA 时，二级「SMAA」和三级当前档位才同时显示圆点。可选档位如下：
-
-| 菜单选项 | 处理方式 |
-| --- | --- |
-| SMAA 1x（标准） | 当前帧的边缘检测与混合。 |
-| SMAA 1x（斜线与拐角增强） | 扩大搜索范围，增加斜线和拐角处理。 |
-| SMAA T2x（标准） | 标准边缘处理，结合运动矢量对齐两帧采样。 |
-| SMAA T2x（斜线与拐角增强） | 两帧采样，增加斜线和拐角处理。 |
-
-显卡支持顶点纹理读取时，TAA 和 T2x 将当前帧、上一帧的变形后位置留在 GPU，
-共享输入相同的材质捕获结果，并沿用原索引缓冲。已确认不透明的原生材质省去额外覆盖绘制，
-MME 着色器和透明贴图保留覆盖检查。程序按实际能力检测 NVIDIA、AMD 和 Intel，
-不支持顶点纹理读取时保留 CPU 几何捕获。复杂 MME 场景仍有额外开销，SMAA 1x 不需要运动捕获。
-
-只有第 0 帧的工程也能输出时间抗锯齿图片。程序在同一场景时间补足缺少的采样，
-不推进动作或物理，不增加输出图片。连续图片序列保留历史：T2x 首张需要两次场景渲染，
-后续每张一次。硬件或效果不支持运动矢量时，回退到单帧处理。
-
-抗锯齿开关、当前算法和上次选择的 SMAA 档位随 PMM v2 扩展保存。加载工程不会改写
-本机默认设置。临时硬件回退和未知档位不会覆盖工程原记录，用户重新选择后才更新。
-具体格式见 [PMM v2 项目扩展](docs/reference/pmm-extensions.md)。
-
-需要此修复时，单独下载 `MMSNvidiaAAFix.dll`，放到完整版的 `MikuMikuStudio.exe` 同目录，通过「帮助」菜单管理补丁。放置 DLL 不会自动安装驱动设置。打开菜单时，DLL 查询当前程序的设置，并显示安装或卸载选项。两种操作均请求 Windows 管理员授权，下次启动 MMS 时生效。
-
-此设置只应用于 NVIDIA；没有可用 NVIDIA 驱动时停止安装，AMD、Intel 不应用该设置。卸载前会提示 MSAA 白边或接缝可能再次出现，卸载仅移除当前程序的设置。删除 DLL 会隐藏菜单入口，但不会撤销已安装的驱动设置。
-
-### 曲线编辑器
-
-原生曲线编辑器支持骨骼位移、XYZ 角度和缩放的九通道曲线，也可编辑表情、相机、照明、自阴影、重力和附件轨道。支持保持曲线形状的插帧、控制点数值输入、斜率与权重拖动及关键帧跳转。
-
-源码与 Git 历史核对见[MMS 原生功能审计](docs/records/development/features.md#record-mms-native-features-audit)。
+- **编辑容量自动扩展**：名称保留完整 Unicode 文本，骨骼、表情、显示、镜头、灯光、自阴影、重力和附件关键帧按需扩容，显示分组与表情显示项也不再受原有单字节计数限制，无需手动填写容量。帧号通过溢出检查扩展至 2,147,483,646，大帧号播放仍能区分相邻关键帧（受可用内存与文件字段范围约束）。
+- **图片序列与自动备份**：支持图片序列输出，可设置目录、文件名前缀、图片格式和帧范围；「自动保存设置…」可配置分钟间隔、备份目录（默认 `data/backups`）、数量上限和覆盖旧备份，不覆盖手动保存的工程。关闭定时备份后崩溃恢复仍然生效，捕获致命异常（含插件崩溃）时优先写出最近安全快照至 `data/backups`，并在 `cache/logs/error-*.log` 中记录 `crash_backup=`。
+- **视口与阴影控制**：完整版支持自动匹配窗口、低比例预览（最近邻放大）和超采样且不改变导出尺寸，HUD 和工具条按显示分辨率绘制并自适应排布，FPS 统计实际完成并提交的场景帧。固定精度与动态精度共用自阴影滑块，「美影」将基准分辨率从 2048 提高到 4096，默认开启「滤波加强」（关闭可恢复普通深度采样）。
+- **轮廓线、抗锯齿与工程设置**：默认使用经典 MMD 轮廓线，可在「设置 → 渲染与设备 → 模型外观 → 模型轮廓线」开启**轮廓线溢出控制**收回朝向相机的顶点挤出（默认视线后推 25%，按安装独立保存）。提供 MMD 原始（MSAA）、FXAA、带运动矢量的 TAA 和 SMAA（1x / T2x，含标准与斜线拐角增强），显卡支持顶点纹理读取时在 GPU 保留变形位置并复用捕获，支持单帧与连续图片序列时间抗锯齿采样，设置随 [PMM v2 扩展](docs/reference/pmm-extensions.md)保存且不改写本机默认设置。另可单独下载 `MMSNvidiaAAFix.dll` 放至主程序同目录，通过「帮助」菜单管理仅限 NVIDIA 的 MSAA 白边/接缝驱动修复。
+- **曲线编辑器**：原生曲线编辑器支持骨骼位移、XYZ 角度和缩放的九通道曲线，也可编辑表情、相机、照明、自阴影、重力和附件轨道，支持保持曲线形状的插帧、控制点数值输入、斜率与权重拖动及关键帧跳转。见[MMS 原生功能审计](docs/records/development/features.md#record-mms-native-features-audit)。
+- **原生骨骼缩放**：所有骨骼支持整体及 XYZ 缩放，统一使用局部、全局和视图坐标系；PMM 保存完整数据，VMD 在保留标准前缀的同时将缩放写入文件尾部。见[骨骼缩放说明](docs/guides/bone-scaling.md)。
+- **扩展自阴影产生范围**：取消原版 MMD 对自阴影产生范围的限制（**注意**：由于 MMS 更改了自阴影光照模式，载入带有天空盒的无渲染模型时可能显示全暗，与原版视觉效果不同）。
+- **动态阴影缩放**：按可见几何的投影密度匹配阴影贴图分辨率（受美影设置与显卡上限限制），与固定精度共用同一阴影范围滑条，并在高精度下保留覆盖范围以减少裁切。
+- **错误提示**：程序默认不写日志文件（可显式开启诊断文件跟踪）；遇到致命错误时弹出可按 `Ctrl+C` 复制的对话框，可结合 `build/symbols/` 下对应 PDB 定位源码。
+- **输入法与快捷键**：开启中文或日文输入法时，字母快捷键（`P` 播放/停止及 `A/S/D/F/G/H/I/J/K/L/U/V/X/Z/B/C/R`）仍有效，编辑框内输入文字时除外。
+- **透明排序偏好**：提供关闭、低、标准、高、最高五档，便于按场景调整透明排序。
+- **播放与输出帧率**：「显示 → 播放帧率…」默认 30 FPS（支持 1–240 整数）并同步调整时间轴刻度与整秒高亮；显示帧率上限可跟随播放帧率，或选固定 30/60 FPS 与不限帧率。「相邻帧补间（镜头/附件/阴影）」默认关闭，开启后播放时按补间曲线在相邻关键帧间取样（不影响骨骼帧，显式直接切换区间仍跳变）。视频输出带入当前播放范围并在本次运行内记住输出帧率（播放与显示设置在本次运行内生效）。
 
 ### 从源码构建
 
@@ -449,28 +332,6 @@ ctest --test-dir build/modern -C Release -R keyboard_input_regressions --output-
 #### 兼容实现说明
 
 [MMDFacade](docs/MMDFACADE.md) 提供旧宿主导出、MMDPlugin 接口和内置 MME 桥。开启旧效果时保留 D3D9 绘制路径。效果分配、预览与重载见 [MME 使用与兼容说明](docs/guides/effects.md)。
-
-### 个人习惯更改
-
-特性添加仅为方便本人使用，非MMD原本使用习惯或适配需求，编译者可编辑代码删去。
-
-- **原生骨骼缩放**：所有骨骼支持整体及 XYZ 缩放，统一使用局部、全局和视图坐标系。PMM 保存完整数据，VMD 在保留标准前缀的同时，将缩放写入同一文件尾部。见[骨骼缩放说明](docs/guides/bone-scaling.md)。
-- **扩展自阴影产生范围**：取消原版 MMD 对自阴影产生范围的限制。**注意**：由于 MMS 更改了自阴影光照模式（与原版 MMD 不同），载入带有天空盒的无渲染模型时可能会显示全暗，从而导致画面效果与原版不同。
-- **动态缩放**：按可见几何的投影密度匹配阴影贴图分辨率，受美影设置和显卡上限限制。动态与固定精度共用同一阴影范围滑条，不再保存独立精度值；完整包在高精度下保留覆盖范围，减少裁切。
-- **错误提示**：程序默认不写日志文件，可显式开启诊断文件跟踪。遇到致命错误时会弹出对话框，可按 `Ctrl+C` 复制内容。
-  开发者可结合 `build/symbols/` 下对应构建的 PDB 定位源码。
-- **输入法与快捷键**：开启中文或日文输入法时，字母快捷键仍有效，包括 `P`（播放/停止）
-  和 `A/S/D/F/G/H/I/J/K/L/U/V/X/Z/B/C/R`；在编辑框内输入文字时除外。
-- **透明排序偏好**：增加关闭、低、标准、高、最高五档，便于按个人场景调整透明排序。
-
-#### 播放与输出帧率
-
-- **显示 → 播放帧率…** 默认 30 FPS，只接受 1–240 的整数。设为 60 FPS 时，同一段帧序列以默认速度的两倍播放。时间轴刻度随播放帧率调整，每个整秒对应的帧以重点色标出。
-- **采用播放帧率作为上限** 让显示帧率上限跟随播放帧率。也可选择固定的 30、60 FPS 上限，或选择不限帧率。
-- **相邻帧补间（镜头/附件/阴影）** 默认关闭。开启后，播放时镜头、附件和自阴影轨道会按补间曲线在相邻关键帧之间取样（不影响骨骼帧）。显式设为直接切换的区间仍会跳变。
-- **视频输出** 会带入当前播放范围，并在本次运行内记住上次确认的输出帧率。播放帧率决定片段时长，输出帧率决定每秒取样多少张画面。
-
-播放与显示设置在本次运行内生效。
 
 ### 项目来源与维护
 
@@ -555,59 +416,19 @@ MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・�
 - **メッシュベイクと出力**：Alembic は MME の頂点変形を含むメッシュを出力します。ABC 出力とプロジェクトへのベイクは個別に選択でき、ベイクを選んだ場合だけ影響を警告します。メッシュベイク解除で選択モデルまたは全オブジェクトの変形を元に戻し、無効化済み FX は無効のままです。[メッシュ出力・ベイク](docs/guides/mesh-export.md)
 - **レンダリング**：ネイティブ DX12 プレビューと GPU スキニングに対応し、DX12 が使えない場合は DX9/CPU にフォールバックします。MME Effect、トゥーンテクスチャ、地面影、立体視（NVIDIA 3D Vision）をサポートし、メイン描画と頂点計算のデバイスを個別に選べます。
 - **マルチメディア**：Windows Media Foundation を使って多くの音声形式と MP4/MOV 動画を読み込みます。利用可能な形式は Windows のメディアコンポーネントに依存します。Wave 再生、インストール済みコーデックを使う DirectShow AVI、Media Foundation による MP4/H.264、透過 MOV の録画にも対応します。出力画面で登録済み H.264 エンコーダーを確認でき、縦横比を保った解像度変更も可能です。VSQ と Kinect 入力も利用できます。
-- **UI**：英語・中国語・日本語 UI、タイムライン、
-  Unicode ファイルパス、アクセサリ編集、元に戻す／やり直し
-
-#### 編集容量の自動拡張（ソース版・未公開）
-
-名前は完全な Unicode 文字列を保持します。ボーン、モーフ、表示、カメラ、照明、セルフシャドウ、重力、アクセサリのキーフレーム容量は必要に応じて拡張します。表示グループとモーフ表示項目も、従来の 1 バイトの件数制限を超えて保持します。容量の手動設定は不要です。
-
-フレーム番号はオーバーフローを検査し、2,147,483,646 まで扱います。大きなフレーム番号でも隣接キーの再生時刻を区別します。自動拡張は利用可能なメモリとファイルの表現範囲に制約されます。保存と旧版互換の規則は [PMM と VMD の違いと互換性](#pmm-と-vmd-の違いと互換性)を参照してください。
-
-#### 連番画像と自動バックアップ
-
-両パッケージで連番画像を出力できます。保存先、ファイル名の接頭辞、画像形式、フレーム範囲を設定でき、形式は単一画像出力と共通です。連番の桁数は出力範囲に合わせて調整します。
-
-自動保存設定では、間隔（分）、保存先、保存数の上限、古いバックアップの上書きを設定できます。既定の保存先はプログラムフォルダー内の `data/backups` で、手動保存したプロジェクトは上書きしません。
-
-定期バックアップをオフにしてもクラッシュ時の復旧機能は有効です。復旧用の PMM は `data/backups` に保存され、パスは `cache/logs/error-*.log` の `crash_backup=` で確認できます。プラグインなどで致命的な例外が発生した場合、MMS は直近の安全なスナップショットの保存を優先します。プラグインは状態が変化している間、更新の延期を要求できます。直前の編集が含まれない場合があります。安全なシーンがない場合や、プロセスの強制終了、メモリ破損、保存先への書き込み失敗が発生した場合は復旧できないことがあります。
-
-#### ビューポートと影の設定
-
-完全版はウィンドウサイズへの自動調整、低解像度プレビュー、スーパーサンプリングに対応し、出力サイズは変更しません。低解像度画像は最近傍補間で拡大し、HUD とツールバーは黒帯を含む領域に表示解像度で描画します。数値入力欄の幅を先に詰め、文字の大きさをできるだけ保ちます。ツールバーが一行に収まらず、隣接する黒帯に余裕がある場合は二行に配置します。FPS 表示と HUD は通常の大きさを保ち、プレビュー領域に収まらない場合に限り縮小します。FPS は描画が完了し、正常に送出されたシーンフレームを数えます。
-
-固定精度と動的精度は同じセルフシャドウのスライダーを使います。「美影」は基準解像度を 2048 から 4096 に上げます。「フィルター強化」は設定が保存されていない場合に有効です。オフにすると精度設定を保ったまま通常の深度サンプリングに戻ります。
-
-#### アンチエイリアスとプロジェクト設定
-
-完全版の既定は MMD 標準の輪郭線です。「設定 → 描画とデバイス → モデルの外観 → モデルの輪郭線」で **輪郭線のはみ出し抑制** を選ぶと、カメラ側を向いた頂点の押し出しを抑えます。視線方向の押し込みは各頂点の押出量の 25% が既定値です。負の値では輪郭線が手前に移動し、200% では押出量の 2 倍だけ奥に移動します。スライダーの初期範囲は −200% から 200% で、−9999 から 9999 までの整数を入力すると必要に応じて範囲が広がります。この設定はインストール先ごとに保存され、シーンのアンチエイリアスと個別に切り替えられます。
-
-完全版は MMD オリジナル（MSAA）、FXAA、モーションベクトルを使う TAA、SMAA に対応します。
-現在のソースでは、「SMAA」はサブメニューを開くだけで、既定の選択はありません。
-サブメニューで 1x と T2x、それぞれの標準・斜線とコーナーの強化を選びます。
-SMAA を選択している場合だけ、「SMAA」と現在の方式の両方に選択マークを表示します。
-T2x はモーションベクトルで位置を合わせた 2 フレームのサンプルを合成します。
-頂点テクスチャ参照に対応する GPU では、TAA と T2x の現在・前フレームの変形後座標を GPU 上に保持します。
-入力が一致する材質で取得結果を共有し、元のインデックスバッファを再利用します。
-不透明と確認できた標準材質では追加のカバレッジ描画を省き、MME とアルファ付きテクスチャでは確認を維持します。
-NVIDIA、AMD、Intel を実際の機能で判定し、頂点テクスチャ参照に非対応の場合は CPU での取得を維持します。
-複雑な MME には追加の負荷が残ります。SMAA 1x はモーション取得を行わず、モーションに対応しない描画は空間 AA に切り替えます。
-
-フレーム 0 だけの画像出力でも、時刻と姿勢を保ったまま不足するサンプルを描画します。
-アニメーションや物理を進めず、画像数も増やしません。連続画像では履歴を保つため、
-T2x の最初の画像は 2 回、以後は画像ごとに 1 回だけシーンを描画します。
-AA の有効状態、方式、前回の SMAA 選択は PMM v2 拡張に保存されます。
-読み込み時にローカルの既定設定を書き換えません。
-
-必要な場合のみ `MMSNvidiaAAFix.dll` を別途ダウンロードし、完全版の `MikuMikuStudio.exe` と同じフォルダーに置いてください。配置しただけではドライバー設定は変更されません。ヘルプメニューを開くと DLL が現在の設定を確認し、インストールまたはアンインストールを表示します。どちらも Windows の管理者権限を要求し、次回の MMS 起動時に反映されます。
-
-この設定は NVIDIA 専用です。利用可能な NVIDIA ドライバーがない場合はインストールを中止し、AMD・Intel には適用しません。アンインストール前に MSAA の白い縁や継ぎ目が再発する可能性を表示し、現在のプログラムの設定だけを解除します。DLL の削除はメニュー項目を非表示にするだけで、適用済みの設定は解除しません。
-
-### 曲線エディタ
-
-ネイティブの曲線エディタで、ボーンの移動、XYZ 回転、拡大縮小の 9 チャンネルに加え、モーフ、カメラ、照明、セルフシャドウ、重力、アクセサリのトラックを編集できます。形状を維持するキー挿入、制御点の数値入力、傾きとウェイトのドラッグ、キーフレームへの移動に対応します。
-
-ソースと Git 履歴の根拠は[MMS ネイティブ機能監査](docs/records/development/features.md#record-mms-native-features-audit)を参照してください。
+- **UI**：英語・中国語・日本語 UI、タイムライン、Unicode ファイルパス、アクセサリ編集、元に戻す／やり直し
+- **編集容量の自動拡張**：名前は完全な Unicode 文字列を保持し、ボーン・モーフ・表示・カメラ・照明・セルフシャドウ・重力・アクセサリのキーフレーム容量と表示グループ／モーフ表示項目は必要に応じ手動設定なしで拡張します。フレーム番号はオーバーフロー検査付きで 2,147,483,646 まで扱い、大きなフレーム番号でも隣接キーの再生時刻を区別します（メモリとファイル表現範囲に制約）。
+- **連番画像と自動バックアップ**：保存先・ファイル名接頭辞・画像形式・フレーム範囲を指定した連番画像出力に対応します。自動保存設定では間隔（分）、保存先（既定 `data/backups`）、上限、古いバックアップの上書きを設定でき、手動保存プロジェクトは上書きしません。定期バックアップ無効時もクラッシュ復旧は有効で、致命的例外（プラグイン含む）時に直近の安全スナップショット保存を優先し、`cache/logs/error-*.log` に `crash_backup=` を記録します。
+- **ビューポートと影の設定**：完全版は出力サイズを変えずにウィンドウ自動調整・低解像度プレビュー（最近傍補間）・スーパーサンプリングに対応し、HUD／ツールバーを表示解像度で適応描画し、完了送出フレーム数で FPS を集計します。固定・動的精度は同じセルフシャドウのスライダーを使い、「美影」は基準解像度を 2048 から 4096 に上げ、既定有効の「フィルター強化」もオフにできます。
+- **輪郭線・アンチエイリアスとプロジェクト設定**：既定は MMD 標準の輪郭線で、「設定 → 描画とデバイス → モデルの外観 → モデルの輪郭線」の **輪郭線のはみ出し抑制**（既定 25% 押し込み、インストール先ごとに保存）によりカメラ側の押し出しを抑えられます。MSAA、FXAA、モーションベクトル対応 TAA、SMAA（1x／T2x の標準および斜線・コーナー強化）を提供し、対応 GPU では頂点テクスチャ参照で変形座標を保持、単一／連番出力での時間的サンプリングと [PMM v2 拡張](docs/reference/pmm-extensions.md)保存に対応します。別途 `MMSNvidiaAAFix.dll` を本体横に配置すると、ヘルプメニューから NVIDIA 専用の MSAA 白縁／継ぎ目修復を管理できます。
+- **曲線エディタ**：ネイティブの曲線エディタで、ボーンの移動・XYZ 回転・拡大縮小の 9 チャンネルに加え、モーフ・カメラ・照明・セルフシャドウ・重力・アクセサリのトラックを編集でき、形状維持のキー挿入、制御点数値入力、傾き／ウェイトドラッグ、キー移動に対応します。[MMS ネイティブ機能監査](docs/records/development/features.md#record-mms-native-features-audit)を参照してください。
+- **ボーンスケール**：すべてのボーンを一括または XYZ 軸ごとにローカル・グローバル・ビュー座標で拡大縮小でき、PMM に保存します。VMD は標準部分を維持しつつ末尾にスケール拡張を保存します。[詳細](docs/guides/bone-scaling.md)。
+- **セルフシャドウ範囲の拡張**：オリジナル MMD にあるセルフシャドウ生成範囲の制限をなくしました（**注意**：MMS はセルフシャドウの照明モードが異なるため、スカイボックスを含む非描画モデルは真っ暗に表示される場合があります）。
+- **動的スケーリング**：表示ジオメトリの投影密度に応じて影マップ解像度を調整し、固定精度と同じ影範囲スライダーを使用して高精度時も範囲を保持します。
+- **エラー表示**：既定ではログファイルを出力しません（診断ログは明示的に有効化可能）。致命的エラー時は Ctrl+C コピー可能なモーダルウィンドウを表示し、`build/symbols/` の PDB でソース行を特定できます。
+- **入力メソッドとショートカット**：中国語／日本語の入力メソッド ON 時でも、テキスト入力欄を除き英字ショートカット（P 再生／停止、A/S/D/F/G/H/I/J/K/L/U/V/X/Z/B/C/R）が有効です。
+- **透明ソート設定**：シーンに合わせて無効・低・標準・高・最高の五段階を選べます。
+- **再生と出力のフレームレート**：「表示 → 再生フレームレート…」は既定 30 FPS（1–240 整数対応）でタイムライン目盛りと毎秒強調を調整し、表示上限は再生 FPS 連動・30/60 FPS・無制限から選択できます。「隣接フレーム補間（カメラ・アクセ・影）」（既定無効）は再生時に隣接キー間を補間評価しつつ明示的な Step 区間を保持します。動画出力は再生範囲を引き継ぎ、起動中の出力 FPS を記憶します（再生・表示設定はその起動中に有効）。
 
 ### ソースからのビルド
 
@@ -650,30 +471,6 @@ cmake --install build/modern --config Release --prefix build/install/modern-x64
 ### MikuMikuEffect（MME）対応
 
 同じビルドの `MMDFacade.dll` を本体の隣に置きます。対応する x64 版 `MMEffect.dll` を `plugins/legacy932/MME/`（または 9.26 向けの `plugins/legacy926/MME/`。1 プロセスにつき `MMEffect.dll` は 1 セットのみ）に置いて再起動してください。内蔵ブリッジでは EXE の改名や起動用プロキシの追加は不要です。[導入方法](docs/LEGACY_MME_PACKAGES.md)と[エフェクトの割り当て](docs/guides/effects.md)を参照してください。
-
-### 個人的な使用習慣による変更
-
-追加機能は個人的な利便性のためのもので、MMD 本来の使用習慣でも互換要件でもありません。
-ビルドする方はコードを編集して削除できます。
-
-- **ボーンスケール**：すべてのボーンを一括または XYZ 軸ごとに拡大縮小できます。ローカル・グローバル・ビュー座標に対応し、PMM に保存します。VMD は標準部分を維持し、同じファイルの末尾にスケール拡張を保存します。[詳細](docs/guides/bone-scaling.md)。
-- **セルフシャドウ範囲の拡張**：オリジナル MMD にあるセルフシャドウ生成範囲の制限をなくしました。**注意**：MMS はオリジナル MMD と異なるセルフシャドウの照明モードを採用しているため、スカイボックスを含む非描画モデルを読み込むと真っ暗に表示され、見た目が異なる場合があります。
-- **動的スケーリング**：表示中のジオメトリの投影密度に応じて、シャドウ品質と GPU の上限内で影マップの解像度を調整します。動的精度と固定精度は同じ影範囲スライダーを使い、独立した精度値は保存しません。完全版は高精度時も影の範囲を保持して欠けを抑えます。
-- **エラー表示**：既定ではログファイルを出力しません。診断用のファイル記録は明示的に有効にできます。致命的エラー時はモーダルなエラーウィンドウを
-  表示します（Ctrl+C で内容をコピーでき、`build/symbols/` の PDB でソース行を特定できます）。
-- **入力メソッドとショートカット**：中国語／日本語の入力メソッドを ON にしたままでも
-  英字ショートカット（P 再生／停止、ほか A/S/D/F/G/H/I/J/K/L/U/V/X/Z/B/C/R）が有効です
-  （テキスト入力欄を除く）。
-- **透明ソート設定**：個人のシーンに合わせて、無効・低・標準・高・最高の五段階を選べます。
-
-#### 再生と出力のフレームレート
-
-- **表示 → 再生フレームレート…** の既定値は 30 FPS で、1～240 の整数を入力できます。60 FPS では同じフレーム列を既定の 2 倍の速さで再生します。タイムラインの目盛りは再生 FPS に合わせて変わり、毎秒の位置を強調表示します。
-- **再生フレームレートを上限にする** では、表示 FPS の上限を再生 FPS に合わせます。上限は 30 FPS、60 FPS、無制限からも選べます。
-- **隣接フレーム補間（カメラ・アクセ・影）** は既定で無効です。有効にすると、再生時にカメラ・アクセサリ・セルフ影の隣接キー間を補間カーブで評価します（ボーンには影響しません）。明示的な Step 区間は直接切り替わります。
-- **動画出力** ダイアログには現在の再生範囲が入り、その起動中は最後に確定した出力 FPS を記憶します。再生 FPS が長さを、出力 FPS が 1 秒あたりのサンプル数を決めます。
-
-再生と表示の設定は、その起動中に有効です。
 
 ### 貢献
 
