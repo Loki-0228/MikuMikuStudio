@@ -45,11 +45,11 @@ MikuMikuStudio (MMS) is a Windows desktop application for creating and editing M
   - **Legacy MMDPlugin**: Exposes legacy entries such as `getHWND` and `createWM_APP_ID`, isolating memory views by layout version and bridging menus, input, drawing, and device events.
 - **Controlled `MMDMainData` writebacks**: `legacy_mmd_plugin.cpp` routes legacy callback mutations through `LegacySceneSession` and `SharedHistory` for controlled writebacks including `select_object`, `select_bone_type`, `object_list_scroll`, global row/display flags, `physics_mode`, `floorVisible`, `self_shadow_mode`, `self_shadow_param`, `is_orthographic`, `fov`, `light_direction`, and camera pose scalars—preventing silent corruption or bypassed undo history.
 
-### Installing legacy MMD 9.26 plugins
+### Installing legacy MMD 9.32 / 9.26 plugins
 
-1. Extract each 9.26 plugin package (DLL plus its dependencies/resources) into a subfolder under `plugins/legacy926/` (e.g., `plugins/legacy926/<package>/`). You can keep 9.32 `MMDPlugin` packages under `plugins/legacy932/` in the same installation—the host isolates their 9.26 and 9.32 views per module (keep only one `MMEffect.dll` per installation).
-2. Ensure `plugins/config.json` sets a sufficient `maxDepth` (the Facade release package defaults to `maxDepth: 2`; depth resets to `0` inside `plugins/legacy926/` and `plugins/legacy932/`).
-3. Restart `MikuMikuStudio.exe`. The host detects `plugins/legacy926/` automatically and binds those modules to the **9.26** layout view.
+1. Extract each x64 legacy plugin package (DLL plus its dependencies/resources) into a subfolder under its matching layout directory: `plugins/legacy932/<package>/` for **9.32** plugins and `plugins/legacy926/<package>/` for **9.26** plugins. Both directories can coexist in the same installation—the host isolates their 9.32 and 9.26 views per module (keep only one `MMEffect.dll` per installation).
+2. Ensure `plugins/config.json` sets a sufficient `maxDepth` (the Facade release package defaults to `maxDepth: 2`; depth resets to `0` inside `plugins/legacy932/` and `plugins/legacy926/`).
+3. Restart `MikuMikuStudio.exe`. The host detects `plugins/legacy932/` and `plugins/legacy926/` automatically and binds each module to its matching **9.32** or **9.26** layout view.
 
 ### Recent ABI additions
 
@@ -292,11 +292,11 @@ MikuMikuStudio（MMS）是用于制作和编辑 MMD 舞蹈动画的 Windows 桌�
   - **旧 MMDPlugin 路径**：提供 `getHWND`、`createWM_APP_ID` 等旧入口，按目标布局提供隔离内存视图并桥接菜单、输入、绘制与设备事件。
 - **`MMDMainData` 受控写回**：`legacy_mmd_plugin.cpp` 通过 `LegacySceneSession` 与 `SharedHistory` 接管旧插件回调写回（覆盖 `select_object`、`select_bone_type`、`object_list_scroll`、全局行与显示标记、`physics_mode`、`floorVisible`、`self_shadow_mode`、`self_shadow_param`、`is_orthographic`、`fov`、`light_direction` 及镜头姿态标量等），避免绕过撤销历史或破坏宿主状态。
 
-### 原版 MMD 9.26 插件安装方式
+### 原版 MMD 9.32 / 9.26 插件安装方式
 
-1. 将 9.26 插件包（DLL 及其所需资源/依赖）直接解压到 `plugins/legacy926/` 下的独立子目录（如 `plugins/legacy926/<插件包>/`）。可与 `plugins/legacy932/` 中的 9.32 旧 `MMDPlugin` 在同一安装目录中共存，宿主会按模块目录隔离各自的 9.26 / 9.32 视图（但每个安装目录只保留一套 `MMEffect.dll`）。
-2. 确认 `plugins/config.json` 中的 `maxDepth` 足够（Facade 发行包默认设为 `2`；进入 `plugins/legacy926/` 与 `plugins/legacy932/` 后扫描深度会重置为 `0`）。
-3. 重启 `MikuMikuStudio.exe`，宿主会自动识别 `plugins/legacy926/` 并为这些模块绑定 **9.26 布局视图**。
+1. 将原版 x64 插件包（DLL 及其所需资源/依赖）按对应版本解压到隔离目录下的独立子目录：9.32 插件放入 `plugins/legacy932/<插件包>/`，9.26 插件放入 `plugins/legacy926/<插件包>/`。两类旧 `MMDPlugin` 可在同一安装目录中共存，宿主会按模块目录隔离各自的 9.32 / 9.26 视图（但每个安装目录只保留一套 `MMEffect.dll`）。
+2. 确认 `plugins/config.json` 中的 `maxDepth` 足够（Facade 发行包默认设为 `2`；进入 `plugins/legacy932/` 与 `plugins/legacy926/` 后扫描深度会重置为 `0`）。
+3. 重启 `MikuMikuStudio.exe`，宿主会自动识别 `plugins/legacy932/` 与 `plugins/legacy926/`，并为各模块分别绑定对应的 **9.32** 或 **9.26** 布局视图。
 
 ### ABI 新增功能
 
@@ -524,11 +524,11 @@ MikuMikuStudio（MMS）は、MMD のダンスアニメーションを制作・�
 - **2 つの分離パス**：旧 MME（37 個の `Exp*` 転送と内蔵ブリッジ、有効時は D3D9 / D3D9On12 維持）と旧 MMDPlugin（`getHWND` / `createWM_APP_ID`、レイアウト別メモリビュー、メニュー・入力・描画・デバイスイベントのブリッジ）。
 - **`MMDMainData` の制御付き書き戻し**：`legacy_mmd_plugin.cpp` が `LegacySceneSession` と `SharedHistory` を介して選択状態・スクロール・表示フラグ・`physics_mode`・`floorVisible`・シャドウ／投影／視野角・ライト方向・カメラ姿勢スカラーなどを安全に書き戻します。
 
-### 旧 MMD 9.26 プラグインの導入方法
+### 旧 MMD 9.32 / 9.26 プラグインの導入方法
 
-1. 各 9.26 プラグイン（DLL および必要なリソース／依存ファイル）を `plugins/legacy926/` 以下の個別フォルダー（例：`plugins/legacy926/<パッケージ>/`）へそのまま展開します。同じインストール先で `plugins/legacy932/` の 9.32 向け `MMDPlugin` と共存可能です（ただし `MMEffect.dll` は 1 セットのみ配置してください）。
-2. `plugins/config.json` の `maxDepth` を確認してください（Facade 配布パッケージの既定値は `2` で、`plugins/legacy926/` と `plugins/legacy932/` に入ると階層が `0` にリセットされます）。
-3. `MikuMikuStudio.exe` を再起動すると、`plugins/legacy926/` が自動検出され、該当モジュールが **9.26** レイアウトビューにバインドされます。
+1. 旧 x64 プラグイン（DLL および必要なリソース／依存ファイル）を対応バージョンのフォルダー配下の個別サブフォルダーへ展開します。9.32 向けは `plugins/legacy932/<パッケージ>/`、9.26 向けは `plugins/legacy926/<パッケージ>/` に配置してください。両方の旧 `MMDPlugin` は同じインストール先で共存でき、モジュール単位で 9.32 / 9.26 ビューが分離されます（ただし `MMEffect.dll` は 1 セットのみ配置してください）。
+2. `plugins/config.json` の `maxDepth` を確認してください（Facade 配布パッケージの既定値は `2` で、`plugins/legacy932/` と `plugins/legacy926/` に入ると階層が `0` にリセットされます）。
+3. `MikuMikuStudio.exe` を再起動すると、`plugins/legacy932/` と `plugins/legacy926/` が自動検出され、各モジュールが対応する **9.32** または **9.26** レイアウトビューにバインドされます。
 
 ### ABI 版の主な追加機能
 
